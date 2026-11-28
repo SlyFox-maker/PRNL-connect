@@ -1,0 +1,451 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/config"
+)
+
+type wizardScreen int
+
+const (
+	wizardMenu wizardScreen = iota
+	wizardProfile
+	wizardPrevious
+	wizardMode
+	wizardBootstrapAddress
+	wizardPort
+	wizardConfirm
+)
+
+type wizardModel struct {
+	ctx            context.Context
+	clipboard      clipboardService
+	version        string
+	screen         wizardScreen
+	last           config.Config
+	hasLast        bool
+	identityPath   string
+	profile        textField
+	profileName    string
+	choices        int
+	bootstrap      bool
+	port           textField
+	portEdited     bool
+	address        textField
+	message        string
+	pasteRequestID uint64
+	result         config.Config
+	selected       bool
+	quit           bool
+	width          int
+	height         int
+}
+
+type profileLoadResultMsg struct {
+	name         string
+	identityPath string
+	config       config.Config
+	found        bool
+	err          error
+}
+
+func loadProfileCmd(name, identityPath string) tea.Cmd {
+	return func() tea.Msg {
+		cfg, found, err := config.LoadProfile(name)
+		if err == nil && found {
+			cfg.Profile = name
+			cfg.IdentityPath = identityPath
+		}
+		return profileLoadResultMsg{name: name, identityPath: identityPath, config: cfg, found: found, err: err}
+	}
+}
+
+// RunWizard displays the first-run/recent-settings menu and returns a confirmed configuration.
+func RunWizard(ctx context.Context, version string) (config.Config, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m := newWizardModel(ctx, version, config.Config{}, false)
+	program := tea.NewProgram(m, tea.WithContext(ctx))
+	final, err := program.Run()
+	if err != nil {
+		if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
+			return config.Config{}, false, nil
+		}
+		return config.Config{}, false, err
+	}
+	result, ok := final.(*wizardModel)
+	if !ok || !result.selected {
+		return config.Config{}, false, nil
+	}
+	return result.result, true, nil
+}
+
+func newWizardModel(ctx context.Context, version string, last config.Config, hasLast bool) *wizardModel {
+	port := "4001"
+	identityPath := defaultWizardIdentityPath(last)
+	if hasLast {
+		if savedPort := listenPort(last.ListenAddresses); savedPort != "" {
+			port = savedPort
+		}
+	}
+	return &wizardModel{ctx: ctx, clipboard: systemClipboard{}, version: version, last: last, hasLast: hasLast, identityPath: identityPath, profile: newTextField(last.Profile), port: newTextField(port), width: 80, height: 24}
+}
+
+func defaultWizardIdentityPath(last config.Config) string {
+	if last.IdentityPath != "" {
+		return last.IdentityPath
+	}
+	settingsPath, err := config.RecentConfigPath()
+	if err != nil {
+		return "data/identity.key"
+	}
+	return filepath.Join(filepath.Dir(settingsPath), "identity.key")
+}
+
+func (m *wizardModel) Init() tea.Cmd { return nil }
+
+func (m *wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.KeyPressMsg:
+		previousScreen := m.screen
+		updated, cmd := m.handleKey(msg)
+		if m.screen != previousScreen {
+			m.pasteRequestID++
+		}
+		if m.quit || m.selected {
+			return updated, tea.Quit
+		}
+		return updated, cmd
+	case tea.PasteMsg:
+		m.insertText(msg.Content)
+	case profileLoadResultMsg:
+		if msg.err != nil {
+			m.message = msg.err.Error()
+		} else {
+			m.last, m.hasLast = msg.config, msg.found
+			m.profileName = msg.name
+			m.identityPath = msg.identityPath
+			if msg.found {
+				m.screen, m.choices = wizardPrevious, 0
+			} else {
+				m.screen, m.choices = wizardMode, 0
+			}
+			m.message = ""
+		}
+	case clipboardPasteResultMsg:
+		if msg.requestID != m.pasteRequestID || m.screen != wizardBootstrapAddress && m.screen != wizardPort {
+			break
+		}
+		if msg.err != nil {
+			m.message = "Paste failed: " + msg.err.Error()
+		} else {
+			m.insertText(msg.text)
+		}
+	}
+	return m, nil
+}
+
+func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.Key()
+	if m.screen == wizardBootstrapAddress || m.screen == wizardPort {
+		if clipboardPasteKey(key) {
+			m.pasteRequestID++
+			return m, pasteClipboardCmd(m.ctx, m.clipboard, m.pasteRequestID)
+		}
+		if key.Code != tea.KeyEscape && key.Code != tea.KeyEnter && key.Code != tea.KeyReturn {
+			if m.screen == wizardBootstrapAddress {
+				m.address.Key(key)
+			} else if key.Text != "" && allDigits(key.Text) {
+				if !m.portEdited {
+					m.port.Set("")
+				}
+				m.port.Key(key)
+				m.portEdited = true
+			} else if key.Text == "" && m.port.Key(key) {
+				m.portEdited = true
+			}
+			m.message = ""
+			return m, nil
+		}
+	}
+	if m.screen == wizardProfile {
+		if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn {
+			name := strings.TrimSpace(m.profile.String())
+			dir, err := config.ProfileDir(name)
+			if err != nil {
+				m.message = err.Error()
+				return m, nil
+			}
+			m.message = "Loading profile…"
+			return m, loadProfileCmd(name, filepath.Join(dir, "identity.key"))
+		}
+		if key.Code == tea.KeyEscape {
+			m.screen = wizardMenu
+			return m, nil
+		}
+		m.profile.Key(key)
+		m.message = ""
+		return m, nil
+	}
+	if key.Code == tea.KeyEscape {
+		m.message = ""
+		switch m.screen {
+		case wizardMenu:
+			return m, nil
+		case wizardMode:
+			m.screen = wizardProfile
+		case wizardPrevious:
+			m.screen = wizardProfile
+		case wizardBootstrapAddress:
+			m.screen = wizardMode
+		case wizardPort:
+			if m.bootstrap {
+				m.screen = wizardMode
+			} else {
+				m.screen = wizardBootstrapAddress
+			}
+		case wizardConfirm:
+			if m.bootstrap {
+				m.screen = wizardPort
+			} else {
+				m.screen = wizardBootstrapAddress
+			}
+		}
+		return m, nil
+	}
+	if strings.EqualFold(key.Text, "q") {
+		m.quit = true
+		return m, nil
+	}
+	if key.Code == tea.KeyUp {
+		if m.choices > 0 {
+			m.choices--
+		}
+		return m, nil
+	}
+	if key.Code == tea.KeyDown {
+		if m.choices < m.choiceCount()-1 {
+			m.choices++
+		}
+		return m, nil
+	}
+	if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn {
+		m.accept()
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *wizardModel) insertText(value string) {
+	switch m.screen {
+	case wizardBootstrapAddress:
+		m.address.Insert(value)
+		m.message = ""
+	case wizardPort:
+		if allDigits(strings.TrimSpace(value)) {
+			if !m.portEdited {
+				m.port.Set("")
+			}
+			m.port.Insert(strings.TrimSpace(value))
+			m.portEdited = true
+			m.message = ""
+		}
+	}
+}
+
+func (m *wizardModel) choiceCount() int {
+	switch m.screen {
+	case wizardMenu:
+		return 2
+	case wizardMode:
+		return 3
+	case wizardPrevious:
+		return 3
+	case wizardProfile:
+		return 1
+	default:
+		return 1
+	}
+}
+
+func (m *wizardModel) accept() {
+	m.message = ""
+	switch m.screen {
+	case wizardMenu:
+		if m.choices == 0 {
+			m.screen = wizardProfile
+		} else {
+			m.quit = true
+		}
+	case wizardPrevious:
+		switch m.choices {
+		case 0:
+			if err := validateWizardConfig(m.last); err != nil {
+				m.message = "Saved settings are invalid: " + err.Error()
+				return
+			}
+			m.result, m.selected = m.last, true
+		case 1:
+			m.screen, m.choices = wizardMode, 0
+		case 2:
+			m.screen, m.choices = wizardProfile, 0
+		}
+	case wizardMode:
+		switch m.choices {
+		case 0:
+			m.bootstrap, m.screen, m.choices, m.portEdited = true, wizardPort, 0, false
+			m.port.Set("4001")
+		case 1:
+			m.bootstrap, m.choices = false, 0
+			m.address.Set(m.last.BootstrapPeer)
+			m.screen = wizardBootstrapAddress
+		case 2:
+			m.screen, m.choices = wizardPrevious, 0
+		}
+	case wizardBootstrapAddress:
+		if _, err := parseBootstrapAddress(m.address.String()); err != nil {
+			m.message = "Enter a valid libp2p multiaddress ending in /p2p/<peer-id>."
+			return
+		}
+		m.port.Set("0")
+		m.screen = wizardConfirm
+	case wizardPort:
+		port, err := strconv.Atoi(m.port.String())
+		if err != nil || port < 1 || port > 65535 {
+			m.message = "Port must be a number between 1 and 65535."
+			return
+		}
+		m.screen = wizardConfirm
+	case wizardConfirm:
+		cfg := config.Config{
+			ListenAddresses: []string{"/ip4/0.0.0.0/tcp/" + m.port.String()},
+			IdentityPath:    m.identityPath,
+			Bootstrap:       m.bootstrap,
+			Profile:         m.profileName,
+			Headless:        false,
+		}
+		if !m.bootstrap {
+			cfg.BootstrapPeer = strings.TrimSpace(m.address.String())
+		}
+		m.result, m.selected = cfg, true
+	}
+}
+
+func (m *wizardModel) View() tea.View {
+	width := max(16, m.width-4)
+	var body []string
+	body = append(body, brandStyle.Render("PRNL CONNECT")+mutedStyle.Render("  v"+m.version), headingStyle.Render("STARTUP WIZARD"), "")
+	switch m.screen {
+	case wizardMenu:
+		body = append(body, "Select or create a local node profile:", wizardChoice(0, m.choices, "Profile: "+m.profile.String()), wizardChoice(1, m.choices, "Quit"))
+	case wizardMode:
+		body = append(body, "Select node mode:", wizardChoice(0, m.choices, "Bootstrap Node"), wizardChoice(1, m.choices, "Peer Node"), wizardChoice(2, m.choices, "Back"))
+	case wizardPrevious:
+		body = append(body, "Profile: "+m.profileName, wizardChoice(0, m.choices, "Use previous configuration"), wizardChoice(1, m.choices, "Configure this profile"), wizardChoice(2, m.choices, "Back"))
+	case wizardProfile:
+		body = append(body, "Enter a profile name for this node:", activeFieldStyle.Render(m.profile.View(width-4)), mutedStyle.Render("Each profile stores its own persistent identity and settings."))
+	case wizardBootstrapAddress:
+		body = append(body, wrapText("Enter the bootstrap node multiaddress, including /p2p/<peer-id>:", width)...)
+		body = append(body, activeFieldStyle.Render(m.address.View(width-4)))
+		body = append(body, mutedStyle.Render("Paste: Ctrl+Shift+V, Ctrl+V, or Shift+Insert · ←/→ move · Backspace/Delete edit"))
+		body = append(body, "")
+	case wizardPort:
+		body = append(body, "Choose a local TCP listening port (1–65535):", "Port  "+activeFieldStyle.Render(m.port.View(min(12, width-8))), "")
+	case wizardConfirm:
+		mode := "Peer Node"
+		if m.bootstrap {
+			mode = "Bootstrap Node"
+		}
+		body = append(body, "Confirm startup configuration:", "Mode       "+mode, "Listen     /ip4/0.0.0.0/tcp/"+m.port.String(), "Identity   "+m.identityPath+" (persistent)")
+		if !m.bootstrap {
+			body = append(body, "Bootstrap  ")
+			body = append(body, wrapAddress(m.address.String(), width)...)
+		}
+		body = append(body, "", connectedStyle.Render("Press Enter to start"))
+	}
+	if m.message != "" {
+		body = append(body, "", errorStyle.Render(m.message))
+	}
+	body = append(body, "", mutedStyle.Render("↑/↓ choose · Enter select · Esc back · Q quit"))
+	for i := range body {
+		body[i] = truncateStyled(body[i], width)
+	}
+	content := strings.Join(body, "\n")
+	if m.height > 0 {
+		content = trimView(content, m.height-2)
+	}
+	view := tea.NewView(lipgloss.NewStyle().Padding(1, 2).Render(content))
+	view.AltScreen = true
+	return view
+}
+
+func wizardChoice(index, selected int, label string) string {
+	if index == selected {
+		return lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Render("› " + label)
+	}
+	return "  " + label
+}
+
+func listenPort(addresses []string) string {
+	for _, address := range addresses {
+		ma, err := multiaddr.NewMultiaddr(address)
+		if err != nil {
+			continue
+		}
+		if port, err := ma.ValueForProtocol(multiaddr.P_TCP); err == nil {
+			return port
+		}
+	}
+	return ""
+}
+
+func parseBootstrapAddress(value string) (peer.AddrInfo, error) {
+	ma, err := multiaddr.NewMultiaddr(strings.TrimSpace(value))
+	if err != nil {
+		return peer.AddrInfo{}, err
+	}
+	info, err := peer.AddrInfoFromP2pAddr(ma)
+	if err != nil {
+		return peer.AddrInfo{}, err
+	}
+	return *info, nil
+}
+
+func validateWizardConfig(cfg config.Config) error {
+	for _, address := range cfg.ListenAddresses {
+		if _, err := multiaddr.NewMultiaddr(address); err != nil {
+			return fmt.Errorf("invalid listening multiaddress")
+		}
+	}
+	if cfg.BootstrapPeer != "" || !cfg.Bootstrap {
+		if _, err := parseBootstrapAddress(cfg.BootstrapPeer); err != nil {
+			return fmt.Errorf("invalid bootstrap multiaddress")
+		}
+	}
+	return nil
+}
+
+func allDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, char := range text {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}

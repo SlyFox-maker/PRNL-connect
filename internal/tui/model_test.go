@@ -1,0 +1,753 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/pornaul/pornaul/internal/config"
+	"github.com/pornaul/pornaul/internal/node"
+)
+
+type fakeCore struct {
+	snapshot    node.Snapshot
+	events      chan node.Event
+	pings       []peer.ID
+	rtt         time.Duration
+	err         error
+	connects    []peer.ID
+	entries     []string
+	roleChanges []string
+}
+
+type fakeClipboard struct {
+	value string
+	err   error
+}
+
+func (f *fakeClipboard) Copy(_ context.Context, value string) (string, error) {
+	f.value = value
+	return "test clipboard", f.err
+}
+
+func (f *fakeClipboard) Paste(context.Context) (string, error) { return f.value, f.err }
+
+func (f *fakeCore) Snapshot() node.Snapshot   { return f.snapshot }
+func (f *fakeCore) Events() <-chan node.Event { return f.events }
+func (f *fakeCore) Ping(_ context.Context, id peer.ID) (time.Duration, error) {
+	f.pings = append(f.pings, id)
+	return f.rtt, f.err
+}
+func (f *fakeCore) Connect(_ context.Context, id peer.ID) error {
+	f.connects = append(f.connects, id)
+	return f.err
+}
+func (f *fakeCore) AddEntryPoint(_ context.Context, address string) error {
+	f.entries = append(f.entries, address)
+	return f.err
+}
+func (f *fakeCore) EnableRole(_ context.Context, role string) error {
+	f.roleChanges = append(f.roleChanges, "+"+role)
+	if f.err != nil {
+		return f.err
+	}
+	f.snapshot.Roles = []string{"peer", "bootstrap"}
+	f.snapshot.Mode = "bootstrap"
+	f.snapshot.ControlRevision++
+	return nil
+}
+func (f *fakeCore) DisableRole(_ context.Context, role string) error {
+	f.roleChanges = append(f.roleChanges, "-"+role)
+	if f.err != nil {
+		return f.err
+	}
+	f.snapshot.Roles = []string{"peer"}
+	f.snapshot.Mode = "peer"
+	f.snapshot.ControlRevision++
+	return nil
+}
+
+func TestPeerNumbersRemainStableAsPeersAreAdded(t *testing.T) {
+	localID, firstID, secondID := testPeerID(t), testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{PeerID: firstID}, node.PeerSummary{PeerID: secondID})
+	m := newModel(context.Background(), core, "0.2.2")
+	firstNumber := m.peerNums[firstID]
+
+	newID := testPeerID(t)
+	core.snapshot.KnownPeers = append(core.snapshot.KnownPeers, node.PeerSummary{PeerID: newID})
+	m.refresh()
+	if m.peerNums[firstID] != firstNumber {
+		t.Fatalf("first peer number changed from %d to %d", firstNumber, m.peerNums[firstID])
+	}
+	if m.peerNums[newID] != 3 {
+		t.Fatalf("new peer number = %d, want 3", m.peerNums[newID])
+	}
+}
+
+func TestCommandValidationAndClear(t *testing.T) {
+	core := testCore(testPeerID(t), node.PeerSummary{PeerID: testPeerID(t)})
+	m := newModel(context.Background(), core, "0.2.2")
+	m.input.Set("ping nope")
+	m.submit()
+	if !strings.Contains(strings.Join(m.output, "\n"), "Invalid participant number or Peer ID") {
+		t.Fatalf("invalid ping input was not reported: %v", m.output)
+	}
+	m.input.Set("peer 99")
+	m.submit()
+	if !strings.Contains(strings.Join(m.output, "\n"), "Unknown participant number") {
+		t.Fatalf("unknown peer number was not reported: %v", m.output)
+	}
+	m.events = []string{"old event"}
+	m.input.Set("clear")
+	m.submit()
+	if len(m.output) != 0 || len(m.events) != 0 {
+		t.Fatalf("clear left output=%v events=%v", m.output, m.events)
+	}
+}
+
+func TestPingCommandUsesPeerCoreAndRecordsRTT(t *testing.T) {
+	localID, participant := testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{PeerID: participant, Connected: true})
+	core.rtt = 14 * time.Millisecond
+	m := newModel(context.Background(), core, "0.2.2")
+	m.input.Set("ping 1")
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("ping command did not start")
+	}
+	msg := cmd()
+	result, ok := msg.(pingResultMsg)
+	if !ok {
+		t.Fatalf("ping command returned %T", msg)
+	}
+	m.applyPingResult(result)
+	if len(core.pings) != 1 || core.pings[0] != participant {
+		t.Fatalf("ping targets = %v", core.pings)
+	}
+	if m.peers[participant].RTT != core.rtt {
+		t.Fatalf("recorded RTT = %s, want %s", m.peers[participant].RTT, core.rtt)
+	}
+}
+
+func TestSnapshotDistinguishesConnectedFromKnownPeers(t *testing.T) {
+	localID, bootstrapID, connectedID, offlineID := testPeerID(t), testPeerID(t), testPeerID(t), testPeerID(t)
+	core := testCore(localID,
+		node.PeerSummary{PeerID: bootstrapID, Bootstrap: true, Connected: true},
+		node.PeerSummary{PeerID: connectedID, Connected: true},
+		node.PeerSummary{PeerID: offlineID, Connected: false, Addresses: []string{"/ip4/192.0.2.2/tcp/4001"}},
+	)
+	core.snapshot.BootstrapPeer = bootstrapID
+	core.snapshot.BootstrapConnected = true
+	m := newModel(context.Background(), core, "0.2.2")
+	if m.participantCount() != 3 || m.connectedParticipantCount() != 2 {
+		t.Fatalf("participants = %d known / %d connected", m.participantCount(), m.connectedParticipantCount())
+	}
+	if m.peers[offlineID].Connected {
+		t.Fatal("known offline peer was marked connected")
+	}
+}
+
+func TestRecoveryOverviewAndManualEntryPoint(t *testing.T) {
+	core := testCore(testPeerID(t))
+	core.snapshot.Recovery = node.RecoveryStatus{State: "retrying", Candidates: 2, LastError: "dial failed", NextAttempt: time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)}
+	m := newModel(context.Background(), core, "0.4.0")
+	view := strings.Join(m.renderOverview(100), "\n")
+	for _, want := range []string{"retrying", "2 candidates", "dial failed", "12:30:00"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("recovery overview is missing %q: %s", want, view)
+		}
+	}
+	address := "/ip4/127.0.0.1/tcp/4101/p2p/" + testPeerID(t).String()
+	m.input.Set("connect " + address)
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("manual entry point command was not scheduled")
+	}
+	result, ok := cmd().(entryResultMsg)
+	if !ok || result.err != nil || len(core.entries) != 1 || core.entries[0] != address {
+		t.Fatalf("entry point result=%+v entries=%v", result, core.entries)
+	}
+	m.applyEntryResult(result)
+}
+
+func TestViewAdaptsToSmallTerminal(t *testing.T) {
+	core := testCore(testPeerID(t), node.PeerSummary{PeerID: testPeerID(t), Addresses: []string{"/ip4/127.0.0.1/tcp/4001"}})
+	m := newModel(context.Background(), core, "0.2.2")
+	for _, width := range []int{24, 40, 52, 100} {
+		m.width, m.height = width, 18
+		view := m.View()
+		if !strings.Contains(view.Content, "PRNL CONNECT") || !strings.Contains(view.Content, "LOCAL NODE") {
+			t.Fatalf("dashboard missing expected sections at width %d:\n%s", width, view.Content)
+		}
+		if len(strings.Split(view.Content, "\n")) > m.height {
+			t.Fatalf("view has more than %d lines", m.height)
+		}
+		for i, line := range strings.Split(view.Content, "\n") {
+			if lineWidth := lipgloss.Width(line); lineWidth > m.width {
+				t.Errorf("view line %d has width %d, terminal width is %d: %q", i+1, lineWidth, m.width, line)
+			}
+		}
+	}
+}
+
+func testCore(localID peer.ID, peers ...node.PeerSummary) *fakeCore {
+	connected := 0
+	for _, info := range peers {
+		if info.Connected {
+			connected++
+		}
+	}
+	return &fakeCore{
+		snapshot: node.Snapshot{
+			PeerID:          localID,
+			ListenAddresses: []string{"/ip4/127.0.0.1/tcp/4001/p2p/" + localID.String()},
+			Mode:            "auto-server",
+			KnownPeers:      peers,
+			ConnectedPeers:  connected,
+			Roles:           []string{"peer"},
+			ControlReady:    true,
+			ControlRevision: 1,
+		},
+		events: make(chan node.Event, 8),
+		rtt:    3 * time.Millisecond,
+	}
+}
+
+func testPeerID(t *testing.T) peer.ID {
+	t.Helper()
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestPingTimeoutIsReportedExplicitly(t *testing.T) {
+	participant := testPeerID(t)
+	core := testCore(testPeerID(t), node.PeerSummary{PeerID: participant, Connected: true})
+	core.err = context.DeadlineExceeded
+	m := newModel(context.Background(), core, "0.2.2")
+	m.applyPingResult(pingResultMsg{peerID: participant, err: context.DeadlineExceeded})
+	if !strings.Contains(strings.Join(m.output, "\n"), "Ping timed out") {
+		t.Fatalf("timeout was not reported explicitly: %v", m.output)
+	}
+}
+
+func TestEventHistoryIsBounded(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.2.2")
+	for i := 0; i < maxEventHistory+7; i++ {
+		m.handleNetworkEvent(node.Event{Kind: "peer-discovered", PeerID: testPeerID(t)})
+	}
+	if len(m.events) != maxEventHistory {
+		t.Fatalf("event history has %d entries, want %d", len(m.events), maxEventHistory)
+	}
+}
+
+func TestOverviewShowsRegistryRoutesRolesAndControl(t *testing.T) {
+	local, first, second := testPeerID(t), testPeerID(t), testPeerID(t)
+	core := testCore(local, node.PeerSummary{PeerID: first, Connected: true}, node.PeerSummary{PeerID: second})
+	core.snapshot.Roles = []string{"peer", "bootstrap"}
+	core.snapshot.Routes = []node.RouteSummary{{Route: node.RouteCandidate{Destination: first.String(), NextHop: first.String()}, Status: "direct"}}
+	m := newModel(context.Background(), core, "0.3.4")
+	text := strings.Join(m.renderOverview(100), "\n")
+	for _, expected := range []string{"2 known", "1 directly connected", "1 candidates", "peer, bootstrap", "Control", "active"} {
+		if !strings.Contains(text, expected) {
+			t.Errorf("overview missing %q:\n%s", expected, text)
+		}
+	}
+}
+
+func TestPeerRegistryDetailsAndKnowledgeClasses(t *testing.T) {
+	local, connected, indirect, historical := testPeerID(t), testPeerID(t), testPeerID(t), testPeerID(t)
+	core := testCore(local,
+		node.PeerSummary{PeerID: connected, Connected: true},
+		node.PeerSummary{PeerID: indirect},
+		node.PeerSummary{PeerID: historical},
+	)
+	core.snapshot.PeerRecords = []node.PeerRecord{
+		{PeerID: connected.String(), Version: "0.3.4", Roles: []string{"peer"}, Capabilities: []string{"dht", "control"}, Transports: []string{"libp2p-tcp"}, ControlProtocols: []string{"/pornaul/control/1.0.0"}, Source: connected.String(), Revision: 3, LastSeen: time.Now(), Confidence: "direct"},
+		{PeerID: indirect.String(), Source: connected.String(), Confidence: "indirect"},
+		{PeerID: historical.String(), Confidence: "historical"},
+	}
+	m := newModel(context.Background(), core, "0.3.4")
+	m.width, m.height = 100, 28
+	table := strings.Join(m.renderPeerTable(100), "\n")
+	for _, expected := range []string{"connected", "indirect", "historical"} {
+		if !strings.Contains(table, expected) {
+			t.Errorf("peer table missing %q:\n%s", expected, table)
+		}
+	}
+	details := strings.Join(m.renderPeerDetails(100, connected), "\n")
+	for _, expected := range []string{connected.String(), "0.3.4", "dht, control", "libp2p-tcp", "/pornaul/control/1.0.0", "Revision       3", "Last update"} {
+		if !strings.Contains(details, expected) {
+			t.Errorf("peer details missing %q:\n%s", expected, details)
+		}
+	}
+}
+
+func TestRoutesNavigationDetailsAndResize(t *testing.T) {
+	local, first, second := testPeerID(t), testPeerID(t), testPeerID(t)
+	core := testCore(local)
+	core.snapshot.Routes = []node.RouteSummary{
+		{Route: node.RouteCandidate{Destination: first.String(), NextHop: first.String(), LocalTransport: "libp2p-tcp", Plane: "control", Hops: 1, Cost: 2, Revision: 4, Expires: time.Now().Add(time.Minute)}, Status: "direct"},
+		{Route: node.RouteCandidate{Destination: second.String(), NextHop: first.String(), LocalTransport: "libp2p-tcp", Plane: "control", Hops: 2, Cost: 5, Revision: 9, Expires: time.Now().Add(time.Minute)}, Status: "candidate"},
+		{Route: node.RouteCandidate{Destination: second.String(), NextHop: second.String(), LocalTransport: "libp2p-tcp", Plane: "control", Hops: 1, Cost: 4, Revision: 10, Expires: time.Now().Add(-time.Minute)}, Status: "stale"},
+	}
+	m := newModel(context.Background(), core, "0.3.4")
+	m.setTab(tabRoutes)
+	m.width, m.height = 100, 25
+	sendKey(&m, press(tea.KeyDown, ""))
+	selected := m.selectedRoute
+	core.snapshot.Routes[1].Status = "unavailable"
+	m.refresh()
+	if m.selectedRoute != selected {
+		t.Fatal("network refresh reset selected route")
+	}
+	table := strings.Join(m.renderRoutes(100), "\n")
+	for _, expected := range []string{"direct", "unavailable", "stale", "libp2p-tcp"} {
+		if !strings.Contains(table, expected) {
+			t.Errorf("routes missing %q:\n%s", expected, table)
+		}
+	}
+	sendKey(&m, press(tea.KeyEnter, ""))
+	if m.detailRoute != selected {
+		t.Fatal("Enter did not open selected route")
+	}
+	details := strings.Join(m.renderRouteDetails(100, selected), "\n")
+	for _, expected := range []string{second.String(), first.String(), "no multi-hop traffic forwarding", "Revision       9"} {
+		if !strings.Contains(details, expected) {
+			t.Errorf("route details missing %q:\n%s", expected, details)
+		}
+	}
+	sendKey(&m, press(tea.KeyEscape, ""))
+	if m.detailRoute != "" {
+		t.Fatal("Esc did not close route details")
+	}
+	for _, width := range []int{24, 40, 80, 100} {
+		m.width, m.height = width, 18
+		view := m.View().Content
+		for _, line := range strings.Split(view, "\n") {
+			if lipgloss.Width(line) > width {
+				t.Errorf("route view width %d exceeded: %q", width, line)
+			}
+		}
+		if !strings.Contains(ansiEscapePattern.ReplaceAllString(view, ""), "Routes") {
+			t.Errorf("active Routes tab hidden at width %d:\n%s", width, view)
+		}
+	}
+}
+
+func TestSettingsTogglesBootstrapWithoutBlockingNavigation(t *testing.T) {
+	core := testCore(testPeerID(t))
+	m := newModel(context.Background(), core, "0.3.4")
+	m.setTab(tabSettings)
+	sendKey(&m, press(tea.KeyDown, ""))
+	cmd := sendKey(&m, press(tea.KeyEnter, ""))
+	if cmd == nil || !m.rolePending {
+		t.Fatal("Bootstrap toggle did not start")
+	}
+	sendKey(&m, press(tea.KeyLeft, ""))
+	if m.activeTab != tabEvents {
+		t.Fatal("role operation blocked navigation")
+	}
+	updated, _ := m.Update(cmd())
+	m = updated.(model)
+	if m.rolePending || !strings.Contains(strings.Join(m.status.Roles, ","), "bootstrap") || len(core.roleChanges) != 1 {
+		t.Fatal("Bootstrap role was not enabled")
+	}
+	m.setTab(tabSettings)
+	cmd = sendKey(&m, press(tea.KeyEnter, ""))
+	updated, _ = m.Update(cmd())
+	m = updated.(model)
+	if strings.Contains(strings.Join(m.status.Roles, ","), "bootstrap") {
+		t.Fatal("Bootstrap role was not disabled")
+	}
+	core.err = context.DeadlineExceeded
+	cmd = sendKey(&m, press(tea.KeyEnter, ""))
+	updated, _ = m.Update(cmd())
+	m = updated.(model)
+	if !strings.Contains(strings.Join(m.output, "\n"), "role change failed") || m.rolePending {
+		t.Fatal("role error was not displayed")
+	}
+}
+
+func TestRouteAndStateEventsAreReadableAndBounded(t *testing.T) {
+	id, hop := testPeerID(t), testPeerID(t)
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.3.4")
+	for _, kind := range []string{"peer-indirect", "peer-state-changed", "route-added", "route-unavailable", "route-withdrawn"} {
+		m.handleNetworkEvent(node.Event{Kind: kind, PeerID: id, NextHop: hop, Revision: 3})
+	}
+	all := strings.Join(m.events, "\n")
+	for _, expected := range []string{"Indirect peer learned", "Peer state changed", "Route candidate added", "Route unavailable", "Route withdrawn"} {
+		if !strings.Contains(all, expected) {
+			t.Errorf("missing event %q: %s", expected, all)
+		}
+	}
+	if len(m.events) > maxEventHistory {
+		t.Fatal("event history exceeded limit")
+	}
+}
+
+func TestPreferredAddressRemainsAValidMultiaddress(t *testing.T) {
+	address := "/ip6/::1/tcp/4001"
+	if got := preferredAddress([]string{address}); got != address {
+		t.Fatalf("preferred address = %q, want complete multiaddress %q", got, address)
+	}
+}
+
+func TestPreferredListenAddressChoosesNonLoopbackAddress(t *testing.T) {
+	id := testPeerID(t).String()
+	addresses := []string{
+		"/ip4/127.0.0.1/tcp/4001/p2p/" + id,
+		"/ip4/192.168.1.20/tcp/4001/p2p/" + id,
+	}
+	if got := preferredListenAddress(addresses); got != addresses[1] {
+		t.Fatalf("preferred listen address = %q, want non-loopback %q", got, addresses[1])
+	}
+}
+
+func TestKeyboardNavigationKeepsSelectionAndRunsContextActions(t *testing.T) {
+	localID := testPeerID(t)
+	first := node.PeerSummary{PeerID: testPeerID(t), Connected: true, Addresses: []string{"/ip4/127.0.0.1/tcp/4101"}}
+	second := node.PeerSummary{PeerID: testPeerID(t), Addresses: []string{"/ip6/::1/tcp/4102"}}
+	core := testCore(localID, first, second)
+	m := newModel(context.Background(), core, "0.2.2")
+
+	sendKey(&m, press(tea.KeyRight, ""))
+	if m.activeTab != tabPeers {
+		t.Fatalf("active tab = %v, want Peers", m.activeTab)
+	}
+	selected := m.selectedPeer
+	sendKey(&m, press(tea.KeyDown, ""))
+	if m.selectedPeer == selected || m.selectedPeer != second.PeerID {
+		t.Fatalf("selected peer = %s, want second peer %s", m.selectedPeer, second.PeerID)
+	}
+	m.handleNetworkEvent(node.Event{Kind: "connected", PeerID: first.PeerID})
+	if m.selectedPeer != second.PeerID {
+		t.Fatalf("network update changed selected peer to %s", m.selectedPeer)
+	}
+
+	cmd := sendKey(&m, press('p', "p"))
+	if cmd == nil {
+		t.Fatal("P did not start ping")
+	}
+	cmd()
+	if len(core.pings) != 1 || core.pings[0] != second.PeerID {
+		t.Fatalf("ping targets = %v", core.pings)
+	}
+	cmd = sendKey(&m, press('c', "c"))
+	if cmd == nil {
+		t.Fatal("C did not start connect")
+	}
+	cmd()
+	if len(core.connects) != 1 || core.connects[0] != second.PeerID {
+		t.Fatalf("connect targets = %v", core.connects)
+	}
+	sendKey(&m, press(tea.KeyEnter, ""))
+	if m.detailPeer != second.PeerID {
+		t.Fatalf("Enter opened %s, want %s", m.detailPeer, second.PeerID)
+	}
+	sendKey(&m, press(tea.KeyEscape, ""))
+	if m.detailPeer != "" {
+		t.Fatal("Esc did not return from peer details")
+	}
+}
+
+func TestTabsFocusManualCommandsAndQuitKeys(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.2.2")
+	if strings.Contains(m.View().Content, "pornaul ›") {
+		t.Fatal("command input should be hidden by default")
+	}
+	sendKey(&m, press(tea.KeyTab, ""))
+	if !m.focusTabs {
+		t.Fatal("Tab did not focus the tab strip")
+	}
+	sendKey(&m, tea.KeyPressMsg(tea.Key{Code: tea.KeyTab, Mod: tea.ModShift}))
+	if m.focusTabs {
+		t.Fatal("Shift+Tab did not move focus back")
+	}
+	sendKey(&m, press(':', ":"))
+	if !m.commandMode || !strings.Contains(m.View().Content, "pornaul ›") {
+		t.Fatal("colon did not open the command prompt")
+	}
+	for _, r := range "help" {
+		sendKey(&m, press(r, string(r)))
+	}
+	cmd := sendKey(&m, press(tea.KeyEnter, ""))
+	if m.commandMode || !strings.Contains(strings.Join(m.output, "\n"), "Peer numbers stay stable") {
+		t.Fatalf("manual help command did not run: %v", m.output)
+	}
+	if cmd != nil {
+		t.Fatal("help should not start a background operation")
+	}
+	cmd = sendKey(&m, press('q', "q"))
+	if cmd == nil {
+		t.Fatal("Q did not request program shutdown")
+	}
+	msg := cmd()
+	if _, ok := msg.(tea.QuitMsg); !ok {
+		t.Fatalf("Q command returned %T, want tea.QuitMsg", msg)
+	}
+	sendKey(&m, press('m', "m"))
+	if !m.returnToMenu {
+		t.Fatal("M did not request return to the startup menu")
+	}
+}
+
+func TestTabsWrapAndListsScrollAcrossResize(t *testing.T) {
+	core := testCore(testPeerID(t))
+	m := newModel(context.Background(), core, "0.2.2")
+	m.setTab(tabOverview - 1)
+	if m.activeTab != tabSettings {
+		t.Fatalf("previous tab wrapped to %v, want Settings", m.activeTab)
+	}
+	m.setTab(tabSettings + 1)
+	if m.activeTab != tabOverview {
+		t.Fatalf("next tab wrapped to %v, want Overview", m.activeTab)
+	}
+	ids := make([]peer.ID, 30)
+	for i := range ids {
+		ids[i] = testPeerID(t)
+		core.snapshot.KnownPeers = append(core.snapshot.KnownPeers, node.PeerSummary{PeerID: ids[i]})
+	}
+	m.refresh()
+	m.setTab(tabPeers)
+	m.width, m.height = 48, 14
+	for i := 0; i < 20; i++ {
+		sendKey(&m, press(tea.KeyDown, ""))
+	}
+	if m.selectedPeer != ids[20] {
+		t.Fatalf("after scrolling selection = %s, want %s", m.selectedPeer, ids[20])
+	}
+	view := m.View().Content
+	if !strings.Contains(view, "earlier") && !strings.Contains(view, "more") {
+		t.Fatalf("small viewport did not indicate list scrolling:\n%s", view)
+	}
+	if len(strings.Split(view, "\n")) > m.height {
+		t.Fatalf("resized view exceeds terminal height %d", m.height)
+	}
+}
+
+func TestBootstrapAddressCanBeCopied(t *testing.T) {
+	local := testPeerID(t)
+	core := testCore(local)
+	core.snapshot.Mode = "bootstrap"
+	loopback := "/ip4/127.0.0.1/tcp/4001/p2p/" + local.String()
+	lan := "/ip4/192.168.1.2/tcp/4001/p2p/" + local.String()
+	core.snapshot.ListenAddresses = []string{loopback, lan}
+	m := newModel(context.Background(), core, "0.2.2")
+	clipboard := &fakeClipboard{}
+	m.clipboard = clipboard
+	sendKey(&m, press(tea.KeyDown, ""))
+	if m.selectedAddress != 1 {
+		t.Fatal("address selection did not move")
+	}
+	core.snapshot.ListenAddresses = []string{lan, loopback}
+	m.refresh()
+	if m.selectedAddress != 0 {
+		t.Fatal("address selection changed after a snapshot reorder")
+	}
+	cmd := sendKey(&m, press('y', "y"))
+	if cmd == nil {
+		t.Fatal("Y did not issue a clipboard command")
+	}
+	result, ok := cmd().(clipboardCopyResultMsg)
+	if !ok || result.err != nil || clipboard.value != lan {
+		t.Fatalf("clipboard result = %#v, value = %q", result, clipboard.value)
+	}
+	updated, _ := m.Update(result)
+	m = updated.(model)
+	if !strings.Contains(m.output[len(m.output)-1], "Copied to system clipboard") {
+		t.Fatalf("copy confirmation missing: %v", m.output)
+	}
+}
+
+func TestClipboardFailureDoesNotClaimSuccess(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.2.2")
+	updated, _ := m.Update(clipboardCopyResultMsg{err: context.DeadlineExceeded})
+	m = updated.(model)
+	if strings.Contains(strings.Join(m.output, "\n"), "Copied to system clipboard") || !strings.Contains(strings.Join(m.output, "\n"), "Copy failed") {
+		t.Fatalf("incorrect clipboard status: %v", m.output)
+	}
+}
+
+func TestWizardPasteAndEditBootstrapAddress(t *testing.T) {
+	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
+	m.screen = wizardBootstrapAddress
+	address := "/ip4/127.0.0.1/tcp/4001/p2p/" + testPeerID(t).String()
+	m.Update(tea.PasteMsg{Content: address + "\n"})
+	if got := m.address.String(); got != address {
+		t.Fatalf("pasted address = %q", got)
+	}
+	m.Update(press(tea.KeyLeft, ""))
+	m.Update(press(tea.KeyDelete, ""))
+	m.Update(press('q', "q"))
+	if m.quit || !strings.HasSuffix(m.address.String(), "q") {
+		t.Fatal("typing inside address field triggered global quit")
+	}
+	m.Update(press(tea.KeyBackspace, ""))
+	m.Update(tea.PasteMsg{Content: address[len(address)-1:]})
+	if got := m.address.String(); got != address {
+		t.Fatalf("edited address = %q", got)
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardConfirm || m.port.String() != "0" {
+		t.Fatalf("pasted address rejected: %s", m.message)
+	}
+}
+
+func TestWizardDirectSystemClipboardPaste(t *testing.T) {
+	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
+	m.screen = wizardBootstrapAddress
+	address := "/ip4/127.0.0.1/tcp/4001/p2p/" + testPeerID(t).String()
+	m.clipboard = &fakeClipboard{value: address}
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
+	if cmd == nil {
+		t.Fatal("Ctrl+V did not request system clipboard")
+	}
+	m.Update(cmd())
+	if got := m.address.String(); got != address {
+		t.Fatalf("system clipboard paste = %q, want %q", got, address)
+	}
+	if m.quit {
+		t.Fatal("clipboard paste triggered global quit")
+	}
+}
+
+func TestWizardIgnoresClipboardResultAfterLeavingField(t *testing.T) {
+	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
+	m.screen = wizardBootstrapAddress
+	m.clipboard = &fakeClipboard{value: "stale address"}
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
+	m.Update(press(tea.KeyEscape, ""))
+	m.Update(cmd())
+	if m.address.String() != "" || m.screen != wizardMode {
+		t.Fatal("stale clipboard response changed the wizard")
+	}
+}
+
+func TestCommandPasteDoesNotTriggerNavigation(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.2.2")
+	sendKey(&m, press(':', ":"))
+	updated, _ := m.Update(tea.PasteMsg{Content: "status"})
+	m = updated.(model)
+	sendKey(&m, press('q', "q"))
+	if !m.commandMode || m.input.String() != "statusq" {
+		t.Fatalf("command field lost paste or intercepted q: %q", m.input.String())
+	}
+}
+
+func TestWizardBootstrapFlowUsesPersistentIdentityAndDefaultPort(t *testing.T) {
+	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
+	m.screen = wizardMode
+	m.profileName = "bootstrap"
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardPort || m.port.String() != "4001" {
+		t.Fatalf("bootstrap choice screen=%v port=%q", m.screen, m.port.String())
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardConfirm {
+		t.Fatalf("port confirmation moved to screen %v", m.screen)
+	}
+	_, cmd := m.Update(press(tea.KeyEnter, ""))
+	if !m.selected || m.result.IdentityPath != m.identityPath || m.result.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/4001" || !m.result.Bootstrap {
+		t.Fatalf("unexpected wizard config: %#v", m.result)
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("confirmed wizard did not exit")
+	}
+}
+
+func TestWizardPeerFlowValidatesBootstrapAndPort(t *testing.T) {
+	m := newWizardModel(context.Background(), "0.2.2", config.Config{IdentityPath: "state/node.key"}, false)
+	m.screen = wizardMode
+	m.Update(press(tea.KeyDown, ""))
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardBootstrapAddress {
+		t.Fatalf("peer choice screen = %v", m.screen)
+	}
+	m.address.Set("invalid")
+	m.Update(press(tea.KeyEnter, ""))
+	if m.message == "" || m.screen != wizardBootstrapAddress {
+		t.Fatal("wizard accepted an invalid bootstrap multiaddress")
+	}
+	bootstrapID := testPeerID(t)
+	m.address.Set("/ip4/127.0.0.1/tcp/4001/p2p/" + bootstrapID.String())
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardConfirm || m.port.String() != "0" {
+		t.Fatal("peer did not choose automatic port")
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected || m.result.Bootstrap || m.result.BootstrapPeer != "/ip4/127.0.0.1/tcp/4001/p2p/"+bootstrapID.String() || m.result.IdentityPath != "state/node.key" {
+		t.Fatalf("unexpected peer wizard result: %#v", m.result)
+	}
+}
+
+func TestWizardOffersPreviousConfiguration(t *testing.T) {
+	previous := config.Config{ListenAddresses: []string{"/ip4/0.0.0.0/tcp/4101"}, IdentityPath: "state/id.key", Bootstrap: true}
+	m := newWizardModel(context.Background(), "0.2.2", previous, true)
+	m.screen = wizardPrevious
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected || m.result.IdentityPath != previous.IdentityPath || m.result.ListenAddresses[0] != previous.ListenAddresses[0] {
+		t.Fatalf("previous configuration was not reused: %#v", m.result)
+	}
+}
+
+func TestWizardLoadsNamedProfile(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	previous := config.Config{Profile: "alpha", Bootstrap: true, ListenAddresses: []string{"/ip4/0.0.0.0/tcp/4201"}, IdentityPath: "ignored"}
+	if err := config.SaveLastRun(previous); err != nil {
+		t.Fatal(err)
+	}
+	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardProfile {
+		t.Fatal("profile field did not open")
+	}
+	m.profile.Set("alpha")
+	_, cmd := m.Update(press(tea.KeyEnter, ""))
+	if cmd == nil {
+		t.Fatal("profile load did not start")
+	}
+	m.Update(cmd())
+	if m.screen != wizardPrevious || m.last.Profile != "alpha" {
+		t.Fatalf("profile not loaded: %#v", m.last)
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected || m.result.IdentityPath == "ignored" || m.result.Profile != "alpha" {
+		t.Fatalf("wrong profile identity: %#v", m.result)
+	}
+}
+
+func press(code rune, text string) tea.KeyPressMsg {
+	return tea.KeyPressMsg(tea.Key{Code: code, Text: text})
+}
+
+func sendKey(m *model, msg tea.KeyPressMsg) tea.Cmd {
+	_, cmd := m.handleKey(msg)
+	return cmd
+}
+
+func TestWizardViewFitsResizedTerminal(t *testing.T) {
+	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
+	m.width, m.height = 38, 10
+	view := m.View()
+	if len(strings.Split(view.Content, "\n")) > m.height {
+		t.Fatalf("wizard has more than %d lines:\n%s", m.height, view.Content)
+	}
+	for i, line := range strings.Split(view.Content, "\n") {
+		if width := lipgloss.Width(line); width > m.width {
+			t.Errorf("wizard line %d width=%d exceeds terminal width=%d", i+1, width, m.width)
+		}
+	}
+}

@@ -1,0 +1,38 @@
+# Local identities, profiles, credentials, and runtime state
+/data/
+/profiles/
+/pornaul/profiles/
+*.key
+*.key.tmp
+*.pem
+*.p12
+*.pfx
+*.credentials
+*credentials*.json
+*.token
+.env
+.env.*
+*.network.json
+network-state.json
+last-run.json
+*.lock
+
+# Build and test artifacts
+/pornaul
+/pornaul.exe
+/bin/
+/build/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+*.prof
+
+# Logs, caches, and temporary work
+*.log
+*.log.*
+/.cache/
+/tmp/
+/temp/
+/PRNL-connect/

@@ -1,0 +1,308 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+)
+
+func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
+	now := time.Now()
+	id, other := registryTestID(t), registryTestID(t)
+	record := PeerRecord{PeerID: id, LastSeen: now, Addresses: []string{
+		"/ip4/127.0.0.1/tcp/4101/p2p/" + id,
+		"/ip4/127.0.0.1/tcp/4102/p2p/" + other,
+		"/ip4/0.0.0.0/tcp/4103",
+		"/ip4/192.168.1.4/tcp/0",
+	}}
+	addresses := usableRecordAddresses(record, now)
+	if len(addresses) != 1 || addresses[0].String() != "/ip4/127.0.0.1/tcp/4101" {
+		t.Fatalf("usable addresses = %v", addresses)
+	}
+	record.LastSeen = now.Add(-peerLifetime - time.Second)
+	if len(usableRecordAddresses(record, now)) != 0 {
+		t.Fatal("expired addresses remained dialable")
+	}
+}
+
+func TestConfiguredHintKeepsSavedAddressForSamePeer(t *testing.T) {
+	id := registryTestID(t)
+	r := newRegistry(registryTestID(t))
+	now := time.Now()
+	saved := "/ip4/127.0.0.1/tcp/4102/p2p/" + id
+	configured := "/ip4/127.0.0.1/tcp/4101"
+	r.setManualEntry(id, []string{saved}, now.Add(-time.Minute))
+	if !r.addConfiguredEntry(id, []string{configured}, now) {
+		t.Fatal("configured hint was rejected")
+	}
+	addresses := usableRecordAddresses(r.peerSnapshot()[0], now)
+	if len(addresses) != 2 {
+		t.Fatalf("configured hint discarded saved address: %v", addresses)
+	}
+}
+
+func TestRetryDelayIsBoundedAndExponential(t *testing.T) {
+	previous := time.Duration(0)
+	for failures := 1; failures <= 12; failures++ {
+		base := recoveryBaseDelay
+		for i := 1; i < failures; i++ {
+			base = min(base*2, recoveryMaxDelay)
+		}
+		delay := retryDelay(failures)
+		if delay < base || delay > base+base/4 {
+			t.Fatalf("attempt %d delay %s outside [%s,%s]", failures, delay, base, base+base/4)
+		}
+		if failures < 7 && delay <= previous {
+			t.Fatalf("backoff did not increase: %s then %s", previous, delay)
+		}
+		previous = delay
+	}
+}
+
+func TestRecoveryUsesAlternativeAndPersistsIdentity(t *testing.T) {
+	keyA, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyB, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyOffline, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineID, err := peer.IDFromPrivateKey(keyOffline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := Start(keyA, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	localID, err := peer.IDFromPrivateKey(keyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "registry.json")
+	r := newRegistry(localID.String())
+	now := time.Now()
+	r.setManualEntry(a.PeerID(), a.ListenAddresses(), now.Add(-2*time.Minute))
+	r.markConnected(a.PeerID(), nil, now.Add(-2*time.Minute))
+	offlineAddress := "/ip4/127.0.0.1/tcp/1/p2p/" + offlineID.String()
+	r.setManualEntry(offlineID.String(), []string{offlineAddress}, now.Add(-time.Minute))
+	r.markConnected(offlineID.String(), nil, now.Add(-time.Minute))
+	if err := r.save(path, now); err != nil {
+		t.Fatal(err)
+	}
+	startB := func() *Node {
+		t.Helper()
+		b, err := StartWithOptions(context.Background(), keyB, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RegistryPath: path, BootstrapPeer: offlineAddress})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	b := startB()
+	if err := waitFor(15*time.Second, func() bool { return b.Connected(a.host.ID()) }); err != nil {
+		_ = b.Close()
+		t.Fatalf("saved alternative was not connected after first candidate failed: %v; recovery=%+v", err, b.Snapshot().Recovery)
+	}
+	if b.Snapshot().Recovery.Candidates != 2 {
+		t.Fatalf("candidate count = %d, want 2", b.Snapshot().Recovery.Candidates)
+	}
+	b.recoveryMu.Lock()
+	firstFailed := b.retries[offlineID].failures > 0
+	b.recoveryMu.Unlock()
+	if !firstFailed {
+		t.Fatal("the unavailable first candidate was not attempted")
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		state, ok := b.CachedControlState(a.host.ID())
+		if !ok || state.PeerID != a.PeerID() {
+			return false
+		}
+		for _, route := range b.Snapshot().Routes {
+			if route.Route.Destination == a.PeerID() && route.Status == "direct" {
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatal("ControlState or direct route did not recover")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, err = b.Ping(ctx, a.host.ID())
+	cancel()
+	if err != nil {
+		_ = b.Close()
+		t.Fatalf("ping after automatic recovery: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := startB()
+	defer restarted.Close()
+	if restarted.PeerID() != localID.String() {
+		t.Fatal("Peer ID changed after restart")
+	}
+	if len(restarted.host.Peerstore().Addrs(a.host.ID())) == 0 {
+		t.Fatal("saved addresses were not restored to libp2p Peerstore")
+	}
+	if err := waitFor(15*time.Second, func() bool { return restarted.Connected(a.host.ID()) }); err != nil {
+		t.Fatalf("restart did not recover through an ordinary peer: %v", err)
+	}
+	if restarted.Snapshot().Recovery.LastError != "" {
+		t.Fatal("recovery error was not cleared after successful connection")
+	}
+}
+
+func TestManualEntryPointUpdatesChangedAddress(t *testing.T) {
+	keyA, _, _ := crypto.GenerateEd25519Key(nil)
+	keyB, _, _ := crypto.GenerateEd25519Key(nil)
+	a, err := Start(keyA, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Start(keyB, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		_ = a.Close()
+		t.Fatal(err)
+	}
+	defer b.Close()
+	oldAddress := a.ListenAddresses()[0]
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.registry.setManualEntry(a.PeerID(), []string{oldAddress}, time.Now())
+	newPort := 0
+	for i := 0; i < 5; i++ {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate := listener.Addr().(*net.TCPAddr).Port
+		_ = listener.Close()
+		if !strings.Contains(oldAddress, fmt.Sprintf("/tcp/%d/", candidate)) {
+			newPort = candidate
+			break
+		}
+	}
+	if newPort == 0 {
+		t.Fatal("could not allocate a distinct test port")
+	}
+	a, err = Start(keyA, []string{fmt.Sprintf("/ip4/127.0.0.1/tcp/%d", newPort)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.AddEntryPoint(ctx, a.ListenAddresses()[0]); err != nil {
+		t.Fatalf("manual entry with changed address: %v", err)
+	}
+	if !b.Connected(a.host.ID()) {
+		t.Fatal("new address was not used")
+	}
+	if err := b.AddEntryPoint(ctx, "/ip4/127.0.0.1/tcp/1"); err == nil || !strings.Contains(err.Error(), "peer") {
+		t.Fatalf("missing peer ID error = %v", err)
+	}
+	if err := b.AddEntryPoint(ctx, b.ListenAddresses()[0]); err == nil || !strings.Contains(err.Error(), "own Peer ID") {
+		t.Fatalf("self connection error = %v", err)
+	}
+}
+
+func TestDialConcurrencyIsBounded(t *testing.T) {
+	key, _, _ := crypto.GenerateEd25519Key(nil)
+	n, err := Start(key, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	id, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.registry.setManualEntry(id.String(), []string{"/ip4/127.0.0.1/tcp/1/p2p/" + id.String()}, time.Now())
+	n.dialSem <- struct{}{}
+	n.dialSem <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err = n.Connect(ctx, id)
+	<-n.dialSem
+	<-n.dialSem
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial semaphore did not honor timeout: %v", err)
+	}
+}
+
+func TestPingUsesSavedAddressWhenDisconnected(t *testing.T) {
+	keyA, _, _ := crypto.GenerateEd25519Key(nil)
+	keyB, _, _ := crypto.GenerateEd25519Key(nil)
+	a, err := Start(keyA, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Start(keyB, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	b.registry.setManualEntry(a.PeerID(), a.ListenAddresses(), time.Now())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := b.Ping(ctx, a.host.ID()); err != nil {
+		t.Fatalf("Ping did not dial saved address: %v", err)
+	}
+	if !b.Connected(a.host.ID()) {
+		t.Fatal("Ping did not establish a real connection")
+	}
+}
+
+func TestRecoveryConnectsWhenSavedPeerAppears(t *testing.T) {
+	keyA, _, _ := crypto.GenerateEd25519Key(nil)
+	keyB, _, _ := crypto.GenerateEd25519Key(nil)
+	idA, err := peer.IDFromPrivateKey(keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	address := fmt.Sprintf("/ip4/127.0.0.1/tcp/%d/p2p/%s", port, idA)
+	b, err := StartWithOptions(context.Background(), keyB, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, BootstrapPeer: address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := waitFor(5*time.Second, func() bool { return b.Snapshot().Recovery.LastError != "" }); err != nil {
+		t.Fatal("initial unavailable peer was not reported")
+	}
+	if b.Snapshot().Recovery.NextAttempt.IsZero() {
+		t.Fatal("no next attempt scheduled")
+	}
+	a, err := Start(keyA, []string{fmt.Sprintf("/ip4/127.0.0.1/tcp/%d", port)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := waitFor(10*time.Second, func() bool { return b.Connected(idA) }); err != nil {
+		t.Fatalf("saved peer did not recover after appearing: %v; status=%+v", err, b.Snapshot().Recovery)
+	}
+	if b.Snapshot().Recovery.LastError != "" {
+		t.Fatal("last recovery error remained after successful connection")
+	}
+}

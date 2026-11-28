@@ -1,0 +1,64 @@
+# Pornaul Development Guide
+
+## Architecture
+
+- Keep the network core independent of any graphical user interface.
+- Keep configuration parsing, persistent identity, libp2p host lifecycle, and the CLI entry point in their current separate packages.
+- Keep DHT and routing discovery within the network core; use go-libp2p-kad-dht and libp2p Routing Discovery rather than custom routing protocols.
+- Keep the Pornaul DHT protocol prefix and discovery namespace distinct from IPFS Amino and document changes to either value.
+- Keep bootstrap peers as connection hints, not as a central authority. Ordinary nodes should continue direct peer connections if a bootstrap node disappears.
+- Bound network operations with contexts and keep discovery and reconnect work cancellable. Transient bootstrap failures must not stop the process.
+- Prefer the Go standard library and go-libp2p APIs over custom protocol or cryptography implementations.
+- Add packages only when they have concrete functionality; do not create placeholders for planned features.
+- Keep platform-specific code out unless a platform requires it. Linux and Windows are the initial targets.
+- Keep `/pornaul/control/1.0.0` in `internal/control`; document changes to its JSON schema, size limit, and authentication checks in `docs/control-protocol.md`. Do not use control streams for user traffic.
+- Keep role transitions in the network core. Treat Bootstrap as an entry-point declaration; any reachable peer may be an entry point. All roles use Control Protocol and discovery. Let the existing libp2p DHT AutoServer policy follow reachability independently of roles; do not replace the DHT on a Bootstrap role change. Report active roles, capabilities, reachability knowledge, and DHT service readiness separately. Preserve the libp2p host, Peer ID, and existing connections.
+- Keep the local peer registry, live neighbor state, and route candidates distinct. Third-party hints remain unverified; route claims never grant transit. Bound gossip, path length, revisions, expiry, persistence, and request rates. Persist registry state per identity; restored connections and routes start unverified.
+- Restore only validated, fresh registry addresses as dial hints in the libp2p Peerstore. Keep recovery retries cancellable, per-peer, backed off, and bounded in concurrency; successful direct connections alone establish live neighbor state. Do not require the original bootstrap when another saved peer is reachable.
+- Keep future resource reachability results separate from peer and routing records. Do not distribute user connection history or advertise Exit service before explicit service permission and implementation; see `docs/resource-reachability.md`.
+
+## Security and identity
+
+- Never commit private keys, runtime state, or generated binaries.
+- Never print private key material or include it in errors.
+- Preserve node identity across restarts by loading the configured key file.
+- Keep identity storage private on platforms that support restrictive file permissions.
+- Handle filesystem, parsing, startup, and shutdown errors explicitly.
+
+## Code and documentation
+
+- Write source comments and project documentation in English.
+- Keep public APIs small and focused on current requirements.
+- Add tests for identity persistence, configuration, node startup and shutdown, peer discovery, direct connectivity, and Ping when those areas change.
+- Run `gofmt` on Go files and `go test ./...` before submitting changes.
+- Do not implement future-stage features (NAT traversal, relay, VPN/SOCKS5, API, GUI, or Android support) without a separate task.
+
+## Resource discipline
+
+- Check free space on every filesystem used by the build or tests before resource-intensive work. Do not start resource-intensive builds when the relevant disk filesystem has less than 5 GB free; stop work if space becomes critically low.
+- Check RAM, swap, and tmpfs usage before resource-intensive work. Reduce Go compilation and test parallelism when these resources are constrained.
+- Reuse the existing persistent Go build cache and module cache reported by `go env GOCACHE GOMODCACHE GOPATH`. Do not create a new GOPATH or duplicate module/build caches in `/tmp` for each run.
+- Do not place persistent Go caches on a memory-backed `/tmp`. Check `GOTMPDIR` and `TMPDIR` before changing temporary build locations.
+- Do not automatically clear persistent Go caches; doing so forces a full dependency rebuild.
+- Remove only temporary binaries and test/build directories created for the current task after verification. Never remove identity keys, configuration, source files, user data, or another project's artifacts.
+- Use one deliberate output path for temporary binaries and remove it after verification; do not accumulate duplicate build outputs.
+- Run cross-compilation at the end of a development stage, not after every small interface change. Run the Race Detector when a change introduces a concrete concurrency risk or at a required stage gate, not after every edit.
+- Measure cache and artifact sizes before cleanup; obtain permission before deleting shared caches or any data whose ownership or purpose is unclear.
+
+## Terminal frontend
+
+- Keep the Bubble Tea and Lip Gloss terminal frontend in `internal/tui`; do not import terminal UI libraries from the network core.
+- Keep no-argument TTY startup in the interactive startup wizard; explicit CLI flags bypass it and headless runs never open it.
+- Keep keyboard navigation primary and manual commands opt-in. Settings may toggle only implemented runtime roles; startup configuration remains read-only. Preserve peer and route selection across snapshots.
+- Persist only confirmed startup settings in the user config directory. Never persist identity key material there; reuse the configured identity path.
+- Keep headless operation available for non-interactive servers and redirected input/output.
+- Keep the dashboard and command text in English, maintain resize behavior, and distinguish peerstore/routing knowledge from active connections.
+- Keep peer numbering stable within one process, event history bounded, background UI operations context-cancellable, and all peer pings on libp2p Ping.
+- Do not add future-stage features (NAT traversal, relay, VPN/SOCKS5, API, GUI, Android) without a separate task.
+
+## Third-party dependencies and licensing
+
+- When adding or updating any Go dependency, update `THIRD_PARTY_NOTICES.md` with the resolved version, upstream author/copyright holder, official repository, license, and Pornaul purpose.
+- Verify metadata against the exact resolved module version's original `LICENSE`, `COPYING`, `NOTICE`, and module metadata. Do not guess license or authorship information.
+- Copy applicable upstream license and NOTICE files verbatim into `LICENSES/`, preserving copyright and required notices. Account for transitive runtime dependencies as well as direct imports.
+- Do not choose or add a license for Pornaul itself without a separate agreement.

@@ -1,0 +1,294 @@
+package node
+
+import (
+	"context"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/event"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
+	"github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/control"
+)
+
+const syncInterval = 45 * time.Second
+const tcpTransport = "libp2p-tcp"
+
+func (n *Node) runAddressUpdates() {
+	defer n.workers.Done()
+	sub, err := n.host.EventBus().Subscribe(new(event.EvtLocalAddressesUpdated), eventbus.BufSize(32))
+	if err != nil {
+		n.emit(Event{Kind: "address-subscription-failed", Err: err})
+		return
+	}
+	defer sub.Close()
+	last := n.control.LocalState().ListenAddresses
+	sort.Strings(last)
+	for {
+		select {
+		case <-n.ctx.Done():
+			return
+		case _, ok := <-sub.Out():
+			if !ok {
+				return
+			}
+			current := n.control.LocalState().ListenAddresses
+			sort.Strings(current)
+			if slices.Equal(last, current) {
+				continue
+			}
+			last = current
+			revision := n.control.BumpRevision()
+			n.emit(Event{Kind: "state-changed", PeerID: n.host.ID(), Revision: revision, Connections: n.ConnectionCount()})
+			for _, id := range n.host.Network().Peers() {
+				n.queueSync(id, true)
+			}
+		}
+	}
+}
+
+type syncRequest struct {
+	id     peer.ID
+	notify bool
+}
+
+func transportFor(address multiaddr.Multiaddr) string {
+	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+		return tcpTransport
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+		return "libp2p-quic-v1"
+	}
+	return ""
+}
+
+func (n *Node) refreshNeighbor(id peer.ID) {
+	connections := n.host.Network().ConnsToPeer(id)
+	if len(connections) == 0 {
+		n.registry.removeNeighbor(id.String())
+		return
+	}
+	record := NeighborRecord{PeerID: id.String(), Plane: "control", Connections: map[string]int{}, LastChecked: time.Now()}
+	local, remote, verified := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, address := range n.host.Addrs() {
+		if transport := transportFor(address); transport != "" {
+			local[transport] = true
+		}
+	}
+	if state, ok := n.control.RemoteState(id); ok {
+		for _, transport := range state.Transports {
+			remote[transport] = true
+		}
+	}
+	for _, conn := range connections {
+		localTransport, remoteTransport := transportFor(conn.LocalMultiaddr()), transportFor(conn.RemoteMultiaddr())
+		if localTransport != "" {
+			local[localTransport] = true
+		}
+		if remoteTransport != "" {
+			remote[remoteTransport] = true
+		}
+		if localTransport != "" && localTransport == remoteTransport {
+			verified[localTransport] = true
+			record.Connections[localTransport]++
+		}
+	}
+	for id := range local {
+		record.LocalTransports = append(record.LocalTransports, id)
+	}
+	for id := range remote {
+		record.RemoteTransports = append(record.RemoteTransports, id)
+	}
+	for id := range verified {
+		record.VerifiedTransports = append(record.VerifiedTransports, id)
+	}
+	sort.Strings(record.LocalTransports)
+	sort.Strings(record.RemoteTransports)
+	sort.Strings(record.VerifiedTransports)
+	n.registry.setNeighbor(record)
+}
+
+func (n *Node) receivedState(id peer.ID, state control.State) {
+	known := false
+	for _, record := range n.registry.peerSnapshot() {
+		if record.PeerID == id.String() {
+			known = true
+			break
+		}
+	}
+	if n.registry.observeState(state, id.String(), time.Now()) {
+		for _, raw := range state.ListenAddresses {
+			addr, err := multiaddr.NewMultiaddr(raw)
+			if err != nil {
+				continue
+			}
+			info, err := peer.AddrInfoFromP2pAddr(addr)
+			if err == nil && info.ID == id {
+				n.host.Peerstore().AddAddrs(id, info.Addrs, peerstore.TempAddrTTL)
+			}
+		}
+		kind := "peer-state-received"
+		if known {
+			kind = "peer-state-changed"
+		}
+		n.emit(Event{Kind: kind, PeerID: id, Revision: state.Revision, Connections: n.ConnectionCount()})
+	}
+	n.refreshNeighbor(id)
+}
+
+func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertisement) {
+	peers := make([]control.PeerHint, 0, 8)
+	for _, record := range n.registry.peerSnapshot() {
+		if len(peers) == 8 {
+			break
+		}
+		if record.Confidence != "direct" || len(record.Addresses) == 0 || time.Since(record.LastSeen) > 10*time.Minute {
+			continue
+		}
+		addresses := record.Addresses
+		if len(addresses) > 2 {
+			addresses = addresses[:2]
+		}
+		peers = append(peers, control.PeerHint{PeerID: record.PeerID, Addresses: addresses, Revision: record.Revision, Incarnation: record.Incarnation})
+	}
+	id := n.PeerID()
+	// Only self is advertised. There is no transit forwarding service yet.
+	routes := []control.RouteAdvertisement{{Destination: id, Advertiser: id, Path: []string{id}, Hops: 0, Cost: 1, Plane: "control", Revision: uint64(time.Now().UnixNano()), Expires: time.Now().Add(2 * time.Minute), State: "reachable", TransitAllowed: false}}
+	return peers, routes
+}
+
+func (n *Node) receivedExchange(sender peer.ID, peers []control.PeerHint, routes []control.RouteAdvertisement) {
+	now := time.Now()
+	for _, hint := range peers {
+		if n.registry.observeHint(hint, sender.String(), now) {
+			if id, err := peer.Decode(hint.PeerID); err == nil {
+				n.emit(Event{Kind: "peer-indirect", PeerID: id, NextHop: sender, Connections: n.ConnectionCount()})
+			}
+		}
+	}
+	n.refreshNeighbor(sender)
+	transports := []string{""}
+	for _, neighbor := range n.registry.neighborSnapshot() {
+		if neighbor.PeerID == sender.String() && len(neighbor.VerifiedTransports) > 0 {
+			transports = neighbor.VerifiedTransports
+			break
+		}
+	}
+	for _, ad := range routes {
+		for _, transport := range transports {
+			previous, verified := n.registry.routePresence(ad.Destination, sender.String(), ad.Plane, transport, now)
+			if err := n.registry.acceptRoute(ad, sender.String(), transport, now); err != nil {
+				continue
+			}
+			_, nowVerified := n.registry.routePresence(ad.Destination, sender.String(), ad.Plane, transport, now)
+			if ((!previous || !verified && nowVerified) && ad.State != "withdrawn") || (previous && ad.State == "withdrawn") {
+				if id, err := peer.Decode(ad.Destination); err == nil {
+					kind := "route-added"
+					if ad.State == "withdrawn" {
+						kind = "route-withdrawn"
+					}
+					n.emit(Event{Kind: kind, PeerID: id, NextHop: sender, Revision: ad.Revision, Connections: n.ConnectionCount()})
+				}
+			}
+		}
+	}
+}
+
+func (n *Node) routeSummaries(neighbors []NeighborRecord, now time.Time) []RouteSummary {
+	connected := make(map[string]NeighborRecord, len(neighbors))
+	for _, neighbor := range neighbors {
+		connected[neighbor.PeerID] = neighbor
+	}
+	routes := n.registry.allRoutes()
+	out := make([]RouteSummary, 0, len(routes))
+	for _, route := range routes {
+		status := "candidate"
+		neighbor, ok := connected[route.NextHop]
+		switch {
+		case !route.Expires.After(now):
+			status = "stale"
+		case !ok || neighbor.Connections[route.LocalTransport] == 0:
+			status = "unavailable"
+		case route.Verified && route.Hops == 1:
+			status = "direct"
+		}
+		out = append(out, RouteSummary{Route: route, Status: status})
+	}
+	return out
+}
+
+func (n *Node) queueSync(id peer.ID, notify bool) {
+	select {
+	case n.syncQueue <- syncRequest{id: id, notify: notify}:
+	default:
+	}
+}
+
+func (n *Node) runSync() {
+	defer n.workers.Done()
+	ticker := time.NewTicker(syncInterval)
+	defer ticker.Stop()
+	cursor := 0
+	for {
+		select {
+		case <-n.ctx.Done():
+			return
+		case request := <-n.syncQueue:
+			if !n.Connected(request.id) {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(n.ctx, operationTimeout)
+			if request.notify {
+				_ = n.control.Notify(ctx, request.id)
+			} else {
+				_, _ = n.control.Fetch(ctx, request.id)
+				_ = n.control.Sync(ctx, request.id)
+			}
+			cancel()
+		case <-ticker.C:
+			ids := n.host.Network().Peers()
+			if len(ids) == 0 {
+				continue
+			}
+			for i := 0; i < len(ids) && i < 8; i++ {
+				n.queueSync(ids[(cursor+i)%len(ids)], false)
+			}
+			cursor = (cursor + 8) % len(ids)
+		}
+	}
+}
+
+type liveTransports struct{ n *Node }
+
+func (t liveTransports) Supports(name string) bool {
+	return name == tcpTransport || name == "libp2p-quic-v1"
+}
+func (t liveTransports) CanReach(id, name string) bool {
+	peerID, err := peer.Decode(id)
+	if err != nil {
+		return false
+	}
+	for _, conn := range t.n.host.Network().ConnsToPeer(peerID) {
+		if transportFor(conn.RemoteMultiaddr()) == name && transportFor(conn.LocalMultiaddr()) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// RegistryPeers returns local authenticated, indirect, and historical records.
+func (n *Node) RegistryPeers() []PeerRecord { return n.registry.peerSnapshot() }
+
+// Neighbors returns current direct connections, separate from peer knowledge.
+func (n *Node) Neighbors() []NeighborRecord { return n.registry.neighborSnapshot() }
+
+// RouteCandidates returns non-expired claims, including unverified alternatives.
+func (n *Node) RouteCandidates() []RouteCandidate { return n.registry.routeSnapshot(time.Now()) }
+
+// SelectRoute chooses a verified next hop; it never forwards traffic.
+func (n *Node) SelectRoute(destination, plane string) (RouteCandidate, bool) {
+	return n.registry.selectRoute(destination, plane, liveTransports{n}, time.Now())
+}

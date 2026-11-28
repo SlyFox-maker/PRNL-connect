@@ -1,0 +1,321 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/netip"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/multiformats/go-multiaddr"
+)
+
+const (
+	recoveryBaseDelay      = 2 * time.Second
+	recoveryMaxDelay       = 2 * time.Minute
+	recoveryMaxConnections = 4
+)
+
+// RecoveryStatus describes bounded background dialing, not a live connection.
+type RecoveryStatus struct {
+	State       string
+	Candidates  int
+	LastError   string
+	NextAttempt time.Time
+}
+
+type retryState struct {
+	failures int
+	next     time.Time
+	lastErr  string
+}
+
+type recoveryCandidate struct {
+	id            peer.ID
+	info          peer.AddrInfo
+	lastConnected time.Time
+	lastSeen      time.Time
+	source        string
+	confidence    string
+}
+
+// usableRecordAddresses excludes invalid, mismatched, wildcard, and expired endpoints.
+// A retained address is only a dial hint; libp2p authenticates the remote Peer ID.
+func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiaddr {
+	id, err := peer.Decode(record.PeerID)
+	if err != nil || record.LastSeen.IsZero() || now.Sub(record.LastSeen) > peerLifetime || record.LastSeen.After(now.Add(time.Minute)) {
+		return nil
+	}
+	addresses := make([]multiaddr.Multiaddr, 0, len(record.Addresses))
+	for _, raw := range record.Addresses {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			continue
+		}
+		if embedded, err := peer.AddrInfoFromP2pAddr(address); err == nil {
+			if embedded.ID != id || len(embedded.Addrs) != 1 {
+				continue
+			}
+			address = embedded.Addrs[0]
+		} else if _, err := address.ValueForProtocol(multiaddr.P_P2P); err == nil {
+			continue
+		}
+		var ip netip.Addr
+		if rawIP, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+			ip, err = netip.ParseAddr(rawIP)
+			if err != nil {
+				continue
+			}
+		} else if rawIP, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+			ip, err = netip.ParseAddr(rawIP)
+			if err != nil {
+				continue
+			}
+		} else {
+			continue
+		}
+		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		port := ""
+		if value, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+			port = value
+		} else if value, err := address.ValueForProtocol(multiaddr.P_UDP); err == nil {
+			port = value
+		}
+		if port == "" || port == "0" {
+			continue
+		}
+		addresses = append(addresses, address)
+	}
+	return addresses
+}
+
+func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
+	var candidates []recoveryCandidate
+	for _, record := range n.registry.peerSnapshot() {
+		id, err := peer.Decode(record.PeerID)
+		if err != nil || id == n.host.ID() {
+			continue
+		}
+		addrs := usableRecordAddresses(record, now)
+		if len(addrs) == 0 {
+			continue
+		}
+		candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id, Addrs: addrs}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source, confidence: record.Confidence})
+	}
+	n.discoveredMu.Lock()
+	for i := range candidates {
+		if seen, ok := n.discovered[candidates[i].id]; ok && now.Sub(seen) < 10*time.Minute {
+			candidates[i].source = "dht"
+			candidates[i].confidence = "indirect"
+		}
+	}
+	n.discoveredMu.Unlock()
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if !a.lastConnected.Equal(b.lastConnected) {
+			return a.lastConnected.After(b.lastConnected)
+		}
+		if a.source == "manual" || a.source == "configuration" {
+			if b.source != "manual" && b.source != "configuration" {
+				return true
+			}
+		}
+		if !a.lastSeen.Equal(b.lastSeen) {
+			return a.lastSeen.After(b.lastSeen)
+		}
+		return a.id.String() < b.id.String()
+	})
+	return candidates
+}
+
+func (n *Node) restorePeerstore(now time.Time) {
+	for _, candidate := range n.recoveryCandidates(now) {
+		n.host.Peerstore().AddAddrs(candidate.id, candidate.info.Addrs, peerstore.TempAddrTTL)
+	}
+}
+
+func retryDelay(failures int) time.Duration {
+	delay := recoveryBaseDelay
+	for i := 1; i < failures && delay < recoveryMaxDelay; i++ {
+		delay = min(delay*2, recoveryMaxDelay)
+	}
+	return delay + time.Duration(rand.Int64N(int64(delay/4)+1))
+}
+
+func (n *Node) wakeRecovery() {
+	select {
+	case n.recoveryWake <- struct{}{}:
+	default:
+	}
+}
+
+func (n *Node) recoverySnapshot() RecoveryStatus {
+	n.recoveryMu.Lock()
+	defer n.recoveryMu.Unlock()
+	return n.recoveryStatus
+}
+
+func (n *Node) runRecovery() {
+	defer n.workers.Done()
+	for n.ctx.Err() == nil {
+		now := time.Now()
+		candidates := n.recoveryCandidates(now)
+		connected := 0
+		var chosen *recoveryCandidate
+		var next time.Time
+		n.recoveryMu.Lock()
+		for _, candidate := range candidates {
+			if n.Connected(candidate.id) {
+				connected++
+				delete(n.retries, candidate.id)
+			}
+		}
+		for i := range candidates {
+			candidate := &candidates[i]
+			if n.Connected(candidate.id) {
+				continue
+			}
+			if connected > 0 && (candidate.source != "dht" || candidate.confidence == "historical") {
+				// Once online, only newly discovered peers need automatic direct dials.
+				continue
+			}
+			state := n.retries[candidate.id]
+			if state.next.After(now) {
+				if next.IsZero() || state.next.Before(next) {
+					next = state.next
+				}
+				continue
+			}
+			if chosen == nil {
+				chosen = candidate
+			}
+		}
+		status := n.recoveryStatus
+		status.Candidates = len(candidates)
+		status.NextAttempt = next
+		if len(candidates) == 0 {
+			if slices.Contains(n.ActiveRoles(), "bootstrap") {
+				status.State = "awaiting peers"
+				status.LastError = ""
+			} else {
+				status.State = "no usable candidates"
+				status.LastError = "No usable saved addresses; add a new entry point manually."
+			}
+		} else if connected >= recoveryMaxConnections {
+			status.State = "connected"
+			status.NextAttempt = time.Time{}
+		} else if chosen != nil {
+			status.State = "connecting"
+		} else if connected > 0 {
+			status.State = "connected"
+		} else {
+			status.State = "retrying"
+		}
+		n.recoveryStatus = status
+		n.recoveryMu.Unlock()
+
+		if chosen != nil && connected < recoveryMaxConnections {
+			ctx, cancel := context.WithTimeout(n.ctx, operationTimeout)
+			err := n.Connect(ctx, chosen.id)
+			cancel()
+			n.recoveryMu.Lock()
+			if err == nil {
+				delete(n.retries, chosen.id)
+				n.recoveryStatus.LastError = ""
+				n.recoveryStatus.NextAttempt = time.Time{}
+				n.recoveryStatus.State = "connected"
+			} else if n.ctx.Err() == nil {
+				state := n.retries[chosen.id]
+				state.failures++
+				message := err.Error()
+				changed := message != state.lastErr
+				state.lastErr = message
+				state.next = time.Now().Add(retryDelay(state.failures))
+				n.retries[chosen.id] = state
+				n.recoveryStatus.LastError = fmt.Sprintf("%s: %s", chosen.id, message)
+				n.recoveryStatus.NextAttempt = state.next
+				n.recoveryStatus.State = "retrying"
+				if chosen.id == n.bootstrap {
+					n.stateMu.Lock()
+					n.bootstrapError = message
+					n.stateMu.Unlock()
+				}
+				if changed || state.failures == 1 {
+					kind := "recovery-connect-failed"
+					if chosen.id == n.bootstrap {
+						kind = "bootstrap-connect-failed"
+					}
+					n.emit(Event{Kind: kind, PeerID: chosen.id, Connections: n.ConnectionCount(), Err: err})
+				}
+			}
+			n.recoveryMu.Unlock()
+			if err == nil {
+				bootstrapCtx, bootstrapCancel := context.WithTimeout(n.ctx, operationTimeout)
+				n.dhtMu.RLock()
+				_ = n.dht.Bootstrap(bootstrapCtx)
+				n.dhtMu.RUnlock()
+				bootstrapCancel()
+			}
+			continue
+		}
+		wait := 30 * time.Second
+		if !next.IsZero() {
+			wait = max(time.Millisecond, min(wait, time.Until(next)))
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-n.ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return
+		case <-n.recoveryWake:
+		case <-timer.C:
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
+}
+
+// AddEntryPoint saves and dials a new full multiaddress without restarting the node.
+func (n *Node) AddEntryPoint(ctx context.Context, raw string) error {
+	if ctx == nil {
+		return errors.New("connect context is required")
+	}
+	address, err := multiaddr.NewMultiaddr(raw)
+	if err != nil {
+		return fmt.Errorf("invalid entry point multiaddress: %w", err)
+	}
+	info, err := peer.AddrInfoFromP2pAddr(address)
+	if err != nil {
+		return fmt.Errorf("entry point must include /p2p/<peer-id>: %w", err)
+	}
+	if info.ID == n.host.ID() {
+		return errors.New("cannot connect to this node's own Peer ID")
+	}
+	record := PeerRecord{PeerID: info.ID.String(), Addresses: []string{raw}, LastSeen: time.Now()}
+	if len(usableRecordAddresses(record, time.Now())) == 0 {
+		return errors.New("entry point has no usable IP address and port")
+	}
+	if !n.registry.setManualEntry(info.ID.String(), []string{raw}, time.Now()) {
+		return errors.New("peer registry is full; cannot save this entry point")
+	}
+	n.host.Peerstore().AddAddrs(info.ID, info.Addrs, peerstore.TempAddrTTL)
+	err = n.Connect(ctx, info.ID)
+	n.wakeRecovery()
+	if err != nil {
+		return fmt.Errorf("entry point saved for recovery; initial connection failed: %w", err)
+	}
+	return nil
+}
