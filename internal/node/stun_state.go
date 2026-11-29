@@ -20,12 +20,14 @@ import (
 const stunObservationTTL = 10 * time.Minute
 
 type STUNObservation struct {
-	Provider string
-	Endpoint string
-	Checked  time.Time
-	RTT      time.Duration
-	Status   string
-	Error    string
+	Provider         string
+	Endpoint         string
+	SocketID         string
+	SocketGeneration uint64
+	Checked          time.Time
+	RTT              time.Duration
+	Status           string
+	Error            string
 }
 
 type STUNSnapshot struct {
@@ -321,7 +323,7 @@ func (n *Node) ProbeSTUNPeer(ctx context.Context, id peer.ID) (STUNObservation, 
 			lastErr = fmt.Errorf("probe %s: %w", target, probeErr)
 			continue
 		}
-		observation := STUNObservation{Provider: id.String(), Endpoint: stunservice.EndpointString(mapped), Checked: time.Now(), RTT: rtt, Status: "diagnostic · observed, unverified"}
+		observation := STUNObservation{Provider: id.String(), Endpoint: stunservice.EndpointString(mapped), SocketID: n.stunSocketID(socket), SocketGeneration: 1, Checked: time.Now(), RTT: rtt, Status: "diagnostic · observed, unverified"}
 		key := id.String() + "\x00diagnostic\x00" + raw
 		n.stunMu.Lock()
 		n.stunObservations[key] = observation
@@ -384,7 +386,7 @@ func (n *Node) runSTUNProbes() {
 			ctx, cancel := context.WithTimeout(n.ctx, 4*time.Second)
 			mapped, rtt, err := n.stun.Probe(ctx, local, remote)
 			cancel()
-			observation := STUNObservation{Provider: probe.peer.String(), Endpoint: probe.candidate, Checked: time.Now(), RTT: rtt, Status: "observed · unverified"}
+			observation := STUNObservation{Provider: probe.peer.String(), Endpoint: probe.candidate, SocketID: n.stunSocketID(local), SocketGeneration: 1, Checked: time.Now(), RTT: rtt, Status: "observed · unverified"}
 			kind := "stun-probe-succeeded"
 			if err != nil {
 				observation.Status = "failed"
@@ -405,8 +407,16 @@ func (n *Node) runSTUNProbes() {
 			}
 			n.stunMu.Unlock()
 			n.emit(Event{Kind: kind, PeerID: probe.peer, RTT: rtt, Err: err, Connections: n.ConnectionCount()})
+			n.refreshCoordinationCandidates()
 		}
 	}
+}
+
+func (n *Node) stunSocketID(index int) string {
+	if index < 0 || index >= len(n.stunLocalSockets) {
+		return ""
+	}
+	return fmt.Sprintf("shared-udp-%d-%s", index, n.stunLocalSockets[index])
 }
 
 func stunProbeDelay(attempt uint8) time.Duration {

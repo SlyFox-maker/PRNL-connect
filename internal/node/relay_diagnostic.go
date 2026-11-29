@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -19,10 +20,11 @@ import (
 // relayTestGater rejects a specified peer's direct connections in diagnostic mode.
 // The relay remains reachable; authenticated circuit connections are permitted.
 type relayTestGater struct {
-	blocked peer.ID
-	only    peer.ID
-	mu      sync.RWMutex
-	punch   map[peer.ID]time.Time
+	blocked      peer.ID
+	only         peer.ID
+	mu           sync.RWMutex
+	punch        map[peer.ID]time.Time
+	coordination map[peer.ID]time.Time
 }
 
 var _ connmgr.ConnectionGater = (*relayTestGater)(nil)
@@ -45,8 +47,40 @@ func (g *relayTestGater) allow(id peer.ID, address multiaddr.Multiaddr) bool {
 	}
 	g.mu.RLock()
 	allowedPunch := time.Now().Before(g.punch[id])
+	allowedCoordination := time.Now().Before(g.coordination[id]) && isLoopbackAddress(address)
 	g.mu.RUnlock()
-	return (g.only == "" || id == g.only || allowedPunch) && id != g.blocked
+	return (g.only == "" || id == g.only || allowedPunch || allowedCoordination) && (id != g.blocked || allowedCoordination)
+}
+
+func isLoopbackAddress(address multiaddr.Multiaddr) bool {
+	if address == nil {
+		return false
+	}
+	if raw, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		ip, parseErr := netip.ParseAddr(raw)
+		return parseErr == nil && ip.Is4() && ip.IsLoopback()
+	}
+	if raw, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		ip, parseErr := netip.ParseAddr(raw)
+		return parseErr == nil && ip.Is6() && ip.IsLoopback()
+	}
+	return false
+}
+
+func (g *relayTestGater) setCoordination(id peer.ID, allowed bool) {
+	g.mu.Lock()
+	if g.coordination == nil {
+		g.coordination = make(map[peer.ID]time.Time)
+	}
+	if allowed {
+		if len(g.coordination) >= 256 {
+			clear(g.coordination)
+		}
+		g.coordination[id] = time.Now().Add(15 * time.Second)
+	} else {
+		delete(g.coordination, id)
+	}
+	g.mu.Unlock()
 }
 
 func (g *relayTestGater) setPunch(id peer.ID, allowed bool) {

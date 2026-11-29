@@ -69,20 +69,22 @@ type message struct {
 
 // Service manages control streams and a cache of validated remote declarations.
 type Service struct {
-	host         host.Host
-	version      string
-	roles        []string
-	revision     uint64
-	incarnation  string
-	reachability ReachabilityState
-	relayReady   bool
-	stun         *STUNState
-	mu           sync.RWMutex
-	remote       map[peer.ID]State
-	onState      func(peer.ID, State)
-	provide      func() ([]PeerHint, []RouteAdvertisement)
-	onExchange   func(peer.ID, []PeerHint, []RouteAdvertisement)
-	limits       map[peer.ID]requestWindow
+	host              host.Host
+	version           string
+	roles             []string
+	extraCapabilities []string
+	extraProtocols    []string
+	revision          uint64
+	incarnation       string
+	reachability      ReachabilityState
+	relayReady        bool
+	stun              *STUNState
+	mu                sync.RWMutex
+	remote            map[peer.ID]State
+	onState           func(peer.ID, State)
+	provide           func() ([]PeerHint, []RouteAdvertisement)
+	onExchange        func(peer.ID, []PeerHint, []RouteAdvertisement)
+	limits            map[peer.ID]requestWindow
 }
 
 func New(h host.Host, version string, roles []string) *Service {
@@ -94,6 +96,8 @@ func New(h host.Host, version string, roles []string) *Service {
 func (s *Service) LocalState() State {
 	s.mu.RLock()
 	roles := append([]string(nil), s.roles...)
+	extraCapabilities := slices.Clone(s.extraCapabilities)
+	extraProtocols := slices.Clone(s.extraProtocols)
 	revision := s.revision
 	reachability := s.reachability
 	relayReady := s.relayReady
@@ -130,7 +134,25 @@ func (s *Service) LocalState() State {
 	if stunState != nil && stunState.Supported {
 		capabilities = append(capabilities, "pornaul-stun-binding-v1")
 	}
-	return State{PeerID: s.host.ID().String(), Version: s.version, Roles: roles, Capabilities: capabilities, ControlProtocols: []string{string(ProtocolID)}, ProxyProtocols: []string{}, Transports: transportList, ListenAddresses: addresses, Revision: revision, Incarnation: s.incarnation, Reachability: &reachability, RelayServiceReady: relayReady, STUN: stunState}
+	capabilities = append(capabilities, extraCapabilities...)
+	protocols := append([]string{string(ProtocolID)}, extraProtocols...)
+	return State{PeerID: s.host.ID().String(), Version: s.version, Roles: roles, Capabilities: capabilities, ControlProtocols: protocols, ProxyProtocols: []string{}, Transports: transportList, ListenAddresses: addresses, Revision: revision, Incarnation: s.incarnation, Reachability: &reachability, RelayServiceReady: relayReady, STUN: stunState}
+}
+
+// AddSupport adds local protocol and capability declarations without exposing session data.
+func (s *Service) AddSupport(capabilities, protocols []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, value := range capabilities {
+		if value != "" && !slices.Contains(s.extraCapabilities, value) {
+			s.extraCapabilities = append(s.extraCapabilities, value)
+		}
+	}
+	for _, value := range protocols {
+		if value != "" && !slices.Contains(s.extraProtocols, value) {
+			s.extraProtocols = append(s.extraProtocols, value)
+		}
+	}
 }
 
 // SetSTUNState updates the optional local service declaration and revision.

@@ -17,6 +17,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/config"
+	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -61,6 +62,7 @@ type core interface {
 	SetRelayMode(context.Context, string) error
 	SetSTUNMode(context.Context, string) error
 	ProbeSTUNPeer(context.Context, peer.ID) (node.STUNObservation, error)
+	CoordinatePeer(context.Context, peer.ID) (coordination.Session, error)
 }
 
 type networkEventMsg struct{ event node.Event }
@@ -74,6 +76,10 @@ type stunProbeResultMsg struct {
 	peerID peer.ID
 	result node.STUNObservation
 	err    error
+}
+type coordinationResultMsg struct {
+	session coordination.Session
+	err     error
 }
 type connectResultMsg struct {
 	peerID peer.ID
@@ -257,6 +263,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addOutput(connectedStyle.Render(fmt.Sprintf("STUN Binding response from %s: observed UDP endpoint %s · RTT %s · unverified", msg.peerID, msg.result.Endpoint, durationString(msg.result.RTT))))
 			m.refresh()
 		}
+		return m, nil
+	case coordinationResultMsg:
+		if msg.err != nil {
+			label := "Coordination session failed: "
+			if msg.session.ID == "" {
+				label = "Coordination request rejected: "
+			}
+			m.addOutput(errorStyle.Render(label + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Coordination %s · %s · %d candidates", msg.session.State, shortID(peer.ID(msg.session.Peer)), msg.session.CandidateCount)))
+		}
+		m.refresh()
 		return m, nil
 	case connectResultMsg:
 		m.applyConnectResult(msg)
@@ -571,7 +589,7 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all>")
-		m.addOutput("connect <full-multiaddress> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("connect <full-multiaddress> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -674,6 +692,22 @@ func (m *model) submit() tea.Cmd {
 		}
 		m.addOutput("Pinging " + id.String() + "…")
 		return m.pingCommand(id)
+	case "coordinate":
+		if len(args) != 1 {
+			m.addOutput(errorStyle.Render("Usage: coordinate <number|peer-id>"))
+			return nil
+		}
+		id, err := m.resolvePeer(args[0])
+		if err != nil {
+			m.addOutput(errorStyle.Render(err.Error()))
+			return nil
+		}
+		if id == m.status.PeerID {
+			m.addOutput(errorStyle.Render("Cannot coordinate a connection to this node."))
+			return nil
+		}
+		m.addOutput("Requesting a bounded direct QUIC coordination attempt through connected peers…")
+		return m.coordinateCommand(id)
 	case "stun":
 		if len(args) != 1 {
 			m.addOutput(errorStyle.Render("Usage: stun <number|peer-id> (requires -stun-diagnostic)"))
@@ -807,6 +841,15 @@ func (m *model) pingCommand(id peer.ID) tea.Cmd {
 		defer cancel()
 		rtt, err := m.core.Ping(ctx, id)
 		return pingResultMsg{peerID: id, rtt: rtt, err: err}
+	}
+}
+
+func (m *model) coordinateCommand(id peer.ID) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 25*time.Second)
+		defer cancel()
+		session, err := m.core.CoordinatePeer(ctx, id)
+		return coordinationResultMsg{session: session, err: err}
 	}
 }
 
@@ -1258,6 +1301,7 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("Participants   %d known · %d directly connected", len(m.status.KnownPeers), m.status.ConnectedPeers),
 		fmt.Sprintf("Route entries  %d candidates · %d DHT peers", len(m.status.Routes), len(m.status.RoutingPeers)),
 		fmt.Sprintf("Control        %s · rev %d", controlStatus, m.status.ControlRevision),
+		fmt.Sprintf("Coordination   %d coordinators · %s", m.status.CoordinationCoordinators, coordinationSummary(m.status.Coordination, m.status.CoordinationStats)),
 		fmt.Sprintf("Recovery       %s · %d candidates", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates),
 		"Distributed STUN      " + nonempty(m.status.STUN.ServiceStatus),
 		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
@@ -1375,6 +1419,51 @@ func (m model) renderOverview(width int) []string {
 		}
 	}
 	return lines
+}
+
+func activeCoordinationCount(sessions []coordination.Session) int {
+	count := 0
+	for _, session := range sessions {
+		if session.State != coordination.StateConnected && session.State != coordination.StateFailed && session.State != coordination.StateCancelled && session.State != coordination.StateExpired {
+			count++
+		}
+	}
+	return count
+}
+
+func coordinationSummary(sessions []coordination.Session, stats coordination.Stats) string {
+	active, succeeded := 0, 0
+	var latest coordination.Session
+	for _, session := range sessions {
+		if latest.ID == "" || session.StartedAt.After(latest.StartedAt) {
+			latest = session
+		}
+		switch session.State {
+		case coordination.StateConnected:
+			succeeded++
+		case coordination.StateFailed, coordination.StateCancelled, coordination.StateExpired:
+		default:
+			active++
+		}
+	}
+	detail := fmt.Sprintf("%d active · %d succeeded · sessions failed %d · requests rejected %d · candidates usable %d · candidates rejected %d", active, succeeded, stats.FailedSessions, stats.RejectedRequests, stats.Candidates.Accepted, stats.Candidates.Rejected)
+	if latest.ID != "" {
+		transport := latest.Transport
+		if transport == "" {
+			transport = "pending"
+		}
+		detail += fmt.Sprintf(" · last %s · %s · %d candidates · coordinator %s · %d attempts", latest.State, transport, latest.CandidateCount, shortID(peer.ID(latest.Coordinator)), latest.Attempted)
+		if latest.LastError != "" {
+			detail += " · " + latest.LastError
+		}
+	}
+	if stats.LastRejected != "" && time.Since(stats.LastRejectedAt) < 5*time.Minute {
+		detail += " · last rejected request: " + stats.LastRejected
+	}
+	if len(stats.Candidates.Reasons) > 0 && stats.Candidates.Accepted == 0 {
+		detail += " · candidate filter: " + strings.Join(stats.Candidates.Reasons, "; ")
+	}
+	return detail
 }
 
 func advertisedSource(entries []node.AddressReachability, address string) string {
@@ -2075,6 +2164,21 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Route unavailable"
 	case "connected":
 		label = "Connected"
+	case "coordination-started":
+		label = "Connection coordination started"
+	case "coordination-state":
+		label = "Coordination state updated"
+		if event.Coordination != nil {
+			label += fmt.Sprintf(" · %s · %d candidate(s)", event.Coordination.State, event.Coordination.CandidateCount)
+		}
+	case "coordination-connected":
+		label = "Coordinated direct connection established"
+	case "coordination-failed":
+		label = "Connection coordination failed"
+	case "coordination-rejected":
+		label = "Connection coordination request rejected"
+	case "coordination-cancelled":
+		label = "Connection coordination cancelled"
 	case "disconnected":
 		label = "Disconnected"
 	case "bootstrap-connected":
@@ -2149,13 +2253,13 @@ func formatEvent(at time.Time, event node.Event) string {
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)
 	}
-	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "hole-punch-failed") {
+	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "hole-punch-failed" || strings.HasPrefix(event.Kind, "coordination-")) {
 		label += " · " + event.Err.Error()
 	}
 	style := mutedStyle
 	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" {
 		style = connectedStyle
-	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" {
+	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" {
 		style = warningStyle
 	} else if strings.Contains(event.Kind, "changed") {
 		style = headingStyle

@@ -1,6 +1,6 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.7 is the Distributed STUN development preview built on the v0.5.0 NAT Traversal Preview. It includes AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, Circuit Recovery, portable network configuration, automatic startup, profile persistence, and an optional STUN Binding service over libp2p's QUIC UDP socket. Real-world operation across NAT and CGNAT still requires testing on external networks.
+PRNL CONNECT v0.5.8 is the Automatic Connection Coordination development stage, built on the v0.5.0 NAT Traversal Preview. It includes AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, Circuit Recovery, portable network configuration, profile persistence, Distributed STUN Binding over libp2p's QUIC UDP socket, and an explicit signed-candidate coordination flow through already connected peers. Real-world operation across NAT and CGNAT still requires testing on external networks.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -8,6 +8,8 @@ Control Protocol `/pornaul/control/1.0.0` exchanges bounded JSON declarations an
 The network core can enable or disable Bootstrap and Relay independently at runtime through `EnableRole` and `DisableRole`. Peer remains active; Exit is unavailable. A role change increases the control state revision and emits a `role-changed` event. Remote peers receive an update or can request the current state with `ControlState`. The DHT stays in libp2p `ModeAutoServer` and follows reachability independently of the roles.
 
 See [Portable Network Configuration](docs/network-config.md), [real network testing](docs/real-network-testing.md), [Dynamic Bootstrap and Recovery](docs/dynamic-bootstrap.md), [Network Reachability](docs/network-reachability.md), [Circuit Relay and Admission Control](docs/circuit-relay.md), and [Hole Punching](docs/hole-punching.md). Future work is outlined in the [Roadmap](ROADMAP.md), [detailed roadmap](docs/roadmap.md), and [Glossary](GLOSSARY.md).
+
+Connection coordination is explicitly user-triggered in v0.5.8 with `coordinate <number|peer-id>`. It requires the local node to have usable direct QUIC candidates and a currently connected peer that already reaches both endpoints. Session offers are signed and expire quickly; the coordinator does not establish or guarantee reachability. Overview separates rejected requests (including failures before a session is created) from failed sessions and shows candidate filtering reasons. Automatic Recovery strategy selection is deferred to v0.5.9. See [Connection Coordination](docs/connection-coordination.md).
 
 ## Requirements and system dependencies
 
@@ -118,7 +120,7 @@ Routes lists destination, next hop, local transport, plane, hops, cost, and stat
 
 In Settings, use Up/Down to select **Bootstrap** and Enter to enable or disable that role while the node runs. The base Peer role cannot be disabled. Role changes are asynchronous, preserve Peer ID and existing connections, and do not force a DHT mode change. The displayed startup configuration remains read-only. Events include indirect discoveries, state changes, route additions, and withdrawals; history is bounded.
 
-Manual commands remain available after pressing `:` and Enter: `help`, `status`, `peers`, `connections`, `peer <number|peer-id>`, `ping <number|peer-id>`, `ping all`, `connect <full-multiaddress-with-peer-id>`, `network import [path]`, `network export [path]`, `dht`, `clear`, and `exit`. The `connect` command saves a new entry point for recovery even if its first dial fails. Press Esc to leave command mode without submitting.
+Manual commands remain available after pressing `:` and Enter: `help`, `status`, `peers`, `connections`, `peer <number|peer-id>`, `ping <number|peer-id>`, `ping all`, `connect <full-multiaddress-with-peer-id>`, `coordinate <number|peer-id>`, `network import [path]`, `network export [path]`, `dht`, `clear`, and `exit`. The `connect` command saves a new entry point for recovery even if its first dial fails. `coordinate` exchanges signed candidates through up to three currently connected peers advertising the coordination capability, then attempts direct QUIC; it does not alter Recovery policy. Press Esc to leave command mode without submitting.
 
 The dashboard adapts to terminal size and keeps the PRNL CONNECT color palette. Use Ctrl+C to stop the process if needed.
 
@@ -139,6 +141,23 @@ Choose **Bootstrap Node** and port `4101`. On Overview, use `Y` to copy its full
 For each participant choose a separate profile (`peer-a` and `peer-b`), select **Peer Node**, paste the bootstrap multiaddress, then confirm. Ports are assigned automatically. Allow up to 30 seconds for discovery. On each peer, check Overview for the other two known participants, active Control Protocol, and route candidate count. On Peers, inspect each entry's knowledge state and open details with Enter; select the other participant and press `P`, or press `A` to ping every connected participant. Routes should show direct entries for connected neighbors and may show unavailable or stale entries after a neighbor stops. Open a route to inspect full IDs and expiry; these entries do not forward traffic. Check Events for discovery, control-state, and route events. In Settings on one peer, select Bootstrap and press Enter; confirm the role and revision update on the other peer while Peer IDs and direct connections remain stable. Stop the original bootstrap node with `Q` and verify the participant connection remains available. Restart the same profile while another participant is offline to inspect historical peer knowledge.
 
 To test recovery, stop the original bootstrap, keep `peer-b` running, then stop and restart `peer-a` with its saved profile. Verify that `peer-a` reconnects through `peer-b` without the original bootstrap. Overview shows recovery candidates and any retry error. If every saved address is unavailable, press `:`, enter `connect <current-full-multiaddress-with-peer-id>` from an available peer, and check that discovery resumes. Peer ports are assigned automatically and may change on restart; at least one saved address must remain reachable for automatic recovery. The command supplies a new address when none remains reachable, without resetting identity or replacing the profile.
+
+### Local connection coordination test
+
+Start the coordinator C in one terminal; local loopback tests require `-relay-diagnostic` on all three processes so each endpoint accepts only the loopback candidate class:
+
+```sh
+./pornaul -profile coord-c -bootstrap -relay-diagnostic -listen /ip4/127.0.0.1/tcp/0 -listen /ip4/127.0.0.1/udp/0/quic-v1
+```
+
+Start A and B in separate terminals with distinct profiles and reciprocal diagnostic blocks. Substitute the printed C address and each participant's full Peer ID:
+
+```sh
+./pornaul -profile coord-a -bootstrap-peer '<C-multiaddress>' -listen /ip4/127.0.0.1/tcp/0 -listen /ip4/127.0.0.1/udp/0/quic-v1 -relay-diagnostic -relay-block-direct '<B-peer-id>'
+./pornaul -profile coord-b -bootstrap-peer '<C-multiaddress>' -listen /ip4/127.0.0.1/tcp/0 -listen /ip4/127.0.0.1/udp/0/quic-v1 -relay-diagnostic -relay-block-direct '<A-peer-id>'
+```
+
+On A, press `:` and run `coordinate <B-number|B-peer-id>`. Overview and Events should report a coordination session, a connected coordinator, candidate count, QUIC transport, and result. A successful session establishes an authenticated direct A–B connection; then use `ping <B-number|B-peer-id>` and inspect Peers. The diagnostic direct block is lifted only for the selected peer and a loopback address during the signed, bounded coordination dial. Do not use `-relay-only`, which intentionally forbids direct dials. Restart without diagnostic flags for ordinary operation. This loopback check validates protocol flow only and does not prove NAT or CGNAT traversal. For message fields, limits, and security behavior, see the [coordination protocol guide](docs/connection-coordination.md).
 
 Windows PowerShell uses the same flow with `.\pornaul.exe`, one process per window. The wizard prompts separately in each window.
 

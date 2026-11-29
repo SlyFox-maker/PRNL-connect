@@ -31,6 +31,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/stunservice"
 )
 
@@ -78,6 +79,7 @@ type Event struct {
 	Reachability     string
 	IPv4Reachability string
 	IPv6Reachability string
+	Coordination     *coordination.Session
 }
 
 // PeerSummary is a read-only view of one peer known to the routing or connection layers.
@@ -130,6 +132,9 @@ type Snapshot struct {
 	HolePunch                 HolePunchSnapshot
 	STUN                      STUNSnapshot
 	STUNDiagnostic            bool
+	Coordination              []coordination.Session
+	CoordinationCoordinators  int
+	CoordinationStats         coordination.Stats
 }
 
 // RouteSummary is a route candidate with a status computed by the network core.
@@ -184,6 +189,7 @@ type Node struct {
 	relaySource      *relayCandidateSource
 	forcedRelay      *forcedRelayState
 	relayDiagnostic  bool
+	testGate         *relayTestGater
 	holePunch        *holePunchMonitor
 	holePunchLocal   *holepunch.Service
 	quicSockets      *sharedQUICManager
@@ -197,6 +203,8 @@ type Node struct {
 	stunBackoffs     map[string]stunProbeBackoff
 	stunUpdated      time.Time
 	stunProbeQueue   chan stunProbe
+	coordCandidates  *coordination.CandidateManager
+	coordination     *coordination.Service
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -408,6 +416,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		relaySource:      source,
 		forcedRelay:      &forcedRelayState{wake: make(chan struct{}, 1)},
 		relayDiagnostic:  options.RelayDiagnostic,
+		testGate:         testGate,
 		holePunch:        hpMonitor,
 		isBootstrap:      options.Bootstrap,
 		quicSockets:      quicSockets,
@@ -489,6 +498,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		version = "0.5.7"
 	}
 	n.control = control.New(h, version, roles)
+	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
 	if sockets, socketErr := quicSockets.packetConns(h); socketErr == nil {
 		for _, socket := range sockets {
 			if address, err := manet.FromNetAddr(socket.LocalAddr()); err == nil {
@@ -517,6 +527,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		n.stunUnavailable = socketErr.Error()
 	}
 	n.publishSTUNState()
+	n.coordCandidates = coordination.NewCandidateManager()
 	if mode == "enabled" {
 		if err := n.startRelayService(); err != nil {
 			_ = pornaulDHT.Close()
@@ -525,6 +536,13 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		n.relayLastSwitch = time.Now()
 	}
 	n.control.ConfigureExchange(n.receivedState, n.provideExchange, n.receivedExchange)
+	n.refreshCoordinationCandidates()
+	coordService, coordErr := coordination.NewServiceWithPolicy(ctx, h, key, n.coordCandidates, n.coordinationCandidatePolicy(), n.localCoordinationCandidates, n.dialCoordinationCandidate)
+	if coordErr != nil {
+		_ = pornaulDHT.Close()
+		return nil, fmt.Errorf("start connection coordination: %w", coordErr)
+	}
+	n.coordination = coordService
 	n.reachability.setListening(h.Addrs())
 	n.recoveryStatus.Candidates = len(n.recoveryCandidates(time.Now()))
 	if n.recoveryStatus.Candidates == 0 {
@@ -584,6 +602,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	n.startDiscovery(pornaulDHT)
 	n.workers.Add(1)
 	go n.runSTUNProbes()
+	n.workers.Add(1)
+	go n.runCoordinationEvents()
 	return n, nil
 }
 
@@ -739,6 +759,14 @@ func (n *Node) Snapshot() Snapshot {
 		}
 		statuses = append(statuses, status)
 	}
+	coordinationSessions := n.coordination.Snapshot()
+	coordinatorCount := 0
+	for _, id := range n.host.Network().Peers() {
+		state, ok := n.control.RemoteState(id)
+		if ok && slices.Contains(state.Capabilities, "connection-coordination-v1") && slices.Contains(state.ControlProtocols, string(coordination.ProtocolID)) {
+			coordinatorCount++
+		}
+	}
 	result := Snapshot{
 		PeerID:                    n.host.ID(),
 		ConfiguredListenAddresses: slices.Clone(n.configuredListen),
@@ -767,6 +795,9 @@ func (n *Node) Snapshot() Snapshot {
 		HolePunch:                 n.holePunch.snapshot(),
 		STUN:                      n.stunSnapshot(),
 		STUNDiagnostic:            n.stunDiagnostic,
+		Coordination:              coordinationSessions,
+		CoordinationCoordinators:  coordinatorCount,
+		CoordinationStats:         n.coordination.Stats(),
 	}
 	result.TransportDiagnostics = transportDiagnostics(result.ConfiguredListenAddresses, result.ListeningAddresses, result.STUN.UnavailableReason)
 	n.stateMu.RLock()
@@ -1003,6 +1034,11 @@ func (n *Node) Close() error {
 		n.roleMu.Lock()
 		defer n.roleMu.Unlock()
 		n.host.Network().StopNotify(n.notifier)
+		if n.coordination != nil {
+			if err := n.coordination.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close connection coordination: %w", err))
+			}
+		}
 		if n.stun != nil {
 			if err := n.stun.Close(); err != nil {
 				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close STUN service: %w", err))

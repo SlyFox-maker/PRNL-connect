@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.8 — Automatic Connection Coordination (development)
+
+- Add a versioned `/pornaul/connection-coordination/1.0.0` protocol over authenticated libp2p streams.
+- Add bounded expiring candidate management and endpoint-signed offers tied to both Peer IDs and a random session ID.
+- Allow any already-connected peer that reaches both endpoints to relay offers and relative schedules; no required central coordinator is introduced.
+- Use the existing libp2p QUIC UDP socket for bounded simultaneous direct QUIC attempts. Existing Relay and DCUtR behavior remains independent and unchanged.
+- Add explicit TUI `coordinate <number|peer-id>` command and compact coordination diagnostics.
+- Allow explicitly diagnostic loopback candidates with `-relay-diagnostic` while continuing to reject private candidates unless `-stun-diagnostic` is enabled; constrain the temporary direct-block exception to that peer and loopback addresses; expose candidate rejection reasons and distinguish rejected requests from failed sessions.
+- Keep session data out of public Control State, DHT, and propagated registry state. Automatic Recovery strategy selection and real WAN/NAT validation remain deferred.
+- Display application version v0.5.8.
+- Manual local CLI verification confirmed three-process coordination through C, direct QUIC and Ping between A and B, and continued A–B connectivity after C stopped. This is not WAN/NAT/CGNAT validation.
+- Track the intermittent DCUtR integration-test timeout, reproduced on the v0.5.7 baseline, as a separate v0.5.10 stabilization task; see `docs/dcutr-test-stabilization.md`.
+
 ## v0.5.7 — Distributed STUN Service (development)
 
 - Add RFC-compatible STUN Binding service/client over the existing libp2p QUIC UDP socket using go-libp2p's QUIC reuse demultiplexer; no additional socket or public STUN vendor is required.

@@ -1,0 +1,280 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/coordination"
+)
+
+// CoordinatePeer manually prepares and attempts one bounded direct QUIC connection plan.
+// Recovery does not invoke this automatically until the following development stage.
+func (n *Node) CoordinatePeer(ctx context.Context, target peer.ID) (coordination.Session, error) {
+	if n.coordination == nil {
+		return coordination.Session{}, errors.New("connection coordination is unavailable")
+	}
+	n.refreshCoordinationCandidates()
+	var coordinators []peer.ID
+	for _, id := range n.host.Network().Peers() {
+		if id == target {
+			continue
+		}
+		state, ok := n.control.RemoteState(id)
+		if !ok || !slices.Contains(state.Capabilities, "connection-coordination-v1") {
+			continue
+		}
+		if !slices.Contains(state.ControlProtocols, string(coordination.ProtocolID)) {
+			continue
+		}
+		coordinators = append(coordinators, id)
+	}
+	return n.coordination.Coordinate(ctx, target, coordinators)
+}
+
+func (n *Node) refreshCoordinationCandidates() {
+	if n.coordCandidates == nil {
+		return
+	}
+	now := time.Now()
+	var candidates []coordination.Candidate
+	var rejected []string
+	rejectedCount := 0
+	policy := n.coordinationCandidatePolicy()
+	addrs := make(map[string]struct{})
+	confirmed := make(map[string]bool)
+	for _, raw := range n.reachability.snapshot(now).PublicAddresses {
+		confirmed[raw] = true
+	}
+	for _, raw := range n.host.Network().ListenAddresses() {
+		address := raw
+		if _, err := address.ValueForProtocol(ma.P_QUIC_V1); err != nil {
+			continue
+		}
+		address = address.Decapsulate(ma.StringCast("/quic-v1"))
+		if _, err := address.ValueForProtocol(ma.P_UDP); err != nil {
+			continue
+		}
+		socketID := address.String()
+		for i, local := range n.stunLocalSockets {
+			if sameUDPFamily(local, address) {
+				socketID = fmt.Sprintf("shared-udp-%d-%s", i, local)
+				break
+			}
+		}
+		candidate, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, coordination.SourceLocal, 50, socketID, 1, policy)
+		if err == nil {
+			candidates = append(candidates, candidate)
+			addrs[candidate.Address] = struct{}{}
+		} else {
+			rejectedCount++
+			rejected = appendReason(rejected, err.Error())
+		}
+	}
+	for _, raw := range n.host.Addrs() {
+		address := raw
+		if _, err := address.ValueForProtocol(ma.P_QUIC_V1); err != nil {
+			continue
+		}
+		address = address.Decapsulate(ma.StringCast("/quic-v1"))
+		if _, err := address.ValueForProtocol(ma.P_UDP); err != nil {
+			continue
+		}
+		source := coordination.SourceObserved
+		for confirmedAddress := range confirmed {
+			validated, err := ma.NewMultiaddr(confirmedAddress)
+			if err != nil {
+				continue
+			}
+			validated = validated.Decapsulate(ma.StringCast("/quic-v1"))
+			if address.Equal(validated) {
+				source = coordination.SourceVerified
+				break
+			}
+		}
+		socketID := address.String()
+		for i, local := range n.stunLocalSockets {
+			if sameUDPFamily(local, address) {
+				socketID = fmt.Sprintf("shared-udp-%d-%s", i, local)
+				break
+			}
+		}
+		candidate, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, source, 70, socketID, 1, policy)
+		if err == nil {
+			if source == coordination.SourceVerified {
+				candidate.Verification = "verified"
+			}
+			if _, exists := addrs[candidate.Address]; !exists {
+				candidates = append(candidates, candidate)
+				addrs[candidate.Address] = struct{}{}
+			}
+		} else {
+			rejectedCount++
+			rejected = appendReason(rejected, err.Error())
+		}
+	}
+	n.stunMu.RLock()
+	observations := make([]STUNObservation, 0, len(n.stunObservations))
+	for _, observation := range n.stunObservations {
+		observations = append(observations, observation)
+	}
+	n.stunMu.RUnlock()
+	for _, observation := range observations {
+		age := now.Sub(observation.Checked)
+		if observation.Status == "failed" || observation.Checked.IsZero() || age < 0 || age > 2*time.Minute || observation.SocketID == "" || observation.SocketGeneration == 0 {
+			continue
+		}
+		address, err := observedQUICAddress(observation.Endpoint)
+		if err != nil {
+			continue
+		}
+		candidate, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, coordination.SourceSTUN, 75, observation.SocketID, observation.SocketGeneration, policy)
+		if err == nil {
+			remaining := 2*time.Minute - age
+			candidate.TTLMillis = uint32(min(remaining, 20*time.Second) / time.Millisecond)
+			candidate.ObservedAt = observation.Checked
+			candidates = append(candidates, candidate)
+		} else {
+			rejectedCount++
+			rejected = appendReason(rejected, err.Error())
+		}
+	}
+	if len(candidates) == 0 && len(rejected) == 0 {
+		rejected = append(rejected, "no active UDP/QUIC listener or fresh observed candidate was found")
+	}
+	_ = n.coordCandidates.ReplaceWithPolicy(n.host.ID(), candidates, now, policy)
+	n.coordCandidates.SetDiagnostics(n.host.ID(), len(candidates), rejectedCount, rejected, now)
+}
+
+func (n *Node) coordinationCandidatePolicy() coordination.CandidatePolicy {
+	return coordination.CandidatePolicy{
+		AllowLoopback: n.relayDiagnostic || n.stunDiagnostic,
+		AllowPrivate:  n.stunDiagnostic,
+	}
+}
+
+func appendReason(reasons []string, reason string) []string {
+	for _, existing := range reasons {
+		if existing == reason {
+			return reasons
+		}
+	}
+	return append(reasons, reason)
+}
+
+func (n *Node) localCoordinationCandidates(_ peer.ID) []coordination.Candidate {
+	if n.coordCandidates == nil {
+		return nil
+	}
+	return n.coordCandidates.ForPeer(n.host.ID(), time.Now())
+}
+
+func (n *Node) dialCoordinationCandidate(ctx context.Context, target peer.ID, candidates []coordination.Candidate) error {
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	addresses := make([]ma.Multiaddr, 0, len(candidates))
+	seen := make(map[string]struct{})
+	for _, candidate := range candidates {
+		if err := coordination.ValidateCandidateWithPolicy(candidate, target, n.coordinationCandidatePolicy()); err != nil {
+			continue
+		}
+		if candidate.Transport != "quic-v1" {
+			continue
+		}
+		full, err := ma.NewMultiaddr(candidate.Address)
+		if err != nil {
+			continue
+		}
+		info, err := peer.AddrInfoFromP2pAddr(full)
+		if err != nil || info.ID != target {
+			continue
+		}
+		for _, address := range info.Addrs {
+			if _, ok := seen[address.String()]; ok {
+				continue
+			}
+			seen[address.String()] = struct{}{}
+			addresses = append(addresses, address)
+		}
+	}
+	if len(addresses) == 0 {
+		return errors.New("coordination plan has no current usable QUIC addresses")
+	}
+	select {
+	case n.dialSem <- struct{}{}:
+		defer func() { <-n.dialSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	client := n.host.ID().String() < target.String()
+	ctx = network.WithForceDirectDial(ctx, "pornaul connection coordination")
+	ctx = network.WithSimultaneousConnect(ctx, client, "pornaul connection coordination")
+	if n.relayDiagnostic && n.testGate != nil && n.testGate.blocked == target && n.testGate.only == "" {
+		// A diagnostic block normally denies this peer. Lift it only for this
+		// authenticated, bounded coordination dial and restore it immediately.
+		n.testGate.setCoordination(target, true)
+		defer n.testGate.setCoordination(target, false)
+	}
+	if err := n.host.Connect(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
+		return fmt.Errorf("direct coordinated QUIC dial: %w", err)
+	}
+	return nil
+}
+
+func (n *Node) runCoordinationEvents() {
+	defer n.workers.Done()
+	if n.coordination == nil {
+		return
+	}
+	for {
+		select {
+		case <-n.ctx.Done():
+			return
+		case event := <-n.coordination.Events():
+			session := event.Session
+			n.emit(Event{Kind: event.Kind, PeerID: parsePeer(session.Peer), Err: event.Err, Connections: n.ConnectionCount(), Coordination: &session})
+		}
+	}
+}
+
+func sameUDPFamily(local string, address ma.Multiaddr) bool {
+	parsed, err := ma.NewMultiaddr(local)
+	if err != nil {
+		return false
+	}
+	_, local4 := parsed.ValueForProtocol(ma.P_IP4)
+	_, addr4 := address.ValueForProtocol(ma.P_IP4)
+	_, local6 := parsed.ValueForProtocol(ma.P_IP6)
+	_, addr6 := address.ValueForProtocol(ma.P_IP6)
+	return local4 == nil && addr4 == nil || local6 == nil && addr6 == nil
+}
+
+func observedQUICAddress(endpoint string) (ma.Multiaddr, error) {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return nil, err
+	}
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !ip.IsGlobalUnicast() {
+		return nil, errors.New("observed endpoint is not globally routable")
+	}
+	protocolName := "ip6"
+	if ip.Is4() {
+		protocolName = "ip4"
+	}
+	return ma.NewMultiaddr(fmt.Sprintf("/%s/%s/udp/%s/quic-v1", protocolName, ip.String(), port))
+}
+
+func parsePeer(raw string) peer.ID { id, _ := peer.Decode(raw); return id }

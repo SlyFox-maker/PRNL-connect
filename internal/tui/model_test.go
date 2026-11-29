@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/config"
+	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -29,6 +31,7 @@ type fakeCore struct {
 	exportable  []string
 	roleChanges []string
 	stunProbes  []peer.ID
+	coordinates []peer.ID
 }
 
 type fakeClipboard struct {
@@ -117,6 +120,11 @@ func (f *fakeCore) SetSTUNMode(_ context.Context, mode string) error {
 func (f *fakeCore) ProbeSTUNPeer(_ context.Context, id peer.ID) (node.STUNObservation, error) {
 	f.stunProbes = append(f.stunProbes, id)
 	return node.STUNObservation{Provider: id.String(), Endpoint: "198.51.100.1:4000", RTT: time.Millisecond}, f.err
+}
+
+func (f *fakeCore) CoordinatePeer(_ context.Context, id peer.ID) (coordination.Session, error) {
+	f.coordinates = append(f.coordinates, id)
+	return coordination.Session{Peer: id.String(), State: coordination.StateScheduled}, f.err
 }
 
 func TestPeerNumbersRemainStableAsPeersAreAdded(t *testing.T) {
@@ -307,6 +315,70 @@ func TestPingCommandUsesPeerCoreAndRecordsRTT(t *testing.T) {
 	}
 	if m.peers[participant].RTT != core.rtt {
 		t.Fatalf("recorded RTT = %s, want %s", m.peers[participant].RTT, core.rtt)
+	}
+}
+
+func TestCoordinateCommandUsesCoreAndRendersDiagnostics(t *testing.T) {
+	localID, targetID := testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{PeerID: targetID, Connected: false})
+	core.snapshot.CoordinationCoordinators = 2
+	core.snapshot.Coordination = []coordination.Session{{ID: "session", Peer: targetID.String(), Coordinator: testPeerID(t).String(), State: coordination.StateScheduled, CandidateCount: 4, Transport: "quic-v1", Attempted: 1}}
+	m := newModel(context.Background(), core, "0.5.8")
+	view := strings.Join(m.renderOverview(120), "\n")
+	for _, want := range []string{"2 coordinators", "last scheduled", "quic-v1", "4 candidates"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("coordination overview missing %q: %s", want, view)
+		}
+	}
+	m.input.Set("coordinate 1")
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("coordinate command did not start")
+	}
+	result, ok := cmd().(coordinationResultMsg)
+	if !ok || result.err != nil || len(core.coordinates) != 1 || core.coordinates[0] != targetID {
+		t.Fatalf("coordination result=%+v targets=%v", result, core.coordinates)
+	}
+	updated, _ := m.Update(result)
+	if !strings.Contains(strings.Join(updated.(model).output, "\n"), "Coordination scheduled") {
+		t.Fatal("coordinate result was not displayed")
+	}
+}
+
+func TestCoordinationRejectedRequestAppearsInOverviewAndEvents(t *testing.T) {
+	target := testPeerID(t)
+	core := testCore(testPeerID(t), node.PeerSummary{PeerID: target})
+	core.snapshot.CoordinationStats = coordination.Stats{
+		RejectedRequests: 1,
+		FailedSessions:   1,
+		LastRejected:     "no eligible direct QUIC candidates: loopback candidate rejected",
+		LastRejectedAt:   time.Now(),
+		Candidates: coordination.CandidateDiagnostics{
+			Rejected: 1,
+			Reasons:  []string{"loopback candidate rejected"},
+		},
+	}
+	core.snapshot.Coordination = []coordination.Session{{ID: "failed", Peer: target.String(), State: coordination.StateFailed}}
+	m := newModel(context.Background(), core, "0.5.8")
+	view := strings.Join(m.renderOverview(140), "\n")
+	for _, want := range []string{"0 active", "sessions failed 1", "requests rejected 1", "loopback candidate rejected", "candidates rejected 1"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("coordination rejection diagnostics missing %q: %s", want, view)
+		}
+	}
+	line := formatEvent(time.Now(), node.Event{Kind: "coordination-rejected", PeerID: target, Err: context.DeadlineExceeded})
+	if !strings.Contains(line, "request rejected") || !strings.Contains(line, "deadline exceeded") {
+		t.Fatalf("rejected coordination event is not informative: %s", line)
+	}
+	core.err = errors.New("loopback candidate rejected")
+	m.input.Set("coordinate 1")
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("coordinate command was not scheduled")
+	}
+	updated, _ := m.Update(cmd())
+	if !strings.Contains(strings.Join(updated.(model).output, "\n"), "Coordination request rejected") {
+		t.Fatal("pre-session error was reported as a failed session")
 	}
 }
 
