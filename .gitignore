@@ -14,7 +14,9 @@
 .env.*
 *.network.json
 network-state.json
+network.json
 last-run.json
+active-profile.json
 *.lock
 
 # Build and test artifacts

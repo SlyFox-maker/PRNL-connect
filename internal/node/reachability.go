@@ -1,0 +1,303 @@
+package node
+
+import (
+	"net/netip"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
+)
+
+const reachabilityLifetime = 30 * time.Minute
+const maxReachabilityAddresses = 50
+
+// AddressReachability records a local check result, not a live connection.
+type AddressReachability struct {
+	Address     string
+	Status      string
+	Source      string
+	LastChecked time.Time
+	Current     bool
+}
+
+// ObservedExternalAddress is an unverified address reported by a connected
+// Identify peer. This application-level diagnostic record is not itself used
+// as a dial hint; libp2p may separately aggregate the same report in host.Addrs.
+type ObservedExternalAddress struct {
+	Address      string
+	SourcePeerID string
+	Scope        string
+	Status       string
+	LastObserved time.Time
+}
+
+// ReachabilitySnapshot is a copy of local observations at one point in time.
+type ReachabilitySnapshot struct {
+	Global          string
+	IPv4            string
+	IPv6            string
+	Source          string
+	LastChecked     time.Time
+	Current         bool
+	Addresses       []AddressReachability
+	PublicAddresses []string
+	Observed        []ObservedExternalAddress
+}
+
+type reachabilityCheck struct {
+	status string
+	at     time.Time
+}
+
+// reachabilityManager keeps v1 global and v2 address results independent.
+type reachabilityManager struct {
+	mu        sync.RWMutex
+	global    reachabilityCheck
+	confirmed map[string]reachabilityCheck
+	listening []string
+	observed  map[string]ObservedExternalAddress
+}
+
+func newReachabilityManager() *reachabilityManager {
+	return &reachabilityManager{confirmed: make(map[string]reachabilityCheck), observed: make(map[string]ObservedExternalAddress)}
+}
+
+func observedScope(address multiaddr.Multiaddr) string {
+	if address == nil {
+		return "invalid"
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+		return "relay path"
+	}
+	for _, protocol := range []int{multiaddr.P_IP4, multiaddr.P_IP6} {
+		raw, err := address.ValueForProtocol(protocol)
+		if err != nil {
+			continue
+		}
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			return "invalid"
+		}
+		switch {
+		case ip.IsLoopback():
+			return "loopback"
+		case ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified():
+			return "private/local"
+		case ip.IsGlobalUnicast() && !ip.IsMulticast():
+			return "global-looking"
+		default:
+			return "non-public"
+		}
+	}
+	return "non-IP"
+}
+
+func (m *reachabilityManager) observe(address multiaddr.Multiaddr, source peer.ID, at time.Time) bool {
+	if address == nil || source == "" {
+		return false
+	}
+	raw := address.String()
+	key := source.String() + "\x00" + raw
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.observed[key]; ok {
+		existing.LastObserved = at
+		m.observed[key] = existing
+		return false
+	}
+	if len(m.observed) >= maxReachabilityAddresses {
+		var oldestKey string
+		var oldest time.Time
+		for candidate, item := range m.observed {
+			if oldestKey == "" || item.LastObserved.Before(oldest) {
+				oldestKey, oldest = candidate, item.LastObserved
+			}
+		}
+		delete(m.observed, oldestKey)
+	}
+	m.observed[key] = ObservedExternalAddress{
+		Address: raw, SourcePeerID: source.String(), Scope: observedScope(address),
+		Status: "observed · unconfirmed", LastObserved: at,
+	}
+	return true
+}
+
+func reachabilityName(value network.Reachability) string {
+	switch value {
+	case network.ReachabilityPublic:
+		return "public"
+	case network.ReachabilityPrivate:
+		return "private"
+	default:
+		return "unknown"
+	}
+}
+
+func (m *reachabilityManager) updateGlobal(value network.Reachability, at time.Time) bool {
+	status := reachabilityName(value)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := m.global.status != status
+	m.global = reachabilityCheck{status: status, at: at}
+	return changed
+}
+
+// publicIPFamily ignores DNS and non-public IPs for per-family proof.
+func publicIPFamily(address multiaddr.Multiaddr) int {
+	if address == nil || !manet.IsPublicAddr(address) {
+		return 0
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+		return 0
+	}
+	if raw, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		if ip, err := netip.ParseAddr(raw); err == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			return 4
+		}
+	}
+	if raw, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		if ip, err := netip.ParseAddr(raw); err == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			return 6
+		}
+	}
+	return 0
+}
+
+func (m *reachabilityManager) updateConfirmed(reachable, unreachable, unknown []multiaddr.Multiaddr, at time.Time) bool {
+	next := make(map[string]reachabilityCheck)
+	add := func(addresses []multiaddr.Multiaddr, status string) {
+		for _, address := range addresses {
+			if len(next) >= maxReachabilityAddresses || publicIPFamily(address) == 0 {
+				continue
+			}
+			next[address.String()] = reachabilityCheck{status: status, at: at}
+		}
+	}
+	add(unknown, "unknown")
+	add(unreachable, "private")
+	add(reachable, "public")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := len(m.confirmed) != len(next)
+	for address, check := range next {
+		if old, ok := m.confirmed[address]; !ok || old.status != check.status {
+			changed = true
+		}
+	}
+	m.confirmed = next
+	return changed
+}
+
+func (m *reachabilityManager) setListening(addresses []multiaddr.Multiaddr) {
+	listening := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		if address != nil && len(listening) < maxReachabilityAddresses {
+			listening = append(listening, address.String())
+		}
+	}
+	sort.Strings(listening)
+	m.mu.Lock()
+	m.listening = listening
+	m.mu.Unlock()
+}
+
+func fresh(check reachabilityCheck, now time.Time) bool {
+	return !check.at.IsZero() && !check.at.After(now.Add(time.Minute)) && now.Sub(check.at) <= reachabilityLifetime
+}
+
+func (m *reachabilityManager) snapshot(now time.Time) ReachabilitySnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	result := ReachabilitySnapshot{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}
+	if fresh(m.global, now) {
+		result.Global = m.global.status
+		result.Source = "autonat-v1"
+		result.LastChecked = m.global.at
+		result.Current = true
+	} else if !m.global.at.IsZero() {
+		result.Source = "stale"
+		result.LastChecked = m.global.at
+	}
+	var v4Public, v6Public, v4Private, v6Private, v4Unknown, v6Unknown bool
+	for address, check := range m.confirmed {
+		multiaddress, err := multiaddr.NewMultiaddr(address)
+		if err != nil || !fresh(check, now) {
+			continue
+		}
+		switch publicIPFamily(multiaddress) {
+		case 4:
+			v4Public = v4Public || check.status == "public"
+			v4Private = v4Private || check.status == "private"
+			v4Unknown = v4Unknown || check.status == "unknown"
+		case 6:
+			v6Public = v6Public || check.status == "public"
+			v6Private = v6Private || check.status == "private"
+			v6Unknown = v6Unknown || check.status == "unknown"
+		}
+		if check.status == "public" {
+			result.PublicAddresses = append(result.PublicAddresses, address)
+		}
+		if check.at.After(result.LastChecked) {
+			result.LastChecked = check.at
+		}
+	}
+	if v4Public {
+		result.IPv4 = "public"
+	} else if v4Private && !v4Unknown {
+		result.IPv4 = "private"
+	}
+	if v6Public {
+		result.IPv6 = "public"
+	} else if v6Private && !v6Unknown {
+		result.IPv6 = "private"
+	}
+	if v4Public || v6Public {
+		result.Global = "public"
+		result.Source = "autonat-v2"
+		result.Current = true
+	} else if result.Global == "unknown" && result.IPv4 == "private" && result.IPv6 == "private" {
+		result.Global = "private"
+		result.Source = "autonat-v2"
+		result.Current = true
+	}
+	if (v4Private || v4Unknown || v6Private || v6Unknown) && !fresh(m.global, now) && result.Source != "autonat-v2" {
+		result.Source = "autonat-v2"
+		result.Current = true
+	}
+	for _, address := range m.listening {
+		entry := AddressReachability{Address: address, Status: "unknown", Source: "none"}
+		if check, ok := m.confirmed[address]; ok {
+			entry.LastChecked = check.at
+			if fresh(check, now) {
+				entry.Status = check.status
+				entry.Source = "autonat-v2"
+				entry.Current = true
+			} else {
+				entry.Source = "stale"
+			}
+		}
+		result.Addresses = append(result.Addresses, entry)
+	}
+	for _, item := range m.observed {
+		if now.Sub(item.LastObserved) > reachabilityLifetime || item.LastObserved.After(now.Add(time.Minute)) {
+			continue
+		}
+		result.Observed = append(result.Observed, item)
+	}
+	sort.Slice(result.Observed, func(i, j int) bool {
+		if result.Observed[i].LastObserved.Equal(result.Observed[j].LastObserved) {
+			if result.Observed[i].Address == result.Observed[j].Address {
+				return result.Observed[i].SourcePeerID < result.Observed[j].SourcePeerID
+			}
+			return result.Observed[i].Address < result.Observed[j].Address
+		}
+		return result.Observed[i].LastObserved.After(result.Observed[j].LastObserved)
+	})
+	slices.Sort(result.PublicAddresses)
+	return result
+}

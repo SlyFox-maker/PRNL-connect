@@ -23,6 +23,7 @@ const (
 	wizardPrevious
 	wizardMode
 	wizardBootstrapAddress
+	wizardNetworkPath
 	wizardPort
 	wizardConfirm
 )
@@ -32,6 +33,7 @@ type wizardModel struct {
 	clipboard      clipboardService
 	version        string
 	screen         wizardScreen
+	blockedProfile string
 	last           config.Config
 	hasLast        bool
 	identityPath   string
@@ -42,6 +44,8 @@ type wizardModel struct {
 	port           textField
 	portEdited     bool
 	address        textField
+	networkPath    textField
+	network        config.NetworkConfig
 	message        string
 	pasteRequestID uint64
 	result         config.Config
@@ -59,6 +63,19 @@ type profileLoadResultMsg struct {
 	err          error
 }
 
+type wizardNetworkResultMsg struct {
+	path    string
+	network config.NetworkConfig
+	err     error
+}
+
+func loadWizardNetworkCmd(path string) tea.Cmd {
+	return func() tea.Msg {
+		network, err := config.ReadNetworkConfig(path)
+		return wizardNetworkResultMsg{path: path, network: network, err: err}
+	}
+}
+
 func loadProfileCmd(name, identityPath string) tea.Cmd {
 	return func() tea.Msg {
 		cfg, found, err := config.LoadProfile(name)
@@ -72,10 +89,28 @@ func loadProfileCmd(name, identityPath string) tea.Cmd {
 
 // RunWizard displays the first-run/recent-settings menu and returns a confirmed configuration.
 func RunWizard(ctx context.Context, version string) (config.Config, bool, error) {
+	return runWizard(ctx, version, "", false)
+}
+
+// RunWizardAfterProfileConflict asks the user to select a different profile
+// after another process already acquired the requested identity.
+func RunWizardAfterProfileConflict(ctx context.Context, version, blockedProfile string) (config.Config, bool, error) {
+	return runWizard(ctx, version, blockedProfile, true)
+}
+
+func runWizard(ctx context.Context, version, blockedProfile string, identityConflict bool) (config.Config, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	m := newWizardModel(ctx, version, config.Config{}, false)
+	m.blockedProfile = blockedProfile
+	if identityConflict {
+		if blockedProfile != "" {
+			m.message = fmt.Sprintf("Profile %q is already running. Choose another profile or create a new one.", blockedProfile)
+		} else {
+			m.message = "The requested identity is already in use. Choose another profile or create a new one."
+		}
+	}
 	program := tea.NewProgram(m, tea.WithContext(ctx))
 	final, err := program.Run()
 	if err != nil {
@@ -146,7 +181,7 @@ func (m *wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.message = ""
 		}
 	case clipboardPasteResultMsg:
-		if msg.requestID != m.pasteRequestID || m.screen != wizardBootstrapAddress && m.screen != wizardPort {
+		if msg.requestID != m.pasteRequestID || m.screen != wizardBootstrapAddress && m.screen != wizardPort && m.screen != wizardNetworkPath {
 			break
 		}
 		if msg.err != nil {
@@ -154,13 +189,33 @@ func (m *wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.insertText(msg.text)
 		}
+	case wizardNetworkResultMsg:
+		if msg.err != nil {
+			m.message = "Network invitation is invalid: " + msg.err.Error()
+		} else {
+			m.network = msg.network
+			m.bootstrap = false
+			m.port.Set("0")
+			m.address.Set("")
+			m.screen = wizardConfirm
+			m.message = ""
+		}
 	}
 	return m, nil
 }
 
 func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
-	if m.screen == wizardBootstrapAddress || m.screen == wizardPort {
+	if m.screen == wizardBootstrapAddress || m.screen == wizardPort || m.screen == wizardNetworkPath {
+		if m.screen == wizardNetworkPath && (key.Code == tea.KeyEnter || key.Code == tea.KeyReturn) {
+			path := strings.TrimSpace(m.networkPath.String())
+			if path == "" {
+				m.message = "Enter the path to a network.json invitation."
+				return m, nil
+			}
+			m.message = "Validating network invitation…"
+			return m, loadWizardNetworkCmd(path)
+		}
 		if clipboardPasteKey(key) {
 			m.pasteRequestID++
 			return m, pasteClipboardCmd(m.ctx, m.clipboard, m.pasteRequestID)
@@ -168,6 +223,8 @@ func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if key.Code != tea.KeyEscape && key.Code != tea.KeyEnter && key.Code != tea.KeyReturn {
 			if m.screen == wizardBootstrapAddress {
 				m.address.Key(key)
+			} else if m.screen == wizardNetworkPath {
+				m.networkPath.Key(key)
 			} else if key.Text != "" && allDigits(key.Text) {
 				if !m.portEdited {
 					m.port.Set("")
@@ -187,6 +244,10 @@ func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			dir, err := config.ProfileDir(name)
 			if err != nil {
 				m.message = err.Error()
+				return m, nil
+			}
+			if name == m.blockedProfile {
+				m.message = "This profile is already running. Enter a different name or choose another profile."
 				return m, nil
 			}
 			m.message = "Loading profile…"
@@ -211,6 +272,8 @@ func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.screen = wizardProfile
 		case wizardBootstrapAddress:
 			m.screen = wizardMode
+		case wizardNetworkPath:
+			m.screen = wizardMode
 		case wizardPort:
 			if m.bootstrap {
 				m.screen = wizardMode
@@ -220,6 +283,8 @@ func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case wizardConfirm:
 			if m.bootstrap {
 				m.screen = wizardPort
+			} else if m.network.NetworkID != "" {
+				m.screen = wizardNetworkPath
 			} else {
 				m.screen = wizardBootstrapAddress
 			}
@@ -263,6 +328,9 @@ func (m *wizardModel) insertText(value string) {
 			m.portEdited = true
 			m.message = ""
 		}
+	case wizardNetworkPath:
+		m.networkPath.Insert(value)
+		m.message = ""
 	}
 }
 
@@ -271,7 +339,7 @@ func (m *wizardModel) choiceCount() int {
 	case wizardMenu:
 		return 2
 	case wizardMode:
-		return 3
+		return 4
 	case wizardPrevious:
 		return 3
 	case wizardProfile:
@@ -306,13 +374,23 @@ func (m *wizardModel) accept() {
 	case wizardMode:
 		switch m.choices {
 		case 0:
+			m.network = config.NetworkConfig{}
 			m.bootstrap, m.screen, m.choices, m.portEdited = true, wizardPort, 0, false
 			m.port.Set("4001")
 		case 1:
+			m.network = config.NetworkConfig{}
 			m.bootstrap, m.choices = false, 0
 			m.address.Set(m.last.BootstrapPeer)
 			m.screen = wizardBootstrapAddress
 		case 2:
+			path, err := config.NetworkConfigPathFor(m.profileName)
+			if err != nil {
+				m.message = err.Error()
+				return
+			}
+			m.networkPath.Set(path)
+			m.screen = wizardNetworkPath
+		case 3:
 			m.screen, m.choices = wizardPrevious, 0
 		}
 	case wizardBootstrapAddress:
@@ -335,10 +413,17 @@ func (m *wizardModel) accept() {
 			IdentityPath:    m.identityPath,
 			Bootstrap:       m.bootstrap,
 			Profile:         m.profileName,
+			NetworkID:       config.NetworkID,
+			EntryPoints:     append([]string(nil), m.network.EntryPoints...),
 			Headless:        false,
 		}
 		if !m.bootstrap {
-			cfg.BootstrapPeer = strings.TrimSpace(m.address.String())
+			if m.network.NetworkID != "" {
+				cfg.NetworkID = m.network.NetworkID
+				cfg.NetworkFile = m.networkPath.String()
+			} else {
+				cfg.BootstrapPeer = strings.TrimSpace(m.address.String())
+			}
 		}
 		m.result, m.selected = cfg, true
 	}
@@ -352,7 +437,7 @@ func (m *wizardModel) View() tea.View {
 	case wizardMenu:
 		body = append(body, "Select or create a local node profile:", wizardChoice(0, m.choices, "Profile: "+m.profile.String()), wizardChoice(1, m.choices, "Quit"))
 	case wizardMode:
-		body = append(body, "Select node mode:", wizardChoice(0, m.choices, "Bootstrap Node"), wizardChoice(1, m.choices, "Peer Node"), wizardChoice(2, m.choices, "Back"))
+		body = append(body, "Select node mode:", wizardChoice(0, m.choices, "Bootstrap Node"), wizardChoice(1, m.choices, "Peer Node"), wizardChoice(2, m.choices, "Import network.json invitation"), wizardChoice(3, m.choices, "Back"))
 	case wizardPrevious:
 		body = append(body, "Profile: "+m.profileName, wizardChoice(0, m.choices, "Use previous configuration"), wizardChoice(1, m.choices, "Configure this profile"), wizardChoice(2, m.choices, "Back"))
 	case wizardProfile:
@@ -362,6 +447,8 @@ func (m *wizardModel) View() tea.View {
 		body = append(body, activeFieldStyle.Render(m.address.View(width-4)))
 		body = append(body, mutedStyle.Render("Paste: Ctrl+Shift+V, Ctrl+V, or Shift+Insert · ←/→ move · Backspace/Delete edit"))
 		body = append(body, "")
+	case wizardNetworkPath:
+		body = append(body, "Path to a portable network.json invitation:", activeFieldStyle.Render(m.networkPath.View(width-4)), mutedStyle.Render("The invitation contains entry points and compatible protocol versions only."))
 	case wizardPort:
 		body = append(body, "Choose a local TCP listening port (1–65535):", "Port  "+activeFieldStyle.Render(m.port.View(min(12, width-8))), "")
 	case wizardConfirm:
@@ -371,8 +458,12 @@ func (m *wizardModel) View() tea.View {
 		}
 		body = append(body, "Confirm startup configuration:", "Mode       "+mode, "Listen     /ip4/0.0.0.0/tcp/"+m.port.String(), "Identity   "+m.identityPath+" (persistent)")
 		if !m.bootstrap {
-			body = append(body, "Bootstrap  ")
-			body = append(body, wrapAddress(m.address.String(), width)...)
+			if m.network.NetworkID != "" {
+				body = append(body, "Network    "+m.network.NetworkID, fmt.Sprintf("Entry points  %d", len(m.network.EntryPoints)))
+			} else {
+				body = append(body, "Bootstrap  ")
+				body = append(body, wrapAddress(m.address.String(), width)...)
+			}
 		}
 		body = append(body, "", connectedStyle.Render("Press Enter to start"))
 	}
@@ -430,7 +521,7 @@ func validateWizardConfig(cfg config.Config) error {
 			return fmt.Errorf("invalid listening multiaddress")
 		}
 	}
-	if cfg.BootstrapPeer != "" || !cfg.Bootstrap {
+	if cfg.BootstrapPeer != "" || !cfg.Bootstrap && len(cfg.EntryPoints) == 0 {
 		if _, err := parseBootstrapAddress(cfg.BootstrapPeer); err != nil {
 			return fmt.Errorf("invalid bootstrap multiaddress")
 		}

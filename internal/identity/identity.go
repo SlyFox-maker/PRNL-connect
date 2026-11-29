@@ -11,6 +11,9 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 )
 
+// ErrProfileInUse indicates that another process holds the identity lock.
+var ErrProfileInUse = errors.New("identity profile is already in use")
+
 // LoadOrCreate reads a private key from path or creates and stores a new Ed25519 key.
 func LoadOrCreate(path string) (crypto.PrivKey, error) {
 	data, err := os.ReadFile(path)
@@ -81,7 +84,7 @@ func AcquireProfileLock(identityPath string) (func(), error) {
 	}
 	if err := lockFile(file); err != nil {
 		_ = file.Close()
-		return nil, fmt.Errorf("identity profile is already in use (%s): %w", identityPath, err)
+		return nil, fmt.Errorf("%w (%s): %v", ErrProfileInUse, identityPath, err)
 	}
 	var once sync.Once
 	return func() { once.Do(func() { _ = file.Close() }) }, nil

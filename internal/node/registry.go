@@ -28,34 +28,37 @@ const (
 
 // PeerRecord distinguishes authenticated state from a third-party hint.
 type PeerRecord struct {
-	PeerID           string    `json:"peer_id"`
-	Version          string    `json:"version,omitempty"`
-	Roles            []string  `json:"roles,omitempty"`
-	Capabilities     []string  `json:"capabilities,omitempty"`
-	ControlProtocols []string  `json:"control_protocols,omitempty"`
-	ProxyProtocols   []string  `json:"proxy_protocols,omitempty"`
-	Transports       []string  `json:"transports,omitempty"`
-	Addresses        []string  `json:"addresses,omitempty"`
-	Source           string    `json:"source"`
-	LastSeen         time.Time `json:"last_seen"`
-	LastConnected    time.Time `json:"last_connected,omitempty"`
-	Revision         uint64    `json:"revision"`
-	Incarnation      string    `json:"incarnation,omitempty"`
-	Confidence       string    `json:"confidence"` // direct, indirect, or historical
+	PeerID               string                     `json:"peer_id"`
+	Version              string                     `json:"version,omitempty"`
+	Roles                []string                   `json:"roles,omitempty"`
+	Capabilities         []string                   `json:"capabilities,omitempty"`
+	ControlProtocols     []string                   `json:"control_protocols,omitempty"`
+	ProxyProtocols       []string                   `json:"proxy_protocols,omitempty"`
+	Transports           []string                   `json:"transports,omitempty"`
+	Addresses            []string                   `json:"addresses,omitempty"`
+	Source               string                     `json:"source"`
+	LastSeen             time.Time                  `json:"last_seen"`
+	LastConnected        time.Time                  `json:"last_connected,omitempty"`
+	Revision             uint64                     `json:"revision"`
+	Incarnation          string                     `json:"incarnation,omitempty"`
+	Confidence           string                     `json:"confidence"` // direct, indirect, or historical
+	ReportedReachability *control.ReachabilityState `json:"reported_reachability,omitempty"`
 }
 
 // NeighborRecord describes a live direct neighbor, never an inferred route.
 type NeighborRecord struct {
-	PeerID             string         `json:"peer_id"`
-	LocalTransports    []string       `json:"local_transports"`
-	RemoteTransports   []string       `json:"remote_transports"`
-	VerifiedTransports []string       `json:"verified_transports"`
-	Connections        map[string]int `json:"connections"`
-	Plane              string         `json:"plane"`
-	RTT                time.Duration  `json:"rtt"`
-	LastChecked        time.Time      `json:"last_checked"`
-	TransitControl     bool           `json:"transit_control"`
-	TransitData        bool           `json:"transit_data"`
+	PeerID               string         `json:"peer_id"`
+	ConnectionType       string         `json:"connection_type,omitempty"`
+	LocalTransports      []string       `json:"local_transports"`
+	RemoteTransports     []string       `json:"remote_transports"`
+	VerifiedTransports   []string       `json:"verified_transports"`
+	Connections          map[string]int `json:"connections"`
+	Plane                string         `json:"plane"`
+	RTT                  time.Duration  `json:"rtt"`
+	LastChecked          time.Time      `json:"last_checked"`
+	TransitControl       bool           `json:"transit_control"`
+	TransitData          bool           `json:"transit_data"`
+	ReportedReachability string         `json:"reported_reachability,omitempty"`
 }
 
 // RouteCandidate is local information. It does not authorize forwarding.
@@ -116,9 +119,9 @@ func validAddresses(addresses []string, expected string) bool {
 				return false
 			}
 		}
-		if rawID, err := addr.ValueForProtocol(multiaddr.P_P2P); err == nil {
-			id, err := peer.Decode(rawID)
-			if err != nil || id.String() != expected {
+		if _, err := addr.ValueForProtocol(multiaddr.P_P2P); err == nil {
+			info, err := peer.AddrInfoFromP2pAddr(addr)
+			if err != nil || info.ID.String() != expected || len(info.Addrs) != 1 {
 				return false
 			}
 		}
@@ -139,7 +142,7 @@ func (r *registry) observeState(state control.State, source string, now time.Tim
 	if !exists && len(r.peers) >= maxRegistryPeers {
 		return false
 	}
-	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: append([]string(nil), state.ListenAddresses...), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct"}
+	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: retainRelayHints(state.ListenAddresses, old.Addresses, state.PeerID), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
 	return !exists || old.Revision != state.Revision || old.Incarnation != state.Incarnation || old.Confidence != "direct"
 }
 
@@ -171,10 +174,20 @@ func (r *registry) peerSnapshot() []PeerRecord {
 		record.ProxyProtocols = append([]string(nil), record.ProxyProtocols...)
 		record.Transports = append([]string(nil), record.Transports...)
 		record.Addresses = append([]string(nil), record.Addresses...)
+		record.ReportedReachability = cloneReachability(record.ReportedReachability)
 		out = append(out, record)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
 	return out
+}
+
+func cloneReachability(value *control.ReachabilityState) *control.ReachabilityState {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	copy.PublicAddresses = append([]string(nil), value.PublicAddresses...)
+	return &copy
 }
 
 func (r *registry) neighborSnapshot() []NeighborRecord {
@@ -242,15 +255,67 @@ func (r *registry) markConnected(id string, addresses []string, now time.Time) {
 		record = PeerRecord{PeerID: id, Source: "connection", Confidence: "indirect"}
 	}
 	if len(addresses) > 0 && validAddresses(addresses, id) {
-		record.Addresses = append([]string(nil), addresses...)
+		record.Addresses = retainRelayHints(addresses, record.Addresses, id)
 	}
 	record.LastSeen = now
 	record.LastConnected = now
 	r.peers[id] = record
 }
 
+// retainRelayHints keeps a previously authenticated circuit address as a dial
+// hint when a newer direct connection or declaration replaces the address list.
+// It does not claim that the reservation is still active.
+func retainRelayHints(current, previous []string, expected string) []string {
+	result := append([]string(nil), current...)
+	for _, raw := range previous {
+		if len(result) >= 16 || slices.Contains(result, raw) || !validAddresses([]string{raw}, expected) {
+			continue
+		}
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err == nil && transportFor(address) == "libp2p-relay-v2" {
+			result = append(result, raw)
+		}
+	}
+	return result
+}
+
 func (r *registry) setManualEntry(id string, addresses []string, now time.Time) bool {
 	return r.setEntryPoint(id, addresses, "manual", now)
+}
+
+func (r *registry) addManualEntries(entries map[string][]string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	newPeers := 0
+	for id, addresses := range entries {
+		if id == r.local || !validPeerID(id) || !validAddresses(addresses, id) {
+			return false
+		}
+		if _, exists := r.peers[id]; !exists {
+			newPeers++
+		}
+	}
+	if len(r.peers)+newPeers > maxRegistryPeers {
+		return false
+	}
+	for id, addresses := range entries {
+		record := r.peers[id]
+		record.PeerID = id
+		if record.Source == "" || record.Confidence == "historical" {
+			record.Source = "configuration"
+		}
+		if record.Confidence == "" {
+			record.Confidence = "indirect"
+		}
+		for _, address := range addresses {
+			if !slices.Contains(record.Addresses, address) && len(record.Addresses) < 16 {
+				record.Addresses = append(record.Addresses, address)
+			}
+		}
+		record.LastSeen = now
+		r.peers[id] = record
+	}
+	return true
 }
 
 func (r *registry) addConfiguredEntry(id string, addresses []string, now time.Time) bool {

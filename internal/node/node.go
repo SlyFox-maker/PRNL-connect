@@ -5,19 +5,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	libp2p "github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/event"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	routingdiscovery "github.com/libp2p/go-libp2p/p2p/discovery/routing"
+	"github.com/libp2p/go-libp2p/p2p/host/autorelay"
+	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
+	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
+	"github.com/libp2p/go-libp2p/p2p/protocol/identify"
 	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/control"
@@ -35,63 +44,90 @@ const (
 
 // Options configures one Pornaul node.
 type Options struct {
-	ListenAddresses []string
-	Bootstrap       bool
-	BootstrapPeer   string
-	Version         string
-	RegistryPath    string
+	ListenAddresses     []string
+	Bootstrap           bool
+	BootstrapPeer       string
+	EntryPoints         []string
+	Version             string
+	RegistryPath        string
+	Relay               bool
+	RelayMode           string
+	RelayLimits         RelayLimits
+	RelayDiagnostic     bool
+	ForceRelay          string
+	BlockDirectPeer     string
+	RelayOnlyPeer       string
+	DisableHolePunching bool
+	HolePunchLocalTest  bool
 }
 
 // Event describes a connection or discovery event for the CLI or a future local API.
 type Event struct {
-	Kind        string
-	PeerID      peer.ID
-	NextHop     peer.ID
-	Connections int
-	RTT         time.Duration
-	Err         error
-	Roles       []string
-	Revision    uint64
+	Kind             string
+	PeerID           peer.ID
+	NextHop          peer.ID
+	Connections      int
+	RTT              time.Duration
+	Err              error
+	Roles            []string
+	Revision         uint64
+	Reachability     string
+	IPv4Reachability string
+	IPv6Reachability string
 }
 
 // PeerSummary is a read-only view of one peer known to the routing or connection layers.
 type PeerSummary struct {
-	PeerID       peer.ID
-	Addresses    []string
-	Connected    bool
-	Bootstrap    bool
-	RTT          time.Duration
-	LastActivity time.Time
+	PeerID             peer.ID
+	Addresses          []string
+	Connected          bool
+	ConnectionType     string
+	DirectConnections  int
+	RelayedConnections int
+	UpgradeStatus      string
+	Bootstrap          bool
+	RTT                time.Duration
+	LastActivity       time.Time
 }
 
 // Snapshot contains point-in-time node and peer state for diagnostics and frontends.
 type Snapshot struct {
-	PeerID             peer.ID
-	ListenAddresses    []string
-	Mode               string // Display label for the startup role; DHTMode reports the DHT policy.
-	BootstrapPeer      peer.ID
-	BootstrapConnected bool
-	BootstrapError     string
-	KnownPeers         []PeerSummary
-	ConnectedPeers     int
-	RoutingPeers       []peer.ID
-	Roles              []string
-	BootstrapReady     bool
-	Reachability       string
-	DHTMode            string
-	DHTServing         bool
-	ControlReady       bool
-	ControlRevision    uint64
-	PeerRecords        []PeerRecord
-	Neighbors          []NeighborRecord
-	Routes             []RouteSummary
-	Recovery           RecoveryStatus
+	PeerID                    peer.ID
+	ListenAddresses           []string // Compatibility alias for advertised host addresses.
+	ListeningAddresses        []string // Actual active network listener addresses.
+	ObservedExternalAddresses []ObservedExternalAddress
+	AdvertisedAddresses       []AddressReachability // host.Addrs with local source and verification status.
+	Mode                      string                // Display label for the startup role; DHTMode reports the DHT policy.
+	BootstrapPeer             peer.ID
+	BootstrapConnected        bool
+	BootstrapError            string
+	KnownPeers                []PeerSummary
+	ConnectedPeers            int
+	RoutingPeers              []peer.ID
+	Roles                     []string
+	BootstrapReady            bool
+	Reachability              string
+	IPv4Reachability          string
+	IPv6Reachability          string
+	ReachabilitySource        string
+	ReachabilityChecked       time.Time
+	AddressReachability       []AddressReachability
+	DHTMode                   string
+	DHTServing                bool
+	ControlReady              bool
+	ControlRevision           uint64
+	PeerRecords               []PeerRecord
+	Neighbors                 []NeighborRecord
+	Routes                    []RouteSummary
+	Recovery                  RecoveryStatus
+	Relay                     RelaySnapshot
+	HolePunch                 HolePunchSnapshot
 }
 
 // RouteSummary is a route candidate with a status computed by the network core.
 type RouteSummary struct {
 	Route  RouteCandidate
-	Status string // direct, candidate, stale, or unavailable
+	Status string // direct, relayed, candidate, stale, or unavailable
 }
 
 // Node wraps a libp2p host, its DHT, and its discovery workers.
@@ -120,14 +156,27 @@ type Node struct {
 	latencies       map[peer.ID]time.Duration
 	isBootstrap     bool
 	roleMu          sync.Mutex
+	relayMode       atomic.Value // string: auto, enabled, or disabled
+	relayLastSwitch time.Time
 	dhtMu           sync.RWMutex
 	closeOnce       sync.Once
 	closeErr        error
+	reachability    *reachabilityManager
 	recoveryMu      sync.Mutex
 	retries         map[peer.ID]retryState
 	recoveryStatus  RecoveryStatus
 	recoveryWake    chan struct{}
 	dialSem         chan struct{}
+	relayMu         sync.RWMutex
+	relayService    *relay.Relay
+	relayStats      *relayServiceStats
+	relayLimits     RelayLimits
+	usedRelays      []string
+	relaySource     *relayCandidateSource
+	forcedRelay     *forcedRelayState
+	relayDiagnostic bool
+	holePunch       *holePunchMonitor
+	holePunchLocal  *holepunch.Service
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -147,6 +196,27 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	if len(options.ListenAddresses) == 0 {
 		return nil, fmt.Errorf("at least one listen address is required")
 	}
+	limits := options.RelayLimits
+	if limits == (RelayLimits{}) {
+		limits = DefaultRelayLimits()
+	}
+	limits = limits.withDefaults()
+	if err := limits.validate(); err != nil {
+		return nil, err
+	}
+	mode := options.RelayMode
+	if mode == "" {
+		mode = "auto"
+	}
+	if options.Relay && mode == "disabled" {
+		return nil, fmt.Errorf("Relay option conflicts with disabled Relay mode")
+	}
+	if options.Relay {
+		mode = "enabled"
+	}
+	if mode != "auto" && mode != "enabled" && mode != "disabled" {
+		return nil, fmt.Errorf("invalid relay mode %q", mode)
+	}
 	addresses := make([]multiaddr.Multiaddr, 0, len(options.ListenAddresses))
 	for _, raw := range options.ListenAddresses {
 		address, err := multiaddr.NewMultiaddr(raw)
@@ -156,6 +226,10 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		addresses = append(addresses, address)
 	}
 
+	localID, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("derive local peer ID: %w", err)
+	}
 	var bootstrapInfo *peer.AddrInfo
 	if options.BootstrapPeer != "" {
 		address, err := multiaddr.NewMultiaddr(options.BootstrapPeer)
@@ -166,17 +240,105 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		if err != nil {
 			return nil, fmt.Errorf("bootstrap address must include a peer ID: %w", err)
 		}
-		localID, err := peer.IDFromPrivateKey(key)
-		if err != nil {
-			return nil, fmt.Errorf("derive local peer ID: %w", err)
-		}
 		if info.ID == localID {
 			return nil, fmt.Errorf("cannot connect to this node's own Peer ID (%s); choose another profile or bootstrap address", localID)
 		}
 		bootstrapInfo = info
 	}
+	entryPoints := make(map[peer.ID][]string)
+	configuredPoints := append([]string(nil), options.EntryPoints...)
+	if options.BootstrapPeer != "" && !slices.Contains(configuredPoints, options.BootstrapPeer) {
+		configuredPoints = append(configuredPoints, options.BootstrapPeer)
+	}
+	if len(configuredPoints) > 32 {
+		return nil, fmt.Errorf("at most 32 configured entry points are supported")
+	}
+	for _, raw := range configuredPoints {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			return nil, fmt.Errorf("parse configured entry point: %w", err)
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil {
+			return nil, fmt.Errorf("configured entry point must include /p2p/<peer-id>: %w", err)
+		}
+		if info.ID == localID {
+			return nil, fmt.Errorf("configured entry point refers to this node's Peer ID")
+		}
+		record := PeerRecord{PeerID: info.ID.String(), Addresses: []string{raw}, LastSeen: time.Now()}
+		if len(usableRecordAddresses(record, time.Now())) == 0 {
+			return nil, fmt.Errorf("configured entry point has no usable IP address and port")
+		}
+		if !slices.Contains(entryPoints[info.ID], raw) {
+			entryPoints[info.ID] = append(entryPoints[info.ID], raw)
+		}
+	}
 
-	h, err := libp2p.New(libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true))
+	if !options.RelayDiagnostic && (options.ForceRelay != "" || options.BlockDirectPeer != "" || options.RelayOnlyPeer != "") {
+		return nil, fmt.Errorf("relay test options require diagnostic mode")
+	}
+	if options.HolePunchLocalTest && (!options.RelayDiagnostic || options.ForceRelay == "" || options.RelayOnlyPeer == "" || options.DisableHolePunching) {
+		return nil, fmt.Errorf("local hole punching test requires a forced relay, relay-only gate, and enabled hole punching")
+	}
+	if options.HolePunchLocalTest {
+		for _, address := range addresses {
+			value, err := address.ValueForProtocol(multiaddr.P_IP4)
+			if err != nil {
+				value, err = address.ValueForProtocol(multiaddr.P_IP6)
+			}
+			ip, parseErr := netip.ParseAddr(value)
+			if err != nil || parseErr != nil || !ip.IsLoopback() {
+				return nil, fmt.Errorf("local hole punching test requires loopback listen addresses")
+			}
+		}
+	}
+	var forcedInfo peer.AddrInfo
+	var forcedBase multiaddr.Multiaddr
+	if options.ForceRelay != "" {
+		localID, err := peer.IDFromPrivateKey(key)
+		if err != nil {
+			return nil, fmt.Errorf("derive local peer ID: %w", err)
+		}
+		forcedInfo, forcedBase, err = validateForcedRelay(options.ForceRelay, localID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var blocked peer.ID
+	if options.BlockDirectPeer != "" {
+		decoded, err := peer.Decode(options.BlockDirectPeer)
+		if err != nil {
+			return nil, fmt.Errorf("invalid blocked peer ID: %w", err)
+		}
+		blocked = decoded
+	}
+	var only peer.ID
+	if options.RelayOnlyPeer != "" {
+		decoded, err := peer.Decode(options.RelayOnlyPeer)
+		if err != nil {
+			return nil, fmt.Errorf("invalid relay-only peer ID: %w", err)
+		}
+		only = decoded
+		if options.ForceRelay != "" && only != forcedInfo.ID {
+			return nil, fmt.Errorf("-relay-only must name the peer in -relay-force")
+		}
+	}
+	source := &relayCandidateSource{}
+	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
+	var testGate *relayTestGater
+	if blocked != "" || only != "" {
+		testGate = &relayTestGater{blocked: blocked, only: only}
+		hostOptions = append(hostOptions, libp2p.ConnectionGater(testGate))
+	}
+	var hpGate *relayTestGater
+	if options.HolePunchLocalTest {
+		hpGate = testGate
+	}
+	hpMonitor := newHolePunchMonitor(!options.DisableHolePunching, options.HolePunchLocalTest, hpGate)
+	if !options.DisableHolePunching && !options.HolePunchLocalTest {
+		hostOptions = append(hostOptions, libp2p.EnableHolePunching(holepunch.WithTracer(hpMonitor)))
+	}
+	h, err := libp2p.New(hostOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("start libp2p host: %w", err)
 	}
@@ -198,33 +360,80 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 
 	ctx, cancel := context.WithCancel(parent)
 	n := &Node{
-		host:         h,
-		dht:          pornaulDHT,
-		ctx:          ctx,
-		cancel:       cancel,
-		events:       make(chan Event, 128),
-		pingQueue:    make(chan peer.ID, 128),
-		syncQueue:    make(chan syncRequest, 128),
-		discovered:   make(map[peer.ID]time.Time),
-		pinged:       make(map[peer.ID]struct{}),
-		lastActivity: make(map[peer.ID]time.Time),
-		latencies:    make(map[peer.ID]time.Duration),
-		retries:      make(map[peer.ID]retryState),
-		recoveryWake: make(chan struct{}, 1),
-		dialSem:      make(chan struct{}, 2),
-		isBootstrap:  options.Bootstrap,
-		registryPath: options.RegistryPath,
+		host:            h,
+		dht:             pornaulDHT,
+		ctx:             ctx,
+		cancel:          cancel,
+		events:          make(chan Event, 128),
+		pingQueue:       make(chan peer.ID, 128),
+		syncQueue:       make(chan syncRequest, 128),
+		discovered:      make(map[peer.ID]time.Time),
+		pinged:          make(map[peer.ID]struct{}),
+		lastActivity:    make(map[peer.ID]time.Time),
+		latencies:       make(map[peer.ID]time.Duration),
+		retries:         make(map[peer.ID]retryState),
+		recoveryWake:    make(chan struct{}, 1),
+		reachability:    newReachabilityManager(),
+		dialSem:         make(chan struct{}, 2),
+		relayLimits:     limits,
+		relaySource:     source,
+		forcedRelay:     &forcedRelayState{wake: make(chan struct{}, 1)},
+		relayDiagnostic: options.RelayDiagnostic,
+		holePunch:       hpMonitor,
+		isBootstrap:     options.Bootstrap,
+		registryPath:    options.RegistryPath,
 	}
+	n.relayMode.Store(mode)
+	if options.ForceRelay != "" {
+		n.forcedRelay.relayID = forcedInfo.ID
+		n.forcedRelay.base = forcedBase
+	}
+	defer func() {
+		if cleanupHost && n.holePunchLocal != nil {
+			_ = n.holePunchLocal.Close()
+		}
+	}()
 	n.registry = newRegistry(h.ID().String())
+	hpMonitor.setReporter(func(kind string, id peer.ID, err error) {
+		n.emit(Event{Kind: kind, PeerID: id, Err: err, Connections: n.ConnectionCount()})
+	})
+	if options.HolePunchLocalTest {
+		provider, ok := h.(interface{ IDService() identify.IDService })
+		if !ok {
+			_ = pornaulDHT.Close()
+			return nil, fmt.Errorf("libp2p host does not expose identify service for local DCUtR test")
+		}
+		service, err := holepunch.NewService(h, provider.IDService(), func() []multiaddr.Multiaddr { return h.Network().ListenAddresses() }, holepunch.WithTracer(hpMonitor))
+		if err != nil {
+			_ = pornaulDHT.Close()
+			return nil, fmt.Errorf("start local DCUtR test service: %w", err)
+		}
+		n.holePunchLocal = service
+	}
+	source.setRegistry(n.registry)
+	if options.RelayDiagnostic {
+		source.setReporter(func(kind string, id peer.ID, reason string) {
+			n.emit(Event{Kind: kind, PeerID: id, Err: errors.New(reason), Connections: n.ConnectionCount()})
+		})
+	}
 	if err := n.registry.load(options.RegistryPath, time.Now()); err != nil {
 		n.registryLoadErr = err
 	}
-	if bootstrapInfo != nil {
-		known := make([]string, 0, len(bootstrapInfo.Addrs))
-		for _, address := range bootstrapInfo.Addrs {
-			known = append(known, address.String())
+	for id, known := range entryPoints {
+		if !n.registry.addConfiguredEntry(id.String(), known, time.Now()) {
+			_ = pornaulDHT.Close()
+			return nil, fmt.Errorf("configured entry point %s could not be added to the local Peer Registry", id)
 		}
-		n.registry.addConfiguredEntry(bootstrapInfo.ID.String(), known, time.Now())
+		for _, raw := range known {
+			address, err := multiaddr.NewMultiaddr(raw)
+			if err != nil {
+				continue
+			}
+			info, err := peer.AddrInfoFromP2pAddr(address)
+			if err == nil {
+				n.host.Peerstore().AddAddrs(info.ID, info.Addrs, peerstore.TempAddrTTL)
+			}
+		}
 	}
 	n.restorePeerstore(time.Now())
 	if bootstrapInfo != nil {
@@ -234,12 +443,23 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	if options.Bootstrap {
 		roles = append(roles, "bootstrap")
 	}
+	if mode == "enabled" {
+		roles = append(roles, "relay")
+	}
 	version := options.Version
 	if version == "" {
-		version = "0.4.0"
+		version = "0.5.0"
 	}
 	n.control = control.New(h, version, roles)
+	if mode == "enabled" {
+		if err := n.startRelayService(); err != nil {
+			_ = pornaulDHT.Close()
+			return nil, fmt.Errorf("start relay service: %w", err)
+		}
+		n.relayLastSwitch = time.Now()
+	}
 	n.control.ConfigureExchange(n.receivedState, n.provideExchange, n.receivedExchange)
+	n.reachability.setListening(h.Addrs())
 	n.recoveryStatus.Candidates = len(n.recoveryCandidates(time.Now()))
 	if n.recoveryStatus.Candidates == 0 {
 		if options.Bootstrap {
@@ -252,14 +472,27 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		n.recoveryStatus.State = "starting"
 	}
 	n.notifier = &network.NotifyBundle{
-		ConnectedF: func(_ network.Network, conn network.Conn) { n.connectionChanged("connected", conn.RemotePeer()) },
+		ConnectedF: func(_ network.Network, conn network.Conn) { n.connectionChanged("connected", conn.RemotePeer(), conn) },
 		DisconnectedF: func(_ network.Network, conn network.Conn) {
 			if len(h.Network().ConnsToPeer(conn.RemotePeer())) == 0 {
-				n.connectionChanged("disconnected", conn.RemotePeer())
+				n.connectionChanged("disconnected", conn.RemotePeer(), conn)
+			} else {
+				n.connectionChanged("connection-removed", conn.RemotePeer(), conn)
 			}
 		},
 	}
 	h.Network().Notify(n.notifier)
+	reachabilitySub, err := h.EventBus().Subscribe([]any{
+		new(event.EvtLocalReachabilityChanged),
+		new(event.EvtHostReachableAddrsChanged),
+		new(event.EvtLocalAddressesUpdated),
+		new(event.EvtPeerIdentificationCompleted),
+	}, eventbus.BufSize(64))
+	if err != nil {
+		cancel()
+		_ = pornaulDHT.Close()
+		return nil, fmt.Errorf("subscribe to address and reachability events: %w", err)
+	}
 	cleanupHost = false
 	if n.registryLoadErr != nil {
 		n.emit(Event{Kind: "registry-load-failed", Err: n.registryLoadErr})
@@ -272,6 +505,16 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	go n.runSync()
 	n.workers.Add(1)
 	go n.runAddressUpdates()
+	n.workers.Add(1)
+	go n.runReachability(reachabilitySub)
+	n.workers.Add(1)
+	go n.runAutoRelayEvents()
+	n.workers.Add(1)
+	go n.runRelayPolicy()
+	if options.ForceRelay != "" {
+		n.workers.Add(1)
+		go n.runForcedRelay(forcedInfo, forcedBase)
+	}
 	n.startDiscovery(pornaulDHT)
 	return n, nil
 }
@@ -294,7 +537,77 @@ func (n *Node) ListenAddresses() []string {
 	for i, address := range addrs {
 		result[i] = address.Encapsulate(mustPeerID(n.PeerID())).String()
 	}
+	if n.forcedRelay != nil {
+		if address, _, _ := n.forcedRelay.snapshot(); address != "" {
+			result = append(result, address)
+		}
+	}
 	return result
+}
+
+// ExportableEntryPoints returns usable endpoints witnessed by authenticated
+// current connections or confirmed AutoNAT/AutoRelay observations. Diagnostic
+// paths and unverified registry claims are never exported.
+func (n *Node) ExportableEntryPoints() []string {
+	if n.relayDiagnostic {
+		return nil
+	}
+	set := make(map[string]struct{})
+	for _, id := range n.host.Network().Peers() {
+		for _, conn := range n.host.Network().ConnsToPeer(id) {
+			address := conn.RemoteMultiaddr()
+			if address == nil || transportFor(address) != "libp2p-relay-v2" && !exportableIP(address) {
+				continue
+			}
+			set[address.Encapsulate(mustPeerID(id.String())).String()] = struct{}{}
+		}
+	}
+	for _, raw := range n.reachability.snapshot(time.Now()).PublicAddresses {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err == nil && exportableIP(address) {
+			set[address.Encapsulate(mustPeerID(n.host.ID().String())).String()] = struct{}{}
+		}
+	}
+	for _, address := range n.host.Addrs() {
+		if transportFor(address) != "libp2p-relay-v2" || !n.relayAddressConfirmed(address) {
+			continue
+		}
+		set[address.Encapsulate(mustPeerID(n.host.ID().String())).String()] = struct{}{}
+	}
+	result := make([]string, 0, len(set))
+	for address := range set {
+		result = append(result, address)
+	}
+	slices.Sort(result)
+	if len(result) > 32 {
+		result = result[:32]
+	}
+	return result
+}
+
+func exportableIP(address multiaddr.Multiaddr) bool {
+	if address == nil || transportFor(address) == "libp2p-relay-v2" {
+		return false
+	}
+	for _, protocol := range []int{multiaddr.P_IP4, multiaddr.P_IP6} {
+		raw, err := address.ValueForProtocol(protocol)
+		if err != nil {
+			continue
+		}
+		ip, err := netip.ParseAddr(raw)
+		return err == nil && ip.IsValid() && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast() && !ip.IsLinkLocalUnicast()
+	}
+	return false
+}
+
+func (n *Node) relayAddressConfirmed(address multiaddr.Multiaddr) bool {
+	id, err := address.ValueForProtocol(multiaddr.P_P2P)
+	if err != nil {
+		return false
+	}
+	n.relayMu.RLock()
+	defer n.relayMu.RUnlock()
+	return slices.Contains(n.usedRelays, id)
 }
 
 // Events returns the stream of best-effort connection and discovery events.
@@ -323,21 +636,66 @@ func (n *Node) Snapshot() Snapshot {
 	peerRecords := n.registry.peerSnapshot()
 	neighbors := n.registry.neighborSnapshot()
 	routeEntries := n.routeSummaries(neighbors, time.Now())
+	reachability := n.reachability.snapshot(time.Now())
+	addressStates := make(map[string]AddressReachability, len(reachability.Addresses))
+	for _, entry := range reachability.Addresses {
+		addressStates[entry.Address] = entry
+	}
+	listenAddresses := n.ListenAddresses()
+	statuses := make([]AddressReachability, 0, len(listenAddresses))
+	for _, full := range listenAddresses {
+		status := AddressReachability{Address: full, Status: "unverified", Source: "libp2p advertised"}
+		if address, err := multiaddr.NewMultiaddr(full); err == nil {
+			if transportFor(address) == "libp2p-relay-v2" {
+				status.Status = "reservation unverified"
+				status.Source = "autorelay candidate"
+				if n.relayAddressConfirmed(address) {
+					status.Status = "reservation confirmed"
+					status.Source = "autorelay"
+				}
+			}
+			if info, err := peer.AddrInfoFromP2pAddr(address); err == nil && len(info.Addrs) == 1 {
+				if transportFor(info.Addrs[0]) != "libp2p-relay-v2" {
+					if isLocalAddress(info.Addrs[0]) {
+						status.Status = "local only"
+						status.Source = "libp2p local address"
+					} else if publicIPFamily(info.Addrs[0]) != 0 {
+						status.Status = "unconfirmed"
+					}
+				}
+				if known, ok := addressStates[info.Addrs[0].String()]; ok && (known.Status != "unknown" || known.Source == "stale") {
+					status = known
+					status.Address = full
+				}
+			}
+		}
+		statuses = append(statuses, status)
+	}
 	result := Snapshot{
-		PeerID:          n.host.ID(),
-		ListenAddresses: n.ListenAddresses(),
-		RoutingPeers:    routes,
-		Roles:           roles,
-		BootstrapReady:  bootstrapActive && dhtServing && len(n.host.Addrs()) > 0,
-		Reachability:    "unknown",
-		DHTMode:         "auto-server",
-		DHTServing:      dhtServing,
-		ControlReady:    controlReady,
-		ControlRevision: n.control.LocalState().Revision,
-		PeerRecords:     peerRecords,
-		Neighbors:       neighbors,
-		Routes:          routeEntries,
-		Recovery:        n.recoverySnapshot(),
+		PeerID:                    n.host.ID(),
+		ListenAddresses:           listenAddresses,
+		ListeningAddresses:        listeningAddresses(n.host.Network().ListenAddresses(), n.host.ID()),
+		ObservedExternalAddresses: reachability.Observed,
+		AdvertisedAddresses:       statuses,
+		RoutingPeers:              routes,
+		Roles:                     roles,
+		BootstrapReady:            bootstrapActive && dhtServing && len(n.host.Addrs()) > 0,
+		Reachability:              reachability.Global,
+		IPv4Reachability:          reachability.IPv4,
+		IPv6Reachability:          reachability.IPv6,
+		ReachabilitySource:        reachability.Source,
+		ReachabilityChecked:       reachability.LastChecked,
+		AddressReachability:       statuses,
+		DHTMode:                   "auto-server",
+		DHTServing:                dhtServing,
+		ControlReady:              controlReady,
+		ControlRevision:           n.control.LocalState().Revision,
+		PeerRecords:               peerRecords,
+		Neighbors:                 neighbors,
+		Routes:                    routeEntries,
+		Recovery:                  n.recoverySnapshot(),
+		Relay:                     n.relaySnapshot(),
+		HolePunch:                 n.holePunch.snapshot(),
 	}
 	n.stateMu.RLock()
 	result.BootstrapError = n.bootstrapError
@@ -387,31 +745,98 @@ func (n *Node) Snapshot() Snapshot {
 		for _, address := range peerInfo.Addrs {
 			addresses = append(addresses, address.String())
 		}
-		if len(addresses) == 0 {
-			addresses = append(addresses, registryByID[id].Addresses...)
+		for _, address := range registryByID[id].Addresses {
+			if len(addresses) >= 32 {
+				break
+			}
+			if !slices.Contains(addresses, address) {
+				addresses = append(addresses, address)
+			}
 		}
 		connected := n.Connected(id)
 		if connected {
 			result.ConnectedPeers++
 		}
 		result.KnownPeers = append(result.KnownPeers, PeerSummary{
-			PeerID:       id,
-			Addresses:    addresses,
-			Connected:    connected,
-			Bootstrap:    id == n.bootstrap,
-			RTT:          n.latencies[id],
-			LastActivity: n.lastActivity[id],
+			PeerID:             id,
+			Addresses:          addresses,
+			Connected:          connected,
+			ConnectionType:     n.connectionType(id),
+			DirectConnections:  n.connectionCounts(id).direct,
+			RelayedConnections: n.connectionCounts(id).relayed,
+			UpgradeStatus:      n.holePunch.lastResult(id),
+			Bootstrap:          id == n.bootstrap,
+			RTT:                n.latencies[id],
+			LastActivity:       n.lastActivity[id],
 		})
 	}
 	return result
 }
 
-// Connected reports whether the node currently has a connection to id.
-func (n *Node) Connected(id peer.ID) bool {
-	return n.host.Network().Connectedness(id) == network.Connected
+func listeningAddresses(addresses []multiaddr.Multiaddr, id peer.ID) []string {
+	result := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		if address != nil {
+			result = append(result, address.Encapsulate(mustPeerID(id.String())).String())
+		}
+	}
+	slices.Sort(result)
+	return result
 }
 
-// Connect attempts a direct libp2p connection using validated known addresses.
+func isLocalAddress(address multiaddr.Multiaddr) bool {
+	if address == nil {
+		return false
+	}
+	for _, protocol := range []int{multiaddr.P_IP4, multiaddr.P_IP6} {
+		raw, err := address.ValueForProtocol(protocol)
+		if err != nil {
+			continue
+		}
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			return false
+		}
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+	}
+	return false
+}
+
+// Connected reports whether the node has a direct or limited relay connection.
+func (n *Node) Connected(id peer.ID) bool {
+	status := n.host.Network().Connectedness(id)
+	return status == network.Connected || status == network.Limited
+}
+
+func (n *Node) connectionType(id peer.ID) string {
+	counts := n.connectionCounts(id)
+	switch {
+	case counts.direct > 0 && counts.relayed > 0:
+		return "Direct + Relayed"
+	case counts.direct > 0:
+		return "Direct"
+	case counts.relayed > 0:
+		return "Relayed"
+	default:
+		return ""
+	}
+}
+
+type connectionCounts struct{ direct, relayed int }
+
+func (n *Node) connectionCounts(id peer.ID) connectionCounts {
+	var result connectionCounts
+	for _, connection := range n.host.Network().ConnsToPeer(id) {
+		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
+			result.relayed++
+		} else {
+			result.direct++
+		}
+	}
+	return result
+}
+
+// Connect attempts a libp2p connection using validated direct or relay addresses.
 func (n *Node) Connect(ctx context.Context, id peer.ID) error {
 	if ctx == nil {
 		return fmt.Errorf("connect context is required")
@@ -426,6 +851,11 @@ func (n *Node) Connect(ctx context.Context, id peer.ID) error {
 	for _, record := range n.registry.peerSnapshot() {
 		if record.PeerID == id.String() {
 			info.Addrs = append(info.Addrs, usableRecordAddresses(record, time.Now())...)
+			if n.relayDiagnostic && time.Since(record.LastSeen) < 10*time.Minute && n.Connected(n.forcedRelay.relayPeer()) {
+				if circuit := n.forcedRelay.circuitHint(id); circuit != nil {
+					info.Addrs = append(info.Addrs, circuit)
+				}
+			}
 			break
 		}
 	}
@@ -484,10 +914,10 @@ func (n *Node) Close() error {
 		return nil
 	}
 	n.closeOnce.Do(func() {
-		n.roleMu.Lock()
-		defer n.roleMu.Unlock()
 		n.cancel()
 		n.workers.Wait()
+		n.roleMu.Lock()
+		defer n.roleMu.Unlock()
 		n.host.Network().StopNotify(n.notifier)
 		if n.registryLoadErr == nil {
 			if err := n.registry.save(n.registryPath, time.Now()); err != nil {
@@ -499,6 +929,14 @@ func (n *Node) Close() error {
 			n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close Pornaul DHT: %w", err))
 		}
 		n.dhtMu.Unlock()
+		if n.holePunchLocal != nil {
+			if err := n.holePunchLocal.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close local DCUtR service: %w", err))
+			}
+		}
+		if err := n.stopRelayService(); err != nil {
+			n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close relay service: %w", err))
+		}
 		if err := n.host.Close(); err != nil {
 			n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close libp2p host: %w", err))
 		}
@@ -506,16 +944,36 @@ func (n *Node) Close() error {
 	return n.closeErr
 }
 
-func (n *Node) connectionChanged(kind string, id peer.ID) {
+func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Conn) {
 	if kind == "connected" {
+		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
+			n.emit(Event{Kind: "direct-connected", PeerID: id, Connections: n.ConnectionCount()})
+		}
+		n.recoveryMu.Lock()
+		n.recoveryStatus.LastError = ""
+		n.recoveryStatus.NextAttempt = time.Time{}
+		n.recoveryStatus.State = "connected"
+		n.recoveryMu.Unlock()
 		var addresses []string
 		for _, conn := range n.host.Network().ConnsToPeer(id) {
 			addresses = append(addresses, conn.RemoteMultiaddr().String())
 		}
 		n.registry.markConnected(id.String(), addresses, time.Now())
+		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
+			n.emit(Event{Kind: "relay-connected", PeerID: id, Connections: n.ConnectionCount()})
+		}
 		n.refreshNeighbor(id)
 		n.queueSync(id, false)
+	} else if kind == "connection-removed" {
+		n.refreshNeighbor(id)
+		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
+			n.emit(Event{Kind: "relay-fallback", PeerID: id, Connections: n.ConnectionCount()})
+		}
+		return
 	} else if kind == "disconnected" {
+		if n.forcedRelay != nil && n.forcedRelay.lost(id) {
+			n.emit(Event{Kind: "relay-reservation-lost", PeerID: id, Connections: n.ConnectionCount()})
+		}
 		for _, route := range n.registry.verifiedRoutesVia(id.String(), time.Now()) {
 			destination, err := peer.Decode(route.Destination)
 			if err == nil {

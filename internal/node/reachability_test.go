@@ -1,0 +1,266 @@
+package node
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/event"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
+	"github.com/multiformats/go-multiaddr"
+)
+
+func TestReachabilityUnknownIndependentFamiliesAndExpiry(t *testing.T) {
+	m := newReachabilityManager()
+	now := time.Now()
+	if state := m.snapshot(now); state.Global != "unknown" || state.IPv4 != "unknown" || state.IPv6 != "unknown" || state.Current {
+		t.Fatalf("initial state: %+v", state)
+	}
+	v4 := multiaddr.StringCast("/ip4/8.8.8.8/tcp/4001")
+	v6 := multiaddr.StringCast("/ip6/2606:4700:4700::1111/tcp/4001")
+	local := multiaddr.StringCast("/ip4/192.168.1.2/tcp/4001")
+	relay := multiaddr.StringCast("/ip4/8.8.8.8/tcp/4001/p2p-circuit")
+	if publicIPFamily(relay) != 0 {
+		t.Fatal("relayed address was classified as directly public")
+	}
+	m.setListening([]multiaddr.Multiaddr{v4, v6, local})
+	if !m.updateConfirmed([]multiaddr.Multiaddr{v4, local}, []multiaddr.Multiaddr{v6}, nil, now) {
+		t.Fatal("first confirmed update did not change state")
+	}
+	state := m.snapshot(now)
+	if state.Global != "public" || state.IPv4 != "public" || state.IPv6 != "private" || !slices.Equal(state.PublicAddresses, []string{v4.String()}) {
+		t.Fatalf("independent family state: %+v", state)
+	}
+	for _, address := range state.Addresses {
+		if address.Address == local.String() && (address.Status != "unknown" || address.Current) {
+			t.Fatalf("private listening address was marked externally reachable: %+v", address)
+		}
+	}
+	if m.updateConfirmed([]multiaddr.Multiaddr{v4, local}, []multiaddr.Multiaddr{v6}, nil, now.Add(time.Second)) {
+		t.Fatal("unchanged statuses triggered state change")
+	}
+	stale := m.snapshot(now.Add(reachabilityLifetime + 2*time.Second))
+	if stale.Global != "unknown" || stale.IPv4 != "unknown" || stale.IPv6 != "unknown" || len(stale.PublicAddresses) != 0 {
+		t.Fatalf("expired result remained authoritative: %+v", stale)
+	}
+	for _, address := range stale.Addresses {
+		if address.Address == v4.String() && (address.Status != "unknown" || address.Source != "stale") {
+			t.Fatalf("expired address did not retain stale provenance: %+v", address)
+		}
+	}
+	onlyV1 := newReachabilityManager()
+	if !onlyV1.updateGlobal(network.ReachabilityPrivate, now) || onlyV1.snapshot(now).Global != "private" || onlyV1.snapshot(now).IPv4 != "unknown" {
+		t.Fatal("v1 global update was not recorded")
+	}
+}
+
+func TestReachabilityManagerConcurrentSnapshots(t *testing.T) {
+	m := newReachabilityManager()
+	address := multiaddr.StringCast("/ip4/8.8.8.8/tcp/4001")
+	m.setListening([]multiaddr.Multiaddr{address})
+	var workers sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		workers.Add(1)
+		go func(i int) {
+			defer workers.Done()
+			for j := 0; j < 100; j++ {
+				if i%2 == 0 {
+					m.updateConfirmed([]multiaddr.Multiaddr{address}, nil, nil, time.Now())
+				} else {
+					_ = m.snapshot(time.Now())
+				}
+			}
+		}(i)
+	}
+	workers.Wait()
+}
+
+func TestIdentifyObservationRemainsUnconfirmedAndExpires(t *testing.T) {
+	m := newReachabilityManager()
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	observed := multiaddr.StringCast("/ip4/198.51.100.24/tcp/43000")
+	if !m.observe(observed, source, now) {
+		t.Fatal("first observation was not recorded")
+	}
+	snapshot := m.snapshot(now)
+	if len(snapshot.Observed) != 1 || snapshot.Observed[0].Status != "observed · unconfirmed" || snapshot.Observed[0].Scope != "global-looking" {
+		t.Fatalf("Identify observation was incorrectly classified: %+v", snapshot.Observed)
+	}
+	if len(snapshot.PublicAddresses) != 0 {
+		t.Fatalf("unverified Identify address became a confirmed public address: %v", snapshot.PublicAddresses)
+	}
+	if m.observe(observed, source, now.Add(time.Second)) {
+		t.Fatal("duplicate observation should update its timestamp without creating a new record")
+	}
+	if len(m.snapshot(now.Add(reachabilityLifetime+2*time.Second)).Observed) != 0 {
+		t.Fatal("expired observation remained visible")
+	}
+	private := multiaddr.StringCast("/ip4/192.168.1.5/tcp/43000")
+	m.observe(private, source, now.Add(2*time.Second))
+	if got := m.snapshot(now.Add(2 * time.Second)).Observed[0].Scope; got != "private/local" {
+		t.Fatalf("private observation scope = %q", got)
+	}
+}
+
+func TestIdentifyEventIsDiagnosticOnly(t *testing.T) {
+	start := func() *Node {
+		t.Helper()
+		key, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := start(), start()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: b.host.ID(), Addrs: b.host.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	connections := a.host.Network().ConnsToPeer(b.host.ID())
+	if len(connections) == 0 {
+		t.Fatal("test peers did not establish a connection")
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		return len(a.Snapshot().ObservedExternalAddresses) > 0 || len(b.Snapshot().ObservedExternalAddresses) > 0
+	}); err != nil {
+		t.Fatal("libp2p Identify did not produce an observed address event")
+	}
+	identified := a.Snapshot().ObservedExternalAddresses
+	if len(identified) == 0 {
+		identified = b.Snapshot().ObservedExternalAddresses
+	}
+	if identified[0].Status != "observed · unconfirmed" {
+		t.Fatalf("real Identify observation was not marked unconfirmed: %+v", identified[0])
+	}
+	emitter, err := a.host.EventBus().Emitter(new(event.EvtPeerIdentificationCompleted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emitter.Close()
+	observed := multiaddr.StringCast("/ip4/198.51.100.25/tcp/43001")
+	if err := emitter.Emit(event.EvtPeerIdentificationCompleted{Peer: b.host.ID(), Conn: connections[0], ObservedAddr: observed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		for _, entry := range a.Snapshot().ObservedExternalAddresses {
+			if entry.Address == observed.String() {
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatal("Identify observation did not reach Snapshot")
+	}
+	snapshot := a.Snapshot()
+	if snapshot.ObservedExternalAddresses[0].Address != observed.String() || snapshot.ObservedExternalAddresses[0].Status != "observed · unconfirmed" {
+		t.Fatalf("unexpected observation in snapshot: %+v", snapshot.ObservedExternalAddresses[0])
+	}
+	if slices.Contains(a.reachability.snapshot(time.Now()).PublicAddresses, observed.String()) || slices.Contains(a.ExportableEntryPoints(), observed.Encapsulate(mustPeerID(a.PeerID())).String()) {
+		t.Fatal("unverified Identify observation was published as a confirmed endpoint")
+	}
+	if len(snapshot.ListeningAddresses) == 0 || len(snapshot.AdvertisedAddresses) == 0 {
+		t.Fatalf("listening/advertised address views missing: listening=%v advertised=%v", snapshot.ListeningAddresses, snapshot.AdvertisedAddresses)
+	}
+	for _, address := range snapshot.AdvertisedAddresses {
+		if address.Status == "local only" && address.Source == "libp2p local address" {
+			return
+		}
+	}
+	t.Fatal("loopback advertised address was not labeled local-only")
+}
+
+func TestReachabilityConsumesLibp2pEvent(t *testing.T) {
+	key, _, _ := crypto.GenerateEd25519Key(nil)
+	n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	emitter, err := n.host.EventBus().Emitter(new(event.EvtLocalReachabilityChanged), eventbus.Stateful)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer emitter.Close()
+	if err := emitter.Emit(event.EvtLocalReachabilityChanged{Reachability: network.ReachabilityPrivate}); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(5*time.Second, func() bool { return n.Snapshot().Reachability == "private" }); err != nil {
+		t.Fatal("libp2p event was not reflected in snapshot")
+	}
+}
+
+func TestReachabilityControlPropagationAndShutdown(t *testing.T) {
+	start := func() *Node {
+		t.Helper()
+		key, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, Version: "0.5.1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := start(), start()
+	if a.Snapshot().Reachability != "unknown" {
+		t.Fatal("loopback listening address must not prove public reachability")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := b.host.Connect(ctx, peer.AddrInfo{ID: a.host.ID(), Addrs: a.host.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	before := a.LocalControlState().Revision
+	a.reachability.updateGlobal(network.ReachabilityPrivate, time.Now())
+	a.publishReachability()
+	if a.LocalControlState().Revision != before+1 || a.Snapshot().Reachability != "private" {
+		t.Fatal("local control revision or snapshot did not update")
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		state, ok := b.CachedControlState(a.host.ID())
+		return ok && state.Reachability != nil && state.Reachability.Global == "private"
+	}); err != nil {
+		t.Fatal("reachability change was not propagated")
+	}
+	state, err := b.ControlState(ctx, a.host.ID())
+	if err != nil || state.Reachability == nil || state.Reachability.Global != "private" {
+		t.Fatalf("fresh remote state: %+v, %v", state.Reachability, err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		for _, record := range b.RegistryPeers() {
+			if record.PeerID == a.PeerID() && record.ReportedReachability != nil && record.ReportedReachability.Global == "private" {
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatal("peer registry did not receive reported reachability")
+	}
+	if !b.Connected(a.host.ID()) || len(b.Neighbors()) == 0 {
+		t.Fatal("reachability update disrupted direct connection")
+	}
+	if err := a.Close(); err != nil {
+		t.Fatalf("reachability worker did not shut down: %v", err)
+	}
+}

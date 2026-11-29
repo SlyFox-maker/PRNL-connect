@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -64,6 +65,13 @@ func TestExchangeBoundsAndIncarnationRevisions(t *testing.T) {
 	if validExchange(bad, nil) {
 		t.Fatal("peer hint with mismatched address ID accepted")
 	}
+	relayHint := "/ip4/203.0.113.5/tcp/4001/p2p/" + other.String() + "/p2p-circuit/p2p/" + id.String()
+	if !validExchange([]PeerHint{{PeerID: id.String(), Addresses: []string{relayHint}}}, nil) {
+		t.Fatal("valid relay circuit hint was rejected because the first Peer ID belongs to the relay")
+	}
+	if validExchange([]PeerHint{{PeerID: other.String(), Addresses: []string{relayHint}}}, nil) {
+		t.Fatal("circuit hint with a mismatched destination Peer ID was accepted")
+	}
 }
 
 func TestLegacyStateWithoutNewOptionalFields(t *testing.T) {
@@ -78,5 +86,28 @@ func TestLegacyStateWithoutNewOptionalFields(t *testing.T) {
 	state := State{PeerID: id.String(), Version: "0.3.1", Roles: []string{"peer"}, Revision: 1}
 	if err := validateState(state, id); err != nil {
 		t.Fatalf("legacy state rejected: %v", err)
+	}
+}
+
+func TestReachabilityDeclarationValidation(t *testing.T) {
+	key, _, _ := crypto.GenerateEd25519Key(nil)
+	id, _ := peer.IDFromPrivateKey(key)
+	otherKey, _, _ := crypto.GenerateEd25519Key(nil)
+	otherID, _ := peer.IDFromPrivateKey(otherKey)
+	base := ReachabilityState{Global: "public", IPv4: "public", IPv6: "unknown", Source: "autonat-v2", UpdatedAt: time.Now()}
+	base.PublicAddresses = []string{"/ip4/8.8.8.8/tcp/4001/p2p/" + id.String()}
+	if err := validateReachability(base, id); err != nil {
+		t.Fatalf("valid public address rejected: %v", err)
+	}
+	for _, bad := range []ReachabilityState{
+		{Global: "maybe", IPv4: "unknown", IPv6: "unknown", Source: "none"},
+		{Global: "public", IPv4: "unknown", IPv6: "unknown", Source: "untrusted", PublicAddresses: base.PublicAddresses},
+		{Global: "public", IPv4: "public", IPv6: "unknown", Source: "autonat-v2", PublicAddresses: []string{"/ip4/192.168.1.2/tcp/4001/p2p/" + id.String()}},
+		{Global: "public", IPv4: "public", IPv6: "unknown", Source: "autonat-v2", PublicAddresses: []string{"/ip4/8.8.8.8/tcp/4001/p2p/" + otherID.String()}},
+		{Global: "public", IPv4: "public", IPv6: "unknown", Source: "autonat-v2", PublicAddresses: []string{"/ip4/8.8.8.8/tcp/4001/p2p-circuit/p2p/" + id.String()}},
+	} {
+		if err := validateReachability(bad, id); err == nil {
+			t.Fatalf("invalid declaration accepted: %+v", bad)
+		}
 	}
 }

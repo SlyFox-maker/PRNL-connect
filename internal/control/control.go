@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 )
 
 const ProtocolID protocol.ID = "/pornaul/control/1.0.0"
@@ -24,16 +26,28 @@ const streamTimeout = 5 * time.Second
 
 // State is a peer's untrusted declaration of its current control capabilities.
 type State struct {
-	PeerID           string   `json:"peer_id"`
-	Version          string   `json:"version"`
-	Roles            []string `json:"roles"`
-	Capabilities     []string `json:"capabilities"`
-	ControlProtocols []string `json:"control_protocols"`
-	ProxyProtocols   []string `json:"proxy_protocols"`
-	Transports       []string `json:"transports,omitempty"`
-	ListenAddresses  []string `json:"listening_multiaddresses"`
-	Revision         uint64   `json:"revision"`
-	Incarnation      string   `json:"incarnation,omitempty"`
+	PeerID            string             `json:"peer_id"`
+	Version           string             `json:"version"`
+	Roles             []string           `json:"roles"`
+	Capabilities      []string           `json:"capabilities"`
+	ControlProtocols  []string           `json:"control_protocols"`
+	ProxyProtocols    []string           `json:"proxy_protocols"`
+	Transports        []string           `json:"transports,omitempty"`
+	ListenAddresses   []string           `json:"listening_multiaddresses"`
+	Revision          uint64             `json:"revision"`
+	Incarnation       string             `json:"incarnation,omitempty"`
+	Reachability      *ReachabilityState `json:"reachability,omitempty"`
+	RelayServiceReady bool               `json:"relay_service_ready,omitempty"`
+}
+
+// ReachabilityState is a bounded, untrusted declaration about public access.
+type ReachabilityState struct {
+	Global          string    `json:"global"`
+	IPv4            string    `json:"ipv4"`
+	IPv6            string    `json:"ipv6"`
+	Source          string    `json:"source"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	PublicAddresses []string  `json:"public_addresses,omitempty"`
 }
 
 type message struct {
@@ -46,21 +60,23 @@ type message struct {
 
 // Service manages control streams and a cache of validated remote declarations.
 type Service struct {
-	host        host.Host
-	version     string
-	roles       []string
-	revision    uint64
-	incarnation string
-	mu          sync.RWMutex
-	remote      map[peer.ID]State
-	onState     func(peer.ID, State)
-	provide     func() ([]PeerHint, []RouteAdvertisement)
-	onExchange  func(peer.ID, []PeerHint, []RouteAdvertisement)
-	limits      map[peer.ID]requestWindow
+	host         host.Host
+	version      string
+	roles        []string
+	revision     uint64
+	incarnation  string
+	reachability ReachabilityState
+	relayReady   bool
+	mu           sync.RWMutex
+	remote       map[peer.ID]State
+	onState      func(peer.ID, State)
+	provide      func() ([]PeerHint, []RouteAdvertisement)
+	onExchange   func(peer.ID, []PeerHint, []RouteAdvertisement)
+	limits       map[peer.ID]requestWindow
 }
 
 func New(h host.Host, version string, roles []string) *Service {
-	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), remote: make(map[peer.ID]State), limits: make(map[peer.ID]requestWindow)}
+	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), reachability: ReachabilityState{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}, remote: make(map[peer.ID]State), limits: make(map[peer.ID]requestWindow)}
 	h.SetStreamHandler(ProtocolID, s.handle)
 	return s
 }
@@ -69,6 +85,9 @@ func (s *Service) LocalState() State {
 	s.mu.RLock()
 	roles := append([]string(nil), s.roles...)
 	revision := s.revision
+	reachability := s.reachability
+	relayReady := s.relayReady
+	reachability.PublicAddresses = slices.Clone(reachability.PublicAddresses)
 	s.mu.RUnlock()
 	addresses := make([]string, 0, len(s.host.Addrs()))
 	transports := map[string]bool{}
@@ -88,7 +107,38 @@ func (s *Service) LocalState() State {
 	if transports["libp2p-quic-v1"] {
 		transportList = append(transportList, "libp2p-quic-v1")
 	}
-	return State{PeerID: s.host.ID().String(), Version: s.version, Roles: roles, Capabilities: []string{"dht", "ping", "control"}, ControlProtocols: []string{string(ProtocolID)}, ProxyProtocols: []string{}, Transports: transportList, ListenAddresses: addresses, Revision: revision, Incarnation: s.incarnation}
+	capabilities := []string{"dht", "ping", "control", "autonat-v2", "relay-client-v2"}
+	if slices.Contains(roles, "relay") {
+		capabilities = append(capabilities, "relay-service-v2")
+	}
+	return State{PeerID: s.host.ID().String(), Version: s.version, Roles: roles, Capabilities: capabilities, ControlProtocols: []string{string(ProtocolID)}, ProxyProtocols: []string{}, Transports: transportList, ListenAddresses: addresses, Revision: revision, Incarnation: s.incarnation, Reachability: &reachability, RelayServiceReady: relayReady}
+}
+
+// SetRelayReady records observed service readiness separately from the role.
+func (s *Service) SetRelayReady(ready bool) (uint64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.relayReady == ready {
+		return s.revision, false
+	}
+	s.relayReady = ready
+	s.revision++
+	return s.revision, true
+}
+
+// SetReachability commits a changed declaration without replacing the host or roles.
+func (s *Service) SetReachability(value ReachabilityState) (uint64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.reachability
+	changed := old.Global != value.Global || old.IPv4 != value.IPv4 || old.IPv6 != value.IPv6 || !slices.Equal(old.PublicAddresses, value.PublicAddresses)
+	value.PublicAddresses = slices.Clone(value.PublicAddresses)
+	s.reachability = value
+	if !changed {
+		return s.revision, false
+	}
+	s.revision++
+	return s.revision, true
 }
 
 // SetRoles publishes a committed local role change and increments the revision.
@@ -112,6 +162,11 @@ func (s *Service) RemoteState(id peer.ID) (State, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state, ok := s.remote[id]
+	if state.Reachability != nil {
+		copy := *state.Reachability
+		copy.PublicAddresses = slices.Clone(copy.PublicAddresses)
+		state.Reachability = &copy
+	}
 	return state, ok
 }
 
@@ -119,7 +174,7 @@ func (s *Service) RemoteState(id peer.ID) (State, bool) {
 func (s *Service) Fetch(ctx context.Context, id peer.ID) (State, error) {
 	ctx, cancel := context.WithTimeout(ctx, streamTimeout)
 	defer cancel()
-	stream, err := s.host.NewStream(ctx, id, ProtocolID)
+	stream, err := s.host.NewStream(network.WithAllowLimitedConn(ctx, "control state"), id, ProtocolID)
 	if err != nil {
 		return State{}, err
 	}
@@ -259,6 +314,44 @@ func validateState(state State, remote peer.ID) error {
 		info, err := peer.AddrInfoFromP2pAddr(addr)
 		if err != nil || info.ID != remote {
 			return errors.New("listening multiaddress does not match authenticated peer")
+		}
+	}
+	if state.Reachability != nil {
+		if err := validateReachability(*state.Reachability, remote); err != nil {
+			return err
+		}
+	}
+	if state.RelayServiceReady && !slices.Contains(state.Roles, "relay") {
+		return errors.New("relay readiness requires an active relay role")
+	}
+	return nil
+}
+
+func validateReachability(value ReachabilityState, remote peer.ID) error {
+	validStatus := func(status string) bool { return status == "unknown" || status == "public" || status == "private" }
+	validSource := value.Source == "none" || value.Source == "stale" || value.Source == "autonat-v1" || value.Source == "autonat-v2"
+	if !validStatus(value.Global) || !validStatus(value.IPv4) || !validStatus(value.IPv6) || !validSource || len(value.PublicAddresses) > 16 || value.UpdatedAt.After(time.Now().Add(time.Minute)) {
+		return errors.New("invalid reachability declaration")
+	}
+	for _, raw := range value.PublicAddresses {
+		if len(raw) > 512 {
+			return errors.New("public address is too long")
+		}
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil || !manet.IsPublicAddr(address) {
+			return errors.New("invalid public address declaration")
+		}
+		if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+			return errors.New("relayed address is not direct public reachability")
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || info.ID != remote || len(info.Addrs) != 1 {
+			return errors.New("public address does not match authenticated peer")
+		}
+		if _, err4 := info.Addrs[0].ValueForProtocol(multiaddr.P_IP4); err4 != nil {
+			if _, err6 := info.Addrs[0].ValueForProtocol(multiaddr.P_IP6); err6 != nil {
+				return errors.New("public address requires an IP literal")
+			}
 		}
 	}
 	return nil

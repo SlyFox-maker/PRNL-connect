@@ -3,6 +3,7 @@ package config
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestParseDefaults(t *testing.T) {
@@ -67,5 +68,71 @@ func TestParseHeadlessOption(t *testing.T) {
 	}
 	if !cfg.Headless {
 		t.Fatal("headless mode was not enabled")
+	}
+}
+
+func TestParseRelayLimits(t *testing.T) {
+	cfg, err := Parse([]string{"-relay", "-relay-max-reservations", "4", "-relay-max-circuits", "2", "-relay-circuit-duration", "1m", "-relay-circuit-bytes", "65536"})
+	if err != nil || !cfg.Relay || cfg.RelayMaxReservations != 4 || cfg.RelayMaxCircuits != 2 || cfg.RelayCircuitsPerPeer != 2 || cfg.RelayReservationTTL != time.Hour || cfg.RelayCircuitDuration != time.Minute || cfg.RelayCircuitBytes != 65536 {
+		t.Fatalf("relay config: %+v, %v", cfg, err)
+	}
+	custom, err := Parse([]string{"-relay-max-circuits", "3", "-relay-circuits-per-peer", "2", "-relay-reservation-ttl", "30m"})
+	if err != nil || custom.RelayCircuitsPerPeer != 2 || custom.RelayReservationTTL != 30*time.Minute {
+		t.Fatalf("custom relay limits: %+v, %v", custom, err)
+	}
+	if _, err := Parse([]string{"-relay-max-circuits", "2", "-relay-circuits-per-peer", "3"}); err == nil {
+		t.Fatal("per-peer circuit limit exceeded global limit")
+	}
+	if _, err := Parse([]string{"-relay-reservation-ttl", "5s"}); err == nil {
+		t.Fatal("unsafe reservation TTL accepted")
+	}
+	if _, err := Parse([]string{"-relay-max-circuits", "0"}); err == nil {
+		t.Fatal("invalid relay circuit limit accepted")
+	}
+}
+
+func TestRelayPolicyModes(t *testing.T) {
+	cfg, err := Parse(nil)
+	if err != nil || cfg.RelayMode != "auto" {
+		t.Fatalf("default Relay policy: %+v, %v", cfg, err)
+	}
+	for _, mode := range []string{"auto", "enabled", "disabled"} {
+		cfg, err := Parse([]string{"-relay-mode", mode})
+		if err != nil || cfg.RelayMode != mode {
+			t.Fatalf("Relay mode %s: %+v, %v", mode, cfg, err)
+		}
+	}
+	cfg, err = Parse([]string{"-relay"})
+	if err != nil || cfg.RelayMode != "enabled" {
+		t.Fatalf("legacy Relay flag: %+v, %v", cfg, err)
+	}
+	if _, err := Parse([]string{"-relay-mode", "unknown"}); err == nil {
+		t.Fatal("unknown Relay mode accepted")
+	}
+	if _, err := Parse([]string{"-relay", "-relay-mode", "disabled"}); err == nil {
+		t.Fatal("conflicting Relay flags accepted")
+	}
+}
+
+func TestRelayDiagnosticRequiresExplicitOptIn(t *testing.T) {
+	if _, err := Parse([]string{"-relay-only", "not-an-id"}); err == nil {
+		t.Fatal("relay-only accepted without diagnostic mode")
+	}
+	cfg, err := Parse([]string{"-relay-diagnostic", "-relay-force", "/ip4/127.0.0.1/tcp/4001/p2p/test", "-relay-only", "test"})
+	if err != nil || !cfg.RelayDiagnostic || cfg.ForceRelay == "" || cfg.RelayOnlyPeer != "test" {
+		t.Fatalf("diagnostic flags were lost: %+v, %v", cfg, err)
+	}
+}
+
+func TestHolePunchDiagnosticFlags(t *testing.T) {
+	if _, err := Parse([]string{"-hole-punch-local-test"}); err == nil {
+		t.Fatal("local DCUtR test accepted without explicit relay diagnostics")
+	}
+	if _, err := Parse([]string{"-hole-punch-local-test", "-relay-diagnostic", "-relay-force", "relay", "-relay-only", "relay", "-no-hole-punch"}); err == nil {
+		t.Fatal("local DCUtR test accepted while hole punching is disabled")
+	}
+	cfg, err := Parse([]string{"-hole-punch-local-test", "-relay-diagnostic", "-relay-force", "relay", "-relay-only", "relay"})
+	if err != nil || !cfg.HolePunchLocalTest || cfg.DisableHolePunching {
+		t.Fatalf("diagnostic DCUtR flags: %+v, %v", cfg, err)
 	}
 }

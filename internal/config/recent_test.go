@@ -1,49 +1,79 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
-func TestRecentSettingsRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pornaul", "last-run.json")
-	want := Config{
-		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/4101"},
-		IdentityPath:    "data/identity.key",
-		Bootstrap:       true,
+func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	first := Config{
+		Profile: "peer-a", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
+		IdentityPath: "/profile/peer-a/identity.key", NetworkID: NetworkID,
+		EntryPoints: []string{"/ip4/203.0.113.1/tcp/4001/p2p/" + networkTestPeerID},
+		RelayMode:   "auto", RelayMaxReservations: 9, RelayMaxCircuits: 5,
+		RelayCircuitsPerPeer: 2, RelayReservationTTL: time.Hour,
+		RelayCircuitDuration: time.Minute, RelayCircuitBytes: 8192,
 	}
-	if err := saveRecentRun(path, want); err != nil {
+	if err := SaveLastRun(first); err != nil {
 		t.Fatal(err)
 	}
-	got, err := loadRecentRun(path)
-	if err != nil {
+	second := first
+	second.Profile = "peer-b"
+	second.IdentityPath = "/profile/peer-b/identity.key"
+	second.RelayMode = "disabled"
+	if err := SaveLastRun(second); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(*got, want) {
-		t.Fatalf("loaded settings = %#v, want %#v", got, want)
+	got, found, err := LoadStartupConfig()
+	if err != nil || !found {
+		t.Fatalf("load startup config: found=%t err=%v", found, err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("settings permissions = %o, want 600", info.Mode().Perm())
+	if got.Profile != "peer-b" || got.IdentityPath != second.IdentityPath || got.RelayMode != "disabled" || !reflect.DeepEqual(got.EntryPoints, second.EntryPoints) || got.NetworkID != NetworkID {
+		t.Fatalf("startup config did not restore selected profile: %#v", got)
 	}
 }
 
-func TestLoadRecentSettingsMissingAndMalformed(t *testing.T) {
-	missingPath := filepath.Join(t.TempDir(), "missing.json")
-	missing, found, err := loadLastRun(missingPath)
-	if err != nil || found || missing.IdentityPath != "" {
-		t.Fatalf("missing settings = %#v, found=%t, err=%v; want empty, false, nil", missing, found, err)
+func TestUnprofiledSettingsDoNotReplaceActiveProfile(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	profile := Config{
+		Profile: "stable", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
+		IdentityPath: "/profile/stable/identity.key", NetworkID: NetworkID,
 	}
-	path := filepath.Join(t.TempDir(), "broken.json")
-	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+	if err := SaveLastRun(profile); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadRecentRun(path); err == nil {
-		t.Fatal("malformed settings should return an error")
+	legacy := Config{
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/5432"},
+		IdentityPath:    "/tmp/pornaul-nav-smoke.key",
+	}
+	if err := SaveLastRun(legacy); err == nil {
+		t.Fatal("unnamed settings were saved over the selected profile")
+	}
+	got, found, err := LoadStartupConfig()
+	if err != nil || !found {
+		t.Fatalf("load selected profile: found=%t err=%v", found, err)
+	}
+	if got.Profile != profile.Profile || got.IdentityPath != profile.IdentityPath || got.ListenAddresses[0] != profile.ListenAddresses[0] {
+		t.Fatalf("unprofiled settings replaced active profile: %#v", got)
+	}
+}
+
+func TestLegacyUnprofiledSettingsAreNotAutoStarted(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	legacy := Config{
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/5432"},
+		IdentityPath:    "/tmp/pornaul-nav-smoke.key",
+	}
+	path, err := RecentConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRecentRun(path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := LoadStartupConfig(); err != nil || found {
+		t.Fatalf("legacy unprofiled settings auto-started: found=%t err=%v", found, err)
 	}
 }

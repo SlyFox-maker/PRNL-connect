@@ -11,6 +11,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
 	"github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
 )
 
@@ -56,6 +57,9 @@ type syncRequest struct {
 }
 
 func transportFor(address multiaddr.Multiaddr) string {
+	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+		return "libp2p-relay-v2"
+	}
 	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
 		return tcpTransport
 	}
@@ -71,7 +75,7 @@ func (n *Node) refreshNeighbor(id peer.ID) {
 		n.registry.removeNeighbor(id.String())
 		return
 	}
-	record := NeighborRecord{PeerID: id.String(), Plane: "control", Connections: map[string]int{}, LastChecked: time.Now()}
+	record := NeighborRecord{PeerID: id.String(), Plane: "control", Connections: map[string]int{}, LastChecked: time.Now(), ConnectionType: n.connectionType(id)}
 	local, remote, verified := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, address := range n.host.Addrs() {
 		if transport := transportFor(address); transport != "" {
@@ -82,9 +86,15 @@ func (n *Node) refreshNeighbor(id peer.ID) {
 		for _, transport := range state.Transports {
 			remote[transport] = true
 		}
+		if state.Reachability != nil {
+			record.ReportedReachability = state.Reachability.Global
+		}
 	}
 	for _, conn := range connections {
 		localTransport, remoteTransport := transportFor(conn.LocalMultiaddr()), transportFor(conn.RemoteMultiaddr())
+		if localTransport == "libp2p-relay-v2" || remoteTransport == "libp2p-relay-v2" {
+			localTransport, remoteTransport = "libp2p-relay-v2", "libp2p-relay-v2"
+		}
 		if localTransport != "" {
 			local[localTransport] = true
 		}
@@ -148,9 +158,9 @@ func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertiseme
 		if record.Confidence != "direct" || len(record.Addresses) == 0 || time.Since(record.LastSeen) > 10*time.Minute {
 			continue
 		}
-		addresses := record.Addresses
-		if len(addresses) > 2 {
-			addresses = addresses[:2]
+		addresses := shareableHintAddresses(record.Addresses)
+		if len(addresses) == 0 {
+			continue
 		}
 		peers = append(peers, control.PeerHint{PeerID: record.PeerID, Addresses: addresses, Revision: record.Revision, Incarnation: record.Incarnation})
 	}
@@ -160,6 +170,37 @@ func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertiseme
 	return peers, routes
 }
 
+// shareableHintAddresses prioritizes a public relay path while keeping
+// diagnostic private/loopback circuits out of third-party gossip.
+func shareableHintAddresses(addresses []string) []string {
+	var direct, relayed []string
+	for _, raw := range addresses {
+		addr, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			continue
+		}
+		if transportFor(addr) == "libp2p-relay-v2" {
+			if manet.IsPublicAddr(addr) {
+				relayed = append(relayed, raw)
+			}
+		} else {
+			direct = append(direct, raw)
+		}
+	}
+	result := make([]string, 0, 2)
+	if len(direct) > 0 {
+		result = append(result, direct[0])
+	}
+	result = append(result, relayed...)
+	if len(direct) > 1 && len(relayed) == 0 {
+		result = append(result, direct[1])
+	}
+	if len(result) > 2 {
+		result = result[:2]
+	}
+	return result
+}
+
 func (n *Node) receivedExchange(sender peer.ID, peers []control.PeerHint, routes []control.RouteAdvertisement) {
 	now := time.Now()
 	for _, hint := range peers {
@@ -167,6 +208,7 @@ func (n *Node) receivedExchange(sender peer.ID, peers []control.PeerHint, routes
 			if id, err := peer.Decode(hint.PeerID); err == nil {
 				n.emit(Event{Kind: "peer-indirect", PeerID: id, NextHop: sender, Connections: n.ConnectionCount()})
 			}
+			n.wakeRecovery()
 		}
 	}
 	n.refreshNeighbor(sender)
@@ -213,7 +255,11 @@ func (n *Node) routeSummaries(neighbors []NeighborRecord, now time.Time) []Route
 		case !ok || neighbor.Connections[route.LocalTransport] == 0:
 			status = "unavailable"
 		case route.Verified && route.Hops == 1:
-			status = "direct"
+			if route.LocalTransport == "libp2p-relay-v2" {
+				status = "relayed"
+			} else {
+				status = "direct"
+			}
 		}
 		out = append(out, RouteSummary{Route: route, Status: status})
 	}

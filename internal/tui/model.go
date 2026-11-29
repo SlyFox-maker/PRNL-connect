@@ -58,6 +58,7 @@ type core interface {
 	AddEntryPoint(context.Context, string) error
 	EnableRole(context.Context, string) error
 	DisableRole(context.Context, string) error
+	SetRelayMode(context.Context, string) error
 }
 
 type networkEventMsg struct{ event node.Event }
@@ -76,9 +77,26 @@ type entryResultMsg struct {
 	err     error
 }
 type roleResultMsg struct {
+	role    string
 	enabled bool
+	mode    string
 	err     error
 }
+type networkResultMsg struct {
+	operation string
+	path      string
+	count     int
+	settings  config.Config
+	err       error
+}
+
+func roleLabel(role string) string {
+	if role == "" {
+		return "Role"
+	}
+	return strings.ToUpper(role[:1]) + role[1:]
+}
+
 type tab int
 
 const (
@@ -113,6 +131,7 @@ type model struct {
 	returnToMenu           bool
 	activeTab              tab
 	focusTabs              bool
+	overviewScroll         int
 	selectedPeer           peer.ID
 	selectedDHT            peer.ID
 	selectedRoute          string
@@ -233,10 +252,31 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case roleResultMsg:
 		m.rolePending = false
 		if msg.err != nil {
-			m.addOutput(errorStyle.Render("Bootstrap role change failed: " + msg.err.Error()))
+			m.addOutput(errorStyle.Render(roleLabel(msg.role) + " role change failed: " + msg.err.Error()))
 		} else {
-			m.addOutput(connectedStyle.Render("Bootstrap role updated."))
+			if msg.role == "relay" && msg.mode != "" {
+				m.settings.RelayMode = msg.mode
+			} else if msg.role == "bootstrap" {
+				m.settings.Bootstrap = msg.enabled
+			}
+			if m.settings.Profile != "" {
+				if err := config.SaveLastRun(m.settings); err != nil {
+					m.addOutput(warningStyle.Render("Role changed for this session, but profile settings could not be saved: " + err.Error()))
+				}
+			}
+			m.addOutput(connectedStyle.Render(roleLabel(msg.role) + " role updated."))
 			m.refresh()
+		}
+		return m, nil
+	case networkResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Network configuration " + msg.operation + " failed: " + msg.err.Error()))
+		} else {
+			if msg.operation == "import" {
+				m.settings = msg.settings
+				m.refresh()
+			}
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Network configuration %s: %d entry point(s) · %s", msg.operation, msg.count, msg.path)))
 		}
 		return m, nil
 	}
@@ -264,7 +304,7 @@ func (m model) View() tea.View {
 	default:
 		switch m.activeTab {
 		case tabOverview:
-			lines = append(lines, m.renderOverview(width)...)
+			lines = append(lines, visibleDetail(m.renderOverview(width), m.overviewScroll, max(1, m.height-9))...)
 		case tabPeers:
 			lines = append(lines, m.renderPeerTable(width)...)
 		case tabRoutes:
@@ -359,19 +399,31 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Code == tea.KeyUp:
 		if key.Mod.Contains(tea.ModShift) {
 			m.focusTabs = true
+		} else if m.activeTab == tabOverview && m.status.Mode != "bootstrap" {
+			m.overviewScroll = max(0, m.overviewScroll-1)
 		} else {
 			m.moveSelection(-1)
 		}
 	case key.Code == tea.KeyDown:
 		if key.Mod.Contains(tea.ModShift) {
 			m.focusTabs = false
+		} else if m.activeTab == tabOverview && m.status.Mode != "bootstrap" {
+			m.overviewScroll++
 		} else {
 			m.moveSelection(1)
 		}
 	case key.Code == tea.KeyPgUp:
-		m.moveSelection(-m.pageSize())
+		if m.activeTab == tabOverview {
+			m.overviewScroll = max(0, m.overviewScroll-m.pageSize())
+		} else {
+			m.moveSelection(-m.pageSize())
+		}
 	case key.Code == tea.KeyPgDown:
-		m.moveSelection(m.pageSize())
+		if m.activeTab == tabOverview {
+			m.overviewScroll += m.pageSize()
+		} else {
+			m.moveSelection(m.pageSize())
+		}
 	case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
 		if m.activeTab == tabPeers && m.selectedPeer != "" {
 			m.detailPeer = m.selectedPeer
@@ -408,6 +460,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.addOutput("Copying selected address…")
 			return *m, copyClipboardCmd(m.ctx, m.clipboard, address)
 		}
+		if m.activeTab == tabOverview && m.status.Relay.Diagnostic && m.status.Relay.ForcedAddress != "" {
+			m.addOutput("Copying diagnostic relay path…")
+			return *m, copyClipboardCmd(m.ctx, m.clipboard, m.status.Relay.ForcedAddress)
+		}
 	case strings.EqualFold(key.Text, "m"):
 		m.returnToMenu = true
 		return *m, tea.Quit
@@ -442,6 +498,7 @@ func (m *model) setTab(next tab) {
 	}
 	m.activeTab = next
 	m.focusTabs = false
+	m.overviewScroll = 0
 }
 
 func (m *model) moveSelection(delta int) {
@@ -474,7 +531,7 @@ func (m *model) moveSelection(delta int) {
 			m.selectedEvent = clamp(m.selectedEvent+delta, 0, len(m.events)-1)
 		}
 	case tabSettings:
-		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 1)
+		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 2)
 	}
 }
 
@@ -497,7 +554,8 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all>")
-		m.addOutput("connect <full-multiaddress> · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("connect <full-multiaddress> · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
 			m.addOutput(errorStyle.Render("Usage: status"))
@@ -611,6 +669,71 @@ func (m *model) submit() tea.Cmd {
 			defer cancel()
 			return entryResultMsg{address: address, err: m.core.AddEntryPoint(ctx, address)}
 		}
+	case "network":
+		if len(args) < 1 || len(args) > 2 || (args[0] != "import" && args[0] != "export") {
+			m.addOutput(errorStyle.Render("Usage: network import [path] | network export [path]"))
+			return nil
+		}
+		operation := args[0]
+		path := "network.json"
+		if len(args) == 2 {
+			path = args[1]
+		} else if operation == "import" {
+			defaultPath, err := config.NetworkConfigPathFor(m.settings.Profile)
+			if err != nil {
+				m.addOutput(errorStyle.Render(err.Error()))
+				return nil
+			}
+			path = defaultPath
+		}
+		m.addOutput(fmt.Sprintf("Network configuration %s in progress…", operation))
+		settings := m.settings
+		return func() tea.Msg {
+			if operation == "import" {
+				invitation, err := config.ReadNetworkConfig(path)
+				if err != nil {
+					return networkResultMsg{operation: operation, path: path, err: err}
+				}
+				if settings.NetworkID != "" && settings.NetworkID != invitation.NetworkID {
+					return networkResultMsg{operation: operation, path: path, err: errors.New("invitation belongs to a different network; use a separate profile")}
+				}
+				merged := config.MergeEntryPoints(settings, invitation.EntryPoints)
+				if len(merged.EntryPoints) > 32 {
+					return networkResultMsg{operation: operation, path: path, err: errors.New("profile and invitation contain more than 32 distinct entry points")}
+				}
+				adder, ok := m.core.(interface{ AddEntryPoints([]string) error })
+				if !ok {
+					return networkResultMsg{operation: operation, path: path, err: errors.New("network core does not support importing entry points")}
+				}
+				if err := adder.AddEntryPoints(invitation.EntryPoints); err != nil {
+					return networkResultMsg{operation: operation, path: path, err: err}
+				}
+				settings.NetworkID = invitation.NetworkID
+				settings.EntryPoints = merged.EntryPoints
+				if settings.Profile != "" {
+					if err := config.SaveLastRun(settings); err != nil {
+						return networkResultMsg{operation: operation, path: path, err: err}
+					}
+				}
+				return networkResultMsg{operation: operation, path: path, count: len(invitation.EntryPoints), settings: settings}
+			}
+			var points []string
+			if !settings.RelayDiagnostic {
+				points = append(points, settings.EntryPoints...)
+				if settings.BootstrapPeer != "" {
+					points = append(points, settings.BootstrapPeer)
+				}
+			}
+			if exporter, ok := m.core.(interface{ ExportableEntryPoints() []string }); ok {
+				points = append(points, exporter.ExportableEntryPoints()...)
+			}
+			points = config.FilterPortableEntryPoints(points)
+			invitation := config.DefaultNetworkConfig(points)
+			if err := config.WriteNetworkConfig(path, invitation); err != nil {
+				return networkResultMsg{operation: operation, path: path, err: err}
+			}
+			return networkResultMsg{operation: operation, path: path, count: len(points)}
+		}
 	case "dht":
 		if len(args) != 0 {
 			m.addOutput(errorStyle.Render("Usage: dht"))
@@ -693,23 +816,44 @@ func (m *model) toggleSelectedRole() tea.Cmd {
 	if m.rolePending {
 		return nil
 	}
-	enable := !slices.Contains(m.status.Roles, "bootstrap")
+	role := "bootstrap"
+	if m.selectedSetting == 2 {
+		role = "relay"
+		mode := m.status.Relay.Mode
+		if mode == "" {
+			mode = "auto"
+		}
+		next := "enabled"
+		if mode == "enabled" {
+			next = "disabled"
+		} else if mode == "disabled" {
+			next = "auto"
+		}
+		m.rolePending = true
+		m.addOutput("Setting Relay policy to " + next + "…")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
+			defer cancel()
+			return roleResultMsg{role: "relay", mode: next, err: m.core.SetRelayMode(ctx, next)}
+		}
+	}
+	enable := !slices.Contains(m.status.Roles, role)
 	m.rolePending = true
 	if enable {
-		m.addOutput("Enabling Bootstrap role…")
+		m.addOutput("Enabling " + roleLabel(role) + " role…")
 	} else {
-		m.addOutput("Disabling Bootstrap role…")
+		m.addOutput("Disabling " + roleLabel(role) + " role…")
 	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
 		defer cancel()
 		var err error
 		if enable {
-			err = m.core.EnableRole(ctx, "bootstrap")
+			err = m.core.EnableRole(ctx, role)
 		} else {
-			err = m.core.DisableRole(ctx, "bootstrap")
+			err = m.core.DisableRole(ctx, role)
 		}
-		return roleResultMsg{enabled: enable, err: err}
+		return roleResultMsg{role: role, enabled: enable, err: err}
 	}
 }
 
@@ -1043,10 +1187,41 @@ func (m model) renderOverview(width int) []string {
 		"Mode           " + colorTextStyle.Render(m.status.Mode),
 		"Roles          " + colorTextStyle.Render(roles),
 		"Bootstrap      " + statusStyle.Render(bootstrap),
+		"Network Reachability  " + reachabilityStyle(m.status.Reachability),
+		"IPv4 Reachability     " + reachabilityStyle(m.status.IPv4Reachability),
+		"IPv6 Reachability     " + reachabilityStyle(m.status.IPv6Reachability),
+		"Last checked          " + checkedTime(m.status.ReachabilityChecked),
+		"Relay Service         " + nonempty(m.status.Relay.ServiceStatus),
+		"Relay policy          " + nonempty(m.status.Relay.Mode),
+		"Relay capacity        " + nonempty(m.status.Relay.CapacityStatus),
+		fmt.Sprintf("Relay reservations    %d served · %d advertised paths", m.status.Relay.Reservations, len(m.status.Relay.UsedRelays)),
+		fmt.Sprintf("Relay circuits        %d/%d · reservations %d/%d", m.status.Relay.Circuits, m.status.Relay.Limits.MaxCircuits, m.status.Relay.Reservations, m.status.Relay.Limits.MaxReservations),
+		fmt.Sprintf("Relay refusals        %d reservations · %d circuits", m.status.Relay.RejectedReservations, m.status.Relay.RejectedCircuits),
+		fmt.Sprintf("Hole Punching         %s · %d attempts · %d succeeded · %d failed", enabledLabel(m.status.HolePunch.Enabled), m.status.HolePunch.Attempts, m.status.HolePunch.Successes, m.status.HolePunch.Failures),
 		fmt.Sprintf("Participants   %d known · %d directly connected", len(m.status.KnownPeers), m.status.ConnectedPeers),
 		fmt.Sprintf("Route entries  %d candidates · %d DHT peers", len(m.status.Routes), len(m.status.RoutingPeers)),
 		fmt.Sprintf("Control        %s · rev %d", controlStatus, m.status.ControlRevision),
 		fmt.Sprintf("Recovery       %s · %d candidates", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates),
+	}
+	if m.status.Relay.Diagnostic {
+		lines = append(lines, warningStyle.Render("RELAY DIAGNOSTIC MODE · local test only"))
+		if m.status.Relay.ForcedAddress != "" {
+			lines = append(lines, wrapText("Forced path    "+m.status.Relay.ForcedAddress, width-2)...)
+			lines = append(lines, warningStyle.Render("Y copy full diagnostic relay path"))
+		}
+		if m.status.Relay.ForcedError != "" {
+			lines = append(lines, wrapText("Reservation error  "+m.status.Relay.ForcedError, width-2)...)
+		}
+	}
+	if m.status.HolePunch.LocalTest {
+		lines = append(lines, warningStyle.Render("LOCAL DCUtR TEST MODE · loopback simulation"))
+	}
+	if m.status.Relay.Resources.Available {
+		r := m.status.Relay.Resources
+		lines = append(lines, fmt.Sprintf("libp2p resources     %d/%d connections · %d/%d streams · %d/%d MiB", r.Connections, r.ConnectionLimit, r.Streams, r.StreamLimit, r.MemoryBytes/(1<<20), r.MemoryLimit/(1<<20)))
+	}
+	if m.status.Relay.LastRejection != "" {
+		lines = append(lines, wrapText("Last relay refusal  "+m.status.Relay.LastRejection, width-2)...)
 	}
 	if !m.status.Recovery.NextAttempt.IsZero() {
 		lines = append(lines, "Next attempt   "+m.status.Recovery.NextAttempt.Format("15:04:05"))
@@ -1054,36 +1229,128 @@ func (m model) renderOverview(width int) []string {
 	if m.status.Recovery.LastError != "" {
 		lines = append(lines, wrapText("Last error     "+m.status.Recovery.LastError, width-2)...)
 	}
-	lines = append(lines, headingStyle.Render("LISTENING ADDRESSES"))
-	lines = append(lines, wrapText("Peer ID        "+m.status.PeerID.String(), width-2)...)
-	if len(m.status.ListenAddresses) == 0 {
-		lines = append(lines, mutedStyle.Render("No listening addresses."))
+	lines = append(lines, headingStyle.Render("LISTENING ADDRESSES · local bind"))
+	if len(m.status.ListeningAddresses) == 0 {
+		lines = append(lines, mutedStyle.Render("No active listening addresses."))
+	} else {
+		for _, address := range m.status.ListeningAddresses[:min(2, len(m.status.ListeningAddresses))] {
+			lines = append(lines, wrapAddress(address, width-2)...)
+		}
+		if len(m.status.ListeningAddresses) > 2 {
+			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more local binds", len(m.status.ListeningAddresses)-2)))
+		}
 	}
-	if m.status.Mode == "bootstrap" && len(m.status.ListenAddresses) > 0 {
-		maxRows := max(1, m.height-17)
+	lines = append(lines, headingStyle.Render("OBSERVED EXTERNAL ADDRESSES · Identify · unconfirmed"))
+	if len(m.status.ObservedExternalAddresses) == 0 {
+		lines = append(lines, mutedStyle.Render("No Identify observations yet."))
+	} else {
+		for _, observation := range m.status.ObservedExternalAddresses[:min(2, len(m.status.ObservedExternalAddresses))] {
+			source := shortTextID(observation.SourcePeerID, 13)
+			label := fmt.Sprintf("%s · %s · %s · %s", source, observation.Scope, observation.Status, checkedTime(observation.LastObserved))
+			lines = append(lines, truncateText(label, width-2))
+			lines = append(lines, wrapAddress(observation.Address, width-2)...)
+		}
+		if len(m.status.ObservedExternalAddresses) > 2 {
+			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more observations", len(m.status.ObservedExternalAddresses)-2)))
+		}
+	}
+	lines = append(lines, headingStyle.Render("ADVERTISED ADDRESSES · libp2p host.Addrs"))
+	lines = append(lines, wrapText("Peer ID        "+m.status.PeerID.String(), width-2)...)
+	addresses := m.status.ListenAddresses
+	if len(m.status.AdvertisedAddresses) > 0 {
+		addresses = make([]string, 0, len(m.status.AdvertisedAddresses))
+		for _, entry := range m.status.AdvertisedAddresses {
+			addresses = append(addresses, entry.Address)
+		}
+	}
+	if len(addresses) == 0 {
+		lines = append(lines, mutedStyle.Render("No advertised addresses."))
+	}
+	if m.status.Mode == "bootstrap" && len(addresses) > 0 {
+		maxRows := max(1, m.height-30)
 		start := visibleStart(m.selectedAddress, len(m.status.ListenAddresses), maxRows)
-		end := min(len(m.status.ListenAddresses), start+maxRows)
+		end := min(len(addresses), start+maxRows)
 		for i := start; i < end; i++ {
-			address := m.status.ListenAddresses[i]
-			label := fmt.Sprintf("%d  %-17s  %s", i+1, addressKind(address), compactAddress(address))
+			address := addresses[i]
+			label := fmt.Sprintf("%d  %-17s %-8s %s", i+1, addressKind(address), m.addressCheck(address), compactAddress(address))
 			if i == m.selectedAddress {
 				lines = append(lines, lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› "+truncateText(label, width-2)))
 			} else {
 				lines = append(lines, "  "+truncateText(label, width-2))
 			}
 		}
-		if end < len(m.status.ListenAddresses) {
-			lines = append(lines, mutedStyle.Render(fmt.Sprintf("↓ %d more addresses", len(m.status.ListenAddresses)-end)))
+		if end < len(addresses) {
+			lines = append(lines, mutedStyle.Render(fmt.Sprintf("↓ %d more addresses", len(addresses)-end)))
 		}
-		lines = append(lines, headingStyle.Render("SELECTED FULL ADDRESS"))
-		lines = append(lines, wrapAddress(m.status.ListenAddresses[clamp(m.selectedAddress, 0, len(m.status.ListenAddresses)-1)], width-2)...)
+		lines = append(lines, headingStyle.Render("SELECTED FULL ADVERTISED ADDRESS"))
+		lines = append(lines, wrapAddress(addresses[clamp(m.selectedAddress, 0, len(addresses)-1)], width-2)...)
 		lines = append(lines, warningStyle.Render("↑/↓ select address · Y copy full address with Peer ID"))
 	} else {
-		for _, address := range m.status.ListenAddresses {
-			lines = append(lines, wrapAddress(address, width-2)...)
+		for _, address := range addresses[:min(3, len(addresses))] {
+			lines = append(lines, wrapAddress(m.addressCheck(address)+" · "+address+" · "+advertisedSource(m.status.AdvertisedAddresses, address), width-2)...)
+		}
+		if len(addresses) > 3 {
+			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more advertised addresses", len(addresses)-3)))
 		}
 	}
 	return lines
+}
+
+func advertisedSource(entries []node.AddressReachability, address string) string {
+	for _, entry := range entries {
+		if entry.Address == address {
+			if entry.Source == "stale" {
+				return "stale AutoNAT v2 result"
+			}
+			if entry.Source == "autonat-v2" && entry.Status == "public" {
+				return "AutoNAT v2 confirmed"
+			}
+			if strings.Contains(address, "/p2p-circuit") {
+				return "relay address"
+			}
+			return "libp2p advertised"
+		}
+	}
+	return "libp2p advertised"
+}
+
+func (m model) addressCheck(address string) string {
+	for _, entry := range m.status.AddressReachability {
+		if entry.Address == address {
+			return nonempty(entry.Status)
+		}
+	}
+	for _, entry := range m.status.AdvertisedAddresses {
+		if entry.Address == address {
+			return nonempty(entry.Status)
+		}
+	}
+	return "unknown"
+}
+
+func checkedTime(at time.Time) string {
+	if at.IsZero() {
+		return "—"
+	}
+	return at.Local().Format("2006-01-02 15:04:05")
+}
+
+func enabledLabel(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "disabled"
+}
+
+func reachabilityStyle(status string) string {
+	switch status {
+	case "public":
+		return connectedStyle.Render(status)
+	case "private":
+		return warningStyle.Render(status)
+	default:
+		return mutedStyle.Render("unknown")
+	}
 }
 
 func (m model) renderPeerTable(width int) []string {
@@ -1104,8 +1371,15 @@ func (m model) renderPeerTable(width int) []string {
 	for i := start; i < end; i++ {
 		row := rows[i]
 		class := peerClass(row.info, m.peerRecords[row.info.PeerID])
+		if row.info.Connected && row.info.DirectConnections > 0 && row.info.RelayedConnections > 0 {
+			class = "mixed"
+		} else if row.info.Connected && row.info.ConnectionType == "Relayed" {
+			class = "relayed"
+		} else if row.info.Connected {
+			class = "direct"
+		}
 		stateStyle := disconnectedStyle
-		if class == "connected" {
+		if class == "direct" || class == "relayed" || class == "mixed" {
 			stateStyle = connectedStyle
 		} else if class == "indirect" {
 			stateStyle = warningStyle
@@ -1114,9 +1388,7 @@ func (m model) renderPeerTable(width int) []string {
 		line := fmt.Sprintf("%02d  %-13s  %-24s  %-10s  %-7s  %s", row.index, shortID(row.info.PeerID), truncateText(address, 24), class, durationString(row.info.RTT), activityString(row.info.LastActivity))
 		if width < 78 {
 			shortClass := class
-			if class == "connected" {
-				shortClass = "direct"
-			} else if class == "historical" {
+			if class == "historical" {
 				shortClass = "history"
 			}
 			line = fmt.Sprintf("%02d  %-13s  %-14s  %-8s  %s", row.index, shortID(row.info.PeerID), truncateText(address, 14), shortClass, durationString(row.info.RTT))
@@ -1152,6 +1424,11 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 	lines := []string{headingStyle.Render("PARTICIPANT DETAILS")}
 	lines = append(lines, wrapText("Peer ID        "+id.String(), width-2)...)
 	lines = append(lines, "Status         "+connectionStatusStyle(info.Connected), "Knowledge      "+peerClass(info, record), "RTT            "+durationString(info.RTT), "Last activity  "+activityString(info.LastActivity))
+	lines = append(lines, "Connection     "+nonempty(info.ConnectionType))
+	lines = append(lines, fmt.Sprintf("Links          %d direct · %d relayed", info.DirectConnections, info.RelayedConnections))
+	if info.UpgradeStatus != "" {
+		lines = append(lines, wrapText("Last DCUtR     "+info.UpgradeStatus, width-2)...)
+	}
 	for _, line := range []string{
 		"Version        " + nonempty(record.Version),
 		"Roles          " + joined(record.Roles),
@@ -1178,7 +1455,7 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 
 func (m model) renderRoutes(width int) []string {
 	routes := m.status.Routes
-	lines := []string{headingStyle.Render("ROUTE CANDIDATES") + mutedStyle.Render(fmt.Sprintf("  %d entries · no traffic forwarding", len(routes)))}
+	lines := []string{headingStyle.Render("ROUTE CANDIDATES") + mutedStyle.Render(fmt.Sprintf("  %d entries · no user traffic forwarding", len(routes)))}
 	if len(routes) == 0 {
 		return append(lines, mutedStyle.Render("No route candidates available yet."))
 	}
@@ -1342,21 +1619,36 @@ func (m model) renderSettings(width int) []string {
 	if slices.Contains(m.status.Roles, "bootstrap") {
 		bootstrap = "active"
 	}
+	relay := "inactive"
+	if slices.Contains(m.status.Roles, "relay") {
+		relay = "active"
+	}
 	if m.rolePending {
-		bootstrap = "updating…"
+		if m.selectedSetting == 1 {
+			bootstrap = "updating…"
+		} else if m.selectedSetting == 2 {
+			relay = "updating…"
+		}
 	}
 	peerLine := "  Peer        active · required"
 	bootstrapLine := "  Bootstrap   " + bootstrap + " · Enter to toggle"
+	relayMode := m.status.Relay.Mode
+	if relayMode == "" {
+		relayMode = "auto"
+	}
+	relayLine := "  Relay       " + relay + " · policy " + relayMode + " · Enter to cycle"
 	if m.selectedSetting == 0 {
 		peerLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Peer        active · required")
-	} else {
+	} else if m.selectedSetting == 1 {
 		bootstrapLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Bootstrap   " + bootstrap + " · Enter to toggle")
+	} else {
+		relayLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Relay       " + relay + " · policy " + relayMode + " · Enter to cycle")
 	}
 	controlStatus := "unavailable"
 	if m.status.ControlReady {
 		controlStatus = "active"
 	}
-	lines := []string{headingStyle.Render("ROLES"), peerLine, bootstrapLine, mutedStyle.Render("Role and DHT service readiness are independent."), headingStyle.Render("CONFIGURATION · READ ONLY"), "Node mode      " + m.status.Mode, "Bootstrap      " + m.bootstrapStatus(), "Control        " + controlStatus, fmt.Sprintf("Control rev    %d", m.status.ControlRevision), fmt.Sprintf("DHT service    %t", m.status.DHTServing), "DHT protocol   " + node.DHTProtocolPrefix, "Discovery      " + node.DiscoveryNamespace, headingStyle.Render("Identity file")}
+	lines := []string{headingStyle.Render("ROLES"), peerLine, bootstrapLine, relayLine, mutedStyle.Render("Role and reachability are independent."), headingStyle.Render("RELAY LIMITS · RESTART TO CHANGE"), fmt.Sprintf("Reservations  %d max", m.status.Relay.Limits.MaxReservations), fmt.Sprintf("Circuits      %d total · %d per peer", m.status.Relay.Limits.MaxCircuits, m.status.Relay.Limits.MaxCircuitsPerPeer), "Reservation TTL  " + m.status.Relay.Limits.ReservationTTL.String(), "Duration      " + m.status.Relay.Limits.CircuitDuration.String(), fmt.Sprintf("Data          %d bytes per direction", m.status.Relay.Limits.CircuitBytes), mutedStyle.Render("Set limits with CLI flags before startup; existing sessions are not evicted."), headingStyle.Render("CONFIGURATION · READ ONLY"), "Node mode      " + m.status.Mode, "Bootstrap      " + m.bootstrapStatus(), "Control        " + controlStatus, fmt.Sprintf("Control rev    %d", m.status.ControlRevision), fmt.Sprintf("DHT service    %t", m.status.DHTServing), "DHT protocol   " + node.DHTProtocolPrefix, "Discovery      " + node.DiscoveryNamespace, headingStyle.Render("Identity file")}
 	lines = append(lines, wrapText(m.settings.IdentityPath, width-2)...)
 	lines = append(lines, headingStyle.Render("Bootstrap peer ID"))
 	lines = append(lines, wrapText(peerIDOrNone(m.status.BootstrapPeer), width-2)...)
@@ -1372,7 +1664,7 @@ func (m model) renderSettings(width int) []string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through the current list", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle Bootstrap in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect to selected participant", "Y           Copy selected/bootstrap address", ":           Open manual command mode (connect <multiaddress> adds an entry point)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect to selected participant", "Y           Copy selected/bootstrap address", ":           Open manual command mode (connect <multiaddress> adds an entry point)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	for i := range lines {
 		lines[i] = truncateStyled(lines[i], width)
 	}
@@ -1380,7 +1672,7 @@ func (m model) renderHelp(width int) []string {
 }
 
 func (m model) renderFooter(width int) string {
-	hints := "←/→ tabs · ↑/↓ select · Tab focus · Enter details · : commands · ? help · M menu · Q quit"
+	hints := "←/→ tabs · ↑/↓ select/scroll · PgUp/PgDn page · Tab focus · Enter details · : commands · ? help · M menu · Q quit"
 	if m.commandMode {
 		hints = "Enter run · Esc cancel · ←/→ cursor · Backspace/Delete edit · Ctrl+Shift+V or Ctrl+V paste"
 	} else if m.activeTab == tabPeers {
@@ -1388,9 +1680,9 @@ func (m model) renderFooter(width int) string {
 	} else if m.activeTab == tabRoutes {
 		hints = "↑/↓ route · Enter details · candidates only · ←/→ tabs · ? help · M menu · Q quit"
 	} else if m.activeTab == tabSettings {
-		hints = "↑/↓ role · Enter toggle Bootstrap · ←/→ tabs · ? help · M menu · Q quit"
+		hints = "↑/↓ role · Enter toggle · ←/→ tabs · ? help · M menu · Q quit"
 	} else if m.activeTab == tabOverview && m.status.Mode == "bootstrap" {
-		hints = "↑/↓ address · Y copy selected · ←/→ tabs · : commands · ? help · M menu · Q quit"
+		hints = "↑/↓ address · PgUp/PgDn scroll · Y copy selected · ←/→ tabs · : commands · ? help · M menu · Q quit"
 	}
 	style := lipgloss.NewStyle().Foreground(colorMuted).Border(lipgloss.NormalBorder(), true, false, false, false).BorderForeground(colorLine)
 	return style.Width(width).Render(truncateText(hints, width))
@@ -1713,6 +2005,50 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Connection failed"
 	case "recovery-connect-failed":
 		label = "Recovery connection failed"
+	case "reachability-changed":
+		label = "Network reachability " + nonempty(event.Reachability) + " · IPv4 " + nonempty(event.IPv4Reachability) + " · IPv6 " + nonempty(event.IPv6Reachability)
+	case "reachability-subscription-failed":
+		label = "Reachability updates unavailable"
+	case "relay-reservation-established":
+		label = "Relay reservation established"
+	case "relay-reservation-lost":
+		label = "Relay reservation lost"
+	case "relay-reservation-served":
+		label = "Relay reservation served"
+	case "relay-reservation-ended":
+		label = "Relay reservation ended"
+	case "relay-connected":
+		label = "Relayed peer connected"
+	case "relay-resource-rejected":
+		label = "Relay resource limit reached"
+	case "relay-mode-changed":
+		label = "Relay policy changed"
+	case "relay-draining":
+		label = "Relay draining existing circuits"
+	case "relay-drain-cancelled":
+		label = "Relay drain cancelled"
+	case "relay-policy-failed":
+		label = "Automatic Relay transition failed"
+	case "relay-candidate-offered":
+		label = "AutoRelay candidate offered"
+	case "relay-candidate-skipped":
+		label = "AutoRelay candidate skipped"
+	case "relay-source-empty":
+		label = "AutoRelay has no eligible candidates"
+	case "relay-reservation-attempt":
+		label = "Forced relay reservation attempt"
+	case "relay-reservation-failed":
+		label = "Forced relay reservation failed"
+	case "hole-punch-started":
+		label = "DCUtR started"
+	case "hole-punch-succeeded":
+		label = "DCUtR succeeded"
+	case "hole-punch-failed":
+		label = "DCUtR failed"
+	case "direct-connected":
+		label = "Direct connection established"
+	case "relay-fallback":
+		label = "Relay fallback available"
 	case "registry-load-failed":
 		label = "Registry load failed"
 	case "address-subscription-failed":
@@ -1726,6 +2062,9 @@ func formatEvent(at time.Time, event node.Event) string {
 	}
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)
+	}
+	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "hole-punch-failed") {
+		label += " · " + event.Err.Error()
 	}
 	style := mutedStyle
 	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" {

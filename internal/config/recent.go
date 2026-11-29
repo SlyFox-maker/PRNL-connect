@@ -7,14 +7,29 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type recentConfig struct {
-	ListenAddresses []string `json:"listen_addresses"`
-	IdentityPath    string   `json:"identity_path"`
-	Bootstrap       bool     `json:"bootstrap"`
-	BootstrapPeer   string   `json:"bootstrap_peer,omitempty"`
-	Profile         string   `json:"profile,omitempty"`
+	ListenAddresses      []string `json:"listen_addresses"`
+	IdentityPath         string   `json:"identity_path"`
+	Bootstrap            bool     `json:"bootstrap"`
+	BootstrapPeer        string   `json:"bootstrap_peer,omitempty"`
+	EntryPoints          []string `json:"entry_points,omitempty"`
+	NetworkID            string   `json:"network_id,omitempty"`
+	Profile              string   `json:"profile,omitempty"`
+	Relay                bool     `json:"relay,omitempty"`
+	RelayMode            string   `json:"relay_mode,omitempty"`
+	RelayMaxReservations int      `json:"relay_max_reservations,omitempty"`
+	RelayMaxCircuits     int      `json:"relay_max_circuits,omitempty"`
+	RelayCircuitsPerPeer int      `json:"relay_circuits_per_peer,omitempty"`
+	RelayReservationTTL  string   `json:"relay_reservation_ttl,omitempty"`
+	RelayCircuitDuration string   `json:"relay_circuit_duration,omitempty"`
+	RelayCircuitBytes    int64    `json:"relay_circuit_bytes,omitempty"`
+}
+
+type activeProfileConfig struct {
+	Profile string `json:"profile"`
 }
 
 // LoadLastRun reads the most recently confirmed interactive startup settings.
@@ -24,6 +39,95 @@ func LoadLastRun() (Config, bool, error) {
 		return Config{}, false, err
 	}
 	return loadLastRun(path)
+}
+
+// LoadStartupConfig returns the explicitly most recently used local profile.
+func LoadStartupConfig() (Config, bool, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return Config{}, false, fmt.Errorf("locate user configuration directory: %w", err)
+	}
+	activePath := filepath.Join(base, "pornaul", "active-profile.json")
+	data, err := os.ReadFile(activePath)
+	if err == nil {
+		var active activeProfileConfig
+		if err := json.Unmarshal(data, &active); err != nil {
+			return Config{}, false, fmt.Errorf("decode active profile selection: %w", err)
+		}
+		if active.Profile != "" {
+			cfg, found, err := LoadProfile(active.Profile)
+			if err != nil || !found {
+				if err == nil {
+					err = fmt.Errorf("selected profile %q has no saved settings", active.Profile)
+				}
+				return Config{}, false, err
+			}
+			cfg.Profile = active.Profile
+			cfg.NetworkID = networkIDOrDefault(cfg.NetworkID)
+			return cfg, true, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Config{}, false, fmt.Errorf("read active profile selection: %w", err)
+	}
+	// Unnamed settings may have been written by a one-off CLI invocation in an
+	// older release. They are not a selectable profile and must not override a
+	// persistent profile on ordinary no-argument startup.
+	cfg, found, err := LoadLastRun()
+	if err != nil {
+		return Config{}, false, err
+	}
+	if found && cfg.Profile != "" {
+		cfg.NetworkID = networkIDOrDefault(cfg.NetworkID)
+		return cfg, true, nil
+	}
+	// Earlier releases stored named profiles without a global active-profile
+	// marker. Reuse the most recently modified valid profile settings once.
+	profileRoot := filepath.Join(base, "pornaul", "profiles")
+	profiles, err := os.ReadDir(profileRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return Config{}, false, nil
+	}
+	if err != nil {
+		return Config{}, false, fmt.Errorf("list local profiles: %w", err)
+	}
+	var selected Config
+	var selectedAt time.Time
+	for _, profile := range profiles {
+		if !profile.IsDir() {
+			continue
+		}
+		path := filepath.Join(profileRoot, profile.Name(), "last-run.json")
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Config{}, false, fmt.Errorf("inspect local profile %q: %w", profile.Name(), err)
+		}
+		if !info.ModTime().After(selectedAt) {
+			continue
+		}
+		candidate, found, err := LoadProfile(profile.Name())
+		if err != nil {
+			return Config{}, false, err
+		}
+		if found {
+			selected, selectedAt = candidate, info.ModTime()
+			selected.Profile = profile.Name()
+		}
+	}
+	if selectedAt.IsZero() {
+		return Config{}, false, nil
+	}
+	selected.NetworkID = networkIDOrDefault(selected.NetworkID)
+	return selected, true, nil
+}
+
+func networkIDOrDefault(id string) string {
+	if id == "" {
+		return NetworkID
+	}
+	return id
 }
 
 // LoadProfile reads the most recently confirmed settings for one named profile.
@@ -65,22 +169,66 @@ func loadRecentRun(path string) (*Config, error) {
 		return nil, fmt.Errorf("recent settings are incomplete")
 	}
 	cfg := Config{
-		ListenAddresses: saved.ListenAddresses,
-		IdentityPath:    saved.IdentityPath,
-		Bootstrap:       saved.Bootstrap,
-		BootstrapPeer:   saved.BootstrapPeer,
-		Profile:         saved.Profile,
+		ListenAddresses:      saved.ListenAddresses,
+		IdentityPath:         saved.IdentityPath,
+		Bootstrap:            saved.Bootstrap,
+		BootstrapPeer:        saved.BootstrapPeer,
+		EntryPoints:          append([]string(nil), saved.EntryPoints...),
+		NetworkID:            networkIDOrDefault(saved.NetworkID),
+		Profile:              saved.Profile,
+		Relay:                saved.Relay,
+		RelayMode:            saved.RelayMode,
+		RelayMaxReservations: saved.RelayMaxReservations,
+		RelayMaxCircuits:     saved.RelayMaxCircuits,
+		RelayCircuitsPerPeer: saved.RelayCircuitsPerPeer,
+		RelayCircuitBytes:    saved.RelayCircuitBytes,
+	}
+	if saved.RelayCircuitDuration != "" {
+		cfg.RelayCircuitDuration, err = time.ParseDuration(saved.RelayCircuitDuration)
+		if err != nil {
+			return nil, fmt.Errorf("invalid saved relay circuit duration: %w", err)
+		}
+	}
+	if saved.RelayReservationTTL != "" {
+		cfg.RelayReservationTTL, err = time.ParseDuration(saved.RelayReservationTTL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid saved relay reservation TTL: %w", err)
+		}
 	}
 	return &cfg, nil
 }
 
 // SaveLastRun stores confirmed startup settings without writing identity material.
 func SaveLastRun(cfg Config) error {
+	if cfg.Profile == "" {
+		return errors.New("a named profile is required to save startup settings")
+	}
 	path, err := RecentConfigPathFor(cfg.Profile)
 	if err != nil {
 		return err
 	}
-	return saveRecentRun(path, cfg)
+	if cfg.NetworkID == "" {
+		cfg.NetworkID = NetworkID
+	}
+	if err := saveRecentRun(path, cfg); err != nil {
+		return err
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return fmt.Errorf("locate user configuration directory: %w", err)
+	}
+	marker := filepath.Join(base, "pornaul", "active-profile.json")
+	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
+		return fmt.Errorf("create active profile directory: %w", err)
+	}
+	data, err := json.Marshal(activeProfileConfig{Profile: cfg.Profile})
+	if err != nil {
+		return fmt.Errorf("encode active profile selection: %w", err)
+	}
+	if err := os.WriteFile(marker, append(data, '\n'), 0600); err != nil {
+		return fmt.Errorf("save active profile selection: %w", err)
+	}
+	return nil
 }
 
 // RecentConfigPath returns the platform-specific user configuration path.
@@ -124,11 +272,21 @@ func ProfileDir(profile string) (string, error) {
 
 func saveRecentRun(path string, cfg Config) error {
 	data, err := json.MarshalIndent(recentConfig{
-		ListenAddresses: cfg.ListenAddresses,
-		IdentityPath:    cfg.IdentityPath,
-		Bootstrap:       cfg.Bootstrap,
-		BootstrapPeer:   cfg.BootstrapPeer,
-		Profile:         cfg.Profile,
+		ListenAddresses:      cfg.ListenAddresses,
+		IdentityPath:         cfg.IdentityPath,
+		Bootstrap:            cfg.Bootstrap,
+		BootstrapPeer:        cfg.BootstrapPeer,
+		EntryPoints:          append([]string(nil), cfg.EntryPoints...),
+		NetworkID:            networkIDOrDefault(cfg.NetworkID),
+		Profile:              cfg.Profile,
+		Relay:                cfg.Relay,
+		RelayMode:            cfg.RelayMode,
+		RelayMaxReservations: cfg.RelayMaxReservations,
+		RelayMaxCircuits:     cfg.RelayMaxCircuits,
+		RelayCircuitsPerPeer: cfg.RelayCircuitsPerPeer,
+		RelayReservationTTL:  cfg.RelayReservationTTL.String(),
+		RelayCircuitDuration: cfg.RelayCircuitDuration.String(),
+		RelayCircuitBytes:    cfg.RelayCircuitBytes,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode recent settings: %w", err)

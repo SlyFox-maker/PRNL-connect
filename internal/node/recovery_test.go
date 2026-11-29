@@ -12,6 +12,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
 )
 
 func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
@@ -46,6 +47,90 @@ func TestConfiguredHintKeepsSavedAddressForSamePeer(t *testing.T) {
 	addresses := usableRecordAddresses(r.peerSnapshot()[0], now)
 	if len(addresses) != 2 {
 		t.Fatalf("configured hint discarded saved address: %v", addresses)
+	}
+}
+
+func TestConfiguredEntryPointsRestorePeerstoreHintsWithoutMarkingConnected(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := registryTestID(t)
+	address := "/ip4/127.0.0.1/tcp/1/p2p/" + id
+	n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, EntryPoints: []string{address}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	remote, err := peer.Decode(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(n.host.Peerstore().Addrs(remote)) == 0 {
+		t.Fatal("configured entry point was not restored to the libp2p Peerstore")
+	}
+	if n.Connected(remote) {
+		t.Fatal("restored address hint was incorrectly marked as a live connection")
+	}
+	if record := n.registry.peerSnapshot(); len(record) != 1 || record[0].Confidence != "indirect" || record[0].Source != "configuration" {
+		t.Fatalf("configured entry point has incorrect registry state: %+v", record)
+	}
+}
+
+func TestAddEntryPointsValidatesWholeBatchAndStoresHints(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	id := registryTestID(t)
+	good := "/ip4/127.0.0.1/tcp/1/p2p/" + id
+	if err := n.AddEntryPoints([]string{good, "not-a-multiaddress"}); err == nil {
+		t.Fatal("invalid batch was accepted")
+	}
+	if len(n.registry.peerSnapshot()) != 0 {
+		t.Fatal("invalid batch partially modified the peer registry")
+	}
+	if err := n.AddEntryPoints([]string{good}); err != nil {
+		t.Fatal(err)
+	}
+	remote, _ := peer.Decode(id)
+	if len(n.host.Peerstore().Addrs(remote)) == 0 || n.Connected(remote) {
+		t.Fatal("entry point was not stored as an inactive peerstore hint")
+	}
+}
+
+func TestExportableEntryPointsOmitLocalAndDiagnosticPaths(t *testing.T) {
+	keyA, _, _ := crypto.GenerateEd25519Key(nil)
+	keyB, _, _ := crypto.GenerateEd25519Key(nil)
+	a, err := StartWithOptions(context.Background(), keyA, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := StartWithOptions(context.Background(), keyB, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: b.host.ID(), Addrs: b.host.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	if points := a.ExportableEntryPoints(); len(points) != 0 {
+		t.Fatalf("loopback endpoint was exported: %v", points)
+	}
+	lan, err := multiaddr.NewMultiaddr("/ip4/192.168.1.5/tcp/4001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exportableIP(lan) {
+		t.Fatal("LAN address was not recognized as portable for a LAN invitation")
 	}
 }
 

@@ -42,6 +42,7 @@ type recoveryCandidate struct {
 	lastSeen      time.Time
 	source        string
 	confidence    string
+	relayPath     bool
 }
 
 // usableRecordAddresses excludes invalid, mismatched, wildcard, and expired endpoints.
@@ -104,10 +105,22 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 			continue
 		}
 		addrs := usableRecordAddresses(record, now)
+		if n.relayDiagnostic && now.Sub(record.LastSeen) < 10*time.Minute && n.Connected(n.forcedRelay.relayPeer()) {
+			if circuit := n.forcedRelay.circuitHint(id); circuit != nil {
+				addrs = append(addrs, circuit)
+			}
+		}
 		if len(addrs) == 0 {
 			continue
 		}
-		candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id, Addrs: addrs}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source, confidence: record.Confidence})
+		relayPath := false
+		for _, address := range addrs {
+			if transportFor(address) == "libp2p-relay-v2" {
+				relayPath = true
+				break
+			}
+		}
+		candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id, Addrs: addrs}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source, confidence: record.Confidence, relayPath: relayPath})
 	}
 	n.discoveredMu.Lock()
 	for i := range candidates {
@@ -182,8 +195,9 @@ func (n *Node) runRecovery() {
 			if n.Connected(candidate.id) {
 				continue
 			}
-			if connected > 0 && (candidate.source != "dht" || candidate.confidence == "historical") {
-				// Once online, only newly discovered peers need automatic direct dials.
+			if connected > 0 && (candidate.confidence == "historical" || candidate.source != "dht" && !candidate.relayPath) {
+				// Once online, dial newly discovered peers or those with a
+				// circuit hint. A circuit hint is not a proven reservation.
 				continue
 			}
 			state := n.retries[candidate.id]
@@ -200,6 +214,9 @@ func (n *Node) runRecovery() {
 		status := n.recoveryStatus
 		status.Candidates = len(candidates)
 		status.NextAttempt = next
+		if connected > 0 {
+			status.LastError = ""
+		}
 		if len(candidates) == 0 {
 			if slices.Contains(n.ActiveRoles(), "bootstrap") {
 				status.State = "awaiting peers"
@@ -225,6 +242,12 @@ func (n *Node) runRecovery() {
 			ctx, cancel := context.WithTimeout(n.ctx, operationTimeout)
 			err := n.Connect(ctx, chosen.id)
 			cancel()
+			// Libp2p may complete a concurrent dial while this recovery dial
+			// reports a transport/gater error. The live authenticated connection
+			// is authoritative; do not back off a peer that is already connected.
+			if err != nil && n.Connected(chosen.id) {
+				err = nil
+			}
 			n.recoveryMu.Lock()
 			if err == nil {
 				delete(n.retries, chosen.id)
@@ -234,7 +257,8 @@ func (n *Node) runRecovery() {
 			} else if n.ctx.Err() == nil {
 				state := n.retries[chosen.id]
 				state.failures++
-				message := err.Error()
+				displayedErr := displayError(err)
+				message := displayedErr.Error()
 				changed := message != state.lastErr
 				state.lastErr = message
 				state.next = time.Now().Add(retryDelay(state.failures))
@@ -252,7 +276,7 @@ func (n *Node) runRecovery() {
 					if chosen.id == n.bootstrap {
 						kind = "bootstrap-connect-failed"
 					}
-					n.emit(Event{Kind: kind, PeerID: chosen.id, Connections: n.ConnectionCount(), Err: err})
+					n.emit(Event{Kind: kind, PeerID: chosen.id, Connections: n.ConnectionCount(), Err: displayedErr})
 				}
 			}
 			n.recoveryMu.Unlock()
@@ -304,18 +328,53 @@ func (n *Node) AddEntryPoint(ctx context.Context, raw string) error {
 	if info.ID == n.host.ID() {
 		return errors.New("cannot connect to this node's own Peer ID")
 	}
-	record := PeerRecord{PeerID: info.ID.String(), Addresses: []string{raw}, LastSeen: time.Now()}
-	if len(usableRecordAddresses(record, time.Now())) == 0 {
-		return errors.New("entry point has no usable IP address and port")
+	if err := n.AddEntryPoints([]string{raw}); err != nil {
+		return err
 	}
-	if !n.registry.setManualEntry(info.ID.String(), []string{raw}, time.Now()) {
-		return errors.New("peer registry is full; cannot save this entry point")
-	}
-	n.host.Peerstore().AddAddrs(info.ID, info.Addrs, peerstore.TempAddrTTL)
 	err = n.Connect(ctx, info.ID)
 	n.wakeRecovery()
 	if err != nil {
 		return fmt.Errorf("entry point saved for recovery; initial connection failed: %w", err)
 	}
+	return nil
+}
+
+// AddEntryPoints validates and stores portable dial hints, then wakes bounded
+// recovery. Imported addresses are not marked connected or reachable.
+func (n *Node) AddEntryPoints(rawAddresses []string) error {
+	if len(rawAddresses) == 0 || len(rawAddresses) > 32 {
+		return errors.New("between 1 and 32 entry points are required")
+	}
+	if n.ctx.Err() != nil {
+		return errors.New("node is closed")
+	}
+	entries := make(map[string][]string)
+	infos := make(map[peer.ID][]multiaddr.Multiaddr)
+	now := time.Now()
+	for _, raw := range rawAddresses {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			return fmt.Errorf("invalid entry point multiaddress: %w", err)
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil {
+			return fmt.Errorf("entry point must include /p2p/<peer-id>: %w", err)
+		}
+		if info.ID == n.host.ID() {
+			return errors.New("cannot add this node's own Peer ID as an entry point")
+		}
+		if len(usableRecordAddresses(PeerRecord{PeerID: info.ID.String(), Addresses: []string{raw}, LastSeen: now}, now)) == 0 {
+			return errors.New("entry point has no usable IP address and port")
+		}
+		entries[info.ID.String()] = append(entries[info.ID.String()], raw)
+		infos[info.ID] = append(infos[info.ID], info.Addrs...)
+	}
+	if !n.registry.addManualEntries(entries, now) {
+		return errors.New("entry points are invalid or exceed the peer registry capacity")
+	}
+	for id, info := range infos {
+		n.host.Peerstore().AddAddrs(id, info, peerstore.TempAddrTTL)
+	}
+	n.wakeRecovery()
 	return nil
 }

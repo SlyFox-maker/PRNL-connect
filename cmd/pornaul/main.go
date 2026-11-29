@@ -16,13 +16,28 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if len(args) == 0 && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
-		return runStartupWizard(ctx)
+	if len(args) == 0 {
+		cfg, configured, err := resolveNoArgumentStartup()
+		if err != nil {
+			return err
+		}
+		if configured {
+			cfg.Headless = !isTerminal(os.Stdin) || !isTerminal(os.Stdout)
+			err = startConfigured(ctx, cfg)
+			if errors.Is(err, identity.ErrProfileInUse) && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+				return runStartupWizardForProfileConflict(ctx, cfg.Profile)
+			}
+			return err
+		}
+		if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+			return runStartupWizard(ctx)
+		}
+		return errors.New("no saved Pornaul profile or network.json invitation; run in a terminal for the startup wizard or provide CLI configuration")
 	}
 	cfg, err := config.Parse(args)
 	if err != nil {
@@ -32,12 +47,74 @@ func run(args []string) error {
 	if errors.Is(err, tui.ErrReturnToWizard) && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
 		return runStartupWizard(ctx)
 	}
+	if errors.Is(err, identity.ErrProfileInUse) && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+		return runStartupWizardForProfileConflict(ctx, cfg.Profile)
+	}
 	return err
 }
 
+func resolveNoArgumentStartup() (config.Config, bool, error) {
+	cfg, hasProfile, err := config.LoadStartupConfig()
+	if err != nil {
+		return config.Config{}, false, err
+	}
+	executable, _ := os.Executable()
+	workingDirectory, _ := os.Getwd()
+	profileForNetwork := cfg.Profile
+	if !hasProfile {
+		profileForNetwork = "default"
+	}
+	path, hasNetwork, err := config.DiscoverNetworkConfig(executable, workingDirectory, profileForNetwork)
+	if err != nil {
+		return config.Config{}, false, fmt.Errorf("network invitation: %w", err)
+	}
+	if hasNetwork {
+		network, err := config.ReadNetworkConfig(path)
+		if err != nil {
+			return config.Config{}, false, err
+		}
+		if hasProfile && cfg.NetworkID != "" && cfg.NetworkID != network.NetworkID {
+			return config.Config{}, false, fmt.Errorf("saved profile belongs to network %q; refusing to switch it to %q", cfg.NetworkID, network.NetworkID)
+		}
+		if !hasProfile {
+			cfg, err = config.DefaultPeerConfig()
+			if err != nil {
+				return config.Config{}, false, err
+			}
+		}
+		cfg.NetworkID = network.NetworkID
+		cfg = config.MergeEntryPoints(cfg, network.EntryPoints)
+		if len(cfg.EntryPoints) > 32 {
+			return config.Config{}, false, errors.New("saved profile and network.json contain more than 32 distinct entry points")
+		}
+		cfg.NetworkFile = path
+		return cfg, true, nil
+	}
+	if hasProfile {
+		if cfg.NetworkID != "" && cfg.NetworkID != config.NetworkID {
+			return config.Config{}, false, fmt.Errorf("saved profile belongs to unsupported network %q", cfg.NetworkID)
+		}
+		return cfg, true, nil
+	}
+	return config.Config{}, false, nil
+}
+
 func runStartupWizard(ctx context.Context) error {
+	return runStartupWizardForProfileConflict(ctx, "")
+}
+
+func runStartupWizardForProfileConflict(ctx context.Context, profile string) error {
+	first := true
 	for {
-		cfg, selected, err := tui.RunWizard(ctx, version)
+		var cfg config.Config
+		var selected bool
+		var err error
+		if first {
+			cfg, selected, err = tui.RunWizardAfterProfileConflict(ctx, version, profile)
+			first = false
+		} else {
+			cfg, selected, err = tui.RunWizard(ctx, version)
+		}
 		if err != nil {
 			return err
 		}
@@ -53,6 +130,30 @@ func runStartupWizard(ctx context.Context) error {
 }
 
 func startConfigured(ctx context.Context, cfg config.Config) error {
+	if cfg.NetworkID == "" {
+		cfg.NetworkID = config.NetworkID
+	}
+	if cfg.RelayMode == "" {
+		cfg.RelayMode = "auto"
+	}
+	if cfg.RelayMaxReservations == 0 {
+		limits := node.DefaultRelayLimits()
+		cfg.RelayMaxReservations = limits.MaxReservations
+		cfg.RelayMaxCircuits = limits.MaxCircuits
+		cfg.RelayCircuitsPerPeer = limits.MaxCircuitsPerPeer
+		cfg.RelayReservationTTL = limits.ReservationTTL
+		cfg.RelayCircuitDuration = limits.CircuitDuration
+		cfg.RelayCircuitBytes = limits.CircuitBytes
+	}
+	if cfg.Profile != "" {
+		saved, found, err := config.LoadProfile(cfg.Profile)
+		if err != nil {
+			return err
+		}
+		if found && saved.NetworkID != "" && cfg.NetworkID != saved.NetworkID {
+			return fmt.Errorf("profile %q belongs to network %q; use a separate profile to join %q", cfg.Profile, saved.NetworkID, cfg.NetworkID)
+		}
+	}
 	registryPath := cfg.IdentityPath + ".network.json"
 	if cfg.Profile != "" {
 		profileDir, err := config.ProfileDir(cfg.Profile)
@@ -71,11 +172,21 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	peer, err := node.StartWithOptions(ctx, key, node.Options{
-		ListenAddresses: cfg.ListenAddresses,
-		Bootstrap:       cfg.Bootstrap,
-		BootstrapPeer:   cfg.BootstrapPeer,
-		Version:         version,
-		RegistryPath:    registryPath,
+		ListenAddresses:     cfg.ListenAddresses,
+		Bootstrap:           cfg.Bootstrap,
+		BootstrapPeer:       cfg.BootstrapPeer,
+		EntryPoints:         cfg.EntryPoints,
+		Version:             version,
+		RegistryPath:        registryPath,
+		Relay:               cfg.Relay,
+		RelayMode:           cfg.RelayMode,
+		RelayLimits:         node.RelayLimits{MaxReservations: cfg.RelayMaxReservations, MaxCircuits: cfg.RelayMaxCircuits, MaxCircuitsPerPeer: cfg.RelayCircuitsPerPeer, ReservationTTL: cfg.RelayReservationTTL, CircuitDuration: cfg.RelayCircuitDuration, CircuitBytes: cfg.RelayCircuitBytes},
+		RelayDiagnostic:     cfg.RelayDiagnostic,
+		ForceRelay:          cfg.ForceRelay,
+		BlockDirectPeer:     cfg.BlockDirectPeer,
+		RelayOnlyPeer:       cfg.RelayOnlyPeer,
+		DisableHolePunching: cfg.DisableHolePunching,
+		HolePunchLocalTest:  cfg.HolePunchLocalTest,
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "start libp2p host") && cfg.Bootstrap {
@@ -83,9 +194,11 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 		}
 		return err
 	}
-	if err := config.SaveLastRun(cfg); err != nil {
-		_ = peer.Close()
-		return fmt.Errorf("save recent settings: %w", err)
+	if cfg.Profile != "" {
+		if err := config.SaveLastRun(cfg); err != nil {
+			_ = peer.Close()
+			return fmt.Errorf("save recent settings: %w", err)
+		}
 	}
 	defer peer.Close()
 	if !cfg.Headless && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
@@ -115,13 +228,32 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 		fmt.Println("Bootstrap connection: not configured")
 	}
 	fmt.Println("DHT mode: auto-server")
+	reachability := peer.Snapshot()
+	fmt.Printf("Network reachability: %s (IPv4: %s, IPv6: %s; source: %s)\n", reachability.Reachability, reachability.IPv4Reachability, reachability.IPv6Reachability, reachability.ReachabilitySource)
 	fmt.Printf("Active connections: %d\n", peer.ConnectionCount())
 	recovery := peer.Snapshot().Recovery
 	fmt.Printf("Recovery: %s (%d candidates)\n", recovery.State, recovery.Candidates)
+	relay := peer.Snapshot().Relay
+	fmt.Printf("Relay policy: %s\n", relay.Mode)
+	fmt.Printf("Relay Service: %s; served reservations: %d/%d; circuits: %d/%d; rejected reservations: %d; rejected circuits: %d; advertised relay paths: %d\n", relay.ServiceStatus, relay.Reservations, relay.Limits.MaxReservations, relay.Circuits, relay.Limits.MaxCircuits, relay.RejectedReservations, relay.RejectedCircuits, len(relay.UsedRelays))
+	if relay.Diagnostic {
+		fmt.Println("RELAY DIAGNOSTIC MODE: enabled (local test only)")
+		if relay.ForcedAddress != "" {
+			fmt.Println("Forced relay address:", relay.ForcedAddress)
+		}
+		if relay.ForcedError != "" {
+			fmt.Println("Forced reservation error:", relay.ForcedError)
+		}
+	}
 	if recovery.LastError != "" {
 		fmt.Printf("Recovery detail: %s\n", recovery.LastError)
 	}
-	go logEvents(ctx, peer.Events())
+	hp := peer.Snapshot().HolePunch
+	fmt.Printf("Hole Punching: enabled=%t; attempts=%d; succeeded=%d; failed=%d\n", hp.Enabled, hp.Attempts, hp.Successes, hp.Failures)
+	if hp.LocalTest {
+		fmt.Println("LOCAL DCUtR TEST MODE: loopback addresses used only for this test")
+	}
+	go logEvents(ctx, peer, peer.Events())
 	<-ctx.Done()
 	fmt.Println("Status: shutting down")
 	if err := peer.Close(); err != nil {
@@ -136,7 +268,7 @@ func isTerminal(file *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func logEvents(ctx context.Context, events <-chan node.Event) {
+func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -177,6 +309,35 @@ func logEvents(ctx context.Context, events <-chan node.Event) {
 				fmt.Printf("Route unavailable: %s via %s\n", event.PeerID, event.NextHop)
 			case "registry-load-failed":
 				fmt.Printf("Peer registry was not loaded: %v; existing file preserved\n", event.Err)
+			case "reachability-changed":
+				fmt.Printf("Network reachability: %s (IPv4: %s, IPv6: %s)\n", event.Reachability, event.IPv4Reachability, event.IPv6Reachability)
+			case "reachability-subscription-failed":
+				fmt.Printf("Reachability monitoring unavailable: %v\n", event.Err)
+			case "relay-reservation-established":
+				fmt.Printf("Relay reservation established: %s\n", event.PeerID)
+				if path := peer.Snapshot().Relay.ForcedAddress; path != "" {
+					fmt.Println("Diagnostic relay path:", path)
+				}
+			case "relay-reservation-lost":
+				fmt.Printf("Relay reservation lost: %s\n", event.PeerID)
+			case "relay-connected":
+				fmt.Printf("Relayed peer connected: %s\n", event.PeerID)
+			case "relay-resource-rejected":
+				fmt.Printf("Relay request rejected: %v\n", event.Err)
+			case "relay-mode-changed", "relay-draining", "relay-drain-cancelled", "relay-policy-failed":
+				fmt.Printf("Relay policy: %s: %v\n", event.Kind, event.Err)
+			case "relay-candidate-offered", "relay-candidate-skipped", "relay-source-empty", "relay-reservation-attempt", "relay-reservation-failed":
+				fmt.Printf("Relay diagnostic: %s %s: %v\n", event.Kind, event.PeerID, event.Err)
+			case "hole-punch-started":
+				fmt.Printf("DCUtR started: %s\n", event.PeerID)
+			case "hole-punch-succeeded":
+				fmt.Printf("DCUtR succeeded: %s\n", event.PeerID)
+			case "hole-punch-failed":
+				fmt.Printf("DCUtR failed: %s: %v\n", event.PeerID, event.Err)
+			case "direct-connected":
+				fmt.Printf("Direct connection established: %s\n", event.PeerID)
+			case "relay-fallback":
+				fmt.Printf("Relay fallback remains: %s\n", event.PeerID)
 			}
 			fmt.Printf("Active connections: %d\n", event.Connections)
 		}

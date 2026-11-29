@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -15,7 +16,7 @@ func TestIndependentProfilesAndLockRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AcquireProfileLock(a); err == nil {
+	if _, err := AcquireProfileLock(a); !errors.Is(err, ErrProfileInUse) {
 		t.Fatal("same identity acquired twice")
 	}
 	first, err := LoadOrCreate(a)

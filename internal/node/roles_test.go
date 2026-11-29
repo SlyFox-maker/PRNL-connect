@@ -81,7 +81,7 @@ func TestInvalidRoleAndConcurrentIdempotence(t *testing.T) {
 	}
 	defer n.Close()
 	before := n.LocalControlState()
-	for _, role := range []string{"relay", "exit", "unknown"} {
+	for _, role := range []string{"exit", "unknown"} {
 		if err := n.EnableRole(context.Background(), role); err == nil {
 			t.Fatalf("accepted %s", role)
 		}

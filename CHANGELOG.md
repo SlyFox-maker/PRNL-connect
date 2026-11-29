@@ -1,0 +1,59 @@
+# Changelog
+
+## v0.5.0 — NAT Traversal Preview
+
+This release combines internal implementation stages v0.5.1 through v0.5.5. NAT traversal has been exercised locally, but operation across real NAT and CGNAT networks still requires external testing and is not guaranteed.
+
+- Integrate libp2p AutoNAT v1 global reachability and AutoNAT v2 per-address observations for IPv4 and IPv6.
+- Add Circuit Relay v2 and libp2p AutoRelay with Direct and Relayed path visibility.
+- Enable libp2p Hole Punching/DCUtR by default, report tracer-confirmed outcomes, and preserve Relay fallback.
+- Add a local Automatic Relay Role policy with Auto, Enabled, and Disabled modes, cooldown, hysteresis, and jitter.
+- Apply Relay Admission Control and Resource Management limits for reservations, circuits, duration, data, and process resources.
+- Recover expired circuits through the bounded Recovery Manager, with alternative relay candidates and backoff.
+- Add strict portable `network.json` invitations, import/export, and automatic startup from a saved profile or invitation.
+- Persist profile identity, Relay policy, resource limits, and known peer hints; restore hints without treating them as active connections.
+- Preserve diagnostics for local Relay-only testing without using them to force production reachability.
+
+### Internal development history
+
+#### v0.5.5 — NAT Traversal Integration & Zero-Configuration Startup
+
+- Add bounded, strict `network.json` invitations with network/schema/protocol metadata and validated full entry-point multiaddresses. The format excludes identity, secrets, local paths, per-device identity, and diagnostics.
+- Discover invitations in profile/application config locations, beside the executable, or in the working directory. Keep the Startup Wizard for first-run setup and headless startup UI-free.
+- Restore imported entry points through the existing Peer Registry, Peerstore, and bounded Recovery Manager.
+- Add TUI `network import` and `network export`; exports omit local diagnostic, loopback, wildcard, and link-local endpoints and do not overwrite existing files.
+- Persist Relay policy/resource settings in the selected profile, including runtime Relay policy changes.
+- Prevent one-off unnamed CLI settings from replacing the active profile and route identity conflicts to the Startup Wizard.
+
+#### v0.5.4 — Relay Resource Management & Admission Control
+
+- Recover known peers through validated circuit paths without requiring a source reservation; accept public relay paths in bounded Control peer hints and keep private diagnostic paths local.
+- Add Auto (default), Enabled, and Disabled Relay policy modes. Auto uses conservative reachability, resource, and neighbor checks with hysteresis, cooldown, and jitter; automatic shutdown drains active circuits.
+- Use libp2p reservation, per-peer circuit, duration, data, and process resource limits. Add configurable reservation TTL, per-peer/global circuit caps, and resource diagnostics.
+- Verify capacity refusals, slot release and readmission, 50 repeated circuit recoveries, and alternative Relay selection in local tests.
+
+#### v0.5.3 — Hole Punching & Direct Connection Upgrade
+
+- Enable libp2p DCUtR by default, with `-no-hole-punch` for diagnosis and a bounded local loopback test mode.
+- Use the libp2p event tracer for DCUtR attempt, success, and failure counters; distinguish confirmed hole-punch success from ordinary direct dials.
+- Show mixed direct and relay connections, upgrade status, direct route candidates, and relay fallback in snapshots, TUI, and headless events.
+- Retain validated relay addresses as recovery hints when direct addresses replace them; keep existing relay streams under libp2p control.
+
+#### v0.5.2 — Circuit Relay & AutoRelay
+
+- Add an explicit local Relay diagnostic mode with forced, renewed reservations and an application-level direct-connection gate for circuit-only tests.
+- Add Circuit Relay v2 service and libp2p AutoRelay candidate selection from authenticated peer state.
+- Support relay multiaddresses in registry and recovery, and Control Protocol streams over limited relay connections.
+- Show served reservations, used relay addresses, direct/relayed peer connections, and admission events in TUI and headless diagnostics.
+
+#### v0.5.1 — AutoNAT & Reachability Detection
+
+- Consume libp2p AutoNAT v1 global and AutoNAT v2 per-address reachability events.
+- Track independent IPv4 and IPv6 observations with a bounded, expiring, thread-safe manager.
+- Expose local reachability in snapshots, headless output, and the TUI Overview and Events views.
+- Exchange validated reachability declarations over the existing Control Protocol and propagate changed state to direct neighbors.
+- Keep remote reachability claims in peer and neighbor records as untrusted metadata.
+
+## v0.4.0 — Dynamic Bootstrap & Recovery
+
+- Restore usable saved peer addresses and reconnect through alternative peers with bounded retries.

@@ -1,6 +1,8 @@
 # Roadmap
 
-The current v0.4 release adds Dynamic Bootstrap Recovery to Control Protocol state exchange, discovery, route candidates, and the TUI Network Inspector. It does not forward user traffic. See [Dynamic Bootstrap and Recovery](dynamic-bootstrap.md). Future stages require separate implementation tasks.
+The v0.5.0 NAT Traversal Preview consolidates internal stages v0.5.1–v0.5.5: [AutoNAT and Network Reachability](network-reachability.md), [Circuit Relay and AutoRelay](circuit-relay.md), [Hole Punching and Direct Connection Upgrade](hole-punching.md), Relay Resource Management and Admission Control, and zero-configuration startup with portable network invitations. Real NAT and CGNAT operation still requires external testing. See [Network Configuration](network-config.md) and the [real-network test plan](real-network-testing.md). Future stages require separate implementation tasks.
+
+- **v0.5.0 preview:** outbound connections, AutoRelay, Circuit Relay, libp2p DCUtR, bounded local Relay admission, profile persistence, validated portable invitations, and no-argument recovery startup are included. A reachable entry peer or Relay is needed when no direct path exists. Do not infer public reachability from a role or host type; do not change firewall or router settings automatically. Adaptive network demand and load assessment remains for v0.9. See [Architecture](../ARCHITECTURE.md#connectivity-policy-for-v05).
 
 - **v0.6 — Multi-Transport Manager & Xray Integration:** add versioned transport negotiation and per-transport handlers over the protected Control Plane. See [Transport Negotiation and Access Exchange](transport-negotiation.md).
 - **Relay and Exit Nodes:** implement transit and egress services with explicit permission, basic resource limits, and Admission Control before accepting sessions. See [Distributed Load Balancing and Admission Control](load-balancing.md).

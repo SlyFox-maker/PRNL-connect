@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,8 @@ type fakeCore struct {
 	err         error
 	connects    []peer.ID
 	entries     []string
+	imported    []string
+	exportable  []string
 	roleChanges []string
 }
 
@@ -52,13 +56,22 @@ func (f *fakeCore) AddEntryPoint(_ context.Context, address string) error {
 	f.entries = append(f.entries, address)
 	return f.err
 }
+func (f *fakeCore) AddEntryPoints(addresses []string) error {
+	f.imported = append(f.imported, addresses...)
+	return f.err
+}
+func (f *fakeCore) ExportableEntryPoints() []string { return append([]string(nil), f.exportable...) }
 func (f *fakeCore) EnableRole(_ context.Context, role string) error {
 	f.roleChanges = append(f.roleChanges, "+"+role)
 	if f.err != nil {
 		return f.err
 	}
-	f.snapshot.Roles = []string{"peer", "bootstrap"}
-	f.snapshot.Mode = "bootstrap"
+	if !slices.Contains(f.snapshot.Roles, role) {
+		f.snapshot.Roles = append(f.snapshot.Roles, role)
+	}
+	if role == "bootstrap" {
+		f.snapshot.Mode = "bootstrap"
+	}
 	f.snapshot.ControlRevision++
 	return nil
 }
@@ -67,9 +80,27 @@ func (f *fakeCore) DisableRole(_ context.Context, role string) error {
 	if f.err != nil {
 		return f.err
 	}
-	f.snapshot.Roles = []string{"peer"}
-	f.snapshot.Mode = "peer"
+	f.snapshot.Roles = slices.DeleteFunc(f.snapshot.Roles, func(value string) bool { return value == role })
+	if role == "bootstrap" {
+		f.snapshot.Mode = "peer"
+	}
 	f.snapshot.ControlRevision++
+	return nil
+}
+
+func (f *fakeCore) SetRelayMode(_ context.Context, mode string) error {
+	f.roleChanges = append(f.roleChanges, "relay:"+mode)
+	if f.err != nil {
+		return f.err
+	}
+	f.snapshot.Relay.Mode = mode
+	if mode == "enabled" {
+		if !slices.Contains(f.snapshot.Roles, "relay") {
+			f.snapshot.Roles = append(f.snapshot.Roles, "relay")
+		}
+	} else if mode == "disabled" {
+		f.snapshot.Roles = slices.DeleteFunc(f.snapshot.Roles, func(value string) bool { return value == "relay" })
+	}
 	return nil
 }
 
@@ -87,6 +118,135 @@ func TestPeerNumbersRemainStableAsPeersAreAdded(t *testing.T) {
 	}
 	if m.peerNums[newID] != 3 {
 		t.Fatalf("new peer number = %d, want 3", m.peerNums[newID])
+	}
+}
+
+func TestOverviewShowsReachabilityWithoutTreatingListenAsPublic(t *testing.T) {
+	core := testCore(testPeerID(t))
+	address := "/ip4/127.0.0.1/tcp/4001/p2p/" + core.snapshot.PeerID.String()
+	core.snapshot.ListenAddresses = []string{address}
+	core.snapshot.Reachability = "unknown"
+	core.snapshot.IPv4Reachability = "private"
+	core.snapshot.IPv6Reachability = "unknown"
+	core.snapshot.AddressReachability = []node.AddressReachability{{Address: address, Status: "unknown"}}
+	m := newModel(context.Background(), core, "0.5.1")
+	view := strings.Join(m.renderOverview(100), "\n")
+	for _, expected := range []string{"Network Reachability", "IPv4 Reachability", "IPv6 Reachability", "Last checked", "unknown · /ip4/127.0.0.1/tcp/4001/p2p", core.snapshot.PeerID.String()} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("overview missing %q: %s", expected, view)
+		}
+	}
+}
+
+func TestOverviewSeparatesBoundObservedAndAdvertisedAddresses(t *testing.T) {
+	core := testCore(testPeerID(t))
+	listen := "/ip4/192.168.1.10/tcp/4001/p2p/" + core.snapshot.PeerID.String()
+	observed := "/ip4/1.1.1.1/tcp/50000"
+	advertised := "/ip4/1.1.1.1/tcp/4001/p2p/" + core.snapshot.PeerID.String()
+	core.snapshot.ListeningAddresses = []string{listen}
+	core.snapshot.ListenAddresses = []string{advertised}
+	core.snapshot.ObservedExternalAddresses = []node.ObservedExternalAddress{{
+		Address: observed, SourcePeerID: testPeerID(t).String(), Scope: "global-looking", Status: "observed · unconfirmed", LastObserved: time.Now(),
+	}}
+	core.snapshot.AdvertisedAddresses = []node.AddressReachability{{Address: advertised, Status: "unconfirmed", Source: "libp2p advertised"}}
+	m := newModel(context.Background(), core, "0.5.0")
+	view := strings.Join(m.renderOverview(120), "\n")
+	for _, expected := range []string{"LISTENING ADDRESSES · local bind", listen, "OBSERVED EXTERNAL ADDRESSES · Identify · unconfirmed", observed, "global-looking", "ADVERTISED ADDRESSES · libp2p host.Addrs", "unconfirmed · /ip4/1.1.1.1/tcp/4001/p2p", core.snapshot.PeerID.String(), "libp2p advertised"} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("overview missing %q: %s", expected, view)
+		}
+	}
+}
+
+func TestOverviewScrollsOnShortTerminal(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.0")
+	m.width = 80
+	m.height = 18
+	if m.overviewScroll != 0 {
+		t.Fatal("initial overview scroll should be at the top")
+	}
+	sendKey(&m, press(tea.KeyPgDown, ""))
+	if m.overviewScroll == 0 {
+		t.Fatal("PageDown did not scroll the Overview")
+	}
+	if len(visibleDetail(m.renderOverview(78), m.overviewScroll, max(1, m.height-9))) == 0 {
+		t.Fatal("short terminal overview produced no visible rows")
+	}
+}
+
+func TestRelaySettingsAndRelayedPeerDisplay(t *testing.T) {
+	peerID := testPeerID(t)
+	core := testCore(testPeerID(t), node.PeerSummary{PeerID: peerID, Connected: true, ConnectionType: "Relayed"})
+	m := newModel(context.Background(), core, "0.5.2")
+	m.selectedSetting = 2
+	command := m.toggleSelectedRole()
+	if command == nil {
+		t.Fatal("Relay toggle did not start")
+	}
+	result, ok := command().(roleResultMsg)
+	if !ok || result.role != "relay" || result.err != nil || !slices.Contains(core.snapshot.Roles, "relay") {
+		t.Fatalf("Relay toggle result: %+v", result)
+	}
+	m.refresh()
+	if !strings.Contains(strings.Join(m.renderPeerTable(100), "\n"), "relayed") || !strings.Contains(strings.Join(m.renderSettings(100), "\n"), "Relay") {
+		t.Fatal("Relay state is absent from TUI snapshots")
+	}
+}
+
+func TestRelaySettingsCyclesPolicyModes(t *testing.T) {
+	core := testCore(testPeerID(t))
+	core.snapshot.Relay.Mode = "auto"
+	m := newModel(context.Background(), core, "0.5.4")
+	m.selectedSetting = 2
+	for _, want := range []string{"enabled", "disabled", "auto"} {
+		cmd := m.toggleSelectedRole()
+		if cmd == nil {
+			t.Fatal("Relay mode change was not scheduled")
+		}
+		updated, _ := m.Update(cmd())
+		m = updated.(model)
+		if m.status.Relay.Mode != want {
+			t.Fatalf("Relay mode = %q, want %q", m.status.Relay.Mode, want)
+		}
+	}
+}
+
+func TestHolePunchSnapshotAndMixedConnections(t *testing.T) {
+	id := testPeerID(t)
+	core := testCore(testPeerID(t), node.PeerSummary{PeerID: id, Connected: true, ConnectionType: "Direct + Relayed", DirectConnections: 1, RelayedConnections: 1, UpgradeStatus: "DCUtR succeeded"})
+	core.snapshot.HolePunch = node.HolePunchSnapshot{Enabled: true, Attempts: 2, Successes: 1, Failures: 1}
+	m := newModel(context.Background(), core, "0.5.3")
+	for view, expected := range map[string]string{
+		strings.Join(m.renderOverview(100), "\n"):        "Hole Punching",
+		strings.Join(m.renderPeerTable(100), "\n"):       "mixed",
+		strings.Join(m.renderPeerDetails(100, id), "\n"): "1 direct · 1 relayed",
+	} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("TUI missing %q: %s", expected, view)
+		}
+	}
+}
+
+func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
+	core := testCore(testPeerID(t))
+	core.snapshot.Relay = node.RelaySnapshot{
+		ServiceStatus: "active · reservation verified", Reservations: 1, Circuits: 2,
+		RejectedReservations: 3, RejectedCircuits: 4, LastRejection: "global circuit admission limit reached",
+		Limits:    node.RelayLimits{MaxReservations: 5, MaxCircuits: 6, MaxCircuitsPerPeer: 2, ReservationTTL: time.Hour},
+		Resources: node.RelayResourceSnapshot{Available: true, Connections: 7, ConnectionLimit: 40, Streams: 8, StreamLimit: 80, MemoryBytes: 2 << 20, MemoryLimit: 64 << 20},
+	}
+	m := newModel(context.Background(), core, "0.5.4")
+	overview := strings.Join(m.renderOverview(100), "\n")
+	settings := strings.Join(m.renderSettings(100), "\n")
+	for _, value := range []string{"2/6", "1/5", "3 reservations", "4 circuits", "global circuit admission limit reached", "7/40 connections"} {
+		if !strings.Contains(overview, value) {
+			t.Fatalf("overview missing %q: %s", value, overview)
+		}
+	}
+	for _, value := range []string{"RESTART TO CHANGE", "6 total · 2 per peer", "1h0m0s"} {
+		if !strings.Contains(settings, value) {
+			t.Fatalf("settings missing %q: %s", value, settings)
+		}
 	}
 }
 
@@ -726,6 +886,79 @@ func TestWizardLoadsNamedProfile(t *testing.T) {
 	m.Update(press(tea.KeyEnter, ""))
 	if !m.selected || m.result.IdentityPath == "ignored" || m.result.Profile != "alpha" {
 		t.Fatalf("wrong profile identity: %#v", m.result)
+	}
+}
+
+func TestWizardRejectsLockedProfileAndAllowsAnotherProfile(t *testing.T) {
+	m := newWizardModel(context.Background(), "0.5.5", config.Config{}, false)
+	m.screen = wizardProfile
+	m.blockedProfile = "busy"
+	m.profile.Set("busy")
+	_, cmd := m.Update(press(tea.KeyEnter, ""))
+	if cmd != nil || m.screen != wizardProfile || !strings.Contains(m.message, "already running") {
+		t.Fatalf("wizard did not reject locked profile: screen=%v message=%q", m.screen, m.message)
+	}
+	m.profile.Set("new-peer")
+	_, cmd = m.Update(press(tea.KeyEnter, ""))
+	if cmd == nil || m.message != "Loading profile…" {
+		t.Fatalf("wizard did not allow selecting a different profile: message=%q", m.message)
+	}
+}
+
+func TestWizardImportsPortableNetworkInvitation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "network.json")
+	invitation := config.DefaultNetworkConfig([]string{"/ip4/203.0.113.8/tcp/4001/p2p/" + testPeerID(t).String()})
+	if err := config.WriteNetworkConfig(path, invitation); err != nil {
+		t.Fatal(err)
+	}
+	m := newWizardModel(context.Background(), "0.5.5", config.Config{}, false)
+	m.screen = wizardNetworkPath
+	m.networkPath.Set(path)
+	_, cmd := m.Update(press(tea.KeyEnter, ""))
+	if cmd == nil {
+		t.Fatal("network file validation did not start")
+	}
+	m.Update(cmd())
+	if m.screen != wizardConfirm || m.network.NetworkID != config.NetworkID {
+		t.Fatalf("invitation not loaded: screen=%d error=%q network=%+v", m.screen, m.message, m.network)
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected || m.result.NetworkID != invitation.NetworkID || !slices.Equal(m.result.EntryPoints, invitation.EntryPoints) || m.result.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" {
+		t.Fatalf("unexpected imported wizard config: %+v", m.result)
+	}
+}
+
+func TestTUIImportsAndExportsNetworkInvitation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	entry := "/ip4/203.0.113.9/tcp/4001/p2p/" + testPeerID(t).String()
+	path := filepath.Join(t.TempDir(), "join-network.json")
+	if err := config.WriteNetworkConfig(path, config.DefaultNetworkConfig([]string{entry})); err != nil {
+		t.Fatal(err)
+	}
+	core := testCore(testPeerID(t))
+	m := newModel(context.Background(), core, "0.5.5", config.Config{NetworkID: config.NetworkID})
+	m.input.Set("network import " + path)
+	if msg := m.submit()(); msg == nil {
+		t.Fatal("network import returned no result")
+	} else {
+		updated, _ := m.Update(msg)
+		m = updated.(model)
+	}
+	if !slices.Contains(core.imported, entry) || !slices.Contains(m.settings.EntryPoints, entry) {
+		t.Fatalf("entry point was not imported: core=%v settings=%v", core.imported, m.settings.EntryPoints)
+	}
+
+	core.exportable = []string{"/ip4/198.51.100.12/tcp/4001/p2p/" + testPeerID(t).String()}
+	exportPath := filepath.Join(t.TempDir(), "export.json")
+	m.input.Set("network export " + exportPath)
+	updated, _ := m.Update(m.submit()())
+	m = updated.(model)
+	exported, err := config.ReadNetworkConfig(exportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(exported.EntryPoints, core.exportable[0]) || slices.Contains(exported.EntryPoints, entry) == false {
+		t.Fatalf("unexpected exported invitation: %+v", exported)
 	}
 }
 

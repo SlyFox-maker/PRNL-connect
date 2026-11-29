@@ -1,0 +1,169 @@
+package node
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
+)
+
+func localTransportNode(t *testing.T, listen string, options Options) *Node {
+	t.Helper()
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.ListenAddresses = []string{listen}
+	n, err := StartWithOptions(context.Background(), key, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	return n
+}
+
+func TestHolePunchDisabledAndTracerClassification(t *testing.T) {
+	n := relayTestNode(t, Options{DisableHolePunching: true})
+	if n.Snapshot().HolePunch.Enabled {
+		t.Fatal("hole punching was not disabled")
+	}
+	if slices.Contains(n.host.Mux().Protocols(), holepunch.Protocol) {
+		t.Fatal("disabled node registered DCUtR protocol")
+	}
+	monitor := newHolePunchMonitor(true, false, nil)
+	remote := peer.ID("test-remote")
+	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.DirectDialEvtT, Evt: &holepunch.DirectDialEvt{Success: true}})
+	if monitor.snapshot().Successes != 0 {
+		t.Fatal("direct dial was incorrectly classified as successful DCUtR")
+	}
+	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.StartHolePunchEvtT})
+	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.HolePunchAttemptEvtT})
+	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.EndHolePunchEvtT, Evt: &holepunch.EndHolePunchEvt{Success: false, Error: "dial rejected"}})
+	if got := monitor.snapshot(); got.Attempts != 1 || got.Failures != 1 || got.Successes != 0 {
+		t.Fatalf("incorrect DCUtR counters: %+v", got)
+	}
+}
+
+func TestLocalDCUtRUpgradeThroughRelay(t *testing.T) {
+	r := relayTestNode(t, Options{Relay: true})
+	addr := r.ListenAddresses()[0]
+	opts := Options{RelayDiagnostic: true, ForceRelay: addr, RelayOnlyPeer: r.PeerID(), HolePunchLocalTest: true}
+	a := relayTestNode(t, opts)
+	b := relayTestNode(t, opts)
+	if !a.Snapshot().HolePunch.Enabled || !a.Snapshot().HolePunch.LocalTest {
+		t.Fatal("local DCUtR service was not enabled")
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		return slices.Contains(a.host.Mux().Protocols(), holepunch.Protocol) && slices.Contains(b.host.Mux().Protocols(), holepunch.Protocol)
+	}); err != nil {
+		t.Fatal("local DCUtR handlers did not start")
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		return a.Snapshot().Relay.ForcedAddress != "" && b.Snapshot().Relay.ForcedAddress != ""
+	}); err != nil {
+		t.Fatal("relay reservations did not become available")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if !a.Connected(b.host.ID()) {
+		if err := a.AddEntryPoint(ctx, b.Snapshot().Relay.ForcedAddress); err != nil {
+			t.Fatalf("initial relay circuit: %v", err)
+		}
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		return a.connectionCounts(b.host.ID()).direct > 0 && a.Snapshot().HolePunch.Successes+b.Snapshot().HolePunch.Successes > 0
+	}); err != nil {
+		t.Fatalf("DCUtR upgrade not confirmed: A=%+v B=%+v A links=%+v", a.Snapshot().HolePunch, b.Snapshot().HolePunch, a.connectionCounts(b.host.ID()))
+	}
+	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
+		t.Fatalf("Ping after upgrade: %v", err)
+	}
+	state, err := a.ControlState(ctx, b.host.ID())
+	if err != nil || state.PeerID != b.PeerID() {
+		t.Fatalf("Control after upgrade: state=%+v err=%v", state, err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		for _, route := range a.Snapshot().Routes {
+			if route.Route.Destination == b.PeerID() && route.Status == "direct" {
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatalf("direct route did not appear after upgrade: %+v", a.Snapshot().Routes)
+	}
+	if a.Snapshot().Relay.ForcedAddress == "" || b.Snapshot().Relay.ForcedAddress == "" {
+		t.Fatal("relay reservation was lost during direct upgrade")
+	}
+	for _, conn := range a.host.Network().ConnsToPeer(b.host.ID()) {
+		if transportFor(conn.RemoteMultiaddr()) != "libp2p-relay-v2" {
+			if err := conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := waitFor(5*time.Second, func() bool { return a.connectionCounts(b.host.ID()).direct == 0 }); err != nil {
+		t.Fatal("direct connection did not close")
+	}
+	if !a.Connected(b.host.ID()) {
+		if err := a.Connect(ctx, b.host.ID()); err != nil {
+			t.Fatalf("relay reconnection after direct loss: %v", err)
+		}
+	}
+	if a.connectionCounts(b.host.ID()).relayed == 0 {
+		t.Fatal("relay fallback was not available after direct loss")
+	}
+	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
+		t.Fatalf("Ping after relay fallback: %v", err)
+	}
+}
+
+func TestLocalDCUtRFailurePreservesRelay(t *testing.T) {
+	r := relayTestNode(t, Options{Relay: true})
+	addr := r.ListenAddresses()[0]
+	a := relayTestNode(t, Options{RelayDiagnostic: true, ForceRelay: addr, RelayOnlyPeer: r.PeerID(), HolePunchLocalTest: true})
+	b := relayTestNode(t, Options{RelayDiagnostic: true, ForceRelay: addr, RelayOnlyPeer: r.PeerID(), HolePunchLocalTest: true, BlockDirectPeer: a.PeerID()})
+	if err := waitFor(10*time.Second, func() bool { return b.Snapshot().Relay.ForcedAddress != "" }); err != nil {
+		t.Fatal("relay reservation was not obtained")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := a.AddEntryPoint(ctx, b.Snapshot().Relay.ForcedAddress); err != nil {
+		t.Fatalf("initial relay circuit: %v", err)
+	}
+	if err := waitFor(10*time.Second, func() bool { return a.Snapshot().HolePunch.Failures+b.Snapshot().HolePunch.Failures > 0 }); err != nil {
+		t.Fatal("no failed DCUtR attempt was reported")
+	}
+	if a.connectionCounts(b.host.ID()).direct != 0 || !a.Connected(b.host.ID()) || a.connectionCounts(b.host.ID()).relayed == 0 {
+		t.Fatalf("failed DCUtR removed relay fallback: %+v", a.connectionCounts(b.host.ID()))
+	}
+	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
+		t.Fatalf("Ping over retained relay: %v", err)
+	}
+}
+
+func TestLocalQUICDCUtRUpgradeThroughRelay(t *testing.T) {
+	listen := "/ip4/127.0.0.1/udp/0/quic-v1"
+	r := localTransportNode(t, listen, Options{Relay: true})
+	addr := r.ListenAddresses()[0]
+	opts := Options{RelayDiagnostic: true, ForceRelay: addr, RelayOnlyPeer: r.PeerID(), HolePunchLocalTest: true}
+	a := localTransportNode(t, listen, opts)
+	b := localTransportNode(t, listen, opts)
+	if err := waitFor(10*time.Second, func() bool { return a.Snapshot().Relay.ForcedAddress != "" && b.Snapshot().Relay.ForcedAddress != "" }); err != nil {
+		t.Fatalf("QUIC relay reservation failed: A=%+v B=%+v", a.Snapshot().Relay, b.Snapshot().Relay)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := a.AddEntryPoint(ctx, b.Snapshot().Relay.ForcedAddress); err != nil {
+		t.Fatalf("QUIC relay circuit: %v", err)
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		return a.connectionCounts(b.host.ID()).direct > 0 && a.Snapshot().HolePunch.Successes+b.Snapshot().HolePunch.Successes > 0
+	}); err != nil {
+		t.Fatalf("QUIC DCUtR upgrade not confirmed: A=%+v B=%+v", a.Snapshot().HolePunch, b.Snapshot().HolePunch)
+	}
+}

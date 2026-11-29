@@ -1,47 +1,86 @@
 # PRNL CONNECT
 
-PRNL CONNECT is a peer-to-peer networking project. Version 0.4 adds Dynamic Bootstrap Recovery to the Bubble Tea and Lip Gloss dashboard. It restores usable saved peer addresses, retries through ordinary peers when the initial bootstrap is unavailable, and reports recovery state without implementing traffic forwarding. The network core remains independent of the terminal frontend.
+PRNL CONNECT v0.5.0 NAT Traversal Preview combines AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, Circuit Recovery, Portable Network Configuration, automatic startup, and profile persistence. It carries Control Plane connections directly or through a relay; it does not forward user internet traffic. Real-world operation across NAT and CGNAT still requires testing on external networks.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
 Control Protocol `/pornaul/control/1.0.0` exchanges bounded JSON declarations and limited peer hints. It notifies direct neighbors of role changes and synchronizes missed state periodically. See [control protocol documentation](docs/control-protocol.md), [routing foundation](docs/next-hop-routing.md), and the [future resource reachability design](docs/resource-reachability.md). No proxy traffic or multi-hop forwarding is provided by this stage.
-The network core can enable or disable the Bootstrap declaration at runtime through `EnableRole` and `DisableRole`. Peer remains active; Relay and Exit are unavailable. A role change increases the control state revision and emits a `role-changed` event. Remote peers receive an update or can request the current state with `ControlState`. The DHT stays in libp2p `ModeAutoServer` and follows reachability independently of the Bootstrap declaration.
+The network core can enable or disable Bootstrap and Relay independently at runtime through `EnableRole` and `DisableRole`. Peer remains active; Exit is unavailable. A role change increases the control state revision and emits a `role-changed` event. Remote peers receive an update or can request the current state with `ControlState`. The DHT stays in libp2p `ModeAutoServer` and follows reachability independently of the roles.
 
-See [Dynamic Bootstrap and Recovery](docs/dynamic-bootstrap.md) for the v0.4 retry and address policy. Future work is outlined in the [Roadmap](docs/roadmap.md), including the [Distributed Load Balancing and Admission Control design](docs/load-balancing.md).
+See [Portable Network Configuration](docs/network-config.md), [real network testing](docs/real-network-testing.md), [Dynamic Bootstrap and Recovery](docs/dynamic-bootstrap.md), [Network Reachability](docs/network-reachability.md), [Circuit Relay and Admission Control](docs/circuit-relay.md), and [Hole Punching](docs/hole-punching.md). Future work is outlined in the [Roadmap](ROADMAP.md), [detailed roadmap](docs/roadmap.md), and [Glossary](GLOSSARY.md).
 
-## Requirements
+## Requirements and system dependencies
 
-- Go 1.26 or newer
-- Network access on the selected listen ports
-- A terminal for the wizard and interactive dashboard; use `-headless` for servers or redirected input/output
+- Git and Go 1.26.0 or newer to build from source
+- Linux amd64 or Windows amd64 for this preview
+- A network interface; a reachable entry point is required for initial connection when no direct path exists
+- A terminal for the Startup Wizard and dashboard; use `-headless` on servers
 
-## Build
+No extra system package is required to build or run the core. Linux clipboard integration is optional: install `wl-clipboard` for Wayland (`wl-copy`, `wl-paste`) or `xclip`/`xsel` for X11. Windows uses the native clipboard.
 
-Linux/macOS:
+## Install from a clean clone
+
+Linux amd64:
 
 ```sh
-go build -buildvcs=false -o pornaul ./cmd/pornaul
+git clone https://github.com/SlyFox-maker/PRNL-connect.git
+cd PRNL-connect
+go build -o pornaul ./cmd/pornaul
+./pornaul
 ```
 
-Windows PowerShell:
+The first TTY launch opens the Startup Wizard. Create a named profile, then choose **Bootstrap Node** to create a new network, or **Peer Node** to enter an existing peer's full multiaddress. Bootstrap uses port `4001` by default; an ordinary peer requests port `0` so the OS selects a free one. Share the Bootstrap multiaddress with the first participants. A normal participant does not need a manually forwarded inbound port when outbound, Relay, or DCUtR connectivity can establish a path. When direct connectivity is impossible, at least one reachable entry point or Relay is necessary.
+
+## Build and run on Windows
 
 ```powershell
-go build -buildvcs=false -o pornaul.exe ./cmd/pornaul
+git clone https://github.com/SlyFox-maker/PRNL-connect.git
+cd PRNL-connect
+go build -o pornaul.exe ./cmd/pornaul
+./pornaul.exe
 ```
 
 ## Startup wizard
 
-Run with no arguments in a terminal to open the startup wizard. No network node starts until the configuration is confirmed.
+With no arguments, PRNL CONNECT resumes the most recently selected named local profile. When a valid `network.json` invitation is present and no local profile exists, it creates profile `default` with a persistent identity under `pornaul/profiles/default/identity.key`, chooses TCP port 0, and starts as a peer automatically. In a TTY the dashboard opens; with redirected input/output it runs headless. If neither saved settings nor an invitation exists, the Startup Wizard opens in a TTY. Headless startup never opens an interactive menu.
 
 ```sh
 ./pornaul
 ```
 
-Choose a profile name first. Each profile keeps its own identity and settings in the user config directory at `pornaul/profiles/<name>/`. Existing profiles offer their saved configuration or a new setup. Bootstrap defaults to TCP port `4001` and allows another port. Peer Node uses TCP port `0`; the operating system assigns a free port, shown in the listening multiaddresses. Paste the bootstrap multiaddress with Ctrl+Shift+V, Ctrl+V, or Shift+Insert when supported. The address must end in `/p2p/<peer-id>`.
+Choose a profile name first when the wizard is needed. Each profile keeps its own identity and settings in the user config directory at `pornaul/profiles/<name>/`. Existing profiles offer their saved configuration or a new setup. Bootstrap defaults to TCP port `4001` and allows another port. Peer Node uses TCP port `0`; the operating system assigns a free port. The wizard can import a `network.json` invitation or accept one bootstrap multiaddress ending in `/p2p/<peer-id>`. If the selected identity is already in use by another process, the wizard opens and asks you to choose or create a different profile.
 
 After a successful bootstrap startup, use Up/Down on Overview to select a listening address, then press `Y` to copy that exact full multiaddress, including the Peer ID, to the system clipboard. The list labels addresses as Loopback, LAN, Virtual Interface, or Public when the local interface can be identified; otherwise it shows Unknown. No address is chosen automatically for copying. The selected full address is shown below the list. A success message appears only after the clipboard is read back and matches the selected address. On Linux, PRNL CONNECT uses `wl-copy` and `wl-paste` under Wayland, or `xclip` or `xsel` under X11 when installed. On Windows it uses the native Unicode clipboard. If none is available, the interface reports a copy or paste error instead of claiming success.
 
 Confirmed settings are saved per profile in `pornaul/profiles/<name>/last-run.json`. Enter the same profile name to reuse them. A profile cannot run in two processes simultaneously. `M` returns to the wizard after stopping the node; `Q` exits.
+
+### Portable network invitation
+
+An invitation carries only the compatible network identifiers and full entry-point multiaddresses. It never carries an identity key, the joining device's Peer ID, local paths, Relay limits, or diagnostic flags. Schema and validation details are in [network-config.md](docs/network-config.md).
+
+For automatic startup, place `network.json` in one of these locations (checked in this order): the selected profile directory, the `default` profile directory, the application config directory, beside the executable, or the current working directory. On Linux the shared config location is `~/.config/pornaul/network.json`; on Windows it is `%APPDATA%\pornaul\network.json`. A valid invitation with no saved profile creates profile `default` and uses an OS-assigned listening port. The wizard can also import a file by its path. One-off command-line launches without `-profile` do not replace the selected profile. Legacy unnamed settings are left on disk but are not automatically started.
+
+From the running TUI, press `:` and use `network export [path]` to create an invitation or `network import [path]` to add its entry points to the current profile and Recovery Manager. Import without a path reads the selected profile's `network.json`. Export without a path creates `network.json` in the current directory and refuses to overwrite an existing file. Export omits local diagnostic, loopback, wildcard, and link-local addresses. Every included address remains a dial hint; it is not a guarantee that the endpoint is reachable.
+
+### Connect a new participant
+
+On an existing participant, press `:` and run `network export network.json`. Transfer that file to the new device. Place it in the current directory (or the documented config directory) and run `./pornaul`; no arguments load the invitation, create a persistent `default` profile if needed, select a free listening port, and start Recovery and Discovery. Alternatively, use the Startup Wizard to import the file into a named profile. The invitation contains entry points, not credentials or a guarantee of reachability. Keep at least one entry point or Relay reachable for initial connection when no direct route exists.
+
+### Headless Linux VPS
+
+To create a first entry point on a VPS, start a named headless profile:
+
+```sh
+./pornaul -headless -bootstrap -profile bootstrap -listen /ip4/0.0.0.0/tcp/4001
+```
+
+Copy the full multiaddress printed at startup and share it only with intended participants. For a peer, place an invitation as `network.json` and run `./pornaul` in a non-interactive service context, or explicitly launch a named headless profile:
+
+```sh
+./pornaul -headless -profile peer -network-config ./network.json -listen /ip4/0.0.0.0/tcp/0
+```
+
+The OS chooses the peer's listening port. A normal participant requires no manually forwarded inbound port when a suitable outbound, Relay, or DCUtR path exists. The `Auto` Relay policy is the default; it may provide Relay Service only after the local reachability, peer-demand, and resource checks pass. Startup recovery reuses the named profile's Peer ID, settings, and saved peer hints after restart. An unavailable bootstrap does not stop recovery through another known peer. These mechanisms cannot provide initial connectivity when every known entry point and Relay is unavailable.
 
 ## Dashboard navigation
 
@@ -59,13 +98,23 @@ Confirmed settings are saved per profile in `pornaul/profiles/<name>/last-run.js
 - `M` — stop the node and return to the startup wizard
 - `Q` — stop the node and quit
 
-Overview shows known and directly connected peers, route candidate count, local roles, Control Protocol readiness and revision, and recovery status. Recovery shows the number of usable candidates, the last connection error, and the next retry time. The Peers table distinguishes connected, indirect, previously known, and historical peers. Enter shows full Peer ID, version, roles, capabilities, protocols, transports, addresses, source, revision, and last update. Known addresses are not presented as active connections.
+Overview shows known and directly connected peers, route candidate count, local roles, Control Protocol readiness and revision, recovery status, and AutoNAT global/IPv4/IPv6 reachability with the last observed update. Each listening address shows its own check status; `unknown` does not imply that the address is unusable on a local network. Recovery shows the number of usable candidates, the last connection error, and the next retry time. The Peers table distinguishes connected, indirect, previously known, and historical peers. Enter shows full Peer ID, version, roles, capabilities, protocols, transports, addresses, source, revision, and last update. Known addresses are not presented as active connections.
 
-Routes lists destination, next hop, local transport, plane, hops, cost, and status. Multiple alternatives can appear for one destination. Enter opens the path vector, expiry, source, and full IDs. `direct` means a verified direct Control Plane connection; `candidate` is unverified reachability information; `unavailable` has no usable next-hop connection; `stale` has expired. No route candidate forwards multi-hop traffic in v0.3.4. Peers, Routes, Events, and detail views scroll with the selection and resize with the terminal.
+Overview shows Relay Service status and policy mode, current/max reservations and circuits, refusal counts, Resource Manager usage, and relay addresses currently advertised by libp2p. Peers marks active connections as Direct or Relayed; Routes marks a one-circuit connection as `relayed`, without implying multi-hop forwarding. Relay policy is Auto by default; use `-relay-mode enabled` (or legacy `-relay`) to force service on, or `-relay-mode disabled` to forbid it. Settings cycles Auto, Enabled, and Disabled independently of Bootstrap. Auto requires confirmed public reachability, local headroom, and a conservative indication of network need; on loopback it normally stays inactive. Configure `-relay-max-reservations` (default 128), `-relay-max-circuits` (16 global), `-relay-circuits-per-peer` (4), `-relay-reservation-ttl` (`1h`), `-relay-circuit-duration` (`2m`), and `-relay-circuit-bytes` (131072 per direction). These limits require a restart to change. See the [Relay guide](docs/circuit-relay.md).
+
+Relay policy changes in Settings apply to the current process. Use a startup flag or a saved launch configuration to select the mode again after a restart.
+
+Hole Punching is enabled by default and can be disabled with `-no-hole-punch`. Overview shows tracer-confirmed DCUtR attempts, successes, and failures. Peers distinguishes Direct, Relayed, and mixed connections and shows the last DCUtR result in details. A Direct connection alone is not reported as successful hole punching. For the three-terminal loopback upgrade test, use `-hole-punch-local-test` with explicit relay diagnostic flags; see the [exact commands and limitations](docs/hole-punching.md#explicit-local-dcutr-test).
+
+For a local circuit-only test, start both peers with `-relay-diagnostic -relay-force '<relay direct multiaddress>' -relay-only '<relay Peer ID>'`. This allows direct connections to the Relay but blocks direct connections between test participants. These flags are disabled by default and are not saved in profiles. The [step-by-step diagnostic guide](docs/circuit-relay.md#local-circuit-only-diagnostic) explains the three-terminal test and why local reachability may remain `Unknown`.
+
+Recovery now tries known circuit paths automatically when Direct fails or a limited circuit expires. The source peer does not need its own reservation; the destination must have one. Public relay paths in ControlState and bounded peer hints are dial candidates, while local forced diagnostic paths remain local and are never advertised as public. Manual `connect` remains available when no peer identity or usable path is known.
+
+Routes lists destination, next hop, local transport, plane, hops, cost, and status. Multiple alternatives can appear for one destination. Enter opens the path vector, expiry, source, and full IDs. `direct` means a verified direct Control Plane connection; `relayed` means a verified connection carried by one Circuit Relay; `candidate` is unverified reachability information; `unavailable` has no usable next-hop connection; `stale` has expired. No route candidate provides general multi-hop forwarding or a user Data Plane. Peers, Routes, Events, and detail views scroll with the selection and resize with the terminal.
 
 In Settings, use Up/Down to select **Bootstrap** and Enter to enable or disable that role while the node runs. The base Peer role cannot be disabled. Role changes are asynchronous, preserve Peer ID and existing connections, and do not force a DHT mode change. The displayed startup configuration remains read-only. Events include indirect discoveries, state changes, route additions, and withdrawals; history is bounded.
 
-Manual commands remain available after pressing `:` and Enter: `help`, `status`, `peers`, `connections`, `peer <number|peer-id>`, `ping <number|peer-id>`, `ping all`, `connect <full-multiaddress-with-peer-id>`, `dht`, `clear`, and `exit`. The `connect` command saves a new entry point for recovery even if its first dial fails. Press Esc to leave command mode without submitting.
+Manual commands remain available after pressing `:` and Enter: `help`, `status`, `peers`, `connections`, `peer <number|peer-id>`, `ping <number|peer-id>`, `ping all`, `connect <full-multiaddress-with-peer-id>`, `network import [path]`, `network export [path]`, `dht`, `clear`, and `exit`. The `connect` command saves a new entry point for recovery even if its first dial fails. Press Esc to leave command mode without submitting.
 
 The dashboard adapts to terminal size and keeps the PRNL CONNECT color palette. Use Ctrl+C to stop the process if needed.
 
@@ -91,21 +140,21 @@ Windows PowerShell uses the same flow with `.\pornaul.exe`, one process per wind
 
 ## CLI flags and headless mode
 
-Supplying existing CLI flags bypasses the wizard. The existing `-listen`, `-identity`, `-bootstrap`, and `-bootstrap-peer` options remain available. `-headless` disables the wizard and dashboard; non-terminal input/output also selects headless operation automatically.
+Supplying existing CLI flags bypasses the wizard. The existing `-listen`, `-identity`, `-bootstrap`, and `-bootstrap-peer` options remain available. `-network-config <path>` imports a portable invitation. `-headless` disables the wizard and dashboard; non-terminal input/output also selects headless operation automatically. With no saved settings or invitation, a no-argument headless start exits with setup instructions instead of waiting on an interactive prompt.
 
 ```sh
-./pornaul -headless -bootstrap -listen /ip4/0.0.0.0/tcp/4101 -identity data/bootstrap.key
-./pornaul -headless -listen /ip4/0.0.0.0/tcp/4102 -identity data/participant.key -bootstrap-peer "/ip4/203.0.113.10/tcp/4101/p2p/BOOTSTRAP_PEER_ID"
+./pornaul -headless -bootstrap -profile bootstrap -listen /ip4/0.0.0.0/tcp/4101
+./pornaul -headless -profile peer -listen /ip4/0.0.0.0/tcp/0 -bootstrap-peer "/ip4/203.0.113.10/tcp/4101/p2p/BOOTSTRAP_PEER_ID"
 ```
 
 Windows PowerShell:
 
 ```powershell
-.\pornaul.exe -headless -bootstrap -listen /ip4/0.0.0.0/tcp/4101 -identity data/bootstrap.key
-.\pornaul.exe -headless -listen /ip4/0.0.0.0/tcp/4102 -identity data/participant.key -bootstrap-peer "/ip4/203.0.113.10/tcp/4101/p2p/BOOTSTRAP_PEER_ID"
+.\pornaul.exe -headless -bootstrap -profile bootstrap -listen /ip4/0.0.0.0/tcp/4101
+.\pornaul.exe -headless -profile peer -listen /ip4/0.0.0.0/tcp/0 -bootstrap-peer "/ip4/203.0.113.10/tcp/4101/p2p/BOOTSTRAP_PEER_ID"
 ```
 
-The DHT protocol prefix is `/pornaul`; the Routing Discovery namespace is `pornaul-v0.2`. Every node uses libp2p `ModeAutoServer`: it serves DHT requests when reachability is unknown or public, and switches to client behavior when libp2p reports private reachability. A Bootstrap role change does not switch modes or restart discovery. `Snapshot.DHTServing` reports whether the DHT request handler is currently registered; `Snapshot.Reachability` remains `unknown` because this application does not independently measure reachability. DHT and discovered-peer state are not persisted. Peer registry and route candidates are saved at `pornaul/profiles/<name>/network-state.json` for named profiles or `<identity path>.network.json` without a profile. Restored addresses enter the libp2p Peerstore, but no live connection or route is restored as verified. To join through an ordinary peer, pass its full multiaddress as `-bootstrap-peer` or paste it into the Peer Node wizard field. The CLI permits `-bootstrap` and `-bootstrap-peer` together when a node both advertises the Bootstrap role and joins through another entry peer.
+The DHT protocol prefix is `/pornaul`; the Routing Discovery namespace is `pornaul-v0.2`. Every node uses libp2p `ModeAutoServer`: it serves DHT requests when reachability is unknown or public, and switches to client behavior when libp2p reports private reachability. A Bootstrap role change does not switch modes or restart discovery. DHT routing-table contents are not persisted. The local Peer Registry is saved per identity; restored addresses enter the libp2p Peerstore as hints, but no connection or route is restored as verified. Any reachable participant can be an entry point. See [Portable Network Configuration](docs/network-config.md) for `network.json` locations, validation, and profile behavior.
 
 ## Tests and cross-compilation
 

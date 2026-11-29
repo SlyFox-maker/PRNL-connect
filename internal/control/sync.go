@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 )
@@ -80,6 +82,11 @@ func (s *Service) acceptRemote(id peer.ID, state State) bool {
 		s.mu.Unlock()
 		return false
 	}
+	if state.Reachability != nil {
+		copy := *state.Reachability
+		copy.PublicAddresses = slices.Clone(copy.PublicAddresses)
+		state.Reachability = &copy
+	}
 	s.remote[id] = state
 	onState := s.onState
 	s.mu.Unlock()
@@ -105,9 +112,9 @@ func validExchange(peers []PeerHint, routes []RouteAdvertisement) bool {
 			if err != nil {
 				return false
 			}
-			if peerID, err := addr.ValueForProtocol(multiaddr.P_P2P); err == nil {
-				id, err := peer.Decode(peerID)
-				if err != nil || id.String() != hint.PeerID {
+			if _, err := addr.ValueForProtocol(multiaddr.P_P2P); err == nil {
+				info, err := peer.AddrInfoFromP2pAddr(addr)
+				if err != nil || info.ID.String() != hint.PeerID || len(info.Addrs) != 1 {
 					return false
 				}
 			}
@@ -138,7 +145,7 @@ func (s *Service) exchange(ctx context.Context, id peer.ID, typ string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, streamTimeout)
 	defer cancel()
-	stream, err := s.host.NewStream(ctx, id, ProtocolID)
+	stream, err := s.host.NewStream(network.WithAllowLimitedConn(ctx, "control sync"), id, ProtocolID)
 	if err != nil {
 		return err
 	}

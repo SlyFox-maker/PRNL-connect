@@ -14,8 +14,12 @@
 - Keep `/pornaul/control/1.0.0` in `internal/control`; document changes to its JSON schema, size limit, and authentication checks in `docs/control-protocol.md`. Do not use control streams for user traffic.
 - Keep role transitions in the network core. Treat Bootstrap as an entry-point declaration; any reachable peer may be an entry point. All roles use Control Protocol and discovery. Let the existing libp2p DHT AutoServer policy follow reachability independently of roles; do not replace the DHT on a Bootstrap role change. Report active roles, capabilities, reachability knowledge, and DHT service readiness separately. Preserve the libp2p host, Peer ID, and existing connections.
 - Keep the local peer registry, live neighbor state, and route candidates distinct. Third-party hints remain unverified; route claims never grant transit. Bound gossip, path length, revisions, expiry, persistence, and request rates. Persist registry state per identity; restored connections and routes start unverified.
-- Restore only validated, fresh registry addresses as dial hints in the libp2p Peerstore. Keep recovery retries cancellable, per-peer, backed off, and bounded in concurrency; successful direct connections alone establish live neighbor state. Do not require the original bootstrap when another saved peer is reachable.
+- Restore only validated, fresh registry addresses as dial hints in the libp2p Peerstore. Keep recovery retries cancellable, per-peer, backed off, and bounded in concurrency; successful authenticated direct or relayed connections alone establish live neighbor state. Do not require the original bootstrap when another saved peer is reachable.
 - Keep future resource reachability results separate from peer and routing records. Do not distribute user connection history or advertise Exit service before explicit service permission and implementation; see `docs/resource-reachability.md`.
+- Keep local AutoNAT observations separate from listening addresses and remote reachability claims. Treat remote claims as untrusted metadata, expire observations, and never classify loopback or private addresses as confirmed public. Do not force production reachability or enable router mapping without a separate task; see `docs/network-reachability.md`.
+- Keep Circuit Relay v2 independent of Bootstrap. Relay policy is Auto by default, with explicit Enabled and Disabled overrides; Auto requires confirmed public reachability and conservative local capacity and demand checks. Use libp2p AutoRelay for reservations and verify candidate protocol support. Distinguish policy mode, active role, confirmed reservations, advertised relay addresses, direct connections, and relayed connections. Bound service resources, drain active circuits before automatic shutdown where possible, and never treat a relay candidate as proven multi-hop forwarding; see `docs/circuit-relay.md`.
+- Treat public relay paths as bounded dial hints and authenticated circuits as live neighbors. An outgoing relay dial does not require a local reservation. Do not gossip loopback or private diagnostic circuit paths; use them only as local test hints. Wake bounded Recovery when new peer hints arrive or a circuit closes.
+- Use libp2p DCUtR and its event tracer for direct upgrades. Treat an ordinary Direct connection and a tracer-confirmed hole-punch success as different facts. Preserve Relay as a fallback, keep diagnostic loopback behavior opt-in, and never force production reachability to make a test pass; see `docs/hole-punching.md`.
 
 ## Security and identity
 
@@ -30,6 +34,7 @@
 - Write source comments and project documentation in English.
 - Keep public APIs small and focused on current requirements.
 - Add tests for identity persistence, configuration, node startup and shutdown, peer discovery, direct connectivity, and Ping when those areas change.
+- Tests that save settings, identities, registries, or profiles must redirect the platform user-config directory to a test-owned temporary directory. Never let automated tests read or modify production profiles.
 - Run `gofmt` on Go files and `go test ./...` before submitting changes.
 - Do not implement future-stage features (NAT traversal, relay, VPN/SOCKS5, API, GUI, or Android support) without a separate task.
 
