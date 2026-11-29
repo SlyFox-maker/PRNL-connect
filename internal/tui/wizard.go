@@ -409,13 +409,14 @@ func (m *wizardModel) accept() {
 		m.screen = wizardConfirm
 	case wizardConfirm:
 		cfg := config.Config{
-			ListenAddresses: []string{"/ip4/0.0.0.0/tcp/" + m.port.String()},
+			ListenAddresses: []string{"/ip4/0.0.0.0/tcp/" + m.port.String(), "/ip4/0.0.0.0/udp/" + m.port.String() + "/quic-v1"},
 			IdentityPath:    m.identityPath,
 			Bootstrap:       m.bootstrap,
 			Profile:         m.profileName,
 			NetworkID:       config.NetworkID,
 			EntryPoints:     append([]string(nil), m.network.EntryPoints...),
 			Headless:        false,
+			STUNMode:        "auto",
 		}
 		if !m.bootstrap {
 			if m.network.NetworkID != "" {

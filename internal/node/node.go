@@ -29,7 +29,9 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/identify"
 	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	"github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/stunservice"
 )
 
 const (
@@ -45,6 +47,7 @@ const (
 // Options configures one Pornaul node.
 type Options struct {
 	ListenAddresses     []string
+	STUNDiagnostic      bool
 	Bootstrap           bool
 	BootstrapPeer       string
 	EntryPoints         []string
@@ -59,6 +62,7 @@ type Options struct {
 	RelayOnlyPeer       string
 	DisableHolePunching bool
 	HolePunchLocalTest  bool
+	STUNMode            string
 }
 
 // Event describes a connection or discovery event for the CLI or a future local API.
@@ -93,8 +97,10 @@ type PeerSummary struct {
 // Snapshot contains point-in-time node and peer state for diagnostics and frontends.
 type Snapshot struct {
 	PeerID                    peer.ID
+	ConfiguredListenAddresses []string
 	ListenAddresses           []string // Compatibility alias for advertised host addresses.
 	ListeningAddresses        []string // Actual active network listener addresses.
+	TransportDiagnostics      []string
 	ObservedExternalAddresses []ObservedExternalAddress
 	AdvertisedAddresses       []AddressReachability // host.Addrs with local source and verification status.
 	Mode                      string                // Display label for the startup role; DHTMode reports the DHT policy.
@@ -122,6 +128,8 @@ type Snapshot struct {
 	Recovery                  RecoveryStatus
 	Relay                     RelaySnapshot
 	HolePunch                 HolePunchSnapshot
+	STUN                      STUNSnapshot
+	STUNDiagnostic            bool
 }
 
 // RouteSummary is a route candidate with a status computed by the network core.
@@ -132,51 +140,63 @@ type RouteSummary struct {
 
 // Node wraps a libp2p host, its DHT, and its discovery workers.
 type Node struct {
-	host            host.Host
-	control         *control.Service
-	dht             *dht.IpfsDHT
-	registry        *registry
-	registryPath    string
-	registryLoadErr error
-	syncQueue       chan syncRequest
-	bootstrap       peer.ID
-	ctx             context.Context
-	cancel          context.CancelFunc
-	events          chan Event
-	pingQueue       chan peer.ID
-	notifier        *network.NotifyBundle
-	workers         sync.WaitGroup
-	discoveredMu    sync.Mutex
-	discovered      map[peer.ID]time.Time
-	pingedMu        sync.Mutex
-	pinged          map[peer.ID]struct{}
-	stateMu         sync.RWMutex
-	lastActivity    map[peer.ID]time.Time
-	bootstrapError  string
-	latencies       map[peer.ID]time.Duration
-	isBootstrap     bool
-	roleMu          sync.Mutex
-	relayMode       atomic.Value // string: auto, enabled, or disabled
-	relayLastSwitch time.Time
-	dhtMu           sync.RWMutex
-	closeOnce       sync.Once
-	closeErr        error
-	reachability    *reachabilityManager
-	recoveryMu      sync.Mutex
-	retries         map[peer.ID]retryState
-	recoveryStatus  RecoveryStatus
-	recoveryWake    chan struct{}
-	dialSem         chan struct{}
-	relayMu         sync.RWMutex
-	relayService    *relay.Relay
-	relayStats      *relayServiceStats
-	relayLimits     RelayLimits
-	usedRelays      []string
-	relaySource     *relayCandidateSource
-	forcedRelay     *forcedRelayState
-	relayDiagnostic bool
-	holePunch       *holePunchMonitor
-	holePunchLocal  *holepunch.Service
+	host             host.Host
+	configuredListen []string
+	control          *control.Service
+	dht              *dht.IpfsDHT
+	registry         *registry
+	registryPath     string
+	registryLoadErr  error
+	syncQueue        chan syncRequest
+	bootstrap        peer.ID
+	ctx              context.Context
+	cancel           context.CancelFunc
+	events           chan Event
+	pingQueue        chan peer.ID
+	notifier         *network.NotifyBundle
+	workers          sync.WaitGroup
+	discoveredMu     sync.Mutex
+	discovered       map[peer.ID]time.Time
+	pingedMu         sync.Mutex
+	pinged           map[peer.ID]struct{}
+	stateMu          sync.RWMutex
+	lastActivity     map[peer.ID]time.Time
+	bootstrapError   string
+	latencies        map[peer.ID]time.Duration
+	isBootstrap      bool
+	roleMu           sync.Mutex
+	relayMode        atomic.Value // string: auto, enabled, or disabled
+	relayLastSwitch  time.Time
+	dhtMu            sync.RWMutex
+	closeOnce        sync.Once
+	closeErr         error
+	reachability     *reachabilityManager
+	recoveryMu       sync.Mutex
+	retries          map[peer.ID]retryState
+	recoveryStatus   RecoveryStatus
+	recoveryWake     chan struct{}
+	dialSem          chan struct{}
+	relayMu          sync.RWMutex
+	relayService     *relay.Relay
+	relayStats       *relayServiceStats
+	relayLimits      RelayLimits
+	usedRelays       []string
+	relaySource      *relayCandidateSource
+	forcedRelay      *forcedRelayState
+	relayDiagnostic  bool
+	holePunch        *holePunchMonitor
+	holePunchLocal   *holepunch.Service
+	quicSockets      *sharedQUICManager
+	stun             *stunservice.Service
+	stunUnavailable  string
+	stunDiagnostic   bool
+	stunMode         string
+	stunMu           sync.RWMutex
+	stunLocalSockets []string
+	stunObservations map[string]STUNObservation
+	stunBackoffs     map[string]stunProbeBackoff
+	stunUpdated      time.Time
+	stunProbeQueue   chan stunProbe
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -323,8 +343,16 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 			return nil, fmt.Errorf("-relay-only must name the peer in -relay-force")
 		}
 	}
+	stunMode := options.STUNMode
+	if stunMode == "" {
+		stunMode = "auto"
+	}
+	if stunMode != "auto" && stunMode != "enabled" && stunMode != "disabled" {
+		return nil, fmt.Errorf("STUN mode must be auto, enabled, or disabled")
+	}
 	source := &relayCandidateSource{}
-	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
+	quicSockets := &sharedQUICManager{}
+	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.QUICReuse(quicSockets.constructor), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
 	var testGate *relayTestGater
 	if blocked != "" || only != "" {
 		testGate = &relayTestGater{blocked: blocked, only: only}
@@ -360,28 +388,35 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 
 	ctx, cancel := context.WithCancel(parent)
 	n := &Node{
-		host:            h,
-		dht:             pornaulDHT,
-		ctx:             ctx,
-		cancel:          cancel,
-		events:          make(chan Event, 128),
-		pingQueue:       make(chan peer.ID, 128),
-		syncQueue:       make(chan syncRequest, 128),
-		discovered:      make(map[peer.ID]time.Time),
-		pinged:          make(map[peer.ID]struct{}),
-		lastActivity:    make(map[peer.ID]time.Time),
-		latencies:       make(map[peer.ID]time.Duration),
-		retries:         make(map[peer.ID]retryState),
-		recoveryWake:    make(chan struct{}, 1),
-		reachability:    newReachabilityManager(),
-		dialSem:         make(chan struct{}, 2),
-		relayLimits:     limits,
-		relaySource:     source,
-		forcedRelay:     &forcedRelayState{wake: make(chan struct{}, 1)},
-		relayDiagnostic: options.RelayDiagnostic,
-		holePunch:       hpMonitor,
-		isBootstrap:     options.Bootstrap,
-		registryPath:    options.RegistryPath,
+		host:             h,
+		configuredListen: slices.Clone(options.ListenAddresses),
+		dht:              pornaulDHT,
+		ctx:              ctx,
+		cancel:           cancel,
+		events:           make(chan Event, 128),
+		pingQueue:        make(chan peer.ID, 128),
+		syncQueue:        make(chan syncRequest, 128),
+		discovered:       make(map[peer.ID]time.Time),
+		pinged:           make(map[peer.ID]struct{}),
+		lastActivity:     make(map[peer.ID]time.Time),
+		latencies:        make(map[peer.ID]time.Duration),
+		retries:          make(map[peer.ID]retryState),
+		recoveryWake:     make(chan struct{}, 1),
+		reachability:     newReachabilityManager(),
+		dialSem:          make(chan struct{}, 2),
+		relayLimits:      limits,
+		relaySource:      source,
+		forcedRelay:      &forcedRelayState{wake: make(chan struct{}, 1)},
+		relayDiagnostic:  options.RelayDiagnostic,
+		holePunch:        hpMonitor,
+		isBootstrap:      options.Bootstrap,
+		quicSockets:      quicSockets,
+		stunMode:         stunMode,
+		stunDiagnostic:   options.STUNDiagnostic,
+		stunObservations: make(map[string]STUNObservation),
+		stunBackoffs:     make(map[string]stunProbeBackoff),
+		stunProbeQueue:   make(chan stunProbe, 32),
+		registryPath:     options.RegistryPath,
 	}
 	n.relayMode.Store(mode)
 	if options.ForceRelay != "" {
@@ -391,6 +426,9 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	defer func() {
 		if cleanupHost && n.holePunchLocal != nil {
 			_ = n.holePunchLocal.Close()
+		}
+		if cleanupHost && n.stun != nil {
+			_ = n.stun.Close()
 		}
 	}()
 	n.registry = newRegistry(h.ID().String())
@@ -448,9 +486,37 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.0"
+		version = "0.5.7"
 	}
 	n.control = control.New(h, version, roles)
+	if sockets, socketErr := quicSockets.packetConns(h); socketErr == nil {
+		for _, socket := range sockets {
+			if address, err := manet.FromNetAddr(socket.LocalAddr()); err == nil {
+				n.stunLocalSockets = append(n.stunLocalSockets, address.String())
+			} else {
+				n.stunLocalSockets = append(n.stunLocalSockets, stunSocketLabel(socket.LocalAddr()))
+			}
+		}
+		serviceMode := stunservice.ModeDisabled
+		if stunMode == "enabled" {
+			serviceMode = stunservice.ModeEnabled
+		}
+		if stunMode == "auto" && len(n.reachability.snapshot(time.Now()).PublicAddresses) > 0 {
+			serviceMode = stunservice.ModeAuto
+		}
+		service, serviceErr := stunservice.New(ctx, sockets, serviceMode)
+		if serviceErr != nil {
+			for _, socket := range sockets {
+				_ = socket.Close()
+			}
+			_ = pornaulDHT.Close()
+			return nil, fmt.Errorf("start shared-socket STUN service: %w", serviceErr)
+		}
+		n.stun = service
+	} else {
+		n.stunUnavailable = socketErr.Error()
+	}
+	n.publishSTUNState()
 	if mode == "enabled" {
 		if err := n.startRelayService(); err != nil {
 			_ = pornaulDHT.Close()
@@ -516,6 +582,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		go n.runForcedRelay(forcedInfo, forcedBase)
 	}
 	n.startDiscovery(pornaulDHT)
+	n.workers.Add(1)
+	go n.runSTUNProbes()
 	return n, nil
 }
 
@@ -673,6 +741,7 @@ func (n *Node) Snapshot() Snapshot {
 	}
 	result := Snapshot{
 		PeerID:                    n.host.ID(),
+		ConfiguredListenAddresses: slices.Clone(n.configuredListen),
 		ListenAddresses:           listenAddresses,
 		ListeningAddresses:        listeningAddresses(n.host.Network().ListenAddresses(), n.host.ID()),
 		ObservedExternalAddresses: reachability.Observed,
@@ -696,7 +765,10 @@ func (n *Node) Snapshot() Snapshot {
 		Recovery:                  n.recoverySnapshot(),
 		Relay:                     n.relaySnapshot(),
 		HolePunch:                 n.holePunch.snapshot(),
+		STUN:                      n.stunSnapshot(),
+		STUNDiagnostic:            n.stunDiagnostic,
 	}
+	result.TransportDiagnostics = transportDiagnostics(result.ConfiguredListenAddresses, result.ListeningAddresses, result.STUN.UnavailableReason)
 	n.stateMu.RLock()
 	result.BootstrapError = n.bootstrapError
 	n.stateMu.RUnlock()
@@ -742,8 +814,16 @@ func (n *Node) Snapshot() Snapshot {
 	for _, id := range ordered {
 		peerInfo := n.host.Peerstore().PeerInfo(id)
 		addresses := make([]string, 0, len(peerInfo.Addrs))
+		// Show the address actually used by a live connection before peerstore hints.
+		for _, connection := range n.host.Network().ConnsToPeer(id) {
+			if address := connection.RemoteMultiaddr(); address != nil && !slices.Contains(addresses, address.String()) {
+				addresses = append(addresses, address.String())
+			}
+		}
 		for _, address := range peerInfo.Addrs {
-			addresses = append(addresses, address.String())
+			if !slices.Contains(addresses, address.String()) {
+				addresses = append(addresses, address.String())
+			}
 		}
 		for _, address := range registryByID[id].Addresses {
 			if len(addresses) >= 32 {
@@ -776,9 +856,13 @@ func (n *Node) Snapshot() Snapshot {
 func listeningAddresses(addresses []multiaddr.Multiaddr, id peer.ID) []string {
 	result := make([]string, 0, len(addresses))
 	for _, address := range addresses {
-		if address != nil {
-			result = append(result, address.Encapsulate(mustPeerID(id.String())).String())
+		if address == nil {
+			continue
 		}
+		if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+			continue
+		}
+		result = append(result, address.Encapsulate(mustPeerID(id.String())).String())
 	}
 	slices.Sort(result)
 	return result
@@ -919,6 +1003,11 @@ func (n *Node) Close() error {
 		n.roleMu.Lock()
 		defer n.roleMu.Unlock()
 		n.host.Network().StopNotify(n.notifier)
+		if n.stun != nil {
+			if err := n.stun.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close STUN service: %w", err))
+			}
+		}
 		if n.registryLoadErr == nil {
 			if err := n.registry.save(n.registryPath, time.Now()); err != nil {
 				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("save peer registry: %w", err))
@@ -1001,6 +1090,7 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		}
 	}
 	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount()})
+	n.refreshSTUNPolicy()
 	n.wakeRecovery()
 	if kind == "connected" {
 		select {

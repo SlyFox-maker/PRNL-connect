@@ -28,6 +28,7 @@ type fakeCore struct {
 	imported    []string
 	exportable  []string
 	roleChanges []string
+	stunProbes  []peer.ID
 }
 
 type fakeClipboard struct {
@@ -102,6 +103,20 @@ func (f *fakeCore) SetRelayMode(_ context.Context, mode string) error {
 		f.snapshot.Roles = slices.DeleteFunc(f.snapshot.Roles, func(value string) bool { return value == "relay" })
 	}
 	return nil
+}
+
+func (f *fakeCore) SetSTUNMode(_ context.Context, mode string) error {
+	f.roleChanges = append(f.roleChanges, "stun:"+mode)
+	if f.err != nil {
+		return f.err
+	}
+	f.snapshot.STUN.Mode = mode
+	return nil
+}
+
+func (f *fakeCore) ProbeSTUNPeer(_ context.Context, id peer.ID) (node.STUNObservation, error) {
+	f.stunProbes = append(f.stunProbes, id)
+	return node.STUNObservation{Provider: id.String(), Endpoint: "198.51.100.1:4000", RTT: time.Millisecond}, f.err
 }
 
 func TestPeerNumbersRemainStableAsPeersAreAdded(t *testing.T) {
@@ -959,6 +974,54 @@ func TestTUIImportsAndExportsNetworkInvitation(t *testing.T) {
 	}
 	if !slices.Contains(exported.EntryPoints, core.exportable[0]) || slices.Contains(exported.EntryPoints, entry) == false {
 		t.Fatalf("unexpected exported invitation: %+v", exported)
+	}
+}
+
+func TestSTUNDiagnosticCommandRequiresExplicitFlag(t *testing.T) {
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true})
+	m := newModel(context.Background(), core, "0.5.7")
+	m.commandMode = true
+	m.status.STUNDiagnostic = false
+	m.input.Set("stun 1")
+	if cmd := m.submit(); cmd != nil || !strings.Contains(strings.Join(m.output, " "), "disabled") {
+		t.Fatalf("diagnostic command should be rejected when the opt-in flag is absent: output=%v", m.output)
+	}
+	m.status.STUNDiagnostic = true
+	m.input.Set("stun 1")
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("enabled diagnostic command did not start")
+	}
+	msg := cmd()
+	result, ok := msg.(stunProbeResultMsg)
+	if !ok || result.err != nil || result.peerID != remoteID || len(core.stunProbes) != 1 {
+		t.Fatalf("unexpected diagnostic result: %#v; probes=%v", msg, core.stunProbes)
+	}
+}
+
+func TestOverviewSeparatesConfiguredAndActiveListeners(t *testing.T) {
+	core := testCore(testPeerID(t))
+	core.snapshot.ConfiguredListenAddresses = []string{"/ip4/0.0.0.0/udp/0/quic-v1"}
+	core.snapshot.ListeningAddresses = []string{"/ip4/0.0.0.0/udp/45678/quic-v1/p2p/12D3KooWJ5Hh5N5hYkmjSb2yQx4NK5XGt4sZ1Y5y1Y9Jx6t6g4xV"}
+	m := newModel(context.Background(), core, "0.5.7")
+	view := strings.Join(m.renderOverview(100), "\n")
+	if !strings.Contains(view, "CONFIGURED LISTEN ADDRESSES") || !strings.Contains(view, "/udp/0/quic-v1") || !strings.Contains(view, "ACTIVE LISTENING ADDRESSES") || !strings.Contains(view, "/udp/45678/quic-v1") {
+		t.Fatalf("overview does not distinguish configured from active listener addresses:\n%s", view)
+	}
+}
+
+func TestSTUNDiagnosticDisplaysSubMillisecondRTT(t *testing.T) {
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	m := newModel(context.Background(), testCore(localID), "0.5.7")
+	updated, _ := m.Update(stunProbeResultMsg{
+		peerID: remoteID,
+		result: node.STUNObservation{Endpoint: "192.168.1.20:43122", RTT: 300 * time.Microsecond},
+	})
+	m = updated.(model)
+	output := strings.Join(m.output, " ")
+	if !strings.Contains(output, "RTT 300µs") || strings.Contains(output, "RTT 0s") {
+		t.Fatalf("sub-millisecond RTT was rounded to zero: %s", output)
 	}
 }
 

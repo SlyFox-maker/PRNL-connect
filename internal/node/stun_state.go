@@ -1,0 +1,488 @@
+package node
+
+import (
+	"context"
+	"fmt"
+	"math/rand"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/stunservice"
+)
+
+const stunObservationTTL = 10 * time.Minute
+
+type STUNObservation struct {
+	Provider string
+	Endpoint string
+	Checked  time.Time
+	RTT      time.Duration
+	Status   string
+	Error    string
+}
+
+type STUNSnapshot struct {
+	Mode              string
+	ServiceStatus     string
+	UnavailableReason string
+	Supported         bool
+	KnownProviders    int
+	LocalSockets      []string
+	Observations      []STUNObservation
+	Requests          uint64
+	Responses         uint64
+	Probes            uint64
+	Failures          uint64
+	RateLimited       uint64
+	UpdatedAt         time.Time
+}
+
+type stunProbe struct {
+	peer      peer.ID
+	candidate string
+}
+
+type stunProbeBackoff struct {
+	attempts uint8
+	next     time.Time
+}
+
+func (n *Node) currentSTUNMode() string {
+	n.stunMu.RLock()
+	defer n.stunMu.RUnlock()
+	return n.stunMode
+}
+
+func (n *Node) storeSTUNMode(mode string) { n.stunMu.Lock(); n.stunMode = mode; n.stunMu.Unlock() }
+
+func (n *Node) localSTUNCandidates(confirmedOnly bool) []string {
+	allowed := make(map[string]bool)
+	if confirmedOnly {
+		for _, raw := range n.reachability.snapshot(time.Now()).PublicAddresses {
+			allowed[raw] = true
+		}
+	}
+	var candidates []string
+	for _, raw := range n.host.Addrs() {
+		address := raw
+		if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+			address = address.Decapsulate(multiaddr.StringCast("/quic-v1"))
+		}
+		if _, err := address.ValueForProtocol(multiaddr.P_P2P); err == nil {
+			address = address.Decapsulate(multiaddr.StringCast("/p2p/" + n.PeerID()))
+		}
+		if _, err := address.ValueForProtocol(multiaddr.P_UDP); err != nil {
+			continue
+		}
+		if confirmedOnly {
+			confirmed := false
+			for source := range allowed {
+				ma, err := multiaddr.NewMultiaddr(source)
+				if err != nil {
+					continue
+				}
+				if _, err := ma.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+					ma = ma.Decapsulate(multiaddr.StringCast("/quic-v1"))
+				}
+				if _, err := ma.ValueForProtocol(multiaddr.P_P2P); err == nil {
+					ma = ma.Decapsulate(multiaddr.StringCast("/p2p/" + n.PeerID()))
+				}
+				if ma.String() == address.String() {
+					confirmed = true
+					break
+				}
+			}
+			if !confirmed {
+				continue
+			}
+		}
+		if !publicUDPAddress(address) {
+			continue
+		}
+		candidates = append(candidates, address.String())
+	}
+	slices.Sort(candidates)
+	candidates = slices.Compact(candidates)
+	return candidates[:min(len(candidates), 8)]
+}
+
+func publicUDPAddress(address multiaddr.Multiaddr) bool {
+	if address == nil {
+		return false
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_UDP); err != nil {
+		return false
+	}
+	for _, protocol := range []int{multiaddr.P_IP4, multiaddr.P_IP6} {
+		if value, err := address.ValueForProtocol(protocol); err == nil {
+			ip, err := netip.ParseAddr(value)
+			return err == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified()
+		}
+	}
+	return false
+}
+
+func (n *Node) refreshSTUNPolicy() {
+	if n.stun == nil {
+		return
+	}
+	mode := n.currentSTUNMode()
+	serve := mode == "enabled"
+	if mode == "auto" && autoSTUNEligible(n.localSTUNCandidates(true)) {
+		serve = true
+	}
+	serviceMode := stunservice.ModeDisabled
+	if serve {
+		serviceMode = stunservice.ModeEnabled
+		if mode == "auto" {
+			serviceMode = stunservice.ModeAuto
+		}
+	}
+	_ = n.stun.SetMode(serviceMode)
+	n.publishSTUNState()
+}
+
+func autoSTUNEligible(confirmedPublicCandidates []string) bool {
+	return len(confirmedPublicCandidates) > 0
+}
+
+func (n *Node) publishSTUNState() {
+	if n.control == nil {
+		return
+	}
+	mode := n.currentSTUNMode()
+	supported := n.stun != nil
+	if !supported {
+		return
+	}
+	ready := supported && n.stun.Mode() != stunservice.ModeDisabled
+	candidates := []string(nil)
+	if supported && mode != "disabled" {
+		confirmedOnly := mode == "auto"
+		candidates = n.localSTUNCandidates(confirmedOnly)
+	}
+	revision, changed := n.control.SetSTUNState(control.STUNState{Supported: supported, ServiceReady: ready, Candidates: candidates})
+	if !changed {
+		return
+	}
+	n.emit(Event{Kind: "stun-state-changed", PeerID: n.host.ID(), Revision: revision, Connections: n.ConnectionCount()})
+	for _, id := range n.host.Network().Peers() {
+		n.queueSync(id, true)
+	}
+}
+
+func (n *Node) observeSTUNProvider(id peer.ID, state control.State) {
+	if state.STUN == nil || !state.STUN.Supported || !state.STUN.ServiceReady {
+		return
+	}
+	for _, candidate := range state.STUN.Candidates {
+		if !candidateMatchesState(candidate, state) {
+			continue
+		}
+		key := id.String() + "\x00" + candidate
+		n.stunMu.Lock()
+		backoff := n.stunBackoffs[key]
+		if backoff.next.After(time.Now()) {
+			n.stunMu.Unlock()
+			continue
+		}
+		backoff.attempts = min(backoff.attempts+1, uint8(8))
+		backoff.next = time.Now().Add(stunProbeDelay(backoff.attempts))
+		n.stunBackoffs[key] = backoff
+		if len(n.stunBackoffs) > 256 {
+			var oldest string
+			var earliest time.Time
+			for oldKey, state := range n.stunBackoffs {
+				if oldest == "" || state.next.Before(earliest) {
+					oldest, earliest = oldKey, state.next
+				}
+			}
+			delete(n.stunBackoffs, oldest)
+		}
+		n.stunMu.Unlock()
+		select {
+		case n.stunProbeQueue <- stunProbe{peer: id, candidate: candidate}:
+		default:
+			return
+		}
+	}
+}
+
+func candidateMatchesState(candidate string, state control.State) bool {
+	address, err := multiaddr.NewMultiaddr(candidate)
+	if err != nil || !publicUDPAddress(address) {
+		return false
+	}
+	check := func(raw string) bool {
+		declared, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			return false
+		}
+		if _, err := declared.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+			declared = declared.Decapsulate(multiaddr.StringCast("/quic-v1"))
+		}
+		if _, err := declared.ValueForProtocol(multiaddr.P_P2P); err == nil {
+			declared = declared.Decapsulate(multiaddr.StringCast("/p2p/" + state.PeerID))
+		}
+		return declared.String() == address.String()
+	}
+	for _, raw := range state.ListenAddresses {
+		if check(raw) {
+			return true
+		}
+	}
+	if state.Reachability != nil {
+		for _, raw := range state.Reachability.PublicAddresses {
+			if check(raw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ProbeSTUNPeer performs one explicit diagnostic Binding probe against a
+// connected peer's authenticated ControlState UDP/QUIC listen addresses.
+func (n *Node) ProbeSTUNPeer(ctx context.Context, id peer.ID) (STUNObservation, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !n.stunDiagnostic {
+		return STUNObservation{}, fmt.Errorf("STUN diagnostics are disabled; restart with -stun-diagnostic")
+	}
+	if n.stun == nil {
+		return STUNObservation{}, fmt.Errorf("STUN probe unavailable: %s", n.stunUnavailable)
+	}
+	if id == "" || id == n.host.ID() {
+		return STUNObservation{}, fmt.Errorf("select another participant Peer ID")
+	}
+	if len(n.host.Network().ConnsToPeer(id)) == 0 {
+		return STUNObservation{}, fmt.Errorf("STUN diagnostics require an active authenticated connection to %s", id)
+	}
+	state, ok := n.control.RemoteState(id)
+	if !ok || state.PeerID != id.String() {
+		return STUNObservation{}, fmt.Errorf("no authenticated ControlState is available for %s", id)
+	}
+	var lastErr error
+	probes := 0
+	for _, raw := range state.ListenAddresses {
+		if probes >= 4 {
+			break
+		}
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			continue
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || info.ID != id {
+			continue
+		}
+		if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err != nil {
+			continue
+		}
+		base := address.Decapsulate(multiaddr.StringCast("/quic-v1"))
+		base = base.Decapsulate(multiaddr.StringCast("/p2p/" + id.String()))
+		if _, err := base.ValueForProtocol(multiaddr.P_UDP); err != nil {
+			continue
+		}
+		if _, err := base.ValueForProtocol(multiaddr.P_IP4); err != nil {
+			if _, err := base.ValueForProtocol(multiaddr.P_IP6); err != nil {
+				continue
+			}
+		}
+		remote, err := manet.ToNetAddr(base)
+		if err != nil {
+			continue
+		}
+		target, ok := remote.(*net.UDPAddr)
+		if !ok || target.Port < 1 || target.Port > 65535 || target.IP.IsUnspecified() || target.IP.IsMulticast() {
+			continue
+		}
+		if !target.IP.IsLoopback() && !target.IP.IsPrivate() && !target.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		socket := n.stunSocketFor(target)
+		if socket < 0 {
+			lastErr = fmt.Errorf("no local QUIC UDP socket matches address family of %s", target)
+			continue
+		}
+		probes++
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		mapped, rtt, probeErr := n.stun.Probe(probeCtx, socket, target)
+		cancel()
+		if probeErr != nil {
+			lastErr = fmt.Errorf("probe %s: %w", target, probeErr)
+			continue
+		}
+		observation := STUNObservation{Provider: id.String(), Endpoint: stunservice.EndpointString(mapped), Checked: time.Now(), RTT: rtt, Status: "diagnostic · observed, unverified"}
+		key := id.String() + "\x00diagnostic\x00" + raw
+		n.stunMu.Lock()
+		n.stunObservations[key] = observation
+		if len(n.stunObservations) > 256 {
+			var oldestKey string
+			var oldest time.Time
+			for candidate, current := range n.stunObservations {
+				if oldestKey == "" || current.Checked.Before(oldest) {
+					oldestKey, oldest = candidate, current.Checked
+				}
+			}
+			delete(n.stunObservations, oldestKey)
+		}
+		n.stunUpdated = observation.Checked
+		n.stunMu.Unlock()
+		n.emit(Event{Kind: "stun-diagnostic-probe-succeeded", PeerID: id, RTT: rtt, Connections: n.ConnectionCount()})
+		return observation, nil
+	}
+	if probes == 0 && lastErr == nil {
+		lastErr = fmt.Errorf("peer %s has no usable local UDP/QUIC listen address in authenticated ControlState", id)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no STUN response received from %s UDP/QUIC addresses", id)
+	}
+	n.emit(Event{Kind: "stun-diagnostic-probe-failed", PeerID: id, Err: lastErr, Connections: n.ConnectionCount()})
+	return STUNObservation{}, lastErr
+}
+
+func (n *Node) runSTUNProbes() {
+	defer n.workers.Done()
+	for {
+		select {
+		case <-n.ctx.Done():
+			return
+		case probe := <-n.stunProbeQueue:
+			if n.stun == nil {
+				continue
+			}
+			address, err := multiaddr.NewMultiaddr(probe.candidate)
+			if err != nil || !publicUDPAddress(address) {
+				continue
+			}
+			ip, errIP := address.ValueForProtocol(multiaddr.P_IP4)
+			if errIP != nil {
+				ip, errIP = address.ValueForProtocol(multiaddr.P_IP6)
+			}
+			port, errPort := address.ValueForProtocol(multiaddr.P_UDP)
+			if errIP != nil || errPort != nil {
+				continue
+			}
+			portNumber, err := net.LookupPort("udp", port)
+			if err != nil {
+				continue
+			}
+			remote := &net.UDPAddr{IP: net.ParseIP(ip), Port: portNumber}
+			local := n.stunSocketFor(remote)
+			if local < 0 {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(n.ctx, 4*time.Second)
+			mapped, rtt, err := n.stun.Probe(ctx, local, remote)
+			cancel()
+			observation := STUNObservation{Provider: probe.peer.String(), Endpoint: probe.candidate, Checked: time.Now(), RTT: rtt, Status: "observed · unverified"}
+			kind := "stun-probe-succeeded"
+			if err != nil {
+				observation.Status = "failed"
+				observation.Error = err.Error()
+				kind = "stun-probe-failed"
+			} else {
+				observation.Endpoint = mapped.String()
+			}
+			n.stunMu.Lock()
+			key := probe.peer.String() + "\x00" + probe.candidate
+			n.stunObservations[key] = observation
+			n.stunUpdated = observation.Checked
+			backoff := n.stunBackoffs[key]
+			if err == nil {
+				backoff.attempts = 0
+				backoff.next = time.Now().Add(10 * time.Minute)
+				n.stunBackoffs[key] = backoff
+			}
+			n.stunMu.Unlock()
+			n.emit(Event{Kind: kind, PeerID: probe.peer, RTT: rtt, Err: err, Connections: n.ConnectionCount()})
+		}
+	}
+}
+
+func stunProbeDelay(attempt uint8) time.Duration {
+	shift := min(attempt-1, uint8(7))
+	delay := 15 * time.Second * time.Duration(1<<shift)
+	if delay > 30*time.Minute {
+		delay = 30 * time.Minute
+	}
+	return delay + time.Duration(rand.Int63n(int64(delay/4)+1))
+}
+
+func (n *Node) stunSocketFor(remote *net.UDPAddr) int {
+	if n.stun == nil {
+		return -1
+	}
+	// QUIC shared packet sockets preserve their local family; snapshots record these in the same order.
+	for i, raw := range n.stunSocketAddresses() {
+		isV4 := strings.HasPrefix(raw, "/ip4/")
+		if isV4 == (remote.IP.To4() != nil) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (n *Node) stunSocketAddresses() []string {
+	// Filled by the node snapshot from the actual shared sockets.
+	n.stunMu.RLock()
+	defer n.stunMu.RUnlock()
+	return slices.Clone(n.stunLocalSockets)
+}
+
+func (n *Node) stunSnapshot() STUNSnapshot {
+	policyMode := n.currentSTUNMode()
+	result := STUNSnapshot{Mode: policyMode, ServiceStatus: "unavailable", Supported: n.stun != nil}
+	result.UnavailableReason = n.stunUnavailable
+	if n.stun != nil {
+		serviceMode := n.stun.Mode()
+		switch {
+		case serviceMode == stunservice.ModeDisabled && policyMode == "auto":
+			result.ServiceStatus = "standby · waiting for reachability and provider"
+		case serviceMode == stunservice.ModeDisabled:
+			result.ServiceStatus = "disabled"
+		case policyMode == "enabled":
+			result.ServiceStatus = "active · unverified"
+		default:
+			result.ServiceStatus = "active"
+		}
+		c := n.stun.Counters()
+		result.Requests = c.Requests
+		result.Responses = c.Responses
+		result.Probes = c.Probes
+		result.Failures = c.Failures
+		result.RateLimited = c.Limited
+	}
+	for _, id := range n.host.Network().Peers() {
+		if state, ok := n.control.RemoteState(id); ok && state.STUN != nil && state.STUN.Supported && state.STUN.ServiceReady && len(state.STUN.Candidates) > 0 {
+			result.KnownProviders++
+		}
+	}
+	n.stunMu.RLock()
+	result.LocalSockets = slices.Clone(n.stunLocalSockets)
+	result.UpdatedAt = n.stunUpdated
+	for _, observation := range n.stunObservations {
+		if time.Since(observation.Checked) <= stunObservationTTL {
+			result.Observations = append(result.Observations, observation)
+		}
+	}
+	n.stunMu.RUnlock()
+	slices.SortFunc(result.Observations, func(a, b STUNObservation) int { return a.Checked.Compare(b.Checked) })
+	return result
+}
+
+func stunSocketLabel(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	return fmt.Sprint(addr.String())
+}

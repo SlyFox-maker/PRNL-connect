@@ -89,6 +89,34 @@ func TestLegacyStateWithoutNewOptionalFields(t *testing.T) {
 	}
 }
 
+func TestSTUNCandidateValidationAndCompatibility(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := State{PeerID: id.String(), Version: "0.5.6", Roles: []string{"peer"}, Revision: 1}
+	if err := validateState(legacy, id); err != nil {
+		t.Fatalf("legacy Control State rejected: %v", err)
+	}
+	state := legacy
+	state.STUN = &STUNState{Supported: true, Candidates: []string{"/ip4/8.8.8.8/udp/3478"}}
+	if err := validateState(state, id); err != nil {
+		t.Fatalf("valid STUN candidate rejected: %v", err)
+	}
+	state.STUN.Candidates = []string{"/ip4/127.0.0.1/udp/3478"}
+	if err := validateState(state, id); err == nil {
+		t.Fatal("loopback STUN candidate accepted")
+	}
+	state.STUN.Candidates = make([]string, 9)
+	if err := validateState(state, id); err == nil {
+		t.Fatal("oversized STUN candidate list accepted")
+	}
+}
+
 func TestReachabilityDeclarationValidation(t *testing.T) {
 	key, _, _ := crypto.GenerateEd25519Key(nil)
 	id, _ := peer.IDFromPrivateKey(key)

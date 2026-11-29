@@ -48,6 +48,34 @@ func (n *Node) SetRelayMode(ctx context.Context, mode string) error {
 	return n.setRelayModeLocked(mode)
 }
 
+// SetSTUNMode changes the local Distributed STUN response policy without replacing the host.
+func (n *Node) SetSTUNMode(ctx context.Context, mode string) error {
+	if mode != "auto" && mode != "enabled" && mode != "disabled" {
+		return fmt.Errorf("invalid STUN mode %q", mode)
+	}
+	if ctx == nil {
+		return errors.New("STUN policy context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if n.ctx.Err() != nil {
+		return errors.New("node is closed")
+	}
+	if n.stun == nil && mode != "disabled" {
+		return errors.New("Distributed STUN requires a libp2p QUIC UDP listener")
+	}
+	n.roleMu.Lock()
+	defer n.roleMu.Unlock()
+	if n.currentSTUNMode() == mode {
+		return nil
+	}
+	n.storeSTUNMode(mode)
+	n.refreshSTUNPolicy()
+	n.emit(Event{Kind: "stun-policy-changed", PeerID: n.host.ID(), Connections: n.ConnectionCount()})
+	return nil
+}
+
 func (n *Node) setRelayModeLocked(mode string) error {
 	if mode == n.RelayMode() {
 		return nil

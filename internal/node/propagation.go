@@ -122,6 +122,7 @@ func (n *Node) refreshNeighbor(id peer.ID) {
 }
 
 func (n *Node) receivedState(id peer.ID, state control.State) {
+	n.observeSTUNProvider(id, state)
 	known := false
 	for _, record := range n.registry.peerSnapshot() {
 		if record.PeerID == id.String() {
@@ -147,6 +148,7 @@ func (n *Node) receivedState(id peer.ID, state control.State) {
 		n.emit(Event{Kind: kind, PeerID: id, Revision: state.Revision, Connections: n.ConnectionCount()})
 	}
 	n.refreshNeighbor(id)
+	n.refreshSTUNPolicy()
 }
 
 func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertisement) {

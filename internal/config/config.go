@@ -36,13 +36,31 @@ type Config struct {
 	RelayOnlyPeer        string
 	DisableHolePunching  bool
 	HolePunchLocalTest   bool
+	STUNMode             string
+	STUNDiagnostic       bool
+}
+
+type listenFlag []string
+
+func (l *listenFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listenFlag) Set(value string) error {
+	for _, address := range strings.Split(value, ",") {
+		address = strings.TrimSpace(address)
+		if address == "" {
+			return errors.New("listen addresses must not contain empty entries")
+		}
+		*l = append(*l, address)
+	}
+	return nil
 }
 
 // Parse reads command-line flags. Listen addresses are comma-separated libp2p multiaddresses.
 func Parse(args []string) (Config, error) {
 	flags := flag.NewFlagSet("pornaul", flag.ContinueOnError)
 	flags.SetOutput(new(strings.Builder))
-	listen := flags.String("listen", "/ip4/0.0.0.0/tcp/4001,/ip6/::/tcp/4001", "comma-separated libp2p listen multiaddresses")
+	var listen listenFlag
+	flags.Var(&listen, "listen", "libp2p listen multiaddress; may be repeated or comma-separated")
 	identity := flags.String("identity", "data/identity.key", "path to the node's private identity key")
 	bootstrap := flags.Bool("bootstrap", false, "advertise the Bootstrap entry-point role")
 	bootstrapPeer := flags.String("bootstrap-peer", "", "entry peer multiaddress ending in /p2p/<peer-id>")
@@ -63,18 +81,17 @@ func Parse(args []string) (Config, error) {
 	relayOnly := flags.String("relay-only", "", "diagnostic: allow direct connections only to this relay Peer ID")
 	disableHolePunching := flags.Bool("no-hole-punch", false, "disable libp2p DCUtR hole punching")
 	holePunchLocalTest := flags.Bool("hole-punch-local-test", false, "diagnostic: exercise DCUtR on loopback after a relay connection")
+	stunMode := flags.String("stun-mode", "auto", "Distributed STUN service policy: auto, enabled, or disabled")
+	stunDiagnostic := flags.Bool("stun-diagnostic", false, "allow one-shot STUN probes of explicitly selected connected peers for local testing")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
 	}
 	if flags.NArg() != 0 {
 		return Config{}, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
 	}
-	addresses := strings.Split(*listen, ",")
-	for i := range addresses {
-		addresses[i] = strings.TrimSpace(addresses[i])
-		if addresses[i] == "" {
-			return Config{}, errors.New("listen addresses must not contain empty entries")
-		}
+	addresses := []string(listen)
+	if len(addresses) == 0 {
+		addresses = defaultListenAddresses(*bootstrap)
 	}
 	if strings.TrimSpace(*identity) == "" {
 		return Config{}, errors.New("identity path must not be empty")
@@ -115,7 +132,10 @@ func Parse(args []string) (Config, error) {
 	if *holePunchLocalTest && (!*relayDiagnostic || *forceRelay == "" || *relayOnly == "" || *disableHolePunching) {
 		return Config{}, errors.New("-hole-punch-local-test requires -relay-diagnostic, -relay-force, and -relay-only; hole punching must be enabled")
 	}
-	cfg := Config{ListenAddresses: addresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest}
+	if *stunMode != "auto" && *stunMode != "enabled" && *stunMode != "disabled" {
+		return Config{}, errors.New("-stun-mode must be auto, enabled, or disabled")
+	}
+	cfg := Config{ListenAddresses: addresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
 	if cfg.NetworkFile != "" {
 		network, err := ReadNetworkConfig(cfg.NetworkFile)
 		if err != nil {
@@ -127,6 +147,19 @@ func Parse(args []string) (Config, error) {
 	return cfg, nil
 }
 
+func defaultListenAddresses(bootstrap bool) []string {
+	port := "0"
+	if bootstrap {
+		port = "4001"
+	}
+	return []string{
+		"/ip4/0.0.0.0/tcp/" + port,
+		"/ip6/::/tcp/" + port,
+		"/ip4/0.0.0.0/udp/" + port + "/quic-v1",
+		"/ip6/::/udp/" + port + "/quic-v1",
+	}
+}
+
 // DefaultPeerConfig creates a new peer profile with an OS-assigned listening port.
 func DefaultPeerConfig() (Config, error) {
 	profileDir, err := ProfileDir("default")
@@ -134,10 +167,11 @@ func DefaultPeerConfig() (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/udp/0/quic-v1"},
 		IdentityPath:    filepath.Join(profileDir, "identity.key"),
 		Profile:         "default",
 		NetworkID:       NetworkID, RelayMode: "auto",
+		STUNMode:             "auto",
 		RelayMaxReservations: 128, RelayMaxCircuits: 16, RelayCircuitsPerPeer: 4,
 		RelayReservationTTL: time.Hour, RelayCircuitDuration: 2 * time.Minute, RelayCircuitBytes: 128 * 1024,
 	}, nil

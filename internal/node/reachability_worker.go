@@ -60,10 +60,12 @@ func (n *Node) publishReachability() {
 	declaration := control.ReachabilityState{Global: snapshot.Global, IPv4: snapshot.IPv4, IPv6: snapshot.IPv6, Source: snapshot.Source, UpdatedAt: snapshot.LastChecked, PublicAddresses: public}
 	revision, changed := n.control.SetReachability(declaration)
 	if !changed {
+		n.refreshSTUNPolicy()
 		return
 	}
 	n.emit(Event{Kind: "reachability-changed", PeerID: n.host.ID(), Reachability: snapshot.Global, IPv4Reachability: snapshot.IPv4, IPv6Reachability: snapshot.IPv6, Revision: revision, Connections: n.ConnectionCount()})
 	for _, id := range n.host.Network().Peers() {
 		n.queueSync(id, true)
 	}
+	n.refreshSTUNPolicy()
 }

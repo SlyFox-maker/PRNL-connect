@@ -77,7 +77,7 @@ func TestLocalDCUtRUpgradeThroughRelay(t *testing.T) {
 	if err := waitFor(10*time.Second, func() bool {
 		return a.connectionCounts(b.host.ID()).direct > 0 && a.Snapshot().HolePunch.Successes+b.Snapshot().HolePunch.Successes > 0
 	}); err != nil {
-		t.Fatalf("DCUtR upgrade not confirmed: A=%+v B=%+v A links=%+v", a.Snapshot().HolePunch, b.Snapshot().HolePunch, a.connectionCounts(b.host.ID()))
+		t.Fatalf("DCUtR upgrade not confirmed: A=%+v B=%+v A links=%+v A events=%+v B events=%+v", a.Snapshot().HolePunch, b.Snapshot().HolePunch, a.connectionCounts(b.host.ID()), drainNodeEvents(a), drainNodeEvents(b))
 	}
 	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
 		t.Fatalf("Ping after upgrade: %v", err)
@@ -164,6 +164,6 @@ func TestLocalQUICDCUtRUpgradeThroughRelay(t *testing.T) {
 	if err := waitFor(10*time.Second, func() bool {
 		return a.connectionCounts(b.host.ID()).direct > 0 && a.Snapshot().HolePunch.Successes+b.Snapshot().HolePunch.Successes > 0
 	}); err != nil {
-		t.Fatalf("QUIC DCUtR upgrade not confirmed: A=%+v B=%+v", a.Snapshot().HolePunch, b.Snapshot().HolePunch)
+		t.Fatalf("QUIC DCUtR upgrade not confirmed: A=%+v B=%+v A events=%+v B events=%+v", a.Snapshot().HolePunch, b.Snapshot().HolePunch, drainNodeEvents(a), drainNodeEvents(b))
 	}
 }

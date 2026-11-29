@@ -26,6 +26,7 @@ type recentConfig struct {
 	RelayReservationTTL  string   `json:"relay_reservation_ttl,omitempty"`
 	RelayCircuitDuration string   `json:"relay_circuit_duration,omitempty"`
 	RelayCircuitBytes    int64    `json:"relay_circuit_bytes,omitempty"`
+	STUNMode             string   `json:"stun_mode,omitempty"`
 }
 
 type activeProfileConfig struct {
@@ -182,6 +183,7 @@ func loadRecentRun(path string) (*Config, error) {
 		RelayMaxCircuits:     saved.RelayMaxCircuits,
 		RelayCircuitsPerPeer: saved.RelayCircuitsPerPeer,
 		RelayCircuitBytes:    saved.RelayCircuitBytes,
+		STUNMode:             saved.STUNMode,
 	}
 	if saved.RelayCircuitDuration != "" {
 		cfg.RelayCircuitDuration, err = time.ParseDuration(saved.RelayCircuitDuration)
@@ -287,6 +289,7 @@ func saveRecentRun(path string, cfg Config) error {
 		RelayReservationTTL:  cfg.RelayReservationTTL.String(),
 		RelayCircuitDuration: cfg.RelayCircuitDuration.String(),
 		RelayCircuitBytes:    cfg.RelayCircuitBytes,
+		STUNMode:             cfg.STUNMode,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode recent settings: %w", err)

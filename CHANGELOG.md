@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.7 — Distributed STUN Service (development)
+
+- Add RFC-compatible STUN Binding service/client over the existing libp2p QUIC UDP socket using go-libp2p's QUIC reuse demultiplexer; no additional socket or public STUN vendor is required.
+- Add Auto, Enabled, and Disabled response policy, bounded packet and rate handling, provider candidate validation, transaction/source matching, and cancellable probes.
+- Extend Control State with an optional bounded STUN candidate declaration while preserving compatibility with older peers.
+- Show service policy, shared socket, providers, observations, and counters in Overview; allow runtime policy changes in Settings.
+- New Peer profiles listen on both TCP and QUIC by default; saved profiles and explicit listen settings are preserved.
+- STUN observations remain unverified and separate from AutoNAT, routing, and reachability. No ICE, synchronized hole punching, router mapping, Relay changes, or user traffic forwarding is included.
+- Default ordinary CLI peers to OS-assigned TCP and UDP ports while retaining Bootstrap port 4001; repeated `-listen` flags now accumulate.
+- Report configured versus active listener addresses and partial TCP/QUIC startup diagnostics.
+- Remove the circular Auto STUN provider prerequisite: a confirmed public UDP/QUIC endpoint can activate the first provider.
+- Add an opt-in `-stun-diagnostic` command for one-shot Binding probes to a selected connected peer, with results explicitly marked unverified.
+- Display application version v0.5.7.
+
 ## v0.5.0 — NAT Traversal Preview
 
 This release combines internal implementation stages v0.5.1 through v0.5.5. NAT traversal has been exercised locally, but operation across real NAT and CGNAT networks still requires external testing and is not guaranteed.

@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.0"
+const version = "0.5.7"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -136,6 +136,9 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 	if cfg.RelayMode == "" {
 		cfg.RelayMode = "auto"
 	}
+	if cfg.STUNMode == "" {
+		cfg.STUNMode = "auto"
+	}
 	if cfg.RelayMaxReservations == 0 {
 		limits := node.DefaultRelayLimits()
 		cfg.RelayMaxReservations = limits.MaxReservations
@@ -177,6 +180,8 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 		BootstrapPeer:       cfg.BootstrapPeer,
 		EntryPoints:         cfg.EntryPoints,
 		Version:             version,
+		STUNMode:            cfg.STUNMode,
+		STUNDiagnostic:      cfg.STUNDiagnostic,
 		RegistryPath:        registryPath,
 		Relay:               cfg.Relay,
 		RelayMode:           cfg.RelayMode,
@@ -213,9 +218,18 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 }
 
 func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error {
-	fmt.Printf("PRNL CONNECT v%s\nStatus: running\nPeer ID: %s\nListening Multiaddresses:\n", version, peer.PeerID())
-	for _, address := range peer.ListenAddresses() {
+	fmt.Printf("PRNL CONNECT v%s\nStatus: running\nPeer ID: %s\n", version, peer.PeerID())
+	state := peer.Snapshot()
+	fmt.Println("Configured listen addresses:")
+	for _, address := range state.ConfiguredListenAddresses {
 		fmt.Printf("  %s\n", address)
+	}
+	fmt.Println("Active listening addresses:")
+	for _, address := range state.ListeningAddresses {
+		fmt.Printf("  %s\n", address)
+	}
+	for _, diagnostic := range state.TransportDiagnostics {
+		fmt.Printf("Transport: %s\n", diagnostic)
 	}
 	if cfg.Bootstrap {
 		fmt.Println("Startup role: bootstrap")
@@ -250,6 +264,8 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 	}
 	hp := peer.Snapshot().HolePunch
 	fmt.Printf("Hole Punching: enabled=%t; attempts=%d; succeeded=%d; failed=%d\n", hp.Enabled, hp.Attempts, hp.Successes, hp.Failures)
+	stun := reachability.STUN
+	fmt.Printf("Distributed STUN: mode=%s; service=%s; providers=%d; requests=%d; responses=%d; probes=%d; probe failures=%d; rate-limited=%d\n", stun.Mode, stun.ServiceStatus, stun.KnownProviders, stun.Requests, stun.Responses, stun.Probes, stun.Failures, stun.RateLimited)
 	if hp.LocalTest {
 		fmt.Println("LOCAL DCUtR TEST MODE: loopback addresses used only for this test")
 	}
@@ -313,6 +329,13 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 				fmt.Printf("Network reachability: %s (IPv4: %s, IPv6: %s)\n", event.Reachability, event.IPv4Reachability, event.IPv6Reachability)
 			case "reachability-subscription-failed":
 				fmt.Printf("Reachability monitoring unavailable: %v\n", event.Err)
+			case "stun-state-changed", "stun-policy-changed":
+				state := peer.Snapshot().STUN
+				fmt.Printf("Distributed STUN: mode=%s; service=%s; providers=%d\n", state.Mode, state.ServiceStatus, state.KnownProviders)
+			case "stun-probe-succeeded":
+				fmt.Printf("STUN observation received from %s RTT=%s (unverified)\n", event.PeerID, event.RTT)
+			case "stun-probe-failed":
+				fmt.Printf("STUN probe failed for %s: %v\n", event.PeerID, event.Err)
 			case "relay-reservation-established":
 				fmt.Printf("Relay reservation established: %s\n", event.PeerID)
 				if path := peer.Snapshot().Relay.ForcedAddress; path != "" {

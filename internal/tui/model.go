@@ -59,6 +59,8 @@ type core interface {
 	EnableRole(context.Context, string) error
 	DisableRole(context.Context, string) error
 	SetRelayMode(context.Context, string) error
+	SetSTUNMode(context.Context, string) error
+	ProbeSTUNPeer(context.Context, peer.ID) (node.STUNObservation, error)
 }
 
 type networkEventMsg struct{ event node.Event }
@@ -66,6 +68,11 @@ type tickMsg struct{}
 type pingResultMsg struct {
 	peerID peer.ID
 	rtt    time.Duration
+	err    error
+}
+type stunProbeResultMsg struct {
+	peerID peer.ID
+	result node.STUNObservation
 	err    error
 }
 type connectResultMsg struct {
@@ -243,6 +250,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pingResultMsg:
 		m.applyPingResult(msg)
 		return m, nil
+	case stunProbeResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("STUN diagnostic failed: " + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("STUN Binding response from %s: observed UDP endpoint %s · RTT %s · unverified", msg.peerID, msg.result.Endpoint, durationString(msg.result.RTT))))
+			m.refresh()
+		}
+		return m, nil
 	case connectResultMsg:
 		m.applyConnectResult(msg)
 		return m, nil
@@ -256,6 +271,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			if msg.role == "relay" && msg.mode != "" {
 				m.settings.RelayMode = msg.mode
+			} else if msg.role == "stun" && msg.mode != "" {
+				m.settings.STUNMode = msg.mode
 			} else if msg.role == "bootstrap" {
 				m.settings.Bootstrap = msg.enabled
 			}
@@ -531,7 +548,7 @@ func (m *model) moveSelection(delta int) {
 			m.selectedEvent = clamp(m.selectedEvent+delta, 0, len(m.events)-1)
 		}
 	case tabSettings:
-		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 2)
+		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 3)
 	}
 }
 
@@ -554,7 +571,7 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all>")
-		m.addOutput("connect <full-multiaddress> · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("connect <full-multiaddress> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -657,6 +674,27 @@ func (m *model) submit() tea.Cmd {
 		}
 		m.addOutput("Pinging " + id.String() + "…")
 		return m.pingCommand(id)
+	case "stun":
+		if len(args) != 1 {
+			m.addOutput(errorStyle.Render("Usage: stun <number|peer-id> (requires -stun-diagnostic)"))
+			return nil
+		}
+		id, err := m.resolvePeer(args[0])
+		if err != nil {
+			m.addOutput(errorStyle.Render(err.Error()))
+			return nil
+		}
+		if !m.status.STUNDiagnostic {
+			m.addOutput(errorStyle.Render("STUN diagnostic probing is disabled. Restart with -stun-diagnostic to enable this local test."))
+			return nil
+		}
+		m.addOutput("Sending one STUN Binding request to connected peer " + id.String() + "…")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
+			defer cancel()
+			result, err := m.core.ProbeSTUNPeer(ctx, id)
+			return stunProbeResultMsg{peerID: id, result: result, err: err}
+		}
 	case "connect":
 		if len(args) != 1 {
 			m.addOutput(errorStyle.Render("Usage: connect <full-multiaddress-with-peer-id>"))
@@ -809,6 +847,25 @@ func (m *model) connectCommand(id peer.ID) tea.Cmd {
 }
 
 func (m *model) toggleSelectedRole() tea.Cmd {
+	if m.selectedSetting == 3 {
+		if m.rolePending {
+			return nil
+		}
+		mode := m.status.STUN.Mode
+		next := "enabled"
+		if mode == "enabled" {
+			next = "disabled"
+		} else if mode == "disabled" {
+			next = "auto"
+		}
+		m.rolePending = true
+		m.addOutput("Setting Distributed STUN policy to " + next + "…")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
+			defer cancel()
+			return roleResultMsg{role: "stun", mode: next, err: m.core.SetSTUNMode(ctx, next)}
+		}
+	}
 	if m.selectedSetting == 0 {
 		m.addOutput("Peer is the required base role.")
 		return nil
@@ -1202,6 +1259,19 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("Route entries  %d candidates · %d DHT peers", len(m.status.Routes), len(m.status.RoutingPeers)),
 		fmt.Sprintf("Control        %s · rev %d", controlStatus, m.status.ControlRevision),
 		fmt.Sprintf("Recovery       %s · %d candidates", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates),
+		"Distributed STUN      " + nonempty(m.status.STUN.ServiceStatus),
+		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
+		fmt.Sprintf("STUN traffic          %d requests · %d responses · %d probes · %d failed · %d limited", m.status.STUN.Requests, m.status.STUN.Responses, m.status.STUN.Probes, m.status.STUN.Failures, m.status.STUN.RateLimited),
+	}
+	if m.status.STUNDiagnostic {
+		lines = append(lines, warningStyle.Render("STUN LOCAL DIAGNOSTIC MODE · selected connected peers only"))
+	}
+	for _, diagnostic := range m.status.TransportDiagnostics {
+		style := mutedStyle
+		if strings.Contains(diagnostic, "warning") || strings.Contains(diagnostic, "unavailable") {
+			style = warningStyle
+		}
+		lines = append(lines, style.Render(diagnostic))
 	}
 	if m.status.Relay.Diagnostic {
 		lines = append(lines, warningStyle.Render("RELAY DIAGNOSTIC MODE · local test only"))
@@ -1229,7 +1299,18 @@ func (m model) renderOverview(width int) []string {
 	if m.status.Recovery.LastError != "" {
 		lines = append(lines, wrapText("Last error     "+m.status.Recovery.LastError, width-2)...)
 	}
-	lines = append(lines, headingStyle.Render("LISTENING ADDRESSES · local bind"))
+	lines = append(lines, headingStyle.Render("CONFIGURED LISTEN ADDRESSES"))
+	if len(m.status.ConfiguredListenAddresses) == 0 {
+		lines = append(lines, mutedStyle.Render("No listen addresses configured."))
+	} else {
+		for _, address := range m.status.ConfiguredListenAddresses[:min(4, len(m.status.ConfiguredListenAddresses))] {
+			lines = append(lines, wrapAddress(address, width-2)...)
+		}
+		if len(m.status.ConfiguredListenAddresses) > 4 {
+			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more configured addresses", len(m.status.ConfiguredListenAddresses)-4)))
+		}
+	}
+	lines = append(lines, headingStyle.Render("ACTIVE LISTENING ADDRESSES · local bind"))
 	if len(m.status.ListeningAddresses) == 0 {
 		lines = append(lines, mutedStyle.Render("No active listening addresses."))
 	} else {
@@ -1641,7 +1722,7 @@ func (m model) renderSettings(width int) []string {
 		peerLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Peer        active · required")
 	} else if m.selectedSetting == 1 {
 		bootstrapLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Bootstrap   " + bootstrap + " · Enter to toggle")
-	} else {
+	} else if m.selectedSetting == 2 {
 		relayLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Relay       " + relay + " · policy " + relayMode + " · Enter to cycle")
 	}
 	controlStatus := "unavailable"
@@ -1649,6 +1730,11 @@ func (m model) renderSettings(width int) []string {
 		controlStatus = "active"
 	}
 	lines := []string{headingStyle.Render("ROLES"), peerLine, bootstrapLine, relayLine, mutedStyle.Render("Role and reachability are independent."), headingStyle.Render("RELAY LIMITS · RESTART TO CHANGE"), fmt.Sprintf("Reservations  %d max", m.status.Relay.Limits.MaxReservations), fmt.Sprintf("Circuits      %d total · %d per peer", m.status.Relay.Limits.MaxCircuits, m.status.Relay.Limits.MaxCircuitsPerPeer), "Reservation TTL  " + m.status.Relay.Limits.ReservationTTL.String(), "Duration      " + m.status.Relay.Limits.CircuitDuration.String(), fmt.Sprintf("Data          %d bytes per direction", m.status.Relay.Limits.CircuitBytes), mutedStyle.Render("Set limits with CLI flags before startup; existing sessions are not evicted."), headingStyle.Render("CONFIGURATION · READ ONLY"), "Node mode      " + m.status.Mode, "Bootstrap      " + m.bootstrapStatus(), "Control        " + controlStatus, fmt.Sprintf("Control rev    %d", m.status.ControlRevision), fmt.Sprintf("DHT service    %t", m.status.DHTServing), "DHT protocol   " + node.DHTProtocolPrefix, "Discovery      " + node.DiscoveryNamespace, headingStyle.Render("Identity file")}
+	stunLine := "  Distributed STUN  " + nonempty(m.status.STUN.Mode) + " · Enter to cycle"
+	if m.selectedSetting == 3 {
+		stunLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Distributed STUN  " + nonempty(m.status.STUN.Mode) + " · Enter to cycle")
+	}
+	lines = append(lines[:4], append([]string{stunLine, "  Status             " + nonempty(m.status.STUN.ServiceStatus), mutedStyle.Render("STUN observations are hints, not proof of reachability.")}, lines[4:]...)...)
 	lines = append(lines, wrapText(m.settings.IdentityPath, width-2)...)
 	lines = append(lines, headingStyle.Render("Bootstrap peer ID"))
 	lines = append(lines, wrapText(peerIDOrNone(m.status.BootstrapPeer), width-2)...)

@@ -11,12 +11,34 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4001"}
+	want := []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/udp/0/quic-v1"}
 	if !reflect.DeepEqual(cfg.ListenAddresses, want) {
 		t.Fatalf("listen addresses = %v, want %v", cfg.ListenAddresses, want)
 	}
 	if cfg.IdentityPath != "data/identity.key" {
 		t.Fatalf("identity path = %q", cfg.IdentityPath)
+	}
+}
+
+func TestParseBootstrapDefaultsToPort4001(t *testing.T) {
+	cfg, err := Parse([]string{"-bootstrap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4001", "/ip4/0.0.0.0/udp/4001/quic-v1", "/ip6/::/udp/4001/quic-v1"}
+	if !reflect.DeepEqual(cfg.ListenAddresses, want) {
+		t.Fatalf("bootstrap listen addresses = %v, want %v", cfg.ListenAddresses, want)
+	}
+}
+
+func TestParseSTUNDiagnosticIsOptIn(t *testing.T) {
+	ordinary, err := Parse(nil)
+	if err != nil || ordinary.STUNDiagnostic {
+		t.Fatalf("STUN diagnostic should be disabled by default: %+v, %v", ordinary, err)
+	}
+	diagnostic, err := Parse([]string{"-stun-diagnostic"})
+	if err != nil || !diagnostic.STUNDiagnostic {
+		t.Fatalf("STUN diagnostic flag was not applied: %+v, %v", diagnostic, err)
 	}
 }
 
@@ -28,6 +50,17 @@ func TestParseCustomListen(t *testing.T) {
 	want := []string{"/ip4/127.0.0.1/tcp/0", "/ip6/::1/tcp/0"}
 	if !reflect.DeepEqual(cfg.ListenAddresses, want) || cfg.IdentityPath != "node.key" {
 		t.Fatalf("unexpected config: %#v", cfg)
+	}
+}
+
+func TestParseAccumulatesRepeatedListenFlags(t *testing.T) {
+	cfg, err := Parse([]string{"-listen", "/ip4/127.0.0.1/tcp/0", "-listen", "/ip4/127.0.0.1/udp/0/quic-v1", "-listen", "/ip6/::1/tcp/0,/ip6/::1/udp/0/quic-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1", "/ip6/::1/tcp/0", "/ip6/::1/udp/0/quic-v1"}
+	if !reflect.DeepEqual(cfg.ListenAddresses, want) {
+		t.Fatalf("listen addresses = %v, want %v", cfg.ListenAddresses, want)
 	}
 }
 
@@ -51,6 +84,16 @@ func TestParseBootstrapOptions(t *testing.T) {
 	}
 	if !server.Bootstrap {
 		t.Fatal("bootstrap mode was not enabled")
+	}
+}
+
+func TestBootstrapEntryHintDoesNotSelectBootstrapPort(t *testing.T) {
+	cfg, err := Parse([]string{"-bootstrap-peer", "/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWJ5Hh5N5hYkmjSb2yQx4NK5XGt4sZ1Y5y1Y9Jx6t6g4xV"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Bootstrap || cfg.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" || cfg.ListenAddresses[2] != "/ip4/0.0.0.0/udp/0/quic-v1" {
+		t.Fatalf("ordinary peer with entry hint did not get automatic listen ports: %+v", cfg)
 	}
 }
 

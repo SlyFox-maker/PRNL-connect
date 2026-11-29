@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -38,6 +39,14 @@ type State struct {
 	Incarnation       string             `json:"incarnation,omitempty"`
 	Reachability      *ReachabilityState `json:"reachability,omitempty"`
 	RelayServiceReady bool               `json:"relay_service_ready,omitempty"`
+	STUN              *STUNState         `json:"stun,omitempty"`
+}
+
+// STUNState is a bounded, untrusted declaration of optional UDP Binding service.
+type STUNState struct {
+	Supported    bool     `json:"supported"`
+	ServiceReady bool     `json:"service_ready"`
+	Candidates   []string `json:"candidates,omitempty"`
 }
 
 // ReachabilityState is a bounded, untrusted declaration about public access.
@@ -67,6 +76,7 @@ type Service struct {
 	incarnation  string
 	reachability ReachabilityState
 	relayReady   bool
+	stun         *STUNState
 	mu           sync.RWMutex
 	remote       map[peer.ID]State
 	onState      func(peer.ID, State)
@@ -87,6 +97,12 @@ func (s *Service) LocalState() State {
 	revision := s.revision
 	reachability := s.reachability
 	relayReady := s.relayReady
+	var stunState *STUNState
+	if s.stun != nil {
+		copy := *s.stun
+		copy.Candidates = slices.Clone(copy.Candidates)
+		stunState = &copy
+	}
 	reachability.PublicAddresses = slices.Clone(reachability.PublicAddresses)
 	s.mu.RUnlock()
 	addresses := make([]string, 0, len(s.host.Addrs()))
@@ -111,7 +127,27 @@ func (s *Service) LocalState() State {
 	if slices.Contains(roles, "relay") {
 		capabilities = append(capabilities, "relay-service-v2")
 	}
-	return State{PeerID: s.host.ID().String(), Version: s.version, Roles: roles, Capabilities: capabilities, ControlProtocols: []string{string(ProtocolID)}, ProxyProtocols: []string{}, Transports: transportList, ListenAddresses: addresses, Revision: revision, Incarnation: s.incarnation, Reachability: &reachability, RelayServiceReady: relayReady}
+	if stunState != nil && stunState.Supported {
+		capabilities = append(capabilities, "pornaul-stun-binding-v1")
+	}
+	return State{PeerID: s.host.ID().String(), Version: s.version, Roles: roles, Capabilities: capabilities, ControlProtocols: []string{string(ProtocolID)}, ProxyProtocols: []string{}, Transports: transportList, ListenAddresses: addresses, Revision: revision, Incarnation: s.incarnation, Reachability: &reachability, RelayServiceReady: relayReady, STUN: stunState}
+}
+
+// SetSTUNState updates the optional local service declaration and revision.
+func (s *Service) SetSTUNState(state STUNState) (uint64, bool) {
+	if len(state.Candidates) > 8 {
+		state.Candidates = state.Candidates[:8]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stun != nil && s.stun.Supported == state.Supported && s.stun.ServiceReady == state.ServiceReady && slices.Equal(s.stun.Candidates, state.Candidates) {
+		return s.revision, false
+	}
+	copy := state
+	copy.Candidates = slices.Clone(state.Candidates)
+	s.stun = &copy
+	s.revision++
+	return s.revision, true
 }
 
 // SetRelayReady records observed service readiness separately from the role.
@@ -167,7 +203,43 @@ func (s *Service) RemoteState(id peer.ID) (State, bool) {
 		copy.PublicAddresses = slices.Clone(copy.PublicAddresses)
 		state.Reachability = &copy
 	}
+	if state.STUN != nil {
+		copy := *state.STUN
+		copy.Candidates = slices.Clone(copy.Candidates)
+		state.STUN = &copy
+	}
 	return state, ok
+}
+
+func validSTUNCandidate(address multiaddr.Multiaddr) bool {
+	if address == nil {
+		return false
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+		return false
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_UDP); err != nil {
+		return false
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+		return false
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+		return false
+	}
+	port, err := address.ValueForProtocol(multiaddr.P_UDP)
+	if err != nil {
+		return false
+	}
+	if value, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		ip := net.ParseIP(value)
+		return address.String() == fmt.Sprintf("/ip4/%s/udp/%s", value, port) && ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback()
+	}
+	if value, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		ip := net.ParseIP(value)
+		return address.String() == fmt.Sprintf("/ip6/%s/udp/%s", value, port) && ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback()
+	}
+	return false
 }
 
 // Fetch requests a fresh state and verifies it against the stream's authenticated peer.
@@ -319,6 +391,20 @@ func validateState(state State, remote peer.ID) error {
 	if state.Reachability != nil {
 		if err := validateReachability(*state.Reachability, remote); err != nil {
 			return err
+		}
+	}
+	if state.STUN != nil {
+		if len(state.STUN.Candidates) > 8 {
+			return errors.New("too many STUN candidates")
+		}
+		if state.STUN.ServiceReady && !state.STUN.Supported {
+			return errors.New("STUN service readiness requires STUN support")
+		}
+		for _, raw := range state.STUN.Candidates {
+			addr, err := multiaddr.NewMultiaddr(raw)
+			if err != nil || !validSTUNCandidate(addr) {
+				return errors.New("invalid STUN UDP candidate")
+			}
 		}
 	}
 	if state.RelayServiceReady && !slices.Contains(state.Roles, "relay") {
