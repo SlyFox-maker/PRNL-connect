@@ -517,7 +517,7 @@ func TestOverviewShowsRegistryRoutesRolesAndControl(t *testing.T) {
 func TestPeerRegistryDetailsAndKnowledgeClasses(t *testing.T) {
 	local, connected, indirect, historical := testPeerID(t), testPeerID(t), testPeerID(t), testPeerID(t)
 	core := testCore(local,
-		node.PeerSummary{PeerID: connected, Connected: true},
+		node.PeerSummary{PeerID: connected, Connected: true, Recovery: node.PeerRecoveryStatus{LastSuccessfulStrategy: "coordinated-quic", SelectedTransport: "quic-v1", CoordinationSession: "session-123"}},
 		node.PeerSummary{PeerID: indirect},
 		node.PeerSummary{PeerID: historical},
 	)
@@ -535,7 +535,7 @@ func TestPeerRegistryDetailsAndKnowledgeClasses(t *testing.T) {
 		}
 	}
 	details := strings.Join(m.renderPeerDetails(100, connected), "\n")
-	for _, expected := range []string{connected.String(), "0.3.4", "dht, control", "libp2p-tcp", "/pornaul/control/1.0.0", "Revision       3", "Last update"} {
+	for _, expected := range []string{connected.String(), "0.3.4", "dht, control", "libp2p-tcp", "/pornaul/control/1.0.0", "coordinated-quic", "quic-v1", "session-123", "Revision       3", "Last update"} {
 		if !strings.Contains(details, expected) {
 			t.Errorf("peer details missing %q:\n%s", expected, details)
 		}

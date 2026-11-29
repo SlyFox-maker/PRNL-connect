@@ -1302,7 +1302,8 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("Route entries  %d candidates · %d DHT peers", len(m.status.Routes), len(m.status.RoutingPeers)),
 		fmt.Sprintf("Control        %s · rev %d", controlStatus, m.status.ControlRevision),
 		fmt.Sprintf("Coordination   %d coordinators · %s", m.status.CoordinationCoordinators, coordinationSummary(m.status.Coordination, m.status.CoordinationStats)),
-		fmt.Sprintf("Recovery       %s · %d candidates", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates),
+		fmt.Sprintf("Auto-connect   direct first · %d active coordination sessions", activeCoordinationCount(m.status.Coordination)),
+		fmt.Sprintf("Recovery       %s · %d candidates%s", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates, recoveryErrorSuffix(m.status.Recovery.LastError)),
 		"Distributed STUN      " + nonempty(m.status.STUN.ServiceStatus),
 		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
 		fmt.Sprintf("STUN traffic          %d requests · %d responses · %d probes · %d failed · %d limited", m.status.STUN.Requests, m.status.STUN.Responses, m.status.STUN.Probes, m.status.STUN.Failures, m.status.STUN.RateLimited),
@@ -1429,6 +1430,13 @@ func activeCoordinationCount(sessions []coordination.Session) int {
 		}
 	}
 	return count
+}
+
+func recoveryErrorSuffix(message string) string {
+	if message == "" {
+		return ""
+	}
+	return " · " + truncateText(message, 36)
 }
 
 func coordinationSummary(sessions []coordination.Session, stats coordination.Stats) string {
@@ -1596,6 +1604,24 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 	lines = append(lines, "Status         "+connectionStatusStyle(info.Connected), "Knowledge      "+peerClass(info, record), "RTT            "+durationString(info.RTT), "Last activity  "+activityString(info.LastActivity))
 	lines = append(lines, "Connection     "+nonempty(info.ConnectionType))
 	lines = append(lines, fmt.Sprintf("Links          %d direct · %d relayed", info.DirectConnections, info.RelayedConnections))
+	if info.Recovery.CurrentStrategy != "" {
+		lines = append(lines, "Current path   "+info.Recovery.CurrentStrategy)
+	}
+	if info.Recovery.SelectedTransport != "" {
+		lines = append(lines, "Transport      "+info.Recovery.SelectedTransport)
+	}
+	if info.Recovery.LastSuccessfulStrategy != "" {
+		lines = append(lines, "Last success   "+info.Recovery.LastSuccessfulStrategy)
+	}
+	if info.Recovery.LastError != "" {
+		lines = append(lines, wrapText("Last failure   "+info.Recovery.LastError, width-2)...)
+	}
+	if !info.Recovery.NextAttempt.IsZero() {
+		lines = append(lines, "Next attempt   "+updatedString(info.Recovery.NextAttempt))
+	}
+	if info.Recovery.CoordinationSession != "" {
+		lines = append(lines, wrapText("Coordination   "+info.Recovery.CoordinationSession, width-2)...)
+	}
 	if info.UpgradeStatus != "" {
 		lines = append(lines, wrapText("Last DCUtR     "+info.UpgradeStatus, width-2)...)
 	}

@@ -1,6 +1,6 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.8 is the Automatic Connection Coordination development stage, built on the v0.5.0 NAT Traversal Preview. It includes AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, Circuit Recovery, portable network configuration, profile persistence, Distributed STUN Binding over libp2p's QUIC UDP socket, and an explicit signed-candidate coordination flow through already connected peers. Real-world operation across NAT and CGNAT still requires testing on external networks.
+PRNL CONNECT v0.5.9 is the Automatic NAT Traversal & Recovery development stage, built on the v0.5.0 NAT Traversal Preview. It combines AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, circuit recovery, portable network configuration, profile persistence, Distributed STUN Binding over libp2p's QUIC UDP socket, and automatic signed-candidate coordination through already connected peers. Normal Recovery tries ordinary libp2p paths first and invokes bounded coordination only after a dial fails. Real-world operation across NAT and CGNAT still requires external testing.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -9,7 +9,7 @@ The network core can enable or disable Bootstrap and Relay independently at runt
 
 See [Portable Network Configuration](docs/network-config.md), [real network testing](docs/real-network-testing.md), [Dynamic Bootstrap and Recovery](docs/dynamic-bootstrap.md), [Network Reachability](docs/network-reachability.md), [Circuit Relay and Admission Control](docs/circuit-relay.md), and [Hole Punching](docs/hole-punching.md). Future work is outlined in the [Roadmap](ROADMAP.md), [detailed roadmap](docs/roadmap.md), and [Glossary](GLOSSARY.md).
 
-Connection coordination is explicitly user-triggered in v0.5.8 with `coordinate <number|peer-id>`. It requires the local node to have usable direct QUIC candidates and a currently connected peer that already reaches both endpoints. Session offers are signed and expire quickly; the coordinator does not establish or guarantee reachability. Overview separates rejected requests (including failures before a session is created) from failed sessions and shows candidate filtering reasons. Automatic Recovery strategy selection is deferred to v0.5.9. See [Connection Coordination](docs/connection-coordination.md).
+Connection coordination runs automatically from Recovery after ordinary dialing fails, when fresh local QUIC candidates and a connected compatible peer are available. The manual `coordinate <number|peer-id>` command remains for diagnosis. Session offers are signed and expire quickly; a coordinator does not establish or guarantee reachability. Overview separates rejected requests from failed sessions and shows candidate filtering reasons. See [Automatic Connectivity](docs/automatic-connectivity.md) and [Connection Coordination](docs/connection-coordination.md).
 
 ## Requirements and system dependencies
 
@@ -144,6 +144,15 @@ To test recovery, stop the original bootstrap, keep `peer-b` running, then stop 
 
 ### Local connection coordination test
 
+For a reproducible three-process headless test using temporary identities and no manual command, build once and run:
+
+```sh
+go build -o pornaul ./cmd/pornaul
+scripts/test-automatic-connectivity.sh ./pornaul
+```
+
+The script starts C, B, and A, blocks ordinary A–B dialing, waits for automatic Recovery coordination, checks Ping, and removes only its own temporary test files. Manual v0.5.9 testing confirmed this flow completes without entering the `coordinate` command. It is a loopback test, not a WAN/NAT test.
+
 Start the coordinator C in one terminal; local loopback tests require `-relay-diagnostic` on all three processes so each endpoint accepts only the loopback candidate class:
 
 ```sh
@@ -157,7 +166,9 @@ Start A and B in separate terminals with distinct profiles and reciprocal diagno
 ./pornaul -profile coord-b -bootstrap-peer '<C-multiaddress>' -listen /ip4/127.0.0.1/tcp/0 -listen /ip4/127.0.0.1/udp/0/quic-v1 -relay-diagnostic -relay-block-direct '<A-peer-id>'
 ```
 
-On A, press `:` and run `coordinate <B-number|B-peer-id>`. Overview and Events should report a coordination session, a connected coordinator, candidate count, QUIC transport, and result. A successful session establishes an authenticated direct A–B connection; then use `ping <B-number|B-peer-id>` and inspect Peers. The diagnostic direct block is lifted only for the selected peer and a loopback address during the signed, bounded coordination dial. Do not use `-relay-only`, which intentionally forbids direct dials. Restart without diagnostic flags for ordinary operation. This loopback check validates protocol flow only and does not prove NAT or CGNAT traversal. For message fields, limits, and security behavior, see the [coordination protocol guide](docs/connection-coordination.md).
+For the automatic v0.5.9 scenario, do **not** run `coordinate`. Wait for A and B to learn one another through DHT or an authenticated hint. Their ordinary A–B direct dials are blocked by the reciprocal diagnostic gates; Recovery should report the direct failure and then automatically coordinate through C. Verify A–B becomes Direct over QUIC, check Peer details for `Last success coordinated-quic`, and run `ping <B-number|B-peer-id>`. After connection, stop C and confirm A–B remains connected. The diagnostic direct block is lifted only for the selected peer and a loopback address during the signed, bounded coordination dial. Do not use `-relay-only`, which intentionally forbids direct dials. Restart without diagnostic flags for ordinary operation. This loopback check validates protocol flow only and does not prove NAT or CGNAT traversal. For message fields, limits, and security behavior, see the [coordination protocol guide](docs/connection-coordination.md).
+
+The manual `coordinate <number|peer-id>` command remains available to diagnose a specific attempt; regular operation no longer requires it. `stun <number|peer-id>` remains diagnostic-only under `-stun-diagnostic`.
 
 Windows PowerShell uses the same flow with `.\pornaul.exe`, one process per window. The wizard prompts separately in each window.
 

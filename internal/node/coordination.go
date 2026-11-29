@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"slices"
 	"strings"
 	"time"
 
@@ -17,27 +16,13 @@ import (
 )
 
 // CoordinatePeer manually prepares and attempts one bounded direct QUIC connection plan.
-// Recovery does not invoke this automatically until the following development stage.
+// Automatic Recovery uses the same service after ordinary libp2p dialing fails.
 func (n *Node) CoordinatePeer(ctx context.Context, target peer.ID) (coordination.Session, error) {
 	if n.coordination == nil {
 		return coordination.Session{}, errors.New("connection coordination is unavailable")
 	}
 	n.refreshCoordinationCandidates()
-	var coordinators []peer.ID
-	for _, id := range n.host.Network().Peers() {
-		if id == target {
-			continue
-		}
-		state, ok := n.control.RemoteState(id)
-		if !ok || !slices.Contains(state.Capabilities, "connection-coordination-v1") {
-			continue
-		}
-		if !slices.Contains(state.ControlProtocols, string(coordination.ProtocolID)) {
-			continue
-		}
-		coordinators = append(coordinators, id)
-	}
-	return n.coordination.Coordinate(ctx, target, coordinators)
+	return n.coordination.Coordinate(ctx, target, n.coordinationCoordinators(target))
 }
 
 func (n *Node) refreshCoordinationCandidates() {
@@ -241,7 +226,28 @@ func (n *Node) runCoordinationEvents() {
 			return
 		case event := <-n.coordination.Events():
 			session := event.Session
-			n.emit(Event{Kind: event.Kind, PeerID: parsePeer(session.Peer), Err: event.Err, Connections: n.ConnectionCount(), Coordination: &session})
+			id := parsePeer(session.Peer)
+			if id != "" {
+				n.recoveryMu.Lock()
+				state := n.retries[id]
+				if event.Kind == "coordination-started" || session.State == coordination.StateCandidateExchange || session.State == coordination.StateScheduled || session.State == coordination.StateConnecting {
+					state.currentStrategy = "coordinated-quic"
+					state.coordinationSession = session.ID
+				} else if state.coordinationSession == session.ID {
+					state.coordinationSession = ""
+				}
+				if event.Kind == "coordination-connected" && session.Coordinator != n.host.ID().String() && n.Connected(id) {
+					state.currentStrategy = ""
+					state.lastSuccessfulStrategy = "coordinated-quic"
+					state.selectedTransport = "quic-v1"
+					state.lastErr = ""
+					state.next = time.Time{}
+					state.failures = 0
+				}
+				n.retries[id] = state
+				n.recoveryMu.Unlock()
+			}
+			n.emit(Event{Kind: event.Kind, PeerID: id, Err: event.Err, Connections: n.ConnectionCount(), Coordination: &session})
 		}
 	}
 }

@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.8"
+const version = "0.5.9"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -359,6 +359,16 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 				fmt.Printf("DCUtR failed: %s: %v\n", event.PeerID, event.Err)
 			case "direct-connected":
 				fmt.Printf("Direct connection established: %s\n", event.PeerID)
+			case "coordination-started", "coordination-state", "coordination-connected", "coordination-failed", "coordination-rejected", "coordination-cancelled":
+				if event.Coordination != nil {
+					fmt.Printf("Connection coordination %s: peer=%s coordinator=%s session=%s", strings.TrimPrefix(event.Kind, "coordination-"), event.Coordination.Peer, event.Coordination.Coordinator, event.Coordination.ID)
+					if event.Err != nil {
+						fmt.Printf(" error=%v", event.Err)
+					}
+					fmt.Println()
+				} else if event.Err != nil {
+					fmt.Printf("Connection coordination %s: %v\n", strings.TrimPrefix(event.Kind, "coordination-"), event.Err)
+				}
 			case "relay-fallback":
 				fmt.Printf("Relay fallback remains: %s\n", event.PeerID)
 			}

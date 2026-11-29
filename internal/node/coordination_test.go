@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -12,8 +11,8 @@ import (
 	"github.com/pornaul/pornaul/internal/coordination"
 )
 
-func TestNodeCoordinationUsesConnectedCoordinatorAndSharedQUIC(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	newKey := func() crypto.PrivKey {
 		t.Helper()
@@ -23,21 +22,16 @@ func TestNodeCoordinationUsesConnectedCoordinatorAndSharedQUIC(t *testing.T) {
 		}
 		return key
 	}
-	keyC, keyA, keyB := newKey(), newKey(), newKey()
-	idA, err := peer.IDFromPrivateKey(keyA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	idB, err := peer.IDFromPrivateKey(keyB)
-	if err != nil {
-		t.Fatal(err)
-	}
+	keyA, keyB, keyC1, keyC2 := newKey(), newKey(), newKey(), newKey()
+	idA, _ := peer.IDFromPrivateKey(keyA)
+	idB, _ := peer.IDFromPrivateKey(keyB)
+	idC1, _ := peer.IDFromPrivateKey(keyC1)
+	idC2, _ := peer.IDFromPrivateKey(keyC2)
 	start := func(key crypto.PrivKey, blocked peer.ID) *Node {
 		t.Helper()
 		n, err := StartWithOptions(ctx, key, Options{
 			ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
-			Version:         "0.5.8", RelayDiagnostic: true,
-			BlockDirectPeer: blocked.String(), DisableHolePunching: true,
+			Version:         "0.5.9", RelayDiagnostic: true, BlockDirectPeer: blocked.String(), DisableHolePunching: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -45,41 +39,68 @@ func TestNodeCoordinationUsesConnectedCoordinatorAndSharedQUIC(t *testing.T) {
 		t.Cleanup(func() { _ = n.Close() })
 		return n
 	}
-	coordinator := start(keyC, "")
-	peerA := start(keyA, idB)
-	peerB := start(keyB, idA)
-	if got := peerA.Snapshot().CoordinationStats.Candidates.Accepted; got == 0 {
-		t.Fatalf("relay diagnostic did not admit the loopback QUIC candidate: %+v", peerA.Snapshot().CoordinationStats.Candidates)
+	badKey, goodKey := keyC1, keyC2
+	if idC1.String() > idC2.String() {
+		badKey, goodKey = keyC2, keyC1
+		idC1, idC2 = idC2, idC1
 	}
-	if got := peerA.Snapshot().CoordinationStats.Candidates.Rejected; got != 0 {
-		t.Fatalf("loopback-only test unexpectedly rejected candidates: %+v", peerA.Snapshot().CoordinationStats.Candidates)
-	}
+	badCoordinator, goodCoordinator := start(badKey, idB), start(goodKey, "")
+	a := start(keyA, idB)
+	b := start(keyB, idA)
+	// Keep B passive while A's one Recovery attempt tries an unreachable
+	// coordinator first and then the alternate that is connected to B.
+	b.recoveryMu.Lock()
+	b.retries[a.host.ID()] = retryState{next: time.Now().Add(time.Minute)}
+	b.recoveryMu.Unlock()
 	connect := func(from, to *Node) {
 		t.Helper()
 		if err := from.host.Connect(ctx, peer.AddrInfo{ID: to.host.ID(), Addrs: to.host.Addrs()}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	connect(peerA, coordinator)
-	connect(peerB, coordinator)
-	state, err := peerA.ControlState(ctx, coordinator.host.ID())
-	if err != nil {
-		t.Fatal(err)
+	connect(a, badCoordinator)
+	connect(a, goodCoordinator)
+	connect(b, goodCoordinator)
+	// Simulate an authenticated DHT hint. The direct connection remains
+	// blocked by the per-peer test gate until Recovery invokes coordination.
+	a.noteDiscovered(peer.AddrInfo{ID: b.host.ID(), Addrs: b.host.Addrs()})
+	a.wakeRecovery()
+	if err := waitFor(20*time.Second, func() bool {
+		return a.host.Network().Connectedness(b.host.ID()) == network.Connected && b.host.Network().Connectedness(a.host.ID()) == network.Connected
+	}); err != nil {
+		t.Fatalf("automatic recovery did not coordinate the peer: recovery=%+v sessions=%+v stats=%+v", a.Snapshot().Recovery, a.Snapshot().Coordination, a.Snapshot().CoordinationStats)
 	}
-	if !slices.Contains(state.Capabilities, "connection-coordination-v1") || !slices.Contains(state.ControlProtocols, string(coordination.ProtocolID)) {
-		t.Fatalf("coordinator did not advertise connection coordination: %+v", state)
+	if a.testGate.blocked != b.host.ID() {
+		t.Fatal("test invariant lost: ordinary direct dialing was not blocked")
 	}
-	if peerA.host.Network().Connectedness(peerB.host.ID()) != network.NotConnected || peerB.host.Network().Connectedness(peerA.host.ID()) != network.NotConnected {
-		t.Fatal("diagnostic gate did not prevent initial endpoint connection")
+	if a.connectionCounts(b.host.ID()).direct == 0 {
+		t.Fatal("coordination did not establish a direct QUIC connection")
 	}
-	session, err := peerA.CoordinatePeer(ctx, peerB.host.ID())
-	if err != nil {
-		t.Fatalf("coordinate peer through connected intermediary: %v", err)
+	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
+		t.Fatalf("Ping after automatic coordination: %v", err)
 	}
-	if session.State != coordination.StateConnected {
-		t.Fatalf("coordination state %q", session.State)
+	var status PeerRecoveryStatus
+	if err := waitFor(5*time.Second, func() bool {
+		for _, summary := range a.Snapshot().KnownPeers {
+			if summary.PeerID == b.host.ID() {
+				status = summary.Recovery
+				return status.LastSuccessfulStrategy == "coordinated-quic"
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatalf("automatic coordinated strategy was not recorded: %+v", status)
 	}
-	if peerA.host.Network().Connectedness(peerB.host.ID()) != network.Connected || peerB.host.Network().Connectedness(peerA.host.ID()) != network.Connected {
-		t.Fatal("coordination did not establish the direct QUIC connection")
+	if status.LastSuccessfulStrategy != "coordinated-quic" {
+		t.Fatalf("automatic strategy was not recorded: %+v", status)
+	}
+	var successfulCoordinator peer.ID
+	for _, session := range a.Snapshot().Coordination {
+		if session.Peer == b.PeerID() && session.State == coordination.StateConnected {
+			successfulCoordinator = parsePeer(session.Coordinator)
+		}
+	}
+	if successfulCoordinator != goodCoordinator.host.ID() {
+		t.Fatalf("Recovery did not fall back to the alternate coordinator: got %s want %s; sessions=%+v", successfulCoordinator, goodCoordinator.PeerID(), a.Snapshot().Coordination)
 	}
 }

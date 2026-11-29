@@ -42,6 +42,8 @@ func (n *Node) runAddressUpdates() {
 				continue
 			}
 			last = current
+			n.refreshCoordinationCandidates()
+			n.wakeRecovery()
 			revision := n.control.BumpRevision()
 			n.emit(Event{Kind: "state-changed", PeerID: n.host.ID(), Revision: revision, Connections: n.ConnectionCount()})
 			for _, id := range n.host.Network().Peers() {

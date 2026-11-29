@@ -408,6 +408,7 @@ func (n *Node) runSTUNProbes() {
 			n.stunMu.Unlock()
 			n.emit(Event{Kind: kind, PeerID: probe.peer, RTT: rtt, Err: err, Connections: n.ConnectionCount()})
 			n.refreshCoordinationCandidates()
+			n.wakeRecovery()
 		}
 	}
 }

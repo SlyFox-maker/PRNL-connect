@@ -8,17 +8,20 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/coordination"
 )
 
 const (
 	recoveryBaseDelay      = 2 * time.Second
 	recoveryMaxDelay       = 2 * time.Minute
 	recoveryMaxConnections = 4
+	recoveryAttemptTimeout = 2 * operationTimeout
 )
 
 // RecoveryStatus describes bounded background dialing, not a live connection.
@@ -30,9 +33,24 @@ type RecoveryStatus struct {
 }
 
 type retryState struct {
-	failures int
-	next     time.Time
-	lastErr  string
+	failures               int
+	next                   time.Time
+	lastErr                string
+	currentStrategy        string
+	selectedTransport      string
+	lastSuccessfulStrategy string
+	coordinationSession    string
+}
+
+// PeerRecoveryStatus is the latest local connection decision for one peer.
+// It describes attempts and authenticated live links separately from hints.
+type PeerRecoveryStatus struct {
+	CurrentStrategy        string
+	SelectedTransport      string
+	LastSuccessfulStrategy string
+	LastError              string
+	NextAttempt            time.Time
+	CoordinationSession    string
 }
 
 type recoveryCandidate struct {
@@ -175,6 +193,20 @@ func (n *Node) recoverySnapshot() RecoveryStatus {
 	return n.recoveryStatus
 }
 
+func (n *Node) peerRecoverySnapshot(id peer.ID) PeerRecoveryStatus {
+	n.recoveryMu.Lock()
+	defer n.recoveryMu.Unlock()
+	state := n.retries[id]
+	return PeerRecoveryStatus{
+		CurrentStrategy:        state.currentStrategy,
+		SelectedTransport:      state.selectedTransport,
+		LastSuccessfulStrategy: state.lastSuccessfulStrategy,
+		LastError:              state.lastErr,
+		NextAttempt:            state.next,
+		CoordinationSession:    state.coordinationSession,
+	}
+}
+
 func (n *Node) runRecovery() {
 	defer n.workers.Done()
 	for n.ctx.Err() == nil {
@@ -187,7 +219,12 @@ func (n *Node) runRecovery() {
 		for _, candidate := range candidates {
 			if n.Connected(candidate.id) {
 				connected++
-				delete(n.retries, candidate.id)
+				state := n.retries[candidate.id]
+				state.failures = 0
+				state.next = time.Time{}
+				state.lastErr = ""
+				state.currentStrategy = ""
+				n.retries[candidate.id] = state
 			}
 		}
 		for i := range candidates {
@@ -195,9 +232,10 @@ func (n *Node) runRecovery() {
 			if n.Connected(candidate.id) {
 				continue
 			}
-			if connected > 0 && (candidate.confidence == "historical" || candidate.source != "dht" && !candidate.relayPath) {
-				// Once online, dial newly discovered peers or those with a
-				// circuit hint. A circuit hint is not a proven reservation.
+			if connected > 0 && candidate.confidence == "historical" {
+				// Once online, recover fresh authenticated hints and discovered
+				// peers, but do not fan out to the historical registry. A circuit
+				// hint is still only a dial hint, not a proven reservation.
 				continue
 			}
 			state := n.retries[candidate.id]
@@ -239,8 +277,13 @@ func (n *Node) runRecovery() {
 		n.recoveryMu.Unlock()
 
 		if chosen != nil && connected < recoveryMaxConnections {
-			ctx, cancel := context.WithTimeout(n.ctx, operationTimeout)
-			err := n.Connect(ctx, chosen.id)
+			n.recoveryMu.Lock()
+			state := n.retries[chosen.id]
+			state.currentStrategy = "direct"
+			n.retries[chosen.id] = state
+			n.recoveryMu.Unlock()
+			ctx, cancel := context.WithTimeout(n.ctx, recoveryAttemptTimeout)
+			strategy, transport, _, err := n.connectAutomatically(ctx, chosen.id)
 			cancel()
 			// Libp2p may complete a concurrent dial while this recovery dial
 			// reports a transport/gater error. The live authenticated connection
@@ -249,13 +292,21 @@ func (n *Node) runRecovery() {
 				err = nil
 			}
 			n.recoveryMu.Lock()
+			peerState := n.retries[chosen.id]
+			peerState.currentStrategy = ""
+			peerState.coordinationSession = ""
 			if err == nil {
-				delete(n.retries, chosen.id)
+				peerState.failures = 0
+				peerState.next = time.Time{}
+				peerState.lastErr = ""
+				peerState.selectedTransport = transport
+				peerState.lastSuccessfulStrategy = strategy
+				n.retries[chosen.id] = peerState
 				n.recoveryStatus.LastError = ""
 				n.recoveryStatus.NextAttempt = time.Time{}
 				n.recoveryStatus.State = "connected"
 			} else if n.ctx.Err() == nil {
-				state := n.retries[chosen.id]
+				state := peerState
 				state.failures++
 				displayedErr := displayError(err)
 				message := displayedErr.Error()
@@ -310,6 +361,85 @@ func (n *Node) runRecovery() {
 			}
 		}
 	}
+}
+
+// connectAutomatically owns the recovery decision for one peer. Ordinary
+// libp2p dialing gets the first opportunity to use TCP, QUIC, or a known relay
+// path. Only after that fails does this method make one bounded coordination
+// pass through currently connected, compatible peers.
+func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strategy, transport, sessionID string, err error) {
+	if err = n.Connect(ctx, target); err == nil {
+		return n.liveStrategy(target), n.liveTransport(target), "", nil
+	}
+	directErr := err
+	if n.Connected(target) {
+		return n.liveStrategy(target), n.liveTransport(target), "", nil
+	}
+	if n.coordination == nil {
+		return "direct", "", "", directErr
+	}
+	n.refreshCoordinationCandidates()
+	diagnostics := n.coordCandidates.Diagnostics(n.host.ID())
+	if diagnostics.Accepted == 0 {
+		return "direct", "", "", fmt.Errorf("direct path failed: %w; coordinated QUIC unavailable: no current local candidates", directErr)
+	}
+	coordinators := n.coordinationCoordinators(target)
+	if len(coordinators) == 0 {
+		return "direct", "", "", fmt.Errorf("direct path failed: %w; coordinated QUIC unavailable: no connected compatible coordinator", directErr)
+	}
+	coordCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	n.recoveryMu.Lock()
+	state := n.retries[target]
+	state.currentStrategy = "coordinated-quic"
+	n.retries[target] = state
+	n.recoveryMu.Unlock()
+	session, coordErr := n.coordination.Coordinate(coordCtx, target, coordinators)
+	if coordErr != nil {
+		if n.Connected(target) {
+			return n.liveStrategy(target), n.liveTransport(target), session.ID, nil
+		}
+		return "coordinated-quic", "", session.ID, fmt.Errorf("direct path failed: %w; coordinated QUIC failed: %w", directErr, coordErr)
+	}
+	return "coordinated-quic", n.liveTransport(target), session.ID, nil
+}
+
+func (n *Node) liveStrategy(id peer.ID) string {
+	if !n.Connected(id) {
+		return ""
+	}
+	if n.connectionCounts(id).relayed > 0 && n.connectionCounts(id).direct == 0 {
+		return "circuit-relay"
+	}
+	return "direct"
+}
+
+func (n *Node) liveTransport(id peer.ID) string {
+	for _, conn := range n.host.Network().ConnsToPeer(id) {
+		if transport := transportFor(conn.RemoteMultiaddr()); transport != "" {
+			if transport == "libp2p-relay-v2" {
+				return "relay"
+			}
+			return strings.TrimPrefix(transport, "libp2p-")
+		}
+	}
+	return ""
+}
+
+func (n *Node) coordinationCoordinators(target peer.ID) []peer.ID {
+	var result []peer.ID
+	for _, id := range n.host.Network().Peers() {
+		if id == target {
+			continue
+		}
+		state, ok := n.control.RemoteState(id)
+		if !ok || !slices.Contains(state.Capabilities, "connection-coordination-v1") || !slices.Contains(state.ControlProtocols, string(coordination.ProtocolID)) {
+			continue
+		}
+		result = append(result, id)
+	}
+	slices.SortFunc(result, func(a, b peer.ID) int { return strings.Compare(a.String(), b.String()) })
+	return result
 }
 
 // AddEntryPoint saves and dials a new full multiaddress without restarting the node.

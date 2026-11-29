@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.9 — Automatic NAT Traversal & Recovery (development)
+
+- Make the existing Recovery worker the single owner of per-peer connection attempts and retry state.
+- After ordinary libp2p dialing fails, automatically try bounded QUIC coordination through currently connected compatible peers with fresh eligible candidates; no manual `coordinate` command is needed for routine recovery.
+- Keep ordinary libp2p dialing first so it can choose Direct TCP, Direct QUIC, or a usable Relay address. Existing Relay links are not delayed or closed for coordination.
+- Wake Recovery when local addresses, AutoNAT reachability, or fresh STUN observations change; retain existing bounded provider probes, candidate TTLs, socket reuse, and libp2p DCUtR/AutoRelay behavior.
+- Report per-peer last successful strategy, selected transport, current attempt, next retry, error, and coordination session in Snapshot and Peers details.
+- Set displayed application and default Control Protocol version to v0.5.9.
+- Add a local integration test that blocks ordinary A–B dialing and proves Recovery coordinates A and B through C without a manual command.
+- Record successful manual execution of the three-process CLI scenario: A and B coordinated through C and Ping succeeded with no manual `coordinate` command.
+- Keep real WAN/NAT/CGNAT testing and unresolved DCUtR test stabilization as v0.5.10 work; the latter blocks release until its cause is understood.
+
 ## v0.5.8 — Automatic Connection Coordination (development)
 
 - Add a versioned `/pornaul/connection-coordination/1.0.0` protocol over authenticated libp2p streams.

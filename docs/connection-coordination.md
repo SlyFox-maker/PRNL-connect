@@ -2,7 +2,7 @@
 
 ## Scope
 
-The v0.5.8 coordination service supplements libp2p DCUtR and existing Relay paths. It exchanges short-lived endpoint candidates and prepares a bounded direct QUIC connection attempt. It does not replace discovery, Recovery, DCUtR, Relay, or the Data Plane. Recovery does not invoke this service automatically in v0.5.8; automatic strategy selection is reserved for v0.5.9.
+The coordination service supplements libp2p DCUtR and existing Relay paths. It exchanges short-lived endpoint candidates and prepares a bounded direct QUIC connection attempt. It does not replace discovery, Recovery, DCUtR, Relay, or the Data Plane. Starting in v0.5.9, the existing Recovery worker invokes the service automatically after ordinary libp2p dialing fails and only when usable local candidates and a connected compatible coordinator exist. The manual command remains available for diagnosis.
 
 Any connected peer that supports the protocol and is already connected to both endpoints can coordinate one session. There is no required coordinator account, central server, or persistent coordinator. The coordinator forwards endpoint-signed offers and relative timing only; it cannot sign candidates for either endpoint or authenticate a resulting connection.
 
@@ -41,7 +41,7 @@ Relay candidates remain a separate fallback hint and are not treated as direct c
 - **Control Protocol:** advertises static support only; candidate and session traffic remain private to the coordination stream.
 - **STUN / QUIC:** STUN observations are optional candidate hints bound to the shared UDP socket. No second socket or public STUN dependency is introduced.
 - **DCUtR:** remains libp2p's standard relay-to-direct upgrade. Coordination is a complementary explicit plan and does not claim a DCUtR tracer success.
-- **Recovery:** the node exposes a bounded coordination API and TUI command. Automatic Recovery selection among direct dial, coordination, DCUtR, and Relay is deferred to v0.5.9.
+- **Recovery:** one existing cancellable Recovery attempt first uses regular libp2p dialing, then may ask the service to try eligible connected coordinators. An already working relay or direct connection is retained. Exponential backoff belongs to Recovery; active session, candidate, and dial limits remain here.
 - **Next-Hop Routing:** a successful authenticated direct connection becomes a normal live neighbor under existing network notifications. Candidate offers alone never create a route.
 - **Diagnostics:** the TUI reports coordinator count, session failures, pre-session request rejections, candidate counts and filter reasons, transport, and failure reason. A rejected request is counted separately from a session that was created and later failed. Session data is local and bounded.
 

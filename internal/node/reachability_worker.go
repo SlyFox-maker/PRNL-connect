@@ -61,6 +61,7 @@ func (n *Node) publishReachability() {
 	revision, changed := n.control.SetReachability(declaration)
 	if !changed {
 		n.refreshSTUNPolicy()
+		n.refreshCoordinationCandidates()
 		return
 	}
 	n.emit(Event{Kind: "reachability-changed", PeerID: n.host.ID(), Reachability: snapshot.Global, IPv4Reachability: snapshot.IPv4, IPv6Reachability: snapshot.IPv6, Revision: revision, Connections: n.ConnectionCount()})
@@ -68,4 +69,6 @@ func (n *Node) publishReachability() {
 		n.queueSync(id, true)
 	}
 	n.refreshSTUNPolicy()
+	n.refreshCoordinationCandidates()
+	n.wakeRecovery()
 }

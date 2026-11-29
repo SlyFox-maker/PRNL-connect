@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,6 +92,7 @@ type PeerSummary struct {
 	DirectConnections  int
 	RelayedConnections int
 	UpgradeStatus      string
+	Recovery           PeerRecoveryStatus
 	Bootstrap          bool
 	RTT                time.Duration
 	LastActivity       time.Time
@@ -495,7 +497,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.7"
+		version = "0.5.9"
 	}
 	n.control = control.New(h, version, roles)
 	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
@@ -876,6 +878,7 @@ func (n *Node) Snapshot() Snapshot {
 			DirectConnections:  n.connectionCounts(id).direct,
 			RelayedConnections: n.connectionCounts(id).relayed,
 			UpgradeStatus:      n.holePunch.lastResult(id),
+			Recovery:           n.peerRecoverySnapshot(id),
 			Bootstrap:          id == n.bootstrap,
 			RTT:                n.latencies[id],
 			LastActivity:       n.lastActivity[id],
@@ -1078,6 +1081,19 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		n.recoveryStatus.LastError = ""
 		n.recoveryStatus.NextAttempt = time.Time{}
 		n.recoveryStatus.State = "connected"
+		recoveryState := n.retries[id]
+		recoveryState.currentStrategy = ""
+		recoveryState.lastErr = ""
+		recoveryState.next = time.Time{}
+		recoveryState.failures = 0
+		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
+			recoveryState.lastSuccessfulStrategy = "circuit-relay"
+			recoveryState.selectedTransport = "relay"
+		} else {
+			recoveryState.lastSuccessfulStrategy = "direct"
+			recoveryState.selectedTransport = strings.TrimPrefix(transportFor(connection.RemoteMultiaddr()), "libp2p-")
+		}
+		n.retries[id] = recoveryState
 		n.recoveryMu.Unlock()
 		var addresses []string
 		for _, conn := range n.host.Network().ConnsToPeer(id) {
