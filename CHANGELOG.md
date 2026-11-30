@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.11.9 — Cold Join (research)
+
+- Verify first entry through any reachable ordinary participant; Bootstrap is not required after a network has formed.
+- Cover a fresh identity and empty registry joining after the original Bootstrap stops, receiving authenticated Control State, restoring DHT routing, discovering another participant, and successfully pinging it.
+- Cover bounded IPv6-to-IPv4 entry fallback, no-entry-point waiting, inviter disconnection, restart using saved participant history, and Cold Join through a Relay circuit without a local reservation.
+- Reject unsupported bare UDP entry points during portable invitation validation and Recovery candidate selection; continue to accept TCP, QUIC v1, and supported TCP relay circuits.
+- Preserve existing identity checks, address provenance, network namespace, retry/backoff policy, and bounded DHT/Recovery workers. No new protocol or dependency.
+- Local tests use isolated loopback peers only; they do not validate WAN, NAT, CGNAT, gateway mappings, or general relay reachability.
+- See [Cold Join Research](docs/cold-join-research.md).
+
 ## v0.5.11.8 — Long-Term Recovery (research)
 
 - Retain bounded Peer ID and peer-history records independently from address freshness; invalid or expired endpoints no longer cause the peer record to be discarded.

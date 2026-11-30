@@ -21,7 +21,7 @@
 
 Replace the documentation address and placeholder ID with a real full libp2p multiaddress. Schema version, network ID, DHT prefix, discovery namespace, and Control Protocol list must match this application. The current build supports the `pornaul-main` network only; configuration for another namespace is rejected rather than partially applied. Files are limited to 64 KiB and 32 entry points. Unknown JSON fields are rejected, which also prevents credentials or local-only settings from being silently accepted.
 
-Each entry point must be a full multiaddress ending in `/p2p/<peer-id>` and contain a usable IP and nonzero TCP or UDP port. Loopback, wildcard, link-local, malformed, and self addresses are not imported as portable endpoints. Private LAN IPs are allowed for invitations intended to stay on that LAN. Entry points are hints: import never marks a peer connected or publicly reachable.
+Each entry point must be a full multiaddress ending in `/p2p/<peer-id>` and contain a usable IP address, a nonzero port, and a transport supported by this build: TCP or QUIC v1. Relay circuit addresses are accepted when their relay hop uses TCP or QUIC v1. A bare UDP address is rejected because it does not identify a libp2p transport. Loopback, wildcard, link-local, malformed, and self addresses are not imported as portable endpoints. Private LAN IPs are allowed for invitations intended to stay on that LAN. Entry points are hints: import never marks a peer connected or publicly reachable.
 
 ## Discovery and startup
 

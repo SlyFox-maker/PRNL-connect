@@ -116,6 +116,9 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 		} else if _, err := address.ValueForProtocol(multiaddr.P_P2P); err == nil {
 			return
 		}
+		if !hasSupportedDialTransport(address) {
+			return
+		}
 		var ip netip.Addr
 		if rawIP, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
 			ip, err = netip.ParseAddr(rawIP)
@@ -163,6 +166,20 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 		}
 	}
 	return addresses[:min(len(addresses), recoveryMaxAddressesPerPeer)]
+}
+
+// hasSupportedDialTransport excludes syntactically valid UDP endpoints that
+// do not identify a transport implemented by this libp2p host. Relay circuit
+// addresses remain valid when their relay hop uses TCP or QUIC v1.
+func hasSupportedDialTransport(address multiaddr.Multiaddr) bool {
+	if address == nil {
+		return false
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+		return true
+	}
+	_, err := address.ValueForProtocol(multiaddr.P_QUIC_V1)
+	return err == nil
 }
 
 func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {

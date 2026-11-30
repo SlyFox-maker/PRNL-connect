@@ -59,16 +59,14 @@ func FilterPortableEntryPoints(points []string) []string {
 		if err != nil || len(info.Addrs) == 0 {
 			continue
 		}
-		var rawIP string
-		if value, err := info.Addrs[0].ValueForProtocol(multiaddr.P_IP4); err == nil {
-			rawIP = value
-		} else if value, err := info.Addrs[0].ValueForProtocol(multiaddr.P_IP6); err == nil {
-			rawIP = value
-		} else {
-			continue
+		usable := false
+		for _, base := range info.Addrs {
+			if validPortableAddress(base) {
+				usable = true
+				break
+			}
 		}
-		ip, err := netip.ParseAddr(rawIP)
-		if err != nil || !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+		if !usable {
 			continue
 		}
 		if !slices.Contains(result, raw) && len(result) < maxNetworkEntryPoints {
@@ -145,6 +143,14 @@ func validPortableAddress(address multiaddr.Multiaddr) bool {
 	}
 	if err != nil {
 		return false
+	}
+	// Pornaul currently supports TCP and QUIC v1. A plain UDP endpoint is not
+	// a libp2p transport address and would otherwise be accepted as an entry
+	// point that can never be dialed by this application.
+	if _, tcpErr := address.ValueForProtocol(multiaddr.P_TCP); tcpErr != nil {
+		if _, quicErr := address.ValueForProtocol(multiaddr.P_QUIC_V1); quicErr != nil {
+			return false
+		}
 	}
 	number, err := strconv.Atoi(port)
 	return err == nil && number > 0 && number <= 65535

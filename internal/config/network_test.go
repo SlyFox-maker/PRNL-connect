@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/node"
 )
@@ -62,6 +64,53 @@ func TestPortableEntryPointFiltersLocalAddresses(t *testing.T) {
 	want := []string{points[2]}
 	if got := FilterPortableEntryPoints(points); !reflect.DeepEqual(got, want) {
 		t.Fatalf("portable entries = %v, want %v", got, want)
+	}
+}
+
+func TestPortableEntryPointsRequireImplementedTransports(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		address string
+		valid   bool
+	}{
+		{name: "tcp", address: "/ip4/203.0.113.7/tcp/4101/p2p/" + networkTestPeerID, valid: true},
+		{name: "quic", address: "/ip4/203.0.113.7/udp/4102/quic-v1/p2p/" + networkTestPeerID, valid: true},
+		{name: "udp without transport", address: "/ip4/203.0.113.7/udp/4103/p2p/" + networkTestPeerID},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := DefaultNetworkConfig([]string{test.address})
+			err := config.Validate()
+			if test.valid && err != nil {
+				t.Fatalf("supported entry point rejected: %v", err)
+			}
+			if !test.valid && err == nil {
+				t.Fatal("UDP address without an implemented libp2p transport was accepted")
+			}
+		})
+	}
+
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayID, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	circuit := "/ip4/203.0.113.8/tcp/4101/p2p/" + relayID.String() + "/p2p-circuit/p2p/" + networkTestPeerID
+	if err := DefaultNetworkConfig([]string{circuit}).Validate(); err != nil {
+		t.Fatalf("supported TCP relay circuit invitation rejected: %v", err)
+	}
+}
+
+func TestFilterPortableEntryPointsDropsUDPWithoutTransport(t *testing.T) {
+	points := []string{
+		"/ip4/203.0.113.7/udp/4103/p2p/" + networkTestPeerID,
+		"/ip4/203.0.113.7/udp/4102/quic-v1/p2p/" + networkTestPeerID,
+	}
+	want := []string{points[1]}
+	if got := FilterPortableEntryPoints(points); !reflect.DeepEqual(got, want) {
+		t.Fatalf("portable filter = %v, want %v", got, want)
 	}
 }
 
