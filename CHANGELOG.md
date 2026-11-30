@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.11.2 — Smart Recovery (development)
+
+- Keep a single bounded Recovery worker and preserve per-peer exponential backoff while allowing a genuinely new endpoint to bring that peer forward, subject to a 15-second per-peer hint cooldown.
+- Filter automatic dial hints by provenance: explicit configuration, recent authenticated success, fresh authenticated peer state, and publicly routable endpoints remain usable; indirect private and unvalidated DNS hints are not dialed automatically. Opt-in diagnostics permit only localhost or private addresses scoped to a local non-container interface.
+- Keep explicit user `Connect` and `Ping` working for a selected peer by granting a temporary, bounded allowlist for that dial only; automatic Recovery continues to apply its stricter hint policy.
+- Add a small libp2p dial-ranker preference for unique, recent authenticated endpoints while retaining the default transport ranker, Happy Eyeballs behavior, per-address dial backoff, and UDP black-hole detection.
+- Rank compatible connected coordinators by recent successful coordination, fresh authenticated peer state, then stable Peer ID order. Continue to suppress coordinator-target pairs that recently reported they could not reach the target.
+- Include bounded candidate rejection reasons when no local QUIC candidate can be used. No new transport, discovery service, topology poll, or dependency was added.
+- Add regression coverage for address provenance, successful endpoint preference, endpoint updates during backoff, coordinator ordering, and existing recovery paths.
+- This development candidate has not received new WAN validation; see [Smart Recovery research](docs/smart-recovery-research.md). Prior WAN results remain specific to their reported machines and conditions, and intermittent DCUtR integration-test startup failures remain an independent stabilization concern.
+
 ## v0.5.9 — Automatic NAT Traversal & Recovery (development)
 
 - Make the existing Recovery worker the single owner of per-peer connection attempts and retry state.

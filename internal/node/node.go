@@ -15,6 +15,7 @@ import (
 
 	libp2p "github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
+	"github.com/libp2p/go-libp2p/core/connmgr"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/event"
 	"github.com/libp2p/go-libp2p/core/host"
@@ -25,6 +26,7 @@ import (
 	routingdiscovery "github.com/libp2p/go-libp2p/p2p/discovery/routing"
 	"github.com/libp2p/go-libp2p/p2p/host/autorelay"
 	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
+	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	"github.com/libp2p/go-libp2p/p2p/protocol/identify"
@@ -191,6 +193,7 @@ type Node struct {
 	recoveryMu           sync.Mutex
 	retries              map[peer.ID]retryState
 	coordinationNegative map[string]coordinatorRejectionState
+	recoveryPolicy       *recoveryAddressPolicy
 	recoveryStatus       RecoveryStatus
 	recoveryWake         chan struct{}
 	dialSem              chan struct{}
@@ -373,14 +376,19 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	source := &relayCandidateSource{}
 	quicSockets := &sharedQUICManager{}
+	recoveryPolicy := &recoveryAddressPolicy{diagnostic: options.RelayDiagnostic || options.STUNDiagnostic}
 	// Enable libp2p's bounded AutoNAT v1 dial-back service as well as the v2
 	// service. The default service rate limits remain in effect.
-	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
+	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.SwarmOpts(libp2pswarm.WithDialRanker(recoveryPolicy.rank)), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
 	var testGate *relayTestGater
 	if blocked != "" || only != "" {
 		testGate = &relayTestGater{blocked: blocked, only: only}
-		hostOptions = append(hostOptions, libp2p.ConnectionGater(testGate))
 	}
+	var addressGater connmgr.ConnectionGater = recoveryPolicy
+	if testGate != nil {
+		addressGater = recoveryGaterChain{testGate, recoveryPolicy}
+	}
+	hostOptions = append(hostOptions, libp2p.ConnectionGater(addressGater))
 	var hpGate *relayTestGater
 	if options.HolePunchLocalTest {
 		hpGate = testGate
@@ -425,6 +433,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		latencies:            make(map[peer.ID]time.Duration),
 		retries:              make(map[peer.ID]retryState),
 		coordinationNegative: make(map[string]coordinatorRejectionState),
+		recoveryPolicy:       recoveryPolicy,
 		recoveryWake:         make(chan struct{}, 1),
 		reachability:         newReachabilityManager(),
 		dialSem:              make(chan struct{}, 2),
@@ -458,6 +467,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		}
 	}()
 	n.registry = newRegistry(h.ID().String())
+	recoveryPolicy.setRegistry(n.registry)
 	hpMonitor.setReporter(func(kind string, id peer.ID, err error) {
 		n.emit(Event{Kind: kind, PeerID: id, Err: err, Connections: n.ConnectionCount()})
 	})
@@ -962,6 +972,14 @@ func (n *Node) connectionCounts(id peer.ID) connectionCounts {
 
 // Connect attempts a libp2p connection using validated direct or relay addresses.
 func (n *Node) Connect(ctx context.Context, id peer.ID) error {
+	return n.connectWithAddressPolicy(ctx, id, true)
+}
+
+func (n *Node) connectForRecovery(ctx context.Context, id peer.ID) error {
+	return n.connectWithAddressPolicy(ctx, id, false)
+}
+
+func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explicit bool) error {
 	if ctx == nil {
 		return fmt.Errorf("connect context is required")
 	}
@@ -993,6 +1011,10 @@ func (n *Node) Connect(ctx context.Context, id peer.ID) error {
 		defer func() { <-n.dialSem }()
 	case <-connectCtx.Done():
 		return connectCtx.Err()
+	}
+	if explicit && n.recoveryPolicy != nil {
+		release := n.recoveryPolicy.authorizeManualDial(id, info.Addrs)
+		defer release()
 	}
 	if err := n.host.Connect(connectCtx, info); err != nil {
 		return fmt.Errorf("connect to peer %s: %w", id, err)
@@ -1241,7 +1263,8 @@ func (n *Node) noteDiscovered(info peer.AddrInfo) {
 	for _, address := range info.Addrs {
 		addresses = append(addresses, address.String())
 	}
-	if n.registry.observeHint(control.PeerHint{PeerID: id.String(), Addresses: addresses}, "dht", time.Now()) {
+	updated := n.registry.observeHint(control.PeerHint{PeerID: id.String(), Addresses: addresses}, "dht", time.Now())
+	if updated {
 		n.requestRegistrySave()
 	}
 	n.stateMu.Lock()
@@ -1253,6 +1276,9 @@ func (n *Node) noteDiscovered(info peer.AddrInfo) {
 	n.discoveredMu.Unlock()
 	if !known {
 		n.emit(Event{Kind: "peer-discovered", PeerID: id, Connections: n.ConnectionCount()})
+	}
+	if updated {
+		n.wakeRecovery()
 	}
 }
 

@@ -25,8 +25,11 @@ const (
 	recoveryAttemptTimeout      = 2 * operationTimeout
 	recoveryHistoryLifetime     = 24 * time.Hour
 	recoveryMaxAddressesPerPeer = 8
+	recoveryNewAddressCooldown  = 15 * time.Second
 	coordinatorRejectCooldown   = 45 * time.Second
 	coordinatorRejectMaxDelay   = 5 * time.Minute
+	coordinatorSuccessLifetime  = 5 * time.Minute
+	coordinatorStateFreshness   = 10 * time.Minute
 )
 
 // RecoveryStatus describes bounded background dialing, not a live connection.
@@ -45,6 +48,9 @@ type retryState struct {
 	selectedTransport      string
 	lastSuccessfulStrategy string
 	coordinationSession    string
+	lastAttemptAt          time.Time
+	lastHintWake           time.Time
+	lastAttemptAddresses   []string
 }
 
 type coordinatorRejectionState struct {
@@ -153,7 +159,7 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 		if !historicalRecoveryEligible(record, now) {
 			continue
 		}
-		addrs := usableRecordAddresses(record, now)
+		addrs := n.recoveryPolicy.filterRecordAddresses(record, now)
 		if n.relayDiagnostic && now.Sub(record.LastSeen) < 10*time.Minute && n.Connected(n.forcedRelay.relayPeer()) {
 			if circuit := n.forcedRelay.circuitHint(id); circuit != nil {
 				addrs = append(addrs, circuit)
@@ -232,6 +238,52 @@ func (n *Node) wakeRecovery() {
 	}
 }
 
+func recoveryAddressStrings(addresses []multiaddr.Multiaddr) []string {
+	result := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		if address != nil {
+			result = append(result, address.String())
+		}
+	}
+	slices.Sort(result)
+	return slices.Compact(result)
+}
+
+func hasUnattemptedRecoveryAddress(addresses []multiaddr.Multiaddr, attempted []string) bool {
+	if len(attempted) == 0 {
+		return false
+	}
+	known := make(map[string]struct{}, len(attempted))
+	for _, address := range attempted {
+		known[address] = struct{}{}
+	}
+	for _, address := range addresses {
+		if address == nil {
+			continue
+		}
+		if _, tried := known[address.String()]; !tried {
+			return true
+		}
+	}
+	return false
+}
+
+func expediteRecoveryForNewAddress(state *retryState, addresses []multiaddr.Multiaddr, now time.Time) bool {
+	if state == nil || !state.next.After(now) || state.lastAttemptAt.IsZero() || !hasUnattemptedRecoveryAddress(addresses, state.lastAttemptAddresses) {
+		return false
+	}
+	// Keep the failure count so endpoint churn cannot reset exponential
+	// backoff indefinitely. Only this peer's Recovery timer is accelerated;
+	// libp2p's per-address dial backoff remains untouched.
+	eligibleAt := now
+	if !state.lastHintWake.IsZero() && state.lastHintWake.Add(recoveryNewAddressCooldown).After(eligibleAt) {
+		eligibleAt = state.lastHintWake.Add(recoveryNewAddressCooldown)
+	}
+	state.next = eligibleAt
+	state.lastHintWake = eligibleAt
+	return true
+}
+
 func (n *Node) recoverySnapshot() RecoveryStatus {
 	n.recoveryMu.Lock()
 	defer n.recoveryMu.Unlock()
@@ -278,6 +330,9 @@ func (n *Node) runRecovery() {
 				continue
 			}
 			state := n.retries[candidate.id]
+			if state.next.After(now) && expediteRecoveryForNewAddress(&state, candidate.info.Addrs, now) {
+				n.retries[candidate.id] = state
+			}
 			if state.next.After(now) {
 				if next.IsZero() || state.next.Before(next) {
 					next = state.next
@@ -319,6 +374,8 @@ func (n *Node) runRecovery() {
 			n.recoveryMu.Lock()
 			state := n.retries[chosen.id]
 			state.currentStrategy = "direct"
+			state.lastAttemptAt = time.Now()
+			state.lastAttemptAddresses = recoveryAddressStrings(chosen.info.Addrs)
 			n.retries[chosen.id] = state
 			n.recoveryMu.Unlock()
 			ctx, cancel := context.WithTimeout(n.ctx, recoveryAttemptTimeout)
@@ -407,7 +464,7 @@ func (n *Node) runRecovery() {
 // path. Only after that fails does this method make one bounded coordination
 // pass through currently connected, compatible peers.
 func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strategy, transport, sessionID string, err error) {
-	if err = n.Connect(ctx, target); err == nil {
+	if err = n.connectForRecovery(ctx, target); err == nil {
 		return n.liveStrategy(target), n.liveTransport(target), "", nil
 	}
 	directErr := err
@@ -426,7 +483,14 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	n.refreshCoordinationCandidates()
 	diagnostics := n.coordCandidates.Diagnostics(n.host.ID())
 	if diagnostics.Accepted == 0 {
-		return "direct", "", "", fmt.Errorf("direct path failed: %w; coordinated QUIC unavailable: no current local candidates", directErr)
+		detail := "no current local candidates"
+		if len(diagnostics.Reasons) > 0 {
+			reasons := diagnostics.Reasons[:min(len(diagnostics.Reasons), 3)]
+			detail += "; rejected: " + strings.Join(reasons, ", ")
+		} else if diagnostics.Rejected > 0 {
+			detail += fmt.Sprintf("; %d candidates rejected by local policy", diagnostics.Rejected)
+		}
+		return "direct", "", "", fmt.Errorf("direct path failed: %w; coordinated QUIC unavailable: %s", directErr, detail)
 	}
 	coordinators := n.coordinationCoordinators(target)
 	if len(coordinators) == 0 {
@@ -484,7 +548,7 @@ func (n *Node) liveTransport(id peer.ID) string {
 }
 
 func (n *Node) coordinationCoordinators(target peer.ID) []peer.ID {
-	var result []peer.ID
+	var eligible []peer.ID
 	n.recoveryMu.Lock()
 	now := time.Now()
 	blocked := make(map[string]coordinatorRejectionState, len(n.coordinationNegative))
@@ -507,9 +571,71 @@ func (n *Node) coordinationCoordinators(target peer.ID) []peer.ID {
 		if blocked[coordinationNegativeKey(target, id)].next.After(now) {
 			continue
 		}
-		result = append(result, id)
+		eligible = append(eligible, id)
 	}
-	slices.SortFunc(result, func(a, b peer.ID) int { return strings.Compare(a.String(), b.String()) })
+	return rankCoordinationCoordinators(eligible, target, n.coordination.Snapshot(), n.registry.peerSnapshot(), now)
+}
+
+type coordinatorRank struct {
+	id                peer.ID
+	lastSuccess       time.Time
+	stateLastSeen     time.Time
+	lastAuthenticated time.Time
+}
+
+func rankCoordinationCoordinators(ids []peer.ID, target peer.ID, sessions []coordination.Session, records []PeerRecord, now time.Time) []peer.ID {
+	if len(ids) < 2 {
+		return slices.Clone(ids)
+	}
+	recentSuccess := make(map[peer.ID]time.Time, len(ids))
+	for _, session := range sessions {
+		if session.Peer != target.String() || session.State != coordination.StateConnected || session.Coordinator == "" {
+			continue
+		}
+		age := now.Sub(session.UpdatedAt)
+		if age < 0 || age > coordinatorSuccessLifetime {
+			continue
+		}
+		id, err := peer.Decode(session.Coordinator)
+		if err == nil && session.UpdatedAt.After(recentSuccess[id]) {
+			recentSuccess[id] = session.UpdatedAt
+		}
+	}
+	recordByID := make(map[string]PeerRecord, len(records))
+	for _, record := range records {
+		recordByID[record.PeerID] = record
+	}
+	ranks := make([]coordinatorRank, 0, len(ids))
+	for _, id := range ids {
+		rank := coordinatorRank{id: id, lastSuccess: recentSuccess[id]}
+		if record, ok := recordByID[id.String()]; ok {
+			age := now.Sub(record.LastSeen)
+			if age >= 0 && age <= coordinatorStateFreshness {
+				rank.stateLastSeen = record.LastSeen
+				if record.Confidence == "direct" && record.Source == id.String() {
+					rank.lastAuthenticated = record.LastSeen
+				}
+			}
+		}
+		ranks = append(ranks, rank)
+	}
+	sort.SliceStable(ranks, func(i, j int) bool {
+		a, b := ranks[i], ranks[j]
+		if !a.lastSuccess.Equal(b.lastSuccess) {
+			return a.lastSuccess.After(b.lastSuccess)
+		}
+		if !a.lastAuthenticated.Equal(b.lastAuthenticated) {
+			return a.lastAuthenticated.After(b.lastAuthenticated)
+		}
+		if !a.stateLastSeen.Equal(b.stateLastSeen) {
+			return a.stateLastSeen.After(b.stateLastSeen)
+		}
+		return a.id.String() < b.id.String()
+	})
+	result := make([]peer.ID, len(ranks))
+	for i, rank := range ranks {
+		result[i] = rank.id
+	}
 	return result
 }
 

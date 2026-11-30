@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/coordination"
 )
 
 func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
@@ -59,6 +61,243 @@ func TestHistoricalPeerWithRecentSuccessfulConnectionRemainsRecoveryCandidate(t 
 	addressed.LastConnected = time.Time{}
 	if historicalRecoveryEligible(addressed, now) {
 		t.Fatal("third-party historic hint without a successful connection should not be dialed automatically")
+	}
+}
+
+func TestRecoveryAddressPolicyUsesProvenanceAndKeepsExplicitLANPaths(t *testing.T) {
+	now := time.Now()
+	id := registryTestID(t)
+	physical := []interfacePrefix{{prefix: netip.MustParsePrefix("192.168.10.0/24"), virtual: false}}
+	virtual := []interfacePrefix{{prefix: netip.MustParsePrefix("172.17.0.0/16"), virtual: true}}
+	address := func(raw string) multiaddr.Multiaddr { return multiaddr.StringCast(raw) }
+	lan := address("/ip4/192.168.10.25/tcp/4001")
+	loopback := address("/ip4/127.0.0.1/tcp/4001")
+	otherLoopback := address("/ip4/127.0.0.2/tcp/4001")
+	public := address("/ip4/8.8.8.8/tcp/4001")
+	documentation := address("/ip4/203.0.113.20/tcp/4001")
+	publicIPv6 := address("/ip6/2606:4700:4700::1111/tcp/4001")
+	documentationIPv6 := address("/ip6/2001:db8::20/tcp/4001")
+	shared := address("/ip4/100.64.10.2/tcp/4001")
+	container := address("/ip4/172.17.0.5/tcp/4001")
+	dnsHint := address("/dns4/peer.example/tcp/4001")
+
+	indirect := PeerRecord{PeerID: id, Source: "dht", Confidence: "indirect", LastSeen: now}
+	if recoveryAddressAllowed(indirect, lan, now, false, physical) {
+		t.Fatal("a third-party private hint was accepted based only on subnet overlap")
+	}
+	if !recoveryAddressAllowed(indirect, public, now, false, nil) {
+		t.Fatal("a public dial hint was unexpectedly rejected")
+	}
+	if recoveryAddressAllowed(indirect, documentation, now, false, nil) {
+		t.Fatal("a documentation-only address was accepted as public")
+	}
+	if !recoveryAddressAllowed(indirect, publicIPv6, now, false, nil) {
+		t.Fatal("a public IPv6 dial hint was unexpectedly rejected")
+	}
+	if recoveryAddressAllowed(indirect, documentationIPv6, now, false, nil) {
+		t.Fatal("an IPv6 documentation-only address was accepted as public")
+	}
+	if recoveryAddressAllowed(indirect, shared, now, false, nil) {
+		t.Fatal("a shared-address-space hint was accepted as public")
+	}
+	if recoveryAddressAllowed(indirect, dnsHint, now, false, nil) {
+		t.Fatal("an indirect DNS hint was accepted without a public-address check")
+	}
+	if recoveryAddressAllowed(indirect, otherLoopback, now, true, nil) {
+		t.Fatal("diagnostic mode accepted a loopback other than 127.0.0.1")
+	}
+	if !recoveryAddressAllowed(indirect, loopback, now, true, nil) {
+		t.Fatal("diagnostic mode rejected the explicit localhost address")
+	}
+	if !recoveryAddressAllowed(indirect, lan, now, true, physical) {
+		t.Fatal("diagnostic mode rejected a private candidate on a local physical interface")
+	}
+	if recoveryAddressAllowed(indirect, lan, now, true, nil) {
+		t.Fatal("diagnostic mode accepted a private candidate without local interface scope")
+	}
+	if recoveryAddressAllowed(indirect, container, now, false, virtual) {
+		t.Fatal("an address overlapping a local container subnet was accepted")
+	}
+
+	direct := PeerRecord{PeerID: id, Source: id, Confidence: "direct", LastSeen: now}
+	if !recoveryAddressAllowed(direct, lan, now, false, physical) {
+		t.Fatal("fresh authenticated peer state should retain a LAN candidate")
+	}
+	direct.LastSeen = now.Add(-coordinatorStateFreshness - time.Second)
+	if recoveryAddressAllowed(direct, lan, now, false, physical) {
+		t.Fatal("stale authenticated state should not authorize an unverified LAN hint")
+	}
+	direct.LastSeen = now
+	direct.LastSuccessfulAddresses = []SuccessfulPeerAddress{{Address: lan.String(), LastSuccessful: now.Add(-time.Hour)}}
+	direct.Confidence = "historical"
+	if !recoveryAddressAllowed(direct, lan, now, false, nil) {
+		t.Fatal("recent authenticated success should retain the LAN endpoint")
+	}
+	configured := PeerRecord{PeerID: id, Source: "configuration", Confidence: "indirect"}
+	if !recoveryAddressAllowed(configured, lan, now, false, nil) {
+		t.Fatal("explicitly configured LAN endpoint should remain usable")
+	}
+	if !recoveryAddressAllowed(configured, dnsHint, now, false, nil) {
+		t.Fatal("explicitly configured DNS endpoint should remain usable")
+	}
+}
+
+func TestManualDialAddressAllowanceIsPeerScopedAndTemporary(t *testing.T) {
+	first, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	r := newRegistry(registryTestID(t))
+	r.mu.Lock()
+	r.peers[first.String()] = PeerRecord{PeerID: first.String(), Source: "dht", Confidence: "indirect", LastSeen: now}
+	r.peers[second.String()] = PeerRecord{PeerID: second.String(), Source: "dht", Confidence: "indirect", LastSeen: now}
+	r.mu.Unlock()
+	policy := &recoveryAddressPolicy{}
+	policy.setRegistry(r)
+	address := multiaddr.StringCast("/ip4/10.254.253.252/tcp/4001")
+	if policy.InterceptAddrDial(first, address) {
+		t.Fatal("untrusted private hint was allowed before explicit connect")
+	}
+	release := policy.authorizeManualDial(first, []multiaddr.Multiaddr{address})
+	if !policy.InterceptAddrDial(first, address) {
+		t.Fatal("explicit connect did not temporarily allow the selected peer address")
+	}
+	if policy.InterceptAddrDial(second, address) {
+		t.Fatal("manual allowance leaked to another Peer ID")
+	}
+	release()
+	if policy.InterceptAddrDial(first, address) {
+		t.Fatal("manual allowance remained after the connection attempt ended")
+	}
+}
+
+func TestRecoveryNewAddressExpeditesPeerBackoffOncePerCooldown(t *testing.T) {
+	now := time.Now()
+	old := multiaddr.StringCast("/ip4/8.8.8.8/udp/4001/quic-v1")
+	newAddress := multiaddr.StringCast("/ip4/9.9.9.9/udp/4002/quic-v1")
+	state := retryState{
+		failures:             6,
+		next:                 now.Add(time.Minute),
+		lastAttemptAt:        now.Add(-time.Minute),
+		lastAttemptAddresses: recoveryAddressStrings([]multiaddr.Multiaddr{old}),
+	}
+	if !expediteRecoveryForNewAddress(&state, []multiaddr.Multiaddr{old, newAddress}, now) {
+		t.Fatal("new endpoint did not make a backed-off peer eligible")
+	}
+	if !state.next.Equal(now) || state.failures != 6 {
+		t.Fatalf("expedite state = %+v; next should be now and failure count preserved", state)
+	}
+	if expediteRecoveryForNewAddress(&state, []multiaddr.Multiaddr{old, newAddress}, now.Add(time.Second)) {
+		t.Fatal("same endpoint set repeatedly expedited recovery")
+	}
+	secondAddress := multiaddr.StringCast("/ip4/1.1.1.1/udp/4003/quic-v1")
+	state.next = now.Add(time.Minute)
+	if !expediteRecoveryForNewAddress(&state, []multiaddr.Multiaddr{old, newAddress, secondAddress}, now.Add(2*time.Second)) {
+		t.Fatal("another new endpoint did not schedule an expedited attempt")
+	}
+	if want := now.Add(recoveryNewAddressCooldown); !state.next.Equal(want) {
+		t.Fatalf("cooldown next attempt = %s, want %s", state.next, want)
+	}
+}
+
+func TestRecoveryDialsNewConfiguredEndpointDuringPeerBackoff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	newNode := func() *Node {
+		t.Helper()
+		key, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, DisableHolePunching: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	local, remote := newNode(), newNode()
+	peerID := remote.host.ID()
+	oldBase := multiaddr.StringCast("/ip4/127.0.0.1/tcp/1")
+	oldHint := oldBase.Encapsulate(multiaddr.StringCast("/p2p/" + peerID.String()))
+	newHints, err := peer.AddrInfoToP2pAddrs(&peer.AddrInfo{ID: peerID, Addrs: remote.host.Addrs()})
+	if err != nil || len(newHints) == 0 {
+		t.Fatalf("build fresh address hint: addresses=%v err=%v", newHints, err)
+	}
+	if !local.registry.addConfiguredEntry(peerID.String(), []string{oldHint.String()}, time.Now()) {
+		t.Fatal("could not install initial recovery hint")
+	}
+	local.recoveryMu.Lock()
+	local.retries[peerID] = retryState{
+		failures:             5,
+		next:                 time.Now().Add(time.Minute),
+		lastAttemptAt:        time.Now().Add(-time.Minute),
+		lastAttemptAddresses: recoveryAddressStrings([]multiaddr.Multiaddr{oldBase}),
+	}
+	local.recoveryMu.Unlock()
+	if !local.registry.addConfiguredEntry(peerID.String(), []string{newHints[0].String()}, time.Now()) {
+		t.Fatal("could not add replacement endpoint")
+	}
+	local.wakeRecovery()
+	if err := waitFor(8*time.Second, func() bool { return local.Connected(peerID) }); err != nil {
+		state := local.peerRecoverySnapshot(peerID)
+		t.Fatalf("Recovery did not use the new endpoint during app backoff: status=%+v last_error=%q", state, local.recoverySnapshot().LastError)
+	}
+}
+
+func TestRecoveryRankerPrefersRecentSuccessfulEndpoint(t *testing.T) {
+	id := registryTestID(t)
+	now := time.Now()
+	r := newRegistry(registryTestID(t))
+	r.mu.Lock()
+	r.peers[id] = PeerRecord{PeerID: id, LastSeen: now, LastSuccessfulAddresses: []SuccessfulPeerAddress{{
+		Address:        "/ip4/9.9.9.9/udp/4002/quic-v1",
+		LastSuccessful: now,
+	}}}
+	r.mu.Unlock()
+	policy := &recoveryAddressPolicy{}
+	policy.setRegistry(r)
+	ranked := policy.rank([]multiaddr.Multiaddr{
+		multiaddr.StringCast("/ip4/8.8.8.8/udp/4001/quic-v1"),
+		multiaddr.StringCast("/ip4/9.9.9.9/udp/4002/quic-v1"),
+	})
+	if len(ranked) != 2 || ranked[0].Addr.String() != "/ip4/9.9.9.9/udp/4002/quic-v1" {
+		t.Fatalf("recent successful endpoint was not preferred: %+v", ranked)
+	}
+}
+
+func TestCoordinatorRankingUsesRecentSuccessThenFreshAuthenticatedState(t *testing.T) {
+	now := time.Now()
+	decodeID := func() peer.ID {
+		t.Helper()
+		id, err := peer.Decode(registryTestID(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	target := decodeID()
+	first, second, third := decodeID(), decodeID(), decodeID()
+	ids := []peer.ID{first, second, third}
+	records := []PeerRecord{
+		{PeerID: first.String(), Source: first.String(), Confidence: "direct", LastSeen: now.Add(-time.Minute)},
+		{PeerID: second.String(), Source: second.String(), Confidence: "direct", LastSeen: now.Add(-time.Second)},
+		{PeerID: third.String(), Source: third.String(), Confidence: "direct", LastSeen: now.Add(-2 * time.Minute)},
+	}
+	sessions := []coordination.Session{{Peer: target.String(), Coordinator: third.String(), State: coordination.StateConnected, UpdatedAt: now.Add(-time.Minute)}}
+	ranked := rankCoordinationCoordinators(ids, target, sessions, records, now)
+	if len(ranked) != 3 || ranked[0] != third || ranked[1] != second || ranked[2] != first {
+		t.Fatalf("coordinator order = %v, want [%s %s %s] (recent success, freshest direct state, then freshness)", ranked, third, second, first)
+	}
+	sessions[0].UpdatedAt = now.Add(-coordinatorSuccessLifetime - time.Second)
+	ranked = rankCoordinationCoordinators(ids, target, sessions, records, now)
+	if ranked[0] != second {
+		t.Fatalf("expired coordination success affected selection: %v", ranked)
 	}
 }
 

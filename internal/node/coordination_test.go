@@ -62,6 +62,16 @@ func TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure(t *testing.T) {
 	connect(a, badCoordinator)
 	connect(a, goodCoordinator)
 	connect(b, goodCoordinator)
+	// Keep the intentionally unsuitable coordinator first under Smart Recovery's
+	// freshness ranking so this fixture continues to exercise fallback.
+	a.registry.mu.Lock()
+	badRecord := a.registry.peers[badCoordinator.PeerID()]
+	badRecord.PeerID, badRecord.Source, badRecord.Confidence, badRecord.LastSeen = badCoordinator.PeerID(), badCoordinator.PeerID(), "direct", time.Now()
+	a.registry.peers[badCoordinator.PeerID()] = badRecord
+	goodRecord := a.registry.peers[goodCoordinator.PeerID()]
+	goodRecord.PeerID, goodRecord.Source, goodRecord.Confidence, goodRecord.LastSeen = goodCoordinator.PeerID(), goodCoordinator.PeerID(), "direct", time.Now().Add(-time.Minute)
+	a.registry.peers[goodCoordinator.PeerID()] = goodRecord
+	a.registry.mu.Unlock()
 	// Simulate an authenticated DHT hint. The direct connection remains
 	// blocked by the per-peer test gate until Recovery invokes coordination.
 	a.noteDiscovered(peer.AddrInfo{ID: b.host.ID(), Addrs: b.host.Addrs()})
