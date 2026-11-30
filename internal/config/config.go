@@ -90,6 +90,7 @@ func Parse(args []string) (Config, error) {
 	if flags.NArg() != 0 {
 		return Config{}, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
 	}
+	listenWasProvided := len(listen) > 0
 	addresses := []string(listen)
 	if len(addresses) == 0 {
 		addresses = defaultListenAddresses(*bootstrap)
@@ -115,6 +116,16 @@ func Parse(args []string) (Config, error) {
 			*identity = filepath.Join(profileDir, "identity.key")
 		}
 	}
+	var preferredUDPListenAddresses []string
+	if *profile != "" && !listenWasProvided {
+		saved, found, err := LoadProfile(*profile)
+		if err != nil {
+			return Config{}, fmt.Errorf("load profile %q: %w", *profile, err)
+		}
+		if found {
+			preferredUDPListenAddresses = append(preferredUDPListenAddresses, saved.PreferredUDPListenAddresses...)
+		}
+	}
 	if *relayReservations < 1 || *relayReservations > 4096 || *relayCircuits < 1 || *relayCircuits > 128 || *relayCircuitsPerPeer < 1 || *relayCircuitsPerPeer > *relayCircuits || *relayReservationTTL < time.Minute || *relayReservationTTL > 24*time.Hour || *relayDuration < time.Second || *relayDuration > time.Hour || *relayBytes < 1024 || *relayBytes > 1<<30 {
 		return Config{}, errors.New("relay resource limits are outside supported bounds")
 	}
@@ -136,7 +147,7 @@ func Parse(args []string) (Config, error) {
 	if *stunMode != "auto" && *stunMode != "enabled" && *stunMode != "disabled" {
 		return Config{}, errors.New("-stun-mode must be auto, enabled, or disabled")
 	}
-	cfg := Config{ListenAddresses: addresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
+	cfg := Config{ListenAddresses: addresses, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
 	if cfg.NetworkFile != "" {
 		network, err := ReadNetworkConfig(cfg.NetworkFile)
 		if err != nil {

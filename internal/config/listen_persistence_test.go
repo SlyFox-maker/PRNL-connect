@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -101,5 +102,40 @@ func TestProfilePersistsPreferredUDPListenAddresses(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.PreferredUDPListenAddresses, want) {
 		t.Fatalf("preferred UDP listen addresses = %v, want %v", got.PreferredUDPListenAddresses, want)
+	}
+}
+
+func TestParseExplicitProfileRestoresSavedUDPPortUnlessListenIsOverridden(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	profile := Config{
+		Profile: "portable-peer", IdentityPath: "/profile/portable-peer/identity.key",
+		ListenAddresses: []string{
+			"/ip4/0.0.0.0/tcp/0",
+			"/ip4/0.0.0.0/udp/0/quic-v1",
+		},
+		PreferredUDPListenAddresses: []string{"/ip4/0.0.0.0/udp/45321/quic-v1"},
+	}
+	if err := SaveLastRun(profile); err != nil {
+		t.Fatal(err)
+	}
+
+	parsed, err := Parse([]string{"-profile", profile.Profile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(parsed.PreferredUDPListenAddresses, profile.PreferredUDPListenAddresses) {
+		t.Fatalf("explicit profile lost saved UDP listen preference: got %v, want %v", parsed.PreferredUDPListenAddresses, profile.PreferredUDPListenAddresses)
+	}
+	listen, applied := ApplyPreferredUDPListenAddresses(parsed.ListenAddresses, parsed.PreferredUDPListenAddresses)
+	if !applied || !slices.Contains(listen, "/ip4/0.0.0.0/udp/45321/quic-v1") {
+		t.Fatalf("explicit profile did not reuse saved UDP port: applied=%t listen=%v", applied, listen)
+	}
+
+	overridden, err := Parse([]string{"-profile", profile.Profile, "-listen", "/ip4/0.0.0.0/udp/0/quic-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overridden.PreferredUDPListenAddresses) != 0 {
+		t.Fatalf("explicit -listen unexpectedly inherited saved UDP preference: %v", overridden.PreferredUDPListenAddresses)
 	}
 }

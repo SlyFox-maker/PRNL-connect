@@ -1,6 +1,6 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.9 is the Automatic NAT Traversal & Recovery development stage, built on the v0.5.0 NAT Traversal Preview. It combines AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, circuit recovery, portable network configuration, profile persistence, Distributed STUN Binding over libp2p's QUIC UDP socket, and automatic signed-candidate coordination through already connected peers. Normal Recovery tries ordinary libp2p paths first and invokes bounded coordination only after a dial fails. Real-world operation across NAT and CGNAT still requires external testing.
+PRNL CONNECT v0.5.10 is the Persistent Direct Recovery test candidate, built on the v0.5.0 NAT Traversal Preview. It combines AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, circuit recovery, portable network configuration, profile persistence, Distributed STUN Binding over libp2p's QUIC UDP socket, and automatic signed-candidate coordination through already connected peers. Normal Recovery tries ordinary libp2p paths first and invokes bounded coordination only after a dial fails. Manual WAN tests confirmed recovery for the tested three-machine setup; behavior across other NAT and CGNAT types is not established.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -14,7 +14,7 @@ Connection coordination runs automatically from Recovery after ordinary dialing 
 ## Requirements and system dependencies
 
 - Git and Go 1.26.0 or newer to build from source
-- Linux amd64 or Windows amd64 for this preview
+- Linux amd64; Windows 10/11 amd64 and arm64 portable test builds are provided separately
 - A network interface; a reachable entry point is required for initial connection when no direct path exists
 - A terminal for the Startup Wizard and dashboard; use `-headless` on servers
 
@@ -41,6 +41,8 @@ cd PRNL-connect
 go build -o pornaul.exe ./cmd/pornaul
 ./pornaul.exe
 ```
+
+Portable Windows test builds with `CGO_ENABLED=0` are placed in `dist/`. The amd64 executable is ready; arm64 is pending additional disk headroom required by the project resource policy. These are console executables and do not require Go or third-party runtime DLLs. Physical Windows keyboard, clipboard, profile-lock, and network behavior still needs tester confirmation. See [Windows portable testing](docs/windows-portable-testing.md) for launch, checksum, and manual test instructions. Distribute the matching executable with `THIRD_PARTY_NOTICES.md` and `LICENSES/` from `dist/`.
 
 ## Startup wizard
 

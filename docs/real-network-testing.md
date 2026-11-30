@@ -179,7 +179,23 @@ The following fixes are based on the field observations above and source inspect
 
 ### Validation boundary
 
-The prior WAN observation applies only to the v0.5.9 binary: VPS #2 reported public IPv4 reachability, while the ordinary peers did not establish a direct link or Relay reservation. No updated v0.5.10 binary was run on WAN. The last bounded SSH health/inspection attempts timed out before any binary transfer or remote file change, so those WAN scenarios remain unverified for this working tree.
+The earlier baseline observations apply to the v0.5.9 binary. The user has since manually tested exact commit `03c39a792972d7861a769e9e8d64bf185f39022f` over WAN and confirmed the scenarios listed below. This is a user-provided result; it was not independently reproduced during this implementation session. Results apply to those machines, paths, and network conditions only.
+
+### Manual WAN confirmation on v0.5.10 commit `03c39a7`
+
+The user reported these successful observations with the three existing participants:
+
+- Automatic recovery of all three participants and successful WAN Connection Coordination.
+- Reuse of the saved local UDP ports.
+- A direct connection between two participants without the Bootstrap participant or Relay.
+- Recovery after restarting VPS #1 and, separately, after restarting Arch.
+- Recovery after a brief simultaneous stop of both ordinary participants while VPS #2 was unavailable.
+
+The report confirms these scenarios on this particular three-machine setup. It does not classify every NAT mapping/filtering behavior, prove success through all NAT or CGNAT types, or establish the exact recovery mechanism for the simultaneous-stop scenario unless the event history and per-peer `Last success` strategy are captured for that run.
+
+The following remain unverified on WAN: AutoNAT v1/v2 behavior across other network types, automatic Distributed STUN activation, Relay reservation/circuit fallback in this test set, DCUtR upgrade over WAN, asymmetric latency, IPv6 reachability, and address-display stability across a broader set of peer/network changes. Public VPS outbound connectivity alone is not proof of inbound reachability.
+
+The earlier bounded SSH health checks timed out before a binary transfer. No remote files or services were changed during those checks.
 
 Local validation on 2026-11-29 used the existing persistent Go caches and serial package execution:
 
@@ -231,7 +247,7 @@ For a headless deployment, add `-headless` to each launch command. Headless mode
 
 The updated candidate displays application version `0.5.10`; identify the exact build by its `feature/real-network-stabilization` commit as well. These commands do not imply that the WAN scenarios have already passed.
 
-Still unverified on WAN are: AutoNAT v1/v2 after enabling the service handler, automatic STUN service activation, real Relay reservations and circuits, usable externally observed candidates for two NATed peers, WAN DCUtR, Relay→Direct upgrade, mediator shutdown with direct-path retention, restart recovery, asymmetric latency, and address-display stability over time. Public VPS outbound connectivity is not evidence for NAT traversal.
+Still unverified on WAN are: AutoNAT v1/v2 behavior across other network types, automatic STUN service activation, Relay reservation/circuit fallback in the reported scenarios, WAN DCUtR and Relay→Direct upgrade, usable externally observed candidates across different NATs, asymmetric latency, IPv6 reachability, and address-display stability over broader changes. Public VPS outbound connectivity is not evidence for NAT traversal.
 
 ## Persistent direct recovery implementation review
 
@@ -241,7 +257,7 @@ The current working tree addresses these causes as follows:
 
 | Area | Change | What it establishes |
 | --- | --- | --- |
-| Profile UDP port | Persist the actual active UDP/QUIC listener port in the selected profile. Reuse it for a wildcard listener where available, then fall back to an OS-assigned port if occupied. | A stable local UDP port is attempted across restarts. It does not guarantee a stable public NAT mapping. |
+| Profile UDP port | Persist the actual active UDP/QUIC listener port in the selected profile. Reuse it for a wildcard listener where available, then fall back to an OS-assigned port if occupied. Explicit `-profile` startup now also loads the saved preference unless the user explicitly supplies `-listen`. | A stable local UDP port is attempted across restarts. It does not guarantee a stable public NAT mapping. |
 | Successful peer endpoint | Store up to eight recent endpoints used by authenticated direct connections, independently of remote Control State listener declarations. Apply a 24-hour dial-hint TTL and Peer ID/address validation. | The last working endpoint survives later state replacement and normal registry persistence; it is not presented as confirmed reachability. |
 | Recovery | Retry recent locally connected historical peers even when one other peer remains connected. Keep configured entry points, existing backoff/jitter, one Recovery owner, the current connection cap, and eight addresses per peer attempt. | A reachable saved peer can be restored without manually selecting the original bootstrap. Attempts remain bounded; an unreachable changed mapping still needs an available alternate path. |
 | Registry writes | A single cancellable worker coalesces registry writes, and shutdown retains the final synchronous save. | Recent updates normally reach disk before an orderly process exit; power loss can still occur before the debounce flush. |
