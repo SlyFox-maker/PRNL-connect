@@ -13,6 +13,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 const (
@@ -22,11 +23,12 @@ const (
 	maxPeerCandidateSets = 256
 )
 
-// CandidatePolicy controls which non-public IP literals may be used by an
-// explicitly enabled diagnostic scenario. Production defaults permit neither.
+// CandidatePolicy controls explicitly scoped local and diagnostic candidates.
+// Production defaults allow only publicly routable addresses.
 type CandidatePolicy struct {
-	AllowLoopback bool
-	AllowPrivate  bool
+	AllowLoopback          bool
+	AllowPrivate           bool
+	AllowedLocalIPv6Ranges []netip.Prefix
 }
 
 func localCandidatePolicy(allowLocal bool) CandidatePolicy {
@@ -139,18 +141,15 @@ func ValidateCandidateWithPolicy(candidate Candidate, expected peer.ID, policy C
 			if parseErr != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || candidate.Family != "ipv4" {
 				return errors.New("IPv4 candidate is not permitted by local candidate policy")
 			}
-			if err := candidateIPPolicyError(ip, policy); err != nil {
+			if err := candidateIPPolicyError(ip, base, candidate.Source, policy); err != nil {
 				return err
-			}
-			if !policy.AllowLoopback && !policy.AllowPrivate && !manet.IsPublicAddr(base) {
-				return errors.New("candidate address is not publicly routable")
 			}
 		} else if raw, err = base.ValueForProtocol(multiaddr.P_IP6); err == nil {
 			ip, parseErr := netip.ParseAddr(raw)
 			if parseErr != nil || !ip.Is6() || ip.Is4In6() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || candidate.Family != "ipv6" {
 				return errors.New("IPv6 candidate is not permitted by local candidate policy")
 			}
-			if err := candidateIPPolicyError(ip, policy); err != nil {
+			if err := candidateIPPolicyError(ip, base, candidate.Source, policy); err != nil {
 				return err
 			}
 		} else {
@@ -160,21 +159,37 @@ func ValidateCandidateWithPolicy(candidate Candidate, expected peer.ID, policy C
 	return nil
 }
 
-func candidateIPPolicyError(ip netip.Addr, policy CandidatePolicy) error {
+func candidateIPPolicyError(ip netip.Addr, address multiaddr.Multiaddr, source CandidateSource, policy CandidatePolicy) error {
 	if ip.IsLoopback() {
 		if !policy.AllowLoopback {
 			return errors.New("loopback candidate rejected; enable -relay-diagnostic for an explicit loopback test")
 		}
 		return nil
 	}
-	if ip.IsPrivate() {
-		if !policy.AllowPrivate {
-			return errors.New("private candidate rejected; private addresses require -stun-diagnostic")
+	if manet.IsPrivateAddr(address) {
+		if policy.AllowPrivate {
+			return nil
 		}
-		return nil
+		// ULA candidates are useful between peers on the same IPv6 LAN. Permit
+		// them only when the address falls within a locally observed ULA prefix;
+		// this does not authorize arbitrary private-network dialing.
+		if ip.Is6() && !ip.Is4In6() && source != SourceSTUN && source != SourceRelay {
+			for _, prefix := range policy.AllowedLocalIPv6Ranges {
+				if prefix.IsValid() && prefix.Addr().Is6() && !prefix.Addr().Is4In6() && prefix.Contains(ip) {
+					return nil
+				}
+			}
+		}
+		return errors.New("private candidate rejected; private addresses require a matching local IPv6 prefix or -stun-diagnostic")
 	}
 	if !ip.IsGlobalUnicast() {
 		return errors.New("candidate address is not a global unicast IP")
+	}
+	if ip.Is6() && !netpolicy.IsPublicIPv6(ip) {
+		return errors.New("IPv6 candidate is in a special-purpose or non-global range")
+	}
+	if !manet.IsPublicAddr(address) {
+		return errors.New("candidate address is in a non-public or special-use range")
 	}
 	return nil
 }

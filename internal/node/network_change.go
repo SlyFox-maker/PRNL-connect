@@ -23,6 +23,8 @@ const (
 // Internet access or inbound reachability.
 type NetworkStatus struct {
 	State                    string
+	IPv4Route                string
+	IPv6Route                string
 	Generation               uint64
 	LastChange               time.Time
 	ChangeReason             string
@@ -119,6 +121,33 @@ func (m *networkChangeMonitor) HasLocalAddress(address netip.Addr) bool {
 	return false
 }
 
+// LocalIPv6Prefixes returns only ULA prefixes observed on eligible local
+// interfaces. They can scope same-LAN coordination hints without allowing
+// arbitrary private IPv6 dial targets.
+func (m *networkChangeMonitor) LocalIPv6Prefixes() []netip.Prefix {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var prefixes []netip.Prefix
+	for _, iface := range m.current.interfaces {
+		if !iface.up {
+			continue
+		}
+		for _, raw := range iface.addresses {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil {
+				continue
+			}
+			ip := prefix.Addr()
+			if !ip.Is6() || ip.Is4In6() || !ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+				continue
+			}
+			prefixes = append(prefixes, prefix.Masked())
+		}
+	}
+	sort.Slice(prefixes, func(i, j int) bool { return prefixes[i].String() < prefixes[j].String() })
+	return slices.Compact(prefixes)
+}
+
 // Poll returns an initial baseline or one debounced change. A long process
 // pause with an unchanged snapshot still triggers a conservative recheck.
 func (m *networkChangeMonitor) Poll(ctx context.Context, now time.Time) (*networkChange, error) {
@@ -139,6 +168,8 @@ func (m *networkChangeMonitor) Poll(ctx context.Context, now time.Time) (*networ
 		m.ready = true
 		m.lastPoll = now
 		m.status.State = snapshot.state
+		m.status.IPv4Route = routeFamilyStatus(snapshot.routes, "ipv4")
+		m.status.IPv6Route = routeFamilyStatus(snapshot.routes, "ipv6")
 		m.status.Generation = 1
 		return &networkChange{status: m.status, initial: true}, nil
 	}
@@ -152,6 +183,9 @@ func (m *networkChangeMonitor) Poll(ctx context.Context, now time.Time) (*networ
 		m.pendingAfterPause = false
 		if longPause {
 			m.current = snapshot
+			m.status.State = snapshot.state
+			m.status.IPv4Route = routeFamilyStatus(snapshot.routes, "ipv4")
+			m.status.IPv6Route = routeFamilyStatus(snapshot.routes, "ipv6")
 			m.status.Generation++
 			m.status.LastChange = now
 			m.status.ChangeReason = "long-pause-recheck (possible suspend/resume or clock adjustment)"
@@ -184,11 +218,22 @@ func (m *networkChangeMonitor) Poll(ctx context.Context, now time.Time) (*networ
 	m.pendingAfterPause = false
 	m.status.Generation++
 	m.status.State = snapshot.state
+	m.status.IPv4Route = routeFamilyStatus(snapshot.routes, "ipv4")
+	m.status.IPv6Route = routeFamilyStatus(snapshot.routes, "ipv6")
 	m.status.LastChange = now
 	m.status.ChangeReason = reason
 	m.status.ChangeConfirmed = true
 	m.status.ReachabilityReassessment = "pending fresh libp2p AutoNAT evidence"
 	return &networkChange{status: m.status}, nil
+}
+
+func routeFamilyStatus(routes []networkRouteSnapshot, family string) string {
+	for _, route := range routes {
+		if route.family == family {
+			return "selected"
+		}
+	}
+	return "not selected"
 }
 
 func captureLocalNetworkSnapshot(ctx context.Context) (localNetworkSnapshot, error) {

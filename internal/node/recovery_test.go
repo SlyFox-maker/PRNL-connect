@@ -311,6 +311,18 @@ func TestRecoveryRankerPrefersRecentSuccessfulEndpoint(t *testing.T) {
 	}
 }
 
+func TestRecoveryRankerKeepsNativeIPv6ToIPv4FallbackSchedule(t *testing.T) {
+	ipv6 := multiaddr.StringCast("/ip6/2606:4700:4700::1111/udp/4001/quic-v1")
+	ipv4 := multiaddr.StringCast("/ip4/1.1.1.1/udp/4001/quic-v1")
+	ranked := (&recoveryAddressPolicy{}).rank([]multiaddr.Multiaddr{ipv4, ipv6})
+	if len(ranked) != 2 || ranked[0].Addr.String() != ipv6.String() || ranked[1].Addr.String() != ipv4.String() {
+		t.Fatalf("dual-stack QUIC order = %+v, want IPv6 first and IPv4 fallback", ranked)
+	}
+	if ranked[1].Delay <= ranked[0].Delay || ranked[1].Delay > 300*time.Millisecond {
+		t.Fatalf("IPv4 fallback delay = %s; want bounded native Happy Eyeballs delay", ranked[1].Delay)
+	}
+}
+
 func TestCoordinatorRankingUsesRecentSuccessThenFreshAuthenticatedState(t *testing.T) {
 	now := time.Now()
 	decodeID := func() peer.ID {

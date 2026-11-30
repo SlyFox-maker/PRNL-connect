@@ -451,10 +451,10 @@ func TestRecoveryOverviewAndManualEntryPoint(t *testing.T) {
 
 func TestOverviewShowsUnknownNetworkGenerationWithoutInventingAChange(t *testing.T) {
 	core := testCore(testPeerID(t))
-	core.snapshot.Network = node.NetworkStatus{State: "route-selected", Generation: 1, Monitoring: "active"}
-	m := newModel(context.Background(), core, "0.5.11.3")
+	core.snapshot.Network = node.NetworkStatus{State: "route-selected", IPv4Route: "selected", IPv6Route: "not selected", Generation: 1, Monitoring: "active"}
+	m := newModel(context.Background(), core, "0.5.11.4")
 	view := strings.Join(m.renderOverview(120), "\n")
-	if !strings.Contains(view, "Network generation   1") || !strings.Contains(view, "Last network change   — · —") {
+	if !strings.Contains(view, "Network generation   1") || !strings.Contains(view, "Last network change   — · —") || !strings.Contains(view, "IPv4 route selection  selected") || !strings.Contains(view, "IPv6 route selection  not selected") {
 		t.Fatalf("initial network snapshot claimed a change that has not occurred:\n%s", view)
 	}
 }
@@ -553,7 +553,7 @@ func TestOverviewShowsRegistryRoutesRolesAndControl(t *testing.T) {
 func TestPeerRegistryDetailsAndKnowledgeClasses(t *testing.T) {
 	local, connected, indirect, historical := testPeerID(t), testPeerID(t), testPeerID(t), testPeerID(t)
 	core := testCore(local,
-		node.PeerSummary{PeerID: connected, Connected: true, Recovery: node.PeerRecoveryStatus{LastSuccessfulStrategy: "coordinated-quic", SelectedTransport: "quic-v1", CoordinationSession: "session-123"}},
+		node.PeerSummary{PeerID: connected, Connected: true, ActivePaths: []string{"Direct · QUIC · IPv6"}, Recovery: node.PeerRecoveryStatus{LastSuccessfulStrategy: "coordinated-quic", SelectedTransport: "quic-v1", CoordinationSession: "session-123"}},
 		node.PeerSummary{PeerID: indirect},
 		node.PeerSummary{PeerID: historical},
 	)
@@ -571,7 +571,7 @@ func TestPeerRegistryDetailsAndKnowledgeClasses(t *testing.T) {
 		}
 	}
 	details := strings.Join(m.renderPeerDetails(100, connected), "\n")
-	for _, expected := range []string{connected.String(), "0.3.4", "dht, control", "libp2p-tcp", "/pornaul/control/1.0.0", "coordinated-quic", "quic-v1", "session-123", "Revision       3", "Last update"} {
+	for _, expected := range []string{connected.String(), "0.3.4", "dht, control", "libp2p-tcp", "/pornaul/control/1.0.0", "coordinated-quic", "quic-v1", "session-123", "Active path    Direct · QUIC · IPv6", "Revision       3", "Last update"} {
 		if !strings.Contains(details, expected) {
 			t.Errorf("peer details missing %q:\n%s", expected, details)
 		}

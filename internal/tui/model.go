@@ -18,6 +18,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -1311,6 +1312,8 @@ func (m model) renderOverview(width int) []string {
 		"IPv6 Reachability     " + reachabilityStyle(m.status.IPv6Reachability),
 		"Last checked          " + checkedTime(m.status.ReachabilityChecked),
 		"Local network         " + networkState + " · local route view only",
+		"IPv4 route selection  " + nonempty(m.status.Network.IPv4Route),
+		"IPv6 route selection  " + nonempty(m.status.Network.IPv6Route),
 		fmt.Sprintf("Network generation   %d · %s", m.status.Network.Generation, nonempty(m.status.Network.ChangeReason)),
 		"Last network change   " + checkedTime(m.status.Network.LastChange) + " · " + networkChangeConfidence,
 		"Recovery notified     " + checkedTime(m.status.Network.RecoveryNotified),
@@ -1645,6 +1648,9 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 	lines = append(lines, wrapText("Peer ID        "+id.String(), width-2)...)
 	lines = append(lines, "Status         "+connectionStatusStyle(info.Connected), "Knowledge      "+peerClass(info, record), "RTT            "+durationString(info.RTT), "Last activity  "+activityString(info.LastActivity))
 	lines = append(lines, "Connection     "+nonempty(info.ConnectionType))
+	for _, path := range info.ActivePaths {
+		lines = append(lines, wrapText("Active path    "+path, width-2)...)
+	}
 	lines = append(lines, fmt.Sprintf("Links          %d direct · %d relayed", info.DirectConnections, info.RelayedConnections))
 	if info.Recovery.CurrentStrategy != "" {
 		lines = append(lines, "Current path   "+info.Recovery.CurrentStrategy)
@@ -2045,7 +2051,7 @@ func addressKind(address string) string {
 			if ip.IsPrivate() {
 				return "LAN"
 			}
-			if ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast() {
+			if ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast() && netpolicy.IsPublicMultiaddr(ma) {
 				return "Public"
 			}
 			return "Unknown"

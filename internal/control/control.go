@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"slices"
 	"sync"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/multiformats/go-multiaddr"
-	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 const ProtocolID protocol.ID = "/pornaul/control/1.0.0"
@@ -254,12 +253,10 @@ func validSTUNCandidate(address multiaddr.Multiaddr) bool {
 		return false
 	}
 	if value, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
-		ip := net.ParseIP(value)
-		return address.String() == fmt.Sprintf("/ip4/%s/udp/%s", value, port) && ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback()
+		return address.String() == fmt.Sprintf("/ip4/%s/udp/%s", value, port) && netpolicy.IsPublicMultiaddr(address)
 	}
 	if value, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
-		ip := net.ParseIP(value)
-		return address.String() == fmt.Sprintf("/ip6/%s/udp/%s", value, port) && ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback()
+		return address.String() == fmt.Sprintf("/ip6/%s/udp/%s", value, port) && netpolicy.IsPublicMultiaddr(address)
 	}
 	return false
 }
@@ -446,7 +443,7 @@ func validateReachability(value ReachabilityState, remote peer.ID) error {
 			return errors.New("public address is too long")
 		}
 		address, err := multiaddr.NewMultiaddr(raw)
-		if err != nil || !manet.IsPublicAddr(address) {
+		if err != nil || !netpolicy.IsPublicMultiaddr(address) {
 			return errors.New("invalid public address declaration")
 		}
 		if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {

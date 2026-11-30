@@ -72,6 +72,41 @@ func TestReachabilityUnknownIndependentFamiliesAndExpiry(t *testing.T) {
 	}
 }
 
+func TestIPv6ReachabilityRejectsMappedAndSpecialRanges(t *testing.T) {
+	cases := []struct {
+		address string
+		family  int
+		scope   string
+	}{
+		{"/ip6/2606:4700:4700::1111/tcp/4001", 6, "global-looking"},
+		{"/ip6/2001:db8::20/tcp/4001", 0, "non-public"},
+		{"/ip6/fd12:3456:789a::20/tcp/4001", 0, "private/local"},
+		{"/ip6/fe80::20/tcp/4001", 0, "private/local"},
+		{"/ip6/::1/tcp/4001", 0, "loopback"},
+		{"/ip6/::/tcp/4001", 0, "private/local"},
+		{"/ip6/ff02::1/tcp/4001", 0, "non-public"},
+		{"/ip6/::ffff:8.8.8.8/tcp/4001", 0, "IPv4-mapped"},
+		{"/ip6/2001:2::20/tcp/4001", 0, "non-public"},
+		{"/ip6/3fff::20/tcp/4001", 0, "non-public"},
+	}
+	for _, test := range cases {
+		address, err := multiaddr.NewMultiaddr(test.address)
+		if err != nil {
+			t.Fatalf("parse %s: %v", test.address, err)
+		}
+		if got := publicIPFamily(address); got != test.family {
+			t.Errorf("publicIPFamily(%s) = %d, want %d", test.address, got, test.family)
+		}
+		if got := observedScope(address); got != test.scope {
+			t.Errorf("observedScope(%s) = %q, want %q", test.address, got, test.scope)
+		}
+	}
+	mapped, ok := multiaddrIP(multiaddr.StringCast("/ip6/::ffff:192.168.10.20/tcp/4001"))
+	if !ok || !mapped.Is4() || mapped.String() != "192.168.10.20" {
+		t.Fatalf("IPv4-mapped multiaddress normalization = %s, %t", mapped, ok)
+	}
+}
+
 func TestReachabilityManagerConcurrentSnapshots(t *testing.T) {
 	m := newReachabilityManager()
 	address := multiaddr.StringCast("/ip4/8.8.8.8/tcp/4001")
@@ -106,7 +141,7 @@ func TestNetworkGenerationMakesPreviousReachabilityAndIdentifyObservationsStale(
 	}
 	now := time.Now()
 	public := multiaddr.StringCast("/ip4/8.8.8.8/udp/4001/quic-v1")
-	observed := multiaddr.StringCast("/ip4/198.51.100.24/udp/4001/quic-v1")
+	observed := multiaddr.StringCast("/ip4/93.184.216.34/udp/4001/quic-v1")
 	m.setListening([]multiaddr.Multiaddr{public})
 	m.updateGlobal(network.ReachabilityPublic, now)
 	m.updateConfirmed([]multiaddr.Multiaddr{public}, nil, nil, now)
@@ -165,7 +200,7 @@ func TestIdentifyObservationRemainsUnconfirmedAndExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	observed := multiaddr.StringCast("/ip4/198.51.100.24/tcp/43000")
+	observed := multiaddr.StringCast("/ip4/93.184.216.34/tcp/43000")
 	if !m.observe(observed, source, now) {
 		t.Fatal("first observation was not recorded")
 	}
@@ -230,7 +265,7 @@ func TestIdentifyEventIsDiagnosticOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer emitter.Close()
-	observed := multiaddr.StringCast("/ip4/198.51.100.25/tcp/43001")
+	observed := multiaddr.StringCast("/ip4/93.184.216.35/tcp/43001")
 	if err := emitter.Emit(event.EvtPeerIdentificationCompleted{Peer: b.host.ID(), Conn: connections[0], ObservedAddr: observed}); err != nil {
 		t.Fatal(err)
 	}

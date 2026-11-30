@@ -14,6 +14,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/stunservice"
 )
 
@@ -130,7 +131,7 @@ func publicUDPAddress(address multiaddr.Multiaddr) bool {
 	for _, protocol := range []int{multiaddr.P_IP4, multiaddr.P_IP6} {
 		if value, err := address.ValueForProtocol(protocol); err == nil {
 			ip, err := netip.ParseAddr(value)
-			return err == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified()
+			return err == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified() && netpolicy.IsPublicMultiaddr(address)
 		}
 	}
 	return false

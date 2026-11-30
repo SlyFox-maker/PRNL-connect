@@ -3,6 +3,7 @@ package coordination
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,48 @@ func TestCandidateValidationAndLocalExpiry(t *testing.T) {
 	wrongID, _ := peer.IDFromPrivateKey(wrong)
 	if err := ValidateCandidate(candidate, wrongID, true); err == nil {
 		t.Fatal("candidate with mismatched Peer ID was accepted")
+	}
+}
+
+func TestIPv6CandidatePolicyClassifiesSpecialAndLocalAddresses(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeCandidate := func(raw string, source CandidateSource, policy CandidatePolicy) error {
+		_, err := AddressCandidateWithPolicy(id, ma.StringCast(raw), source, 50, "socket-v6", 1, policy)
+		return err
+	}
+	for _, raw := range []string{
+		"/ip6/2001:db8::20/udp/42001",       // documentation prefix
+		"/ip6/fe80::20/udp/42001",           // link-local has interface scope and no zone here
+		"/ip6/ff02::1/udp/42001",            // multicast
+		"/ip6/::ffff:8.8.8.8/udp/42001",     // IPv4-mapped
+		"/ip6/fd12:3456:789a::20/udp/42001", // ULA without a matching local prefix
+		"/ip6/2001:2::20/udp/42001",         // benchmarking special-use range
+		"/ip6/3fff::20/udp/42001",           // current documentation prefix
+		"/ip6/2002::20/udp/42001",           // legacy 6to4 transition range
+	} {
+		if err := makeCandidate(raw, SourceObserved, CandidatePolicy{AllowLoopback: true}); err == nil {
+			t.Errorf("inadmissible IPv6 candidate %s was accepted", raw)
+		}
+	}
+	if err := makeCandidate("/ip6/2606:4700:4700::1111/udp/42001", SourceObserved, CandidatePolicy{}); err != nil {
+		t.Fatalf("public IPv6 candidate rejected: %v", err)
+	}
+	localPolicy := CandidatePolicy{AllowedLocalIPv6Ranges: []netip.Prefix{netip.MustParsePrefix("fd12:3456:789a::/64")}}
+	if err := makeCandidate("/ip6/fd12:3456:789a::21/udp/42001", SourceLocal, localPolicy); err != nil {
+		t.Fatalf("same-LAN ULA candidate rejected: %v", err)
+	}
+	if err := makeCandidate("/ip6/fd12:3456:789a::21/udp/42001", SourceSTUN, localPolicy); err == nil {
+		t.Fatal("STUN observation incorrectly gained local-prefix authorization")
+	}
+	if err := makeCandidate("/ip6/2001:db8::20/udp/42001", SourceObserved, localPolicy); err == nil {
+		t.Fatal("diagnostic loopback allowance bypassed special-range checks")
 	}
 }
 

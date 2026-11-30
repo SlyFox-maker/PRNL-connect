@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.11.4 — IPv6 Direct (development)
+
+- Keep IPv4 and IPv6 listeners independent, preserving IPv4-only operation; add local IPv6-only and dual-stack TCP/QUIC startup and connection coverage.
+- Use libp2p v0.50.0's default dial ranker for its bounded IPv6/IPv4 QUIC and TCP fallback schedule; do not add a competing Happy Eyeballs implementation or override recently successful endpoints.
+- Validate IPv6 coordination candidates with the same public-address policy as libp2p. Reject IPv4-mapped, link-local, multicast, unspecified, ULA (unless in a locally observed ULA prefix), and documentation-only IPv6 addresses.
+- Permit same-LAN ULA coordination only when the candidate falls inside a locally observed physical-interface ULA prefix; do not make arbitrary private ranges dialable.
+- Classify IPv4-mapped Identify observations distinctly and normalize mapped addresses to IPv4 for local diagnostics. Keep observed addresses separate from AutoNAT-confirmed reachability.
+- Show OS-selected IPv4 and IPv6 routes independently in Overview/headless output, and show active peers' actual connection transport and IP family in details.
+- Preserve saved IPv6 QUIC ports, current Network Generation invalidation, IPv4 behavior, identity, and existing connections.
+- IPv6 loopback tests are local transport tests, not WAN proof. This environment has IPv6 loopback only and no IPv6 default route; real IPv6 reachability remains untested.
+
 ## v0.5.11.3 — Network Change Detection (development)
 
 - Add a cancellable, bounded local network snapshot monitor driven by the existing Reachability worker; poll interface/address state and OS-selected IPv4/IPv6 routes without external health-check services or emitted UDP datagrams.

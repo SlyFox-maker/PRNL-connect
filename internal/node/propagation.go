@@ -12,8 +12,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
 	"github.com/multiformats/go-multiaddr"
-	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 const syncInterval = 45 * time.Second
@@ -204,7 +204,7 @@ func shareablePeerAddresses(record PeerRecord, now time.Time, allowDiagnosticLoo
 			continue
 		}
 		address, err := multiaddr.NewMultiaddr(entry.Address)
-		if err != nil || transportFor(address) == "" || transportFor(address) == "libp2p-relay-v2" || !manet.IsPublicAddr(address) {
+		if err != nil || transportFor(address) == "" || transportFor(address) == "libp2p-relay-v2" || !netpolicy.IsPublicMultiaddr(address) {
 			continue
 		}
 		successful = append(successful, address.String())
@@ -237,7 +237,7 @@ func shareableHintAddressesWithPolicy(addresses []string, allowDiagnosticLoopbac
 			continue
 		}
 		if transportFor(addr) == "libp2p-relay-v2" {
-			if manet.IsPublicAddr(addr) {
+			if netpolicy.IsPublicMultiaddr(addr) {
 				relayed = append(relayed, raw)
 			}
 		} else {

@@ -107,6 +107,14 @@ func TestSTUNCandidateValidationAndCompatibility(t *testing.T) {
 	if err := validateState(state, id); err != nil {
 		t.Fatalf("valid STUN candidate rejected: %v", err)
 	}
+	state.STUN.Candidates = []string{"/ip6/2606:4700:4700::1111/udp/3478"}
+	if err := validateState(state, id); err != nil {
+		t.Fatalf("valid IPv6 STUN candidate rejected: %v", err)
+	}
+	state.STUN.Candidates = []string{"/ip6/3fff::1/udp/3478"}
+	if err := validateState(state, id); err == nil {
+		t.Fatal("IPv6 documentation STUN candidate accepted")
+	}
 	state.STUN.Candidates = []string{"/ip4/127.0.0.1/udp/3478"}
 	if err := validateState(state, id); err == nil {
 		t.Fatal("loopback STUN candidate accepted")
@@ -133,6 +141,8 @@ func TestReachabilityDeclarationValidation(t *testing.T) {
 		{Global: "public", IPv4: "public", IPv6: "unknown", Source: "autonat-v2", PublicAddresses: []string{"/ip4/192.168.1.2/tcp/4001/p2p/" + id.String()}},
 		{Global: "public", IPv4: "public", IPv6: "unknown", Source: "autonat-v2", PublicAddresses: []string{"/ip4/8.8.8.8/tcp/4001/p2p/" + otherID.String()}},
 		{Global: "public", IPv4: "public", IPv6: "unknown", Source: "autonat-v2", PublicAddresses: []string{"/ip4/8.8.8.8/tcp/4001/p2p-circuit/p2p/" + id.String()}},
+		{Global: "public", IPv4: "unknown", IPv6: "public", Source: "autonat-v2", PublicAddresses: []string{"/ip6/2001:2::1/tcp/4001/p2p/" + id.String()}},
+		{Global: "public", IPv4: "unknown", IPv6: "public", Source: "autonat-v2", PublicAddresses: []string{"/ip6/3fff::1/tcp/4001/p2p/" + id.String()}},
 	} {
 		if err := validateReachability(bad, id); err == nil {
 			t.Fatalf("invalid declaration accepted: %+v", bad)

@@ -10,7 +10,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
-	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 const reachabilityLifetime = 30 * time.Minute
@@ -90,12 +90,15 @@ func observedScope(address multiaddr.Multiaddr) string {
 		if err != nil {
 			return "invalid"
 		}
+		if ip.Is4In6() {
+			return "IPv4-mapped"
+		}
 		switch {
 		case ip.IsLoopback():
 			return "loopback"
 		case ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified():
 			return "private/local"
-		case ip.IsGlobalUnicast() && !ip.IsMulticast():
+		case ip.IsGlobalUnicast() && !ip.IsMulticast() && netpolicy.IsPublicMultiaddr(address):
 			return "global-looking"
 		default:
 			return "non-public"
@@ -166,19 +169,19 @@ func (m *reachabilityManager) updateGlobal(value network.Reachability, at time.T
 
 // publicIPFamily ignores DNS and non-public IPs for per-family proof.
 func publicIPFamily(address multiaddr.Multiaddr) int {
-	if address == nil || !manet.IsPublicAddr(address) {
+	if address == nil || !netpolicy.IsPublicMultiaddr(address) {
 		return 0
 	}
 	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
 		return 0
 	}
 	if raw, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
-		if ip, err := netip.ParseAddr(raw); err == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+		if ip, err := netip.ParseAddr(raw); err == nil && ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() {
 			return 4
 		}
 	}
 	if raw, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
-		if ip, err := netip.ParseAddr(raw); err == nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+		if ip, err := netip.ParseAddr(raw); err == nil && netpolicy.IsPublicIPv6(ip) {
 			return 6
 		}
 	}

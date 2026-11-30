@@ -35,6 +35,7 @@ import (
 	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/stunservice"
 )
 
@@ -95,6 +96,7 @@ type PeerSummary struct {
 	PeerID             peer.ID
 	Addresses          []string
 	AddressDetails     []PeerAddressSummary
+	ActivePaths        []string
 	Connected          bool
 	ConnectionType     string
 	DirectConnections  int
@@ -722,7 +724,13 @@ func exportableIP(address multiaddr.Multiaddr) bool {
 			continue
 		}
 		ip, err := netip.ParseAddr(raw)
-		return err == nil && ip.IsValid() && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast() && !ip.IsLinkLocalUnicast()
+		if err != nil || !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+			return false
+		}
+		if ip.Is6() && (ip.Is4In6() || !ip.IsPrivate() && !netpolicy.IsPublicIPv6(ip)) {
+			return false
+		}
+		return true
 	}
 	return false
 }
@@ -899,6 +907,7 @@ func (n *Node) Snapshot() Snapshot {
 			PeerID:             id,
 			Addresses:          addresses,
 			AddressDetails:     addressDetails,
+			ActivePaths:        activeConnectionPaths(n.host.Network().ConnsToPeer(id)),
 			Connected:          connected,
 			ConnectionType:     n.connectionType(id),
 			DirectConnections:  n.connectionCounts(id).direct,

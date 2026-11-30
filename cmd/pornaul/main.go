@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.11.3"
+const version = "0.5.11.4"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -272,6 +272,14 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 		recoveryNotice = localNetwork.RecoveryNotified.Local().Format("2006-01-02 15:04:05")
 	}
 	fmt.Printf("Local network: %s (generation %d; route selection only, not Internet reachability)\n", localNetwork.State, localNetwork.Generation)
+	ipv4Route, ipv6Route := localNetwork.IPv4Route, localNetwork.IPv6Route
+	if ipv4Route == "" {
+		ipv4Route = "unknown"
+	}
+	if ipv6Route == "" {
+		ipv6Route = "unknown"
+	}
+	fmt.Printf("Local route selection: IPv4 %s; IPv6 %s\n", ipv4Route, ipv6Route)
 	fmt.Printf("Last network change: %s; reason: %s; confirmed: %t\n", lastNetworkChange, changeReason, localNetwork.ChangeConfirmed)
 	fmt.Printf("Network monitor: %s; Recovery notified: %s; reachability reassessment: %s\n", localNetwork.Monitoring, recoveryNotice, localNetwork.ReachabilityReassessment)
 	fmt.Printf("Active connections: %d\n", peer.ConnectionCount())

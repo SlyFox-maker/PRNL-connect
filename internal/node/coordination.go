@@ -12,8 +12,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
-	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 // CoordinatePeer manually prepares and attempts one bounded direct QUIC connection plan.
@@ -253,10 +253,14 @@ func (n *Node) identifySocket(local ma.Multiaddr) (string, uint64) {
 }
 
 func (n *Node) coordinationCandidatePolicy() coordination.CandidatePolicy {
-	return coordination.CandidatePolicy{
+	policy := coordination.CandidatePolicy{
 		AllowLoopback: n.relayDiagnostic || n.stunDiagnostic,
 		AllowPrivate:  n.stunDiagnostic,
 	}
+	if n.networkMonitor != nil {
+		policy.AllowedLocalIPv6Ranges = n.networkMonitor.LocalIPv6Prefixes()
+	}
+	return policy
 }
 
 func appendReason(reasons []string, reason string) []string {
@@ -386,7 +390,7 @@ func observedQUICAddress(endpoint string) (ma.Multiaddr, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !ip.IsGlobalUnicast() {
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !ip.IsGlobalUnicast() || ip.Is6() && !netpolicy.IsPublicIPv6(ip) {
 		return nil, errors.New("observed endpoint is not globally routable")
 	}
 	protocolName := "ip6"
@@ -397,7 +401,7 @@ func observedQUICAddress(endpoint string) (ma.Multiaddr, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !manet.IsPublicAddr(address) {
+	if !netpolicy.IsPublicMultiaddr(address) {
 		return nil, errors.New("observed endpoint is not publicly routable")
 	}
 	return address, nil

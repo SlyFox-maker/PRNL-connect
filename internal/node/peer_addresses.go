@@ -2,6 +2,7 @@ package node
 
 import (
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -73,6 +74,43 @@ func makePeerAddressDetails(connections []network.Conn, peerstoreAddrs []ma.Mult
 	return result
 }
 
+func activeConnectionPaths(connections []network.Conn) []string {
+	paths := make([]string, 0, len(connections))
+	for _, conn := range connections {
+		if path := activeConnectionPath(conn.RemoteMultiaddr()); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+	return slices.Compact(paths)
+}
+
+func activeConnectionPath(address ma.Multiaddr) string {
+	if address == nil {
+		return ""
+	}
+	connectionType := "Direct"
+	if _, err := address.ValueForProtocol(ma.P_CIRCUIT); err == nil {
+		connectionType = "Relayed"
+	}
+	transport := "unknown transport"
+	if _, err := address.ValueForProtocol(ma.P_QUIC_V1); err == nil {
+		transport = "QUIC"
+	} else if _, err := address.ValueForProtocol(ma.P_TCP); err == nil {
+		transport = "TCP"
+	}
+	family := "unknown family"
+	if _, err := address.ValueForProtocol(ma.P_IP6); err == nil {
+		family = "IPv6"
+	} else if _, err := address.ValueForProtocol(ma.P_IP4); err == nil {
+		family = "IPv4"
+	}
+	if connectionType == "Relayed" {
+		family = "relay endpoint " + family
+	}
+	return connectionType + " · " + transport + " · " + family
+}
+
 func addPeerAddressHint(addresses map[string]PeerAddressSummary, raw, source string) {
 	if raw == "" {
 		return
@@ -106,7 +144,7 @@ func multiaddrIP(address ma.Multiaddr) (netip.Addr, bool) {
 			continue
 		}
 		ip, err := netip.ParseAddr(raw)
-		return ip, err == nil
+		return ip.Unmap(), err == nil
 	}
 	return netip.Addr{}, false
 }

@@ -51,7 +51,7 @@ No active connection is intentionally closed. No host, DHT, identity, listener, 
 
 ## Snapshot and TUI
 
-`Snapshot.Network` is a thread-safe compact view with local state, generation, last change/reason, whether that change was confirmed, monitor status, time Recovery was notified, and whether fresh AutoNAT evidence has been received for the current generation. Overview and headless status label this as a *local route view only*. Events distinguish a confirmed local change from an unconfirmed long-pause recheck. No addresses, credentials, or detailed interface inventory are added to diagnostics.
+`Snapshot.Network` is a thread-safe compact view with local state, independently selected IPv4/IPv6 OS routes, generation, last change/reason, whether that change was confirmed, monitor status, time Recovery was notified, and whether fresh AutoNAT evidence has been received for the current generation. Overview and headless status label this as a *local route view only*. A selected family route is not Internet reachability. Events distinguish a confirmed local change from an unconfirmed long-pause recheck. No addresses, credentials, or detailed interface inventory are added to diagnostics.
 
 ## Limits and open questions
 

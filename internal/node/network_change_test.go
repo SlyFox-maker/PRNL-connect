@@ -39,6 +39,46 @@ func TestNetworkChangeMonitorDebouncesAddressAndRouteChanges(t *testing.T) {
 	}
 }
 
+func TestNetworkChangeMonitorReportsIPv4AndIPv6RoutesIndependently(t *testing.T) {
+	current := testLocalNetworkSnapshot("route-selected", "wifi", []string{"192.168.10.20/24", "fd00::20/64"}, &networkRouteSnapshot{family: "ipv4", sourceIP: "192.168.10.20", interfaceID: "wifi"})
+	monitor := newNetworkChangeMonitor(func(context.Context) (localNetworkSnapshot, error) { return current, nil })
+	base := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	initial, err := monitor.Poll(context.Background(), base)
+	if err != nil || initial == nil || initial.status.IPv4Route != "selected" || initial.status.IPv6Route != "not selected" {
+		t.Fatalf("initial per-family route state = %+v, err=%v", initial, err)
+	}
+
+	current.routes = append(current.routes, networkRouteSnapshot{family: "ipv6", sourceIP: "fd00::20", interfaceID: "wifi"})
+	if change, err := monitor.Poll(context.Background(), base.Add(10*time.Second)); err != nil || change != nil {
+		t.Fatalf("first IPv6 route sample should be pending: change=%+v err=%v", change, err)
+	}
+	change, err := monitor.Poll(context.Background(), base.Add(12*time.Second))
+	if err != nil || change == nil || change.status.IPv4Route != "selected" || change.status.IPv6Route != "selected" {
+		t.Fatalf("IPv6 route appearance = %+v, err=%v", change, err)
+	}
+
+	current.routes = current.routes[:1]
+	if change, err := monitor.Poll(context.Background(), base.Add(22*time.Second)); err != nil || change != nil {
+		t.Fatalf("first IPv6 route-loss sample should be pending: change=%+v err=%v", change, err)
+	}
+	change, err = monitor.Poll(context.Background(), base.Add(24*time.Second))
+	if err != nil || change == nil || change.status.IPv4Route != "selected" || change.status.IPv6Route != "not selected" {
+		t.Fatalf("IPv6 route loss = %+v, err=%v", change, err)
+	}
+}
+
+func TestNetworkMonitorExposesOnlyObservedLocalULAPrefixes(t *testing.T) {
+	snapshot := testLocalNetworkSnapshot("route-selected", "wifi", []string{"fd12:3456:789a::20/64", "fe80::20/64", "2001:db8::20/64"}, nil)
+	monitor := newNetworkChangeMonitor(func(context.Context) (localNetworkSnapshot, error) { return snapshot, nil })
+	if _, err := monitor.Poll(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	prefixes := monitor.LocalIPv6Prefixes()
+	if len(prefixes) != 1 || prefixes[0].String() != "fd12:3456:789a::/64" {
+		t.Fatalf("local ULA prefixes = %v, want only fd12:3456:789a::/64", prefixes)
+	}
+}
+
 func TestNetworkChangeMonitorDropsTransientChanges(t *testing.T) {
 	current := testLocalNetworkSnapshot("route-selected", "wifi", []string{"192.168.10.20/24"}, &networkRouteSnapshot{family: "ipv4", sourceIP: "192.168.10.20", interfaceID: "wifi"})
 	monitor := newNetworkChangeMonitor(func(context.Context) (localNetworkSnapshot, error) { return current, nil })

@@ -8,7 +8,7 @@ The initial ordinary TCP and QUIC dials to the independently assigned PRNL ports
 
 The follow-up proves that a coordinated direct UDP path is possible for this specific Arch/VPS pair; it does not prove that ordinary unsolicited inbound dials work, nor that the app's DCUtR, AutoNAT, or Relay flows work across these networks. Candidate exchange was manual over SSH control, and the direct QUIC connection was not a tracer-confirmed DCUtR upgrade. A three-node loopback control experiment separately verified TCP, QUIC, peer discovery, Control Protocol state exchange, and libp2p Ping.
 
-The most actionable product configuration finding is that the Startup Wizard and ordinary CLI defaults listen on TCP only. The existing libp2p build includes QUIC, but nodes only listen on QUIC when a UDP/QUIC address is explicitly configured. This limits ordinary installations to TCP candidates unless their profile/CLI is changed.
+At the time of the v0.5.6 experiments, the Startup Wizard and ordinary CLI defaults listened on TCP only, so QUIC required an explicit UDP/QUIC address. This was changed in v0.5.7: current ordinary defaults listen on both TCP and QUIC over IPv4 and IPv6 with OS-assigned ports. The historical observation below is retained to explain that experiment's setup, not to describe current defaults.
 
 ## Environment and method
 

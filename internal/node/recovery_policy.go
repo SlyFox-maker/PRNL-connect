@@ -16,6 +16,7 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 const localInterfaceCacheTTL = 30 * time.Second
@@ -209,6 +210,9 @@ func recoveryAddressAllowed(record PeerRecord, address ma.Multiaddr, now time.Ti
 		if diagnostic && matchesPhysicalPrefix(ip, prefixes) {
 			return true
 		}
+		return false
+	}
+	if ip.Is6() && !netpolicy.IsPublicIPv6(ip) {
 		return false
 	}
 	return manet.IsPublicAddr(address)
