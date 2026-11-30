@@ -64,6 +64,32 @@ func TestHistoricalPeerWithRecentSuccessfulConnectionRemainsRecoveryCandidate(t 
 	}
 }
 
+func TestHistoricalPeerHintFromAuthenticatedNeighborRemainsEntryPointCandidate(t *testing.T) {
+	now := time.Now()
+	target, source := registryTestID(t), registryTestID(t)
+	record := PeerRecord{
+		PeerID: target, Source: source, Confidence: "historical",
+		LastSeen:  now.Add(-time.Hour),
+		Addresses: []string{"/ip4/8.8.8.8/tcp/4001"},
+	}
+	if !historicalRecoveryEligible(record, now) {
+		t.Fatal("fresh peer hint from an authenticated neighbor was not eligible after restart")
+	}
+	record.LastSeen = now.Add(-recoveryHistoryLifetime - time.Second)
+	if historicalRecoveryEligible(record, now) {
+		t.Fatal("expired peer hint remained eligible after restart")
+	}
+	record.LastSeen = now.Add(-time.Minute)
+	record.Source = target
+	if historicalRecoveryEligible(record, now) {
+		t.Fatal("self-sourced historical state without a successful connection was treated as an entry point")
+	}
+	record.Source = "dht-peer-routing"
+	if historicalRecoveryEligible(record, now) {
+		t.Fatal("invalid source without a separately validated routing hint was eligible")
+	}
+}
+
 func TestRecoveryAddressPolicyUsesProvenanceAndKeepsExplicitLANPaths(t *testing.T) {
 	now := time.Now()
 	id := registryTestID(t)

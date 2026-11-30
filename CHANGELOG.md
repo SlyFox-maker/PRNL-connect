@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.11.7 — Distributed Entry Points (research)
+
+- Allow a returning profile to use a fresh saved peer hint received from an authenticated neighbor as a bounded alternative entry point, even if it has never connected to that peer directly.
+- Keep the hint historical and unverified. Existing provenance and address-scope checks still gate dialing, the target Peer ID must authenticate, and existing bounded Recovery/backoff performs fallback without a new worker or global peer score.
+- Add a local three-node integration test where A learns B through C, C stops, and A restarts and recovers through B with its saved identity and registry.
+- Document existing mechanisms, the restart eligibility defect and fix, P2P system comparisons, local validation, and WAN limitations in [Distributed Entry Points Research](docs/distributed-entry-points-research.md).
+- No new dependency, Control Protocol schema change, NetworkID change, WAN test, or public reachability claim.
+
 ## v0.5.11.6 — Persistent Rendezvous (research)
 
 - Reuse the existing Kademlia `FindPeer` path after ordinary Recovery dialing fails; do not add a custom DHT record, protocol, signed-record format, or central rendezvous service.

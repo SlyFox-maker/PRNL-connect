@@ -279,6 +279,17 @@ func historicalRecoveryEligible(record PeerRecord, now time.Time) bool {
 	if record.Source == "configuration" || record.Source == "manual" {
 		return true
 	}
+	// A peer hint received over an authenticated Control Protocol stream is
+	// useful as a bounded entry-point candidate after restart even when this
+	// node has never connected to the hinted peer directly. Source identifies
+	// the authenticated neighbor that supplied the hint; the address remains
+	// unverified and still passes recoveryAddressPolicy before dialing.
+	if source, err := peer.Decode(record.Source); err == nil && source.String() != record.PeerID {
+		age := now.Sub(record.LastSeen)
+		if age >= 0 && age <= recoveryHistoryLifetime {
+			return true
+		}
+	}
 	if record.LastConnected.IsZero() || record.LastConnected.After(now.Add(time.Minute)) {
 		return false
 	}

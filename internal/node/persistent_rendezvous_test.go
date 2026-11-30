@@ -296,3 +296,114 @@ func TestDHTAddressRefreshWithoutFreshSourceDoesNotClaimRecovery(t *testing.T) {
 		t.Fatalf("missing-source lookup reason is not visible: %q", status)
 	}
 }
+
+func TestDistributedEntryPointRecoveryAfterOriginalBootstrapStops(t *testing.T) {
+	keyA, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyB, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyC, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idA, err := peer.IDFromPrivateKey(keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := peer.IDFromPrivateKey(keyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := StartWithOptions(context.Background(), keyC, Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, Bootstrap: true, RelayDiagnostic: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idC := c.host.ID()
+	cAddress := c.ListenAddresses()[0]
+	registryPath := filepath.Join(t.TempDir(), "a-network-state.json")
+	startPeer := func(key crypto.PrivKey, blocked peer.ID, registry string) *Node {
+		t.Helper()
+		options := Options{
+			ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"},
+			BootstrapPeer:   cAddress, RegistryPath: registry, RelayDiagnostic: true,
+		}
+		if blocked != "" {
+			options.BlockDirectPeer = blocked.String()
+		}
+		n, err := StartWithOptions(context.Background(), key, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	a := startPeer(keyA, idB, registryPath)
+	// Only A blocks B during the first session. This keeps A's registry hint
+	// indirect while avoiding a direct path that could mask the restart case.
+	b := startPeer(keyB, "", "")
+	defer func() {
+		_ = a.Close()
+		_ = b.Close()
+		_ = c.Close()
+	}()
+	if err := waitFor(20*time.Second, func() bool {
+		record, ok := a.registry.peerRecord(idB.String())
+		return ok && record.Confidence == "indirect" && record.Source == c.PeerID() && len(record.Addresses) > 0
+	}); err != nil {
+		t.Fatalf("A did not learn B as an alternative through C: %v; peers=%+v", err, a.RegistryPeers())
+	}
+	if a.Connected(idB) {
+		t.Fatal("A established a direct connection through its diagnostic gate before restart")
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(5*time.Second, func() bool { return !b.Connected(idA) }); err != nil {
+		t.Fatalf("B retained a connection after A stopped: %v; conns=%v", err, b.host.Network().ConnsToPeer(idA))
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Reopen A with the same identity and saved registry. Its original
+	// configured entry C is unavailable; B is the only live alternative and
+	// does not need a Bootstrap role or an active C connection. B stayed online
+	// at the same endpoint throughout A's restart.
+	a = startPeer(keyA, "", registryPath)
+	if a.PeerID() != idA.String() {
+		t.Fatalf("Peer ID changed across restart: got %s want %s", a.PeerID(), idA)
+	}
+	if err := waitFor(20*time.Second, func() bool { return a.Connected(idB) }); err != nil {
+		t.Fatalf("A did not recover through ordinary peer B after C stopped: %v; recovery=%+v; peer=%+v; Bconnected=%t; Blisten=%v; candidates=%+v", err, a.Snapshot().Recovery, a.peerRecoverySnapshot(idB), b.Connected(idA), b.ListenAddresses(), a.RegistryPeers())
+	}
+	if a.Connected(idC) {
+		t.Fatal("A unexpectedly reported a connection to stopped original bootstrap C")
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		state, ok := a.CachedControlState(idB)
+		return ok && state.PeerID == idB.String()
+	}); err != nil {
+		t.Fatalf("Control State did not synchronize over recovered entry point: %v", err)
+	}
+	if err := waitFor(10*time.Second, func() bool { return a.dhtRoutingReady() }); err != nil {
+		t.Fatalf("DHT routing did not resume over recovered entry point: %v", err)
+	}
+	var pingErr error
+	if err := waitFor(5*time.Second, func() bool {
+		pingCtx, pingCancel := context.WithTimeout(context.Background(), time.Second)
+		defer pingCancel()
+		_, pingErr = a.Ping(pingCtx, idB)
+		return pingErr == nil
+	}); err != nil {
+		t.Fatalf("recovered Control/Ping path did not become usable: wait=%v ping=%v A=%+v B=%+v", err, pingErr, a.Snapshot().KnownPeers, b.Snapshot().KnownPeers)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := a.Ping(ctx, idB); err != nil {
+		t.Fatalf("Ping through recovered alternative entry point: %v", err)
+	}
+}

@@ -4,6 +4,8 @@ The Go network core in `internal/node` owns the libp2p host, DHT discovery, reco
 
 Bootstrap is an entry-point role, not a central authority or a forced DHT mode. Every node uses Control Protocol and discovery. The existing DHT AutoServer policy follows libp2p's reachability signal independently of roles. Recovery uses bounded retries to known peers. Route candidates are descriptions of possible Control Plane paths, not working multi-hop data transport.
 
+Returning profiles may use fresh peer hints retained from an authenticated neighbor as alternative entry points after restart, even if they have not connected to those peers directly before. Such addresses remain unverified and are accepted only within the existing Recovery history window and address policy; a successful libp2p connection must authenticate the target Peer ID. This reuses the per-identity Peer Registry, Control Exchange, DHT peer routing, and single Recovery worker. It does not provide first-join Cold Join or recovery when no usable path remains. See [Distributed Entry Points](docs/distributed-entry-points-research.md).
+
 The v0.5.1 reachability manager consumes libp2p AutoNAT v1 global and AutoNAT v2 per-address events. It keeps IPv4 and IPv6 separate, expires observations, and marks listening addresses Unknown until checked. Only v2-confirmed public IP addresses can be declared as confirmed public. Remote declarations are untrusted, even on authenticated streams. See [Network Reachability](docs/network-reachability.md), [Control Protocol](docs/control-protocol.md), and [Roadmap](ROADMAP.md).
 
 No Data Plane, Relay service, hole punching, router mapping, credential exchange, or VPN is implemented in v0.5.1.
