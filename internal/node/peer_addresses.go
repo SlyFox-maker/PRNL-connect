@@ -85,6 +85,71 @@ func activeConnectionPaths(connections []network.Conn) []string {
 	return slices.Compact(paths)
 }
 
+func summarizePeerConnections(connections []network.Conn) []PeerConnectionSummary {
+	result := make([]PeerConnectionSummary, 0, len(connections))
+	for _, conn := range connections {
+		if conn == nil {
+			continue
+		}
+		stats := conn.Stat()
+		remote := conn.RemoteMultiaddr()
+		connectionType := "Direct"
+		if remote != nil {
+			if _, err := remote.ValueForProtocol(ma.P_CIRCUIT); err == nil {
+				connectionType = "Relayed"
+			}
+		}
+		transport := "unknown"
+		if remote != nil {
+			if _, err := remote.ValueForProtocol(ma.P_QUIC_V1); err == nil {
+				transport = "QUIC"
+			} else if _, err := remote.ValueForProtocol(ma.P_TCP); err == nil {
+				transport = "TCP"
+			}
+		}
+		if transport == "unknown" && conn.ConnState().Transport != "" {
+			transport = conn.ConnState().Transport
+		}
+		direction := "unknown"
+		switch stats.Direction {
+		case network.DirInbound:
+			direction = "inbound"
+		case network.DirOutbound:
+			direction = "outbound"
+		}
+		localAddress, remoteAddress := "", ""
+		if address := conn.LocalMultiaddr(); address != nil {
+			localAddress = address.String()
+		}
+		if remote != nil {
+			remoteAddress = remote.String()
+		}
+		result = append(result, PeerConnectionSummary{
+			ConnectionType: connectionType,
+			Transport:      transport,
+			Direction:      direction,
+			Opened:         stats.Opened,
+			LocalAddress:   localAddress,
+			RemoteAddress:  remoteAddress,
+			Streams:        stats.NumStreams,
+			Limited:        stats.Limited,
+		})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].ConnectionType != result[j].ConnectionType {
+			return result[i].ConnectionType < result[j].ConnectionType
+		}
+		if result[i].Transport != result[j].Transport {
+			return result[i].Transport < result[j].Transport
+		}
+		if result[i].RemoteAddress != result[j].RemoteAddress {
+			return result[i].RemoteAddress < result[j].RemoteAddress
+		}
+		return result[i].Opened.Before(result[j].Opened)
+	})
+	return result
+}
+
 func activeConnectionPath(address ma.Multiaddr) string {
 	if address == nil {
 		return ""

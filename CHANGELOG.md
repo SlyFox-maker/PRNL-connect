@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.11.10 — Animated Network Topology (research)
+
+- Add a separate Bubble Tea/Lip Gloss Topology tab with a deterministic, bounded node layout, rounded labels, connection lines, responsive compact mode, and ASCII fallback.
+- Draw solid edges only for authenticated local Direct/Relayed connections; show active Recovery as dashed and route candidates as dotted, explicitly non-forwarding paths. Do not infer remote-to-remote connectivity from DHT, Registry, or Peerstore knowledge.
+- Add selected-node details for existing roles, capabilities, connection metadata, RTT age, reachability provenance, recovery timing, and address source/age. Extend the local Snapshot with metadata from active libp2p connections; do not propagate it.
+- Add a single low-rate Bubble Tea animation tick chain only while Topology is active and visual motion is useful. Pause/disable affects rendering only; the existing one-second snapshots and network event handling continue.
+- Add deterministic fixtures for direct/relay/candidate/recovery/history states, resize, large lists, stable selection, animation controls, and edge-trust boundaries. See [Animated Network Topology](docs/animated-network-topology.md).
+- This research stage does not include a global topology protocol or Data Plane. WAN/NAT behavior and Windows terminal runtime remain untested. Local profile and visual inspection instructions are in the topology guide.
+- Verification passed: full `go test ./...`, full TUI package tests, targeted Topology race tests, and the cold-join-through-ordinary-peer node integration test. Linux amd64 build identified as ELF x86-64; Windows amd64 cross-build identified as PE32+ console x86-64. `git diff --check` passed. Builds used temporary outputs that were removed. No three-process visual inspection, resource benchmark, WAN/NAT test, or Windows runtime test was performed.
+
 ## v0.5.11.9 — Cold Join (research)
 
 - Verify first entry through any reachable ordinary participant; Bootstrap is not required after a network has formed.

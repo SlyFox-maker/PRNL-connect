@@ -653,7 +653,7 @@ func TestSettingsTogglesBootstrapWithoutBlockingNavigation(t *testing.T) {
 		t.Fatal("Bootstrap toggle did not start")
 	}
 	sendKey(&m, press(tea.KeyLeft, ""))
-	if m.activeTab != tabEvents {
+	if m.activeTab != tabTopology {
 		t.Fatal("role operation blocked navigation")
 	}
 	updated, _ := m.Update(cmd())

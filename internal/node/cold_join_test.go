@@ -59,6 +59,21 @@ func TestColdJoinThroughOrdinaryPeerAfterBootstrapStops(t *testing.T) {
 	if !peerB.Connected(dID) {
 		t.Fatal("ordinary entry peer B did not retain its participant connection")
 	}
+	var activeSummary *PeerSummary
+	for _, summary := range peerB.Snapshot().KnownPeers {
+		if summary.PeerID == dID {
+			copy := summary
+			activeSummary = &copy
+			break
+		}
+	}
+	if activeSummary == nil || !activeSummary.Connected || len(activeSummary.ActiveConnections) == 0 {
+		t.Fatalf("Snapshot omitted authenticated active connection details for %s: %+v", dID, activeSummary)
+	}
+	connection := activeSummary.ActiveConnections[0]
+	if connection.Direction == "unknown" || connection.Transport == "unknown" || connection.Opened.IsZero() || connection.LocalAddress == "" || connection.RemoteAddress == "" {
+		t.Fatalf("Snapshot active connection is missing measured libp2p facts: %+v", connection)
+	}
 	if slices.Contains(peerB.ActiveRoles(), "bootstrap") {
 		t.Fatal("ordinary entry peer unexpectedly has a Bootstrap role")
 	}

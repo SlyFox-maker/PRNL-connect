@@ -119,11 +119,12 @@ const (
 	tabRoutes
 	tabDHT
 	tabEvents
+	tabTopology
 	tabSettings
 	tabCount
 )
 
-var tabNames = [...]string{"Overview", "Peers", "Routes", "DHT", "Events", "Settings"}
+var tabNames = [...]string{"Overview", "Peers", "Routes", "DHT", "Events", "Topology", "Settings"}
 
 type peerRow struct {
 	info  node.PeerSummary
@@ -147,6 +148,7 @@ type model struct {
 	focusTabs              bool
 	overviewScroll         int
 	selectedPeer           peer.ID
+	selectedTopology       peer.ID
 	selectedDHT            peer.ID
 	selectedRoute          string
 	detailRoute            string
@@ -157,6 +159,16 @@ type model struct {
 	selectedAddress        int
 	selectedAddressValue   string
 	detailPeer             peer.ID
+	topologyDetails        bool
+	topologyPaused         bool
+	topologyAnimations     bool
+	topologyShowHistory    bool
+	topologyZoom           int
+	topologyFrame          int
+	topologyTickPending    bool
+	topologyTransitions    map[peer.ID]topologyTransition
+	topologyStates         map[peer.ID]string
+	topologyInitialized    bool
 	output                 []string
 	events                 []string
 	peerIDs                []peer.ID
@@ -201,13 +213,17 @@ func Run(ctx context.Context, networkCore core, version string, settings ...conf
 
 func newModel(ctx context.Context, networkCore core, version string, settings ...config.Config) model {
 	m := model{
-		ctx:         ctx,
-		core:        networkCore,
-		clipboard:   systemClipboard{},
-		version:     version,
-		peerNums:    make(map[peer.ID]int),
-		peers:       make(map[peer.ID]node.PeerSummary),
-		peerRecords: make(map[peer.ID]node.PeerRecord),
+		ctx:                 ctx,
+		core:                networkCore,
+		clipboard:           systemClipboard{},
+		version:             version,
+		peerNums:            make(map[peer.ID]int),
+		peers:               make(map[peer.ID]node.PeerSummary),
+		peerRecords:         make(map[peer.ID]node.PeerRecord),
+		topologyAnimations:  true,
+		topologyShowHistory: true,
+		topologyTransitions: make(map[peer.ID]topologyTransition),
+		topologyStates:      make(map[peer.ID]string),
 	}
 	if len(settings) > 0 {
 		m.settings = settings[0]
@@ -250,10 +266,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case networkEventMsg:
 		m.handleNetworkEvent(msg.event)
-		return m, waitNetworkEvent(m.ctx, m.core.Events())
+		return m, tea.Batch(waitNetworkEvent(m.ctx, m.core.Events()), m.topologyTickCmd())
 	case tickMsg:
 		m.refresh()
-		return m, refreshAfter(refreshInterval)
+		return m, tea.Batch(refreshAfter(refreshInterval), m.topologyTickCmd())
+	case topologyTickMsg:
+		m.topologyTickPending = false
+		if m.activeTab == tabTopology && m.topologyAnimations && !m.topologyPaused {
+			m.topologyFrame++
+			m.pruneTopologyTransitions(time.Now())
+			return m, m.topologyTickCmd()
+		}
+		return m, nil
 	case pingResultMsg:
 		m.applyPingResult(msg)
 		return m, nil
@@ -349,6 +373,8 @@ func (m model) View() tea.View {
 			lines = append(lines, m.renderDHT(width)...)
 		case tabEvents:
 			lines = append(lines, m.renderEventList(width)...)
+		case tabTopology:
+			lines = append(lines, m.renderTopology(width)...)
 		case tabSettings:
 			lines = append(lines, m.renderSettings(width)...)
 		}
@@ -425,13 +451,19 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Mod.Contains(tea.ModCtrl) && (key.Code == 'c' || key.Code == 'd'):
 		return *m, tea.Quit
 	case key.Code == tea.KeyEscape:
-		m.focusTabs = false
+		if m.activeTab == tabTopology && m.topologyDetails {
+			m.topologyDetails = false
+		} else {
+			m.focusTabs = false
+		}
 	case key.Code == tea.KeyTab:
 		m.focusTabs = !m.focusTabs
 	case key.Code == tea.KeyLeft:
 		m.setTab(m.activeTab - 1)
+		return *m, m.topologyTickCmd()
 	case key.Code == tea.KeyRight:
 		m.setTab(m.activeTab + 1)
+		return *m, m.topologyTickCmd()
 	case key.Code == tea.KeyUp:
 		if key.Mod.Contains(tea.ModShift) {
 			m.focusTabs = true
@@ -461,7 +493,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.moveSelection(m.pageSize())
 		}
 	case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
-		if m.activeTab == tabPeers && m.selectedPeer != "" {
+		if m.activeTab == tabTopology {
+			m.topologyDetails = !m.topologyDetails
+		} else if m.activeTab == tabPeers && m.selectedPeer != "" {
 			m.detailPeer = m.selectedPeer
 			m.detailScroll = 0
 		} else if m.activeTab == tabRoutes && m.selectedRoute != "" {
@@ -480,16 +514,55 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.pasteRequestID++
 		m.input.Set("")
 	case strings.EqualFold(key.Text, "p"):
-		if m.activeTab == tabPeers && m.selectedPeer != "" {
+		if (m.activeTab == tabPeers || m.activeTab == tabTopology) && m.selectedPeer != "" {
+			if m.activeTab == tabTopology {
+				if id := m.topologyActionPeer(); id != "" {
+					m.addOutput("Pinging " + id.String() + "…")
+					return *m, m.pingCommand(id)
+				}
+				return *m, nil
+			}
 			m.addOutput("Pinging " + m.selectedPeer.String() + "…")
 			return *m, m.pingCommand(m.selectedPeer)
+		}
+		if m.activeTab == tabTopology {
+			if id := m.topologyActionPeer(); id != "" {
+				m.addOutput("Pinging " + id.String() + "…")
+				return *m, m.pingCommand(id)
+			}
 		}
 	case strings.EqualFold(key.Text, "a"):
 		return *m, m.pingAllCommand()
 	case strings.EqualFold(key.Text, "c"):
-		if m.activeTab == tabPeers && m.selectedPeer != "" {
+		if (m.activeTab == tabPeers || m.activeTab == tabTopology) && m.selectedPeer != "" {
+			if m.activeTab == tabTopology {
+				if id := m.topologyActionPeer(); id != "" {
+					return *m, m.connectCommand(id)
+				}
+				return *m, nil
+			}
 			return *m, m.connectCommand(m.selectedPeer)
 		}
+		if m.activeTab == tabTopology {
+			if id := m.topologyActionPeer(); id != "" {
+				return *m, m.connectCommand(id)
+			}
+		}
+	case m.activeTab == tabTopology && (topologyKeyText(key) == "+" || topologyKeyText(key) == "="):
+		m.topologyZoom = min(3, m.topologyZoom+1)
+	case m.activeTab == tabTopology && topologyKeyText(key) == "-":
+		m.topologyZoom = max(-3, m.topologyZoom-1)
+	case m.activeTab == tabTopology && topologyKeyText(key) == "0":
+		m.topologyZoom = 0
+	case m.activeTab == tabTopology && strings.EqualFold(key.Text, "v"):
+		m.topologyAnimations = !m.topologyAnimations
+		return *m, m.topologyTickCmd()
+	case m.activeTab == tabTopology && strings.EqualFold(key.Text, "h"):
+		m.topologyShowHistory = !m.topologyShowHistory
+		m.ensureTopologySelection()
+	case m.activeTab == tabTopology && (key.Code == tea.KeySpace || key.Code == ' ' || key.Text == " "):
+		m.topologyPaused = !m.topologyPaused
+		return *m, m.topologyTickCmd()
 	case strings.EqualFold(key.Text, "y"):
 		if m.activeTab == tabOverview && m.status.Mode == "bootstrap" && len(m.status.ListenAddresses) > 0 {
 			address := m.status.ListenAddresses[clamp(m.selectedAddress, 0, len(m.status.ListenAddresses)-1)]
@@ -536,6 +609,9 @@ func (m *model) setTab(next tab) {
 		next = 0
 	}
 	m.activeTab = next
+	if next != tabTopology {
+		m.topologyDetails = false
+	}
 	m.focusTabs = false
 	m.overviewScroll = 0
 }
@@ -571,6 +647,8 @@ func (m *model) moveSelection(delta int) {
 		}
 	case tabSettings:
 		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 3)
+	case tabTopology:
+		m.moveTopologySelection(delta)
 	}
 }
 
@@ -1070,7 +1148,9 @@ func (m *model) refresh() {
 		m.bootstrapEverConnected = true
 		m.bootstrapFailed = false
 	}
+	presentPeers := make(map[peer.ID]struct{}, len(m.status.KnownPeers))
 	for _, info := range m.status.KnownPeers {
+		presentPeers[info.PeerID] = struct{}{}
 		m.assignPeer(info.PeerID)
 		if previous, ok := m.peers[info.PeerID]; ok {
 			if info.RTT == 0 {
@@ -1081,6 +1161,19 @@ func (m *model) refresh() {
 			}
 		}
 		m.peers[info.PeerID] = info
+	}
+	for id, info := range m.peers {
+		if _, present := presentPeers[id]; present {
+			continue
+		}
+		info.Connected = false
+		info.ConnectionType = ""
+		info.DirectConnections = 0
+		info.RelayedConnections = 0
+		info.ActivePaths = nil
+		info.ActiveConnections = nil
+		info.Recovery = node.PeerRecoveryStatus{}
+		m.peers[id] = info
 	}
 	if m.selectedPeer == "" && len(m.peerIDs) > 0 {
 		m.selectedPeer = m.peerIDs[0]
@@ -1096,6 +1189,8 @@ func (m *model) refresh() {
 	if m.selectedEvent >= len(m.events) {
 		m.selectedEvent = max(0, len(m.events)-1)
 	}
+	m.observeTopologyChanges()
+	m.ensureTopologySelection()
 }
 
 func (m *model) assignPeer(id peer.ID) {
@@ -1945,6 +2040,9 @@ func (m model) renderSettings(width int) []string {
 
 func (m model) renderHelp(width int) []string {
 	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect to selected participant", "Y           Copy selected/bootstrap address", ":           Open manual command mode (connect <multiaddress> adds an entry point)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	if m.activeTab == tabTopology {
+		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
+	}
 	for i := range lines {
 		lines[i] = truncateStyled(lines[i], width)
 	}
@@ -1961,6 +2059,20 @@ func (m model) renderFooter(width int) string {
 		hints = "↑/↓ route · Enter details · candidates only · ←/→ tabs · ? help · M menu · Q quit"
 	} else if m.activeTab == tabSettings {
 		hints = "↑/↓ role · Enter toggle · ←/→ tabs · ? help · M menu · Q quit"
+	} else if m.activeTab == tabTopology {
+		animation := "on"
+		if !m.topologyAnimations {
+			animation = "off"
+		}
+		pause := "running"
+		if m.topologyPaused {
+			pause = "paused"
+		}
+		history := "history on"
+		if !m.topologyShowHistory {
+			history = "history off"
+		}
+		hints = fmt.Sprintf("↑/↓ peer · Enter details · +/- zoom · 0 fit · Space %s · V animation %s · H %s · P ping · A ping all · C connect · : commands · Q quit", pause, animation, history)
 	} else if m.activeTab == tabOverview && m.status.Mode == "bootstrap" {
 		hints = "↑/↓ address · PgUp/PgDn scroll · Y copy selected · ←/→ tabs · : commands · ? help · M menu · Q quit"
 	}

@@ -105,6 +105,7 @@ type PeerSummary struct {
 	Addresses          []string
 	AddressDetails     []PeerAddressSummary
 	ActivePaths        []string
+	ActiveConnections  []PeerConnectionSummary
 	Connected          bool
 	ConnectionType     string
 	DirectConnections  int
@@ -114,6 +115,19 @@ type PeerSummary struct {
 	Bootstrap          bool
 	RTT                time.Duration
 	LastActivity       time.Time
+}
+
+// PeerConnectionSummary contains facts about a currently authenticated local
+// libp2p connection. It is not propagated to other peers.
+type PeerConnectionSummary struct {
+	ConnectionType string
+	Transport      string
+	Direction      string
+	Opened         time.Time
+	LocalAddress   string
+	RemoteAddress  string
+	Streams        int
+	Limited        bool
 }
 
 // PeerAddressSummary labels a dial hint without treating it as a live path.
@@ -573,7 +587,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.11.9"
+		version = "0.5.11.10"
 	}
 	n.control = control.New(h, version, roles)
 	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
@@ -959,6 +973,7 @@ func (n *Node) Snapshot() Snapshot {
 			Addresses:          addresses,
 			AddressDetails:     addressDetails,
 			ActivePaths:        activeConnectionPaths(n.host.Network().ConnsToPeer(id)),
+			ActiveConnections:  summarizePeerConnections(connections),
 			Connected:          connected,
 			ConnectionType:     n.connectionType(id),
 			DirectConnections:  n.connectionCounts(id).direct,
