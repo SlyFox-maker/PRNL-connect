@@ -410,6 +410,7 @@ func (r *registry) peerRecord(id string) (PeerRecord, bool) {
 		return PeerRecord{}, false
 	}
 	record.Addresses = append([]string(nil), record.Addresses...)
+	record.RoutingAddressHints = append([]PeerAddressHint(nil), record.RoutingAddressHints...)
 	record.LastSuccessfulAddresses = cloneSuccessfulAddresses(record.LastSuccessfulAddresses)
 	return record, true
 }

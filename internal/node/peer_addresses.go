@@ -111,6 +111,46 @@ func activeConnectionPath(address ma.Multiaddr) string {
 	return connectionType + " · " + transport + " · " + family
 }
 
+func addRoutingAddressHints(details []PeerAddressSummary, hints []PeerAddressHint, expected string, now time.Time) []PeerAddressSummary {
+	byAddress := make(map[string]PeerAddressSummary, len(details)+len(hints))
+	for _, detail := range details {
+		byAddress[detail.Address] = detail
+	}
+	for _, hint := range hints {
+		if !validRoutingHintSource(hint.Source) || hint.Received.IsZero() || hint.Received.After(now.Add(time.Minute)) || hint.Expires.After(hint.Received.Add(routingAddressHintTTLForSource(hint.Source))) || !validAddresses([]string{hint.Address}, expected) {
+			continue
+		}
+		status := "candidate · unverified"
+		if !hint.Expires.After(now) {
+			status = "stale · DHT hint expired"
+		}
+		if existing, ok := byAddress[hint.Address]; ok {
+			if peerAddressRank(existing) <= 2 {
+				continue
+			}
+		}
+		byAddress[hint.Address] = PeerAddressSummary{Address: hint.Address, Status: status, Source: hint.Source}
+	}
+	result := make([]PeerAddressSummary, 0, min(len(byAddress), maxPeerAddressDetails))
+	for _, entry := range byAddress {
+		result = append(result, entry)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		ri, rj := peerAddressRank(result[i]), peerAddressRank(result[j])
+		if ri != rj {
+			return ri < rj
+		}
+		if result[i].Address != result[j].Address {
+			return result[i].Address < result[j].Address
+		}
+		return result[i].Source < result[j].Source
+	})
+	if len(result) > maxPeerAddressDetails {
+		result = result[:maxPeerAddressDetails]
+	}
+	return result
+}
+
 func addPeerAddressHint(addresses map[string]PeerAddressSummary, raw, source string) {
 	if raw == "" {
 		return

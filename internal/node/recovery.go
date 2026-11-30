@@ -22,7 +22,9 @@ const (
 	recoveryBaseDelay           = 2 * time.Second
 	recoveryMaxDelay            = 2 * time.Minute
 	recoveryMaxConnections      = 4
-	recoveryAttemptTimeout      = 2 * operationTimeout
+	recoveryAttemptTimeout      = 3 * operationTimeout
+	dhtPeerLookupCooldown       = 5 * time.Minute
+	maxColdLookupCandidates     = 8
 	recoveryHistoryLifetime     = 24 * time.Hour
 	recoveryMaxAddressesPerPeer = 8
 	recoveryNewAddressCooldown  = 15 * time.Second
@@ -51,6 +53,9 @@ type retryState struct {
 	lastAttemptAt          time.Time
 	lastHintWake           time.Time
 	lastAttemptAddresses   []string
+	lastAddressLookupAt    time.Time
+	nextAddressLookupAt    time.Time
+	addressLookupStatus    string
 }
 
 type coordinatorRejectionState struct {
@@ -70,6 +75,9 @@ type PeerRecoveryStatus struct {
 	LastError              string
 	NextAttempt            time.Time
 	CoordinationSession    string
+	AddressLookupStatus    string
+	LastAddressLookup      time.Time
+	NextAddressLookup      time.Time
 }
 
 type recoveryCandidate struct {
@@ -153,15 +161,19 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 
 func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 	var candidates []recoveryCandidate
+	var cold []PeerRecord
 	for _, record := range n.registry.peerSnapshot() {
 		id, err := peer.Decode(record.PeerID)
 		if err != nil || id == n.host.ID() {
 			continue
 		}
 		if !historicalRecoveryEligible(record, now) {
+			if historicalLookupEligible(record, now) {
+				cold = append(cold, record)
+			}
 			continue
 		}
-		addrs := n.recoveryPolicy.filterRecordAddresses(record, now)
+		addrs := n.recoveryAddresses(record, now)
 		if n.relayDiagnostic && now.Sub(record.LastSeen) < 10*time.Minute && n.Connected(n.forcedRelay.relayPeer()) {
 			if circuit := n.forcedRelay.circuitHint(id); circuit != nil {
 				addrs = append(addrs, circuit)
@@ -178,6 +190,20 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 			}
 		}
 		candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id, Addrs: addrs}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source, confidence: record.Confidence, relayPath: relayPath})
+	}
+	if n.dhtRoutingReady() {
+		sort.Slice(cold, func(i, j int) bool {
+			if !cold[i].LastConnected.Equal(cold[j].LastConnected) {
+				return cold[i].LastConnected.After(cold[j].LastConnected)
+			}
+			return cold[i].PeerID < cold[j].PeerID
+		})
+		for _, record := range cold[:min(len(cold), maxColdLookupCandidates)] {
+			id, err := peer.Decode(record.PeerID)
+			if err == nil && !n.Connected(id) {
+				candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: "dht-peer-routing", confidence: "historical"})
+			}
+		}
 	}
 	n.discoveredMu.Lock()
 	for i := range candidates {
@@ -205,9 +231,50 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 	return candidates
 }
 
+func (n *Node) recoveryAddresses(record PeerRecord, now time.Time) []multiaddr.Multiaddr {
+	addresses := n.recoveryPolicy.filterRecordAddresses(record, now)
+	for _, hint := range record.RoutingAddressHints {
+		if !validRoutingAddressHint(hint, record.PeerID, now) {
+			continue
+		}
+		hintRecord := PeerRecord{PeerID: record.PeerID, Source: hint.Source, Confidence: "indirect", LastSeen: hint.Received, Addresses: []string{hint.Address}}
+		addresses = append(addresses, n.recoveryPolicy.filterRecordAddresses(hintRecord, now)...)
+	}
+	return uniqueMultiaddrs(addresses)
+}
+
+func uniqueMultiaddrs(addresses []multiaddr.Multiaddr) []multiaddr.Multiaddr {
+	seen := make(map[string]struct{}, len(addresses))
+	result := make([]multiaddr.Multiaddr, 0, len(addresses))
+	for _, address := range addresses {
+		if address == nil {
+			continue
+		}
+		if _, exists := seen[address.String()]; exists {
+			continue
+		}
+		seen[address.String()] = struct{}{}
+		result = append(result, address)
+	}
+	return result
+}
+
+func historicalLookupEligible(record PeerRecord, now time.Time) bool {
+	if record.Confidence != "historical" || record.LastConnected.IsZero() || record.LastConnected.After(now.Add(time.Minute)) {
+		return false
+	}
+	age := now.Sub(record.LastConnected)
+	return age >= 0 && age <= peerLifetime
+}
+
 func historicalRecoveryEligible(record PeerRecord, now time.Time) bool {
 	if record.Confidence != "historical" {
 		return true
+	}
+	for _, hint := range record.RoutingAddressHints {
+		if validRoutingAddressHint(hint, record.PeerID, now) {
+			return true
+		}
 	}
 	if record.Source == "configuration" || record.Source == "manual" {
 		return true
@@ -223,6 +290,12 @@ func (n *Node) restorePeerstore(now time.Time) {
 	for _, candidate := range n.recoveryCandidates(now) {
 		n.host.Peerstore().AddAddrs(candidate.id, candidate.info.Addrs, peerstore.TempAddrTTL)
 	}
+}
+
+func (n *Node) dhtRoutingReady() bool {
+	n.dhtMu.RLock()
+	defer n.dhtMu.RUnlock()
+	return n.dht != nil && n.dht.RoutingTable().Size() > 0
 }
 
 func retryDelay(failures int) time.Duration {
@@ -323,6 +396,9 @@ func (n *Node) peerRecoverySnapshot(id peer.ID) PeerRecoveryStatus {
 		LastError:              state.lastErr,
 		NextAttempt:            state.next,
 		CoordinationSession:    state.coordinationSession,
+		AddressLookupStatus:    state.addressLookupStatus,
+		LastAddressLookup:      state.lastAddressLookupAt,
+		NextAddressLookup:      state.nextAddressLookupAt,
 	}
 }
 
@@ -496,6 +572,23 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	if ctx.Err() != nil {
 		return "direct", "", "", directErr
 	}
+	refreshed, refreshErr := n.refreshPeerAddressesFromDHT(ctx, target)
+	if n.Connected(target) {
+		return "dht-peer-routing", n.liveTransport(target), "", nil
+	}
+	if refreshed {
+		if dialErr := n.connectForRecovery(ctx, target); dialErr == nil || n.Connected(target) {
+			return "dht-peer-routing", n.liveTransport(target), "", nil
+		} else {
+			directErr = fmt.Errorf("%w; refreshed DHT address dial failed: %w", directErr, dialErr)
+		}
+	}
+	if refreshErr != nil {
+		directErr = fmt.Errorf("%w; DHT address refresh failed: %w", directErr, refreshErr)
+	}
+	if ctx.Err() != nil {
+		return "direct", "", "", directErr
+	}
 	if reason := coordinationDeferralReason(directErr); reason != "" {
 		return "direct", "", "", fmt.Errorf("%s: %w", reason, directErr)
 	}
@@ -534,6 +627,186 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 		return "coordinated-quic", "", session.ID, fmt.Errorf("direct path failed: %w; coordinated QUIC failed: %w", directErr, coordErr)
 	}
 	return "coordinated-quic", n.liveTransport(target), session.ID, nil
+}
+
+// refreshPeerAddressesFromDHT performs a per-peer, cooldown-limited Kademlia
+// lookup after ordinary dialing fails. Returned addresses remain unverified
+// hints and pass the same Recovery policy before they are stored or dialed.
+func (n *Node) refreshPeerAddressesFromDHT(ctx context.Context, id peer.ID) (bool, error) {
+	if ctx == nil || id == "" || id == n.host.ID() {
+		return false, errors.New("a valid remote peer and context are required for DHT refresh")
+	}
+	if n.Connected(id) {
+		return false, nil
+	}
+	n.dhtMu.RLock()
+	active := n.dht
+	ready := active != nil && active.RoutingTable().Size() > 0
+	n.dhtMu.RUnlock()
+	if !ready {
+		n.setAddressLookupStatus(id, "waiting for DHT routing peers", time.Time{})
+		return false, errors.New("no DHT routing peers are available")
+	}
+
+	now := time.Now()
+	n.recoveryMu.Lock()
+	state := n.retries[id]
+	if !state.lastAddressLookupAt.IsZero() && now.Sub(state.lastAddressLookupAt) < dhtPeerLookupCooldown {
+		state.nextAddressLookupAt = state.lastAddressLookupAt.Add(dhtPeerLookupCooldown)
+		n.retries[id] = state
+		n.recoveryMu.Unlock()
+		return false, nil
+	}
+	state.lastAddressLookupAt = now
+	state.nextAddressLookupAt = now.Add(dhtPeerLookupCooldown)
+	state.addressLookupStatus = "querying DHT peer routing"
+	n.retries[id] = state
+	n.recoveryMu.Unlock()
+
+	lookupCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	info, lookupErr := active.FindPeer(lookupCtx, id)
+	if info.ID != "" && info.ID != id {
+		err := fmt.Errorf("DHT returned Peer ID %s for requested %s", info.ID, id)
+		n.setAddressLookupStatus(id, "rejected · Peer ID mismatch", now)
+		return false, err
+	}
+	if n.Connected(id) {
+		n.setAddressLookupStatus(id, "peer authenticated during DHT lookup", now)
+		return false, nil
+	}
+
+	candidateSources := make(map[string]string)
+	for _, address := range info.Addrs {
+		if address != nil {
+			candidateSources[address.String()] = "dht-peer-routing"
+		}
+	}
+	for _, address := range n.host.Peerstore().Addrs(id) {
+		if address == nil {
+			continue
+		}
+		// Peerstore does not retain the provenance of each address. Keep this
+		// label conservative. The local registry expires Peerstore-only hints
+		// sooner because Peerstore does not expose their original receipt time.
+		source := "libp2p-peerstore"
+		if previous := candidateSources[address.String()]; previous == "dht-peer-routing" {
+			source = previous
+		}
+		candidateSources[address.String()] = source
+	}
+	candidateAddresses := make([]string, 0, len(candidateSources))
+	for raw := range candidateSources {
+		candidateAddresses = append(candidateAddresses, raw)
+	}
+	slices.Sort(candidateAddresses)
+	if len(candidateAddresses) > maxRoutingAddressHints {
+		candidateAddresses = candidateAddresses[:maxRoutingAddressHints]
+	}
+	known := make(map[string]struct{})
+	if record, ok := n.registry.peerRecord(id.String()); ok {
+		for _, address := range record.Addresses {
+			known[canonicalHintAddress(address)] = struct{}{}
+		}
+		for _, address := range record.LastSuccessfulAddresses {
+			known[canonicalHintAddress(address.Address)] = struct{}{}
+		}
+		for _, hint := range record.RoutingAddressHints {
+			if validRoutingAddressHint(hint, id.String(), now) {
+				known[canonicalHintAddress(hint.Address)] = struct{}{}
+			}
+		}
+	}
+	newBySource := map[string][]string{}
+	for _, raw := range candidateAddresses {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			continue
+		}
+		source := candidateSources[raw]
+		lookupRecord := PeerRecord{PeerID: id.String(), Source: source, Confidence: "indirect", LastSeen: now, Addresses: []string{raw}}
+		if len(n.recoveryPolicy.filterRecordAddresses(lookupRecord, now)) == 0 {
+			continue
+		}
+		if _, exists := known[canonicalHintAddress(address.String())]; !exists {
+			newBySource[source] = append(newBySource[source], address.String())
+		}
+	}
+	newAddressCount := 0
+	for _, addresses := range newBySource {
+		newAddressCount += len(addresses)
+	}
+	if newAddressCount == 0 {
+		status := "no new policy-approved addresses"
+		if lookupErr != nil {
+			status = "lookup failed · " + displayError(lookupErr).Error()
+		} else if len(candidateAddresses) == 0 {
+			status = "lookup returned no addresses"
+		} else {
+			status = "no new address · DHT result unchanged"
+		}
+		n.setAddressLookupStatus(id, status, now)
+		return false, lookupErr
+	}
+	newMultiaddrs := make([]multiaddr.Multiaddr, 0, newAddressCount)
+	stored := 0
+	for _, source := range []string{"dht-peer-routing", "libp2p-peerstore"} {
+		addresses := newBySource[source]
+		if len(addresses) == 0 {
+			continue
+		}
+		if len(addresses) > maxRoutingAddressHints-len(newMultiaddrs) {
+			addresses = addresses[:maxRoutingAddressHints-len(newMultiaddrs)]
+		}
+		if n.registry.observeRoutingAddressHints(id.String(), addresses, source, now) {
+			stored += len(addresses)
+			for _, address := range addresses {
+				if parsed, err := multiaddr.NewMultiaddr(address); err == nil {
+					newMultiaddrs = append(newMultiaddrs, parsed)
+				}
+			}
+		}
+	}
+	if stored == 0 {
+		n.setAddressLookupStatus(id, "address rejected by bounded peer registry", now)
+		return false, errors.New("DHT address result was rejected by the local peer registry")
+	}
+	n.host.Peerstore().AddAddrs(id, newMultiaddrs, peerstore.TempAddrTTL)
+	n.requestRegistrySave()
+	status := fmt.Sprintf("found %d new unverified address candidate(s)", stored)
+	switch {
+	case len(newBySource["dht-peer-routing"]) > 0 && len(newBySource["libp2p-peerstore"]) > 0:
+		status += " via DHT peer routing and Peerstore"
+	case len(newBySource["dht-peer-routing"]) > 0:
+		status += " via DHT peer routing"
+	default:
+		status += " in libp2p Peerstore"
+	}
+	n.setAddressLookupStatus(id, status, now)
+	n.emit(Event{Kind: "recovery-address-refreshed", PeerID: id, Connections: n.ConnectionCount()})
+	return true, nil
+}
+
+func canonicalHintAddress(raw string) string {
+	address, err := multiaddr.NewMultiaddr(raw)
+	if err != nil {
+		return raw
+	}
+	if base, _ := peer.SplitAddr(address); base != nil {
+		return base.String()
+	}
+	return address.String()
+}
+
+func (n *Node) setAddressLookupStatus(id peer.ID, status string, at time.Time) {
+	n.recoveryMu.Lock()
+	state := n.retries[id]
+	state.addressLookupStatus = status
+	if !at.IsZero() {
+		state.lastAddressLookupAt = at
+	}
+	n.retries[id] = state
+	n.recoveryMu.Unlock()
 }
 
 func coordinationDeferralReason(err error) string {
@@ -685,6 +958,14 @@ func recoveryHintFingerprint(record PeerRecord, exists bool) string {
 		fingerprint.WriteString(address.Address)
 		fingerprint.WriteByte(0)
 		fmt.Fprint(&fingerprint, address.LastSuccessful.UnixNano())
+	}
+	for _, hint := range record.RoutingAddressHints {
+		fingerprint.WriteByte(0)
+		fingerprint.WriteString(hint.Source)
+		fingerprint.WriteByte(0)
+		fingerprint.WriteString(hint.Address)
+		fingerprint.WriteByte(0)
+		fmt.Fprint(&fingerprint, hint.Received.UnixNano())
 	}
 	return fingerprint.String()
 }

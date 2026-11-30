@@ -1671,6 +1671,15 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 	if info.Recovery.LastSuccessfulStrategy != "" {
 		lines = append(lines, "Last success   "+info.Recovery.LastSuccessfulStrategy)
 	}
+	if info.Recovery.AddressLookupStatus != "" {
+		lines = append(lines, wrapText("DHT refresh    "+info.Recovery.AddressLookupStatus, width-2)...)
+	}
+	if !info.Recovery.LastAddressLookup.IsZero() {
+		lines = append(lines, "Refresh time   "+updatedString(info.Recovery.LastAddressLookup))
+	}
+	if !info.Recovery.NextAddressLookup.IsZero() {
+		lines = append(lines, "Next refresh   "+updatedString(info.Recovery.NextAddressLookup))
+	}
 	if info.Recovery.LastError != "" {
 		lines = append(lines, wrapText("Last failure   "+info.Recovery.LastError, width-2)...)
 	}
@@ -2319,6 +2328,8 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Connection failed"
 	case "recovery-connect-failed":
 		label = "Recovery connection failed"
+	case "recovery-address-refreshed":
+		label = "Unverified address hint added"
 	case "reachability-changed":
 		label = "Network reachability " + nonempty(event.Reachability) + " · IPv4 " + nonempty(event.IPv4Reachability) + " · IPv6 " + nonempty(event.IPv6Reachability)
 		if event.ReachabilitySource != "" {
@@ -2404,7 +2415,7 @@ func formatEvent(at time.Time, event node.Event) string {
 		label += " · " + event.Err.Error()
 	}
 	style := mutedStyle
-	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" {
+	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" || event.Kind == "recovery-address-refreshed" {
 		style = connectedStyle
 	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
 		style = warningStyle

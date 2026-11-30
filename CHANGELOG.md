@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.11.6 — Persistent Rendezvous (research)
+
+- Reuse the existing Kademlia `FindPeer` path after ordinary Recovery dialing fails; do not add a custom DHT record, protocol, signed-record format, or central rendezvous service.
+- Persist up to eight source-labeled, unverified routing address hints per peer for at most 30 minutes for DHT results and five minutes for Peerstore-only candidates. Enforce the existing Smart Recovery address policy before storing or dialing them; identical results do not refresh their TTL.
+- Limit address refresh to a five-minute per-peer cooldown and at most eight historical lookup candidates in the existing Recovery worker. Preserve libp2p's dial backoff and identity authentication.
+- Re-advertise the existing Discovery namespace after material local address changes with debounce, jitter, and a minimum publish interval; retain the normal advertisement refresh.
+- Show the latest address refresh result and its cooldown in peer details. Keep historical, indirect, and active-connection addresses distinct.
+- Add a local three-node regression test for endpoint change, recovery through a reachable DHT peer, and continued A-B connectivity after the helper stops. Shared-DHT WAN retesting is blocked because automatic discovery cannot be confined to A/B/C; no WAN result is claimed.
+- See [Persistent Rendezvous Research](docs/persistent-rendezvous-research.md) for the DHT audit, design alternatives, trust boundaries, and validation limits.
+
 ## v0.5.11.5.1 — Connectivity Bugfix (research)
 
 - Tie the port-mapping manager to the node lifecycle so cancellation stops its worker and triggers best-effort cleanup of only its owned finite leases.

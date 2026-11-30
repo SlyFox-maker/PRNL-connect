@@ -43,6 +43,10 @@ func (n *Node) runAddressUpdates() {
 				continue
 			}
 			last = current
+			select {
+			case n.discoveryWake <- struct{}{}:
+			default:
+			}
 			n.refreshCoordinationCandidates()
 			n.wakeRecovery()
 			revision := n.control.BumpRevision()

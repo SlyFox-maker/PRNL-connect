@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"slices"
 	"sort"
@@ -47,8 +48,10 @@ const (
 	// DiscoveryNamespace is the rendezvous namespace used by all Pornaul v0.2 peers.
 	DiscoveryNamespace = "pornaul-v0.2"
 
-	discoveryInterval = 5 * time.Second
-	operationTimeout  = 12 * time.Second
+	discoveryInterval        = 5 * time.Second
+	operationTimeout         = 12 * time.Second
+	discoveryAddrDebounce    = 15 * time.Second
+	discoveryAddrMinInterval = 5 * time.Minute
 )
 
 // Options configures one Pornaul node.
@@ -209,6 +212,7 @@ type Node struct {
 	recoveryPolicy       *recoveryAddressPolicy
 	recoveryStatus       RecoveryStatus
 	recoveryWake         chan struct{}
+	discoveryWake        chan struct{}
 	relayPolicyWake      chan struct{}
 	dialSem              chan struct{}
 	networkMonitor       *networkChangeMonitor
@@ -478,6 +482,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		coordinationNegative: make(map[string]coordinatorRejectionState),
 		recoveryPolicy:       recoveryPolicy,
 		recoveryWake:         make(chan struct{}, 1),
+		discoveryWake:        make(chan struct{}, 1),
 		relayPolicyWake:      make(chan struct{}, 1),
 		reachability:         newReachabilityManager(),
 		networkMonitor:       newNetworkChangeMonitor(nil),
@@ -568,7 +573,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.11.5.1"
+		version = "0.5.11.6"
 	}
 	n.control = control.New(h, version, roles)
 	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
@@ -940,6 +945,7 @@ func (n *Node) Snapshot() Snapshot {
 		peerInfo := n.host.Peerstore().PeerInfo(id)
 		connections := n.host.Network().ConnsToPeer(id)
 		addressDetails := makePeerAddressDetails(connections, peerInfo.Addrs, registryByID[id].Addresses, registryByID[id].LastSuccessfulAddresses, registryByID[id].Source, time.Now())
+		addressDetails = addRoutingAddressHints(addressDetails, registryByID[id].RoutingAddressHints, id.String(), time.Now())
 		addresses := make([]string, 0, len(addressDetails))
 		for _, detail := range addressDetails {
 			addresses = append(addresses, detail.Address)
@@ -1053,10 +1059,26 @@ func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explici
 	if n.Connected(id) {
 		return nil
 	}
-	info := n.host.Peerstore().PeerInfo(id)
+	info := peer.AddrInfo{ID: id}
+	if explicit {
+		info.Addrs = n.host.Peerstore().Addrs(id)
+	}
+	var foundRecord bool
 	for _, record := range n.registry.peerSnapshot() {
 		if record.PeerID == id.String() {
-			info.Addrs = append(info.Addrs, usableRecordAddresses(record, time.Now())...)
+			foundRecord = true
+			if explicit {
+				info.Addrs = append(info.Addrs, usableRecordAddresses(record, time.Now())...)
+				for _, hint := range record.RoutingAddressHints {
+					if validRoutingAddressHint(hint, record.PeerID, time.Now()) {
+						if address, err := multiaddr.NewMultiaddr(hint.Address); err == nil {
+							info.Addrs = append(info.Addrs, address)
+						}
+					}
+				}
+			} else {
+				info.Addrs = n.recoveryAddresses(record, time.Now())
+			}
 			if n.relayDiagnostic && time.Since(record.LastSeen) < 10*time.Minute && n.Connected(n.forcedRelay.relayPeer()) {
 				if circuit := n.forcedRelay.circuitHint(id); circuit != nil {
 					info.Addrs = append(info.Addrs, circuit)
@@ -1065,8 +1087,12 @@ func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explici
 			break
 		}
 	}
+	if !explicit && !foundRecord {
+		return fmt.Errorf("no local peer record for %s; refresh it through DHT or add an entry point", id)
+	}
+	info.Addrs = uniqueMultiaddrs(info.Addrs)
 	if len(info.Addrs) == 0 {
-		return fmt.Errorf("no usable known addresses for peer %s; add a current entry point", id)
+		return fmt.Errorf("no usable policy-approved addresses for peer %s; waiting for a DHT peer-routing result or add a current entry point", id)
 	}
 	connectCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -1269,6 +1295,7 @@ func (n *Node) startDiscovery(active *dht.IpfsDHT) {
 func (n *Node) runDiscovery(runCtx context.Context, active *dht.IpfsDHT, discovery *routingdiscovery.RoutingDiscovery) {
 	defer n.workers.Done()
 	nextAdvertisement := time.Time{}
+	lastAdvertisement := time.Time{}
 	for runCtx.Err() == nil {
 		if active.RoutingTable().Size() > 0 {
 			if nextAdvertisement.IsZero() || time.Now().After(nextAdvertisement) {
@@ -1280,7 +1307,8 @@ func (n *Node) runDiscovery(runCtx context.Context, active *dht.IpfsDHT, discove
 					if interval <= 0 {
 						interval = discoveryInterval
 					}
-					nextAdvertisement = time.Now().Add(interval)
+					lastAdvertisement = time.Now()
+					nextAdvertisement = lastAdvertisement.Add(interval)
 				} else {
 					nextAdvertisement = time.Now().Add(discoveryInterval)
 				}
@@ -1310,9 +1338,43 @@ func (n *Node) runDiscovery(runCtx context.Context, active *dht.IpfsDHT, discove
 			cancel()
 		}
 	nextCycle:
-		if !waitContext(runCtx, discoveryInterval) {
+		wait := discoveryInterval
+		if !nextAdvertisement.IsZero() && time.Until(nextAdvertisement) > 0 {
+			wait = min(wait, time.Until(nextAdvertisement))
+		}
+		if !waitDiscovery(runCtx, wait, n.discoveryWake, func() {
+			due := time.Now().Add(discoveryAddrDebounce + time.Duration(rand.Int64N(int64(30*time.Second))))
+			if !lastAdvertisement.IsZero() {
+				earliest := lastAdvertisement.Add(discoveryAddrMinInterval + time.Duration(rand.Int64N(int64(30*time.Second))))
+				if earliest.After(due) {
+					due = earliest
+				}
+			}
+			if nextAdvertisement.IsZero() || due.Before(nextAdvertisement) {
+				nextAdvertisement = due
+			}
+		}) {
 			return
 		}
+	}
+}
+
+func waitDiscovery(ctx context.Context, duration time.Duration, wake <-chan struct{}, onWake func()) bool {
+	if duration <= 0 {
+		duration = time.Millisecond
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-wake:
+		if onWake != nil {
+			onWake()
+		}
+		return true
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -1336,7 +1398,9 @@ func (n *Node) noteDiscovered(info peer.AddrInfo) {
 	for _, address := range info.Addrs {
 		addresses = append(addresses, address.String())
 	}
-	updated := n.registry.observeHint(control.PeerHint{PeerID: id.String(), Addresses: addresses}, "dht", time.Now())
+	now := time.Now()
+	updated := n.registry.observeHint(control.PeerHint{PeerID: id.String(), Addresses: addresses}, "dht", now)
+	updated = n.registry.observeRoutingAddressHints(id.String(), addresses, "dht-provider", now) || updated
 	if updated {
 		n.requestRegistrySave()
 	}

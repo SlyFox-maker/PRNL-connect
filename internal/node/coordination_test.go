@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,8 +49,12 @@ func TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure(t *testing.T) {
 	badCoordinator, goodCoordinator := start(badKey, idB), start(goodKey, "")
 	a := start(keyA, idB)
 	b := start(keyB, idA)
-	// Keep B passive while A's one Recovery attempt tries an unreachable
-	// coordinator first and then the alternate that is connected to B.
+	// Hold both Recovery attempts until the fixture has installed the intended
+	// coordinator ranking. Discovery can now learn B as soon as the DHT links
+	// are formed, so relying on a later explicit hint would race the test setup.
+	a.recoveryMu.Lock()
+	a.retries[b.host.ID()] = retryState{next: time.Now().Add(time.Minute)}
+	a.recoveryMu.Unlock()
 	b.recoveryMu.Lock()
 	b.retries[a.host.ID()] = retryState{next: time.Now().Add(time.Minute)}
 	b.recoveryMu.Unlock()
@@ -62,19 +67,31 @@ func TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure(t *testing.T) {
 	connect(a, badCoordinator)
 	connect(a, goodCoordinator)
 	connect(b, goodCoordinator)
-	// Keep the intentionally unsuitable coordinator first under Smart Recovery's
-	// freshness ranking so this fixture continues to exercise fallback.
-	a.registry.mu.Lock()
-	badRecord := a.registry.peers[badCoordinator.PeerID()]
-	badRecord.PeerID, badRecord.Source, badRecord.Confidence, badRecord.LastSeen = badCoordinator.PeerID(), badCoordinator.PeerID(), "direct", time.Now()
-	a.registry.peers[badCoordinator.PeerID()] = badRecord
-	goodRecord := a.registry.peers[goodCoordinator.PeerID()]
-	goodRecord.PeerID, goodRecord.Source, goodRecord.Confidence, goodRecord.LastSeen = goodCoordinator.PeerID(), goodCoordinator.PeerID(), "direct", time.Now().Add(-time.Minute)
-	a.registry.peers[goodCoordinator.PeerID()] = goodRecord
-	a.registry.mu.Unlock()
+	if err := waitFor(5*time.Second, func() bool {
+		_, badKnown := a.control.RemoteState(badCoordinator.host.ID())
+		_, goodKnown := a.control.RemoteState(goodCoordinator.host.ID())
+		return badKnown && goodKnown
+	}); err != nil {
+		t.Fatalf("coordinator control states were not ready: %v", err)
+	}
 	// Simulate an authenticated DHT hint. The direct connection remains
 	// blocked by the per-peer test gate until Recovery invokes coordination.
 	a.noteDiscovered(peer.AddrInfo{ID: b.host.ID(), Addrs: b.host.Addrs()})
+	// Seed one controlled negative result before enabling A's automatic
+	// Recovery. Discovery can learn B immediately now, so waiting for the
+	// background worker to race into the unsuitable coordinator was flaky.
+	if _, err := a.coordination.Coordinate(ctx, b.host.ID(), []peer.ID{badCoordinator.host.ID()}); err == nil || !strings.Contains(err.Error(), "coordinator is not connected to target") {
+		t.Fatalf("expected the coordinator to reject a target it cannot reach, got %v", err)
+	}
+	a.cacheCoordinatorRejections(b.host.ID())
+	negativeKey := coordinationNegativeKey(b.host.ID(), badCoordinator.host.ID())
+	a.recoveryMu.Lock()
+	negative := a.coordinationNegative[negativeKey]
+	delete(a.retries, b.host.ID())
+	a.recoveryMu.Unlock()
+	if negative.failures != 1 || !negative.next.After(time.Now()) {
+		t.Fatalf("first target-connectivity rejection was not cached with backoff: %+v", negative)
+	}
 	a.wakeRecovery()
 	if err := waitFor(20*time.Second, func() bool {
 		return a.host.Network().Connectedness(b.host.ID()) == network.Connected && b.host.Network().Connectedness(a.host.ID()) == network.Connected
@@ -113,14 +130,6 @@ func TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure(t *testing.T) {
 	}
 	if successfulCoordinator != goodCoordinator.host.ID() {
 		t.Fatalf("Recovery did not fall back to the alternate coordinator: got %s want %s; sessions=%+v", successfulCoordinator, goodCoordinator.PeerID(), a.Snapshot().Coordination)
-	}
-	a.cacheCoordinatorRejections(b.host.ID())
-	negativeKey := coordinationNegativeKey(b.host.ID(), badCoordinator.host.ID())
-	a.recoveryMu.Lock()
-	negative := a.coordinationNegative[negativeKey]
-	a.recoveryMu.Unlock()
-	if negative.failures != 1 || !negative.next.After(time.Now()) {
-		t.Fatalf("first target-connectivity rejection was not cached with backoff: %+v", negative)
 	}
 	a.cacheCoordinatorRejections(b.host.ID())
 	a.recoveryMu.Lock()
