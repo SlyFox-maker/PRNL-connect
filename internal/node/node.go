@@ -71,19 +71,23 @@ type Options struct {
 
 // Event describes a connection or discovery event for the CLI or a future local API.
 type Event struct {
-	Kind               string
-	PeerID             peer.ID
-	NextHop            peer.ID
-	Connections        int
-	RTT                time.Duration
-	Err                error
-	Roles              []string
-	Revision           uint64
-	Reachability       string
-	ReachabilitySource string
-	IPv4Reachability   string
-	IPv6Reachability   string
-	Coordination       *coordination.Session
+	Kind                   string
+	PeerID                 peer.ID
+	NextHop                peer.ID
+	Connections            int
+	RTT                    time.Duration
+	Err                    error
+	Roles                  []string
+	Revision               uint64
+	Reachability           string
+	ReachabilitySource     string
+	IPv4Reachability       string
+	IPv6Reachability       string
+	NetworkState           string
+	NetworkGeneration      uint64
+	NetworkChangeReason    string
+	NetworkChangeConfirmed bool
+	Coordination           *coordination.Session
 }
 
 // PeerSummary is a read-only view of one peer known to the routing or connection layers.
@@ -133,6 +137,7 @@ type Snapshot struct {
 	ReachabilitySource        string
 	ReachabilityChecked       time.Time
 	AddressReachability       []AddressReachability
+	Network                   NetworkStatus
 	DHTMode                   string
 	DHTServing                bool
 	ControlReady              bool
@@ -196,7 +201,9 @@ type Node struct {
 	recoveryPolicy       *recoveryAddressPolicy
 	recoveryStatus       RecoveryStatus
 	recoveryWake         chan struct{}
+	relayPolicyWake      chan struct{}
 	dialSem              chan struct{}
+	networkMonitor       *networkChangeMonitor
 	relayMu              sync.RWMutex
 	relayService         *relay.Relay
 	relayStats           *relayServiceStats
@@ -435,7 +442,9 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		coordinationNegative: make(map[string]coordinatorRejectionState),
 		recoveryPolicy:       recoveryPolicy,
 		recoveryWake:         make(chan struct{}, 1),
+		relayPolicyWake:      make(chan struct{}, 1),
 		reachability:         newReachabilityManager(),
+		networkMonitor:       newNetworkChangeMonitor(nil),
 		dialSem:              make(chan struct{}, 2),
 		relayLimits:          limits,
 		relaySource:          source,
@@ -813,6 +822,7 @@ func (n *Node) Snapshot() Snapshot {
 		ReachabilitySource:        reachability.Source,
 		ReachabilityChecked:       reachability.LastChecked,
 		AddressReachability:       statuses,
+		Network:                   n.networkMonitor.Snapshot(),
 		DHTMode:                   "auto-server",
 		DHTServing:                dhtServing,
 		ControlReady:              controlReady,

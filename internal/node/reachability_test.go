@@ -84,6 +84,7 @@ func TestReachabilityManagerConcurrentSnapshots(t *testing.T) {
 			for j := 0; j < 100; j++ {
 				if i%2 == 0 {
 					m.updateConfirmed([]multiaddr.Multiaddr{address}, nil, nil, time.Now())
+					m.setNetworkGeneration(uint64(j + 1))
 				} else {
 					_ = m.snapshot(time.Now())
 				}
@@ -91,6 +92,50 @@ func TestReachabilityManagerConcurrentSnapshots(t *testing.T) {
 		}(i)
 	}
 	workers.Wait()
+}
+
+func TestNetworkGenerationMakesPreviousReachabilityAndIdentifyObservationsStale(t *testing.T) {
+	m := newReachabilityManager()
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	public := multiaddr.StringCast("/ip4/8.8.8.8/udp/4001/quic-v1")
+	observed := multiaddr.StringCast("/ip4/198.51.100.24/udp/4001/quic-v1")
+	m.setListening([]multiaddr.Multiaddr{public})
+	m.updateGlobal(network.ReachabilityPublic, now)
+	m.updateConfirmed([]multiaddr.Multiaddr{public}, nil, nil, now)
+	if !m.observe(observed, source, now) {
+		t.Fatal("Identify observation was not recorded")
+	}
+	if snapshot := m.snapshot(now); snapshot.Global != "public" || !snapshot.Current || len(snapshot.PublicAddresses) != 1 {
+		t.Fatalf("initial reachability evidence = %+v", snapshot)
+	}
+	m.setNetworkGeneration(1)
+	snapshot := m.snapshot(now.Add(time.Second))
+	if snapshot.NetworkGeneration != 1 || snapshot.Global != "unknown" || snapshot.Current || len(snapshot.PublicAddresses) != 0 {
+		t.Fatalf("previous reachability was trusted in new network generation: %+v", snapshot)
+	}
+	if len(snapshot.Observed) != 1 || snapshot.Observed[0].Status != "stale · unconfirmed" {
+		t.Fatalf("Identify observation was not retained as stale history: %+v", snapshot.Observed)
+	}
+	for _, address := range snapshot.Addresses {
+		if address.Status != "unknown" || address.Source != "stale" || address.Current {
+			t.Fatalf("old address check remained current: %+v", address)
+		}
+	}
+	if !m.updateConfirmed([]multiaddr.Multiaddr{public}, nil, nil, now.Add(2*time.Second)) {
+		t.Fatal("fresh confirmation in the new generation was not a state change")
+	}
+	snapshot = m.snapshot(now.Add(2 * time.Second))
+	if snapshot.Global != "public" || !snapshot.Current || len(snapshot.PublicAddresses) != 1 {
+		t.Fatalf("fresh reachability did not restore the current result: %+v", snapshot)
+	}
 }
 
 func TestControlFamilyReachabilityDoesNotPublishNegativeV2AsPrivate(t *testing.T) {

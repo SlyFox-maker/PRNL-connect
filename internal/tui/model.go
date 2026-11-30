@@ -1291,6 +1291,16 @@ func (m model) renderOverview(width int) []string {
 	if roles == "" {
 		roles = "unknown"
 	}
+	networkState := nonempty(m.status.Network.State)
+	if m.status.Network.Monitoring == "snapshot unavailable" {
+		networkState += " · monitor snapshot unavailable"
+	}
+	networkChangeConfidence := "—"
+	if !m.status.Network.LastChange.IsZero() && m.status.Network.ChangeConfirmed {
+		networkChangeConfidence = "confirmed"
+	} else if !m.status.Network.LastChange.IsZero() {
+		networkChangeConfidence = "possible / recheck"
+	}
 	lines := []string{
 		headingStyle.Render("LOCAL NODE"),
 		"Mode           " + colorTextStyle.Render(m.status.Mode),
@@ -1300,6 +1310,11 @@ func (m model) renderOverview(width int) []string {
 		"IPv4 Reachability     " + reachabilityStyle(m.status.IPv4Reachability),
 		"IPv6 Reachability     " + reachabilityStyle(m.status.IPv6Reachability),
 		"Last checked          " + checkedTime(m.status.ReachabilityChecked),
+		"Local network         " + networkState + " · local route view only",
+		fmt.Sprintf("Network generation   %d · %s", m.status.Network.Generation, nonempty(m.status.Network.ChangeReason)),
+		"Last network change   " + checkedTime(m.status.Network.LastChange) + " · " + networkChangeConfidence,
+		"Recovery notified     " + checkedTime(m.status.Network.RecoveryNotified),
+		"Reachability refresh  " + nonempty(m.status.Network.ReachabilityReassessment),
 		"Relay Service         " + nonempty(m.status.Relay.ServiceStatus),
 		"Relay policy          " + nonempty(m.status.Relay.Mode),
 		"Relay Auto eligibility " + autoRelayEligibilityLabel(m.status.Relay),
@@ -2280,6 +2295,11 @@ func formatEvent(at time.Time, event node.Event) string {
 		}
 	case "reachability-subscription-failed":
 		label = "Reachability updates unavailable"
+	case "network-changed":
+		label = fmt.Sprintf("Local network recheck · generation %d · %s", event.NetworkGeneration, nonempty(event.NetworkChangeReason))
+		if event.NetworkChangeConfirmed {
+			label = fmt.Sprintf("Local network changed · generation %d · %s", event.NetworkGeneration, nonempty(event.NetworkChangeReason))
+		}
 	case "relay-reservation-established":
 		label = "Relay reservation established"
 	case "relay-reservation-lost":

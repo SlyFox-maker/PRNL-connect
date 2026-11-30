@@ -90,21 +90,33 @@ func (n *Node) runRelayPolicy() {
 	state := relayPolicyState{}
 	lastReportedReason := ""
 	lastReportedAt := time.Time{}
+	evaluate := func() {
+		now := time.Now()
+		eligible, reason := n.autoRelayEligibility(now)
+		if !eligible && (reason != lastReportedReason || now.Sub(lastReportedAt) >= 5*time.Minute) {
+			n.emit(Event{Kind: "relay-policy-wait", PeerID: n.host.ID(), Err: errors.New(reason), Connections: n.ConnectionCount()})
+			lastReportedReason, lastReportedAt = reason, now
+		}
+		if eligible {
+			lastReportedReason = ""
+		}
+		n.reconcileRelayPolicy(&state, eligible, now)
+	}
 	for {
 		select {
 		case <-n.ctx.Done():
 			return
 		case <-timer.C:
-			now := time.Now()
-			eligible, reason := n.autoRelayEligibility(now)
-			if !eligible && (reason != lastReportedReason || now.Sub(lastReportedAt) >= 5*time.Minute) {
-				n.emit(Event{Kind: "relay-policy-wait", PeerID: n.host.ID(), Err: errors.New(reason), Connections: n.ConnectionCount()})
-				lastReportedReason, lastReportedAt = reason, now
+			evaluate()
+			timer.Reset(relayPolicyInterval + time.Duration(rand.IntN(10))*time.Second)
+		case <-n.relayPolicyWake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
-			if eligible {
-				lastReportedReason = ""
-			}
-			n.reconcileRelayPolicy(&state, eligible, now)
+			evaluate()
 			timer.Reset(relayPolicyInterval + time.Duration(rand.IntN(10))*time.Second)
 		}
 	}

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.11.3 — Network Change Detection (development)
+
+- Add a cancellable, bounded local network snapshot monitor driven by the existing Reachability worker; poll interface/address state and OS-selected IPv4/IPv6 routes without external health-check services or emitted UDP datagrams.
+- Debounce stable changes, ignore common virtual/container interface churn unless it supplies the selected route, and treat a long process pause as an unconfirmed recheck rather than proof of network loss or recovery.
+- Introduce a local Network Generation. Previous AutoNAT evidence, Identify observations, STUN observations, and coordination candidates become stale for current decisions while persisted peer history remains intact.
+- Reuse existing Recovery, STUN probe queue, relay policy, and Control State synchronization. Do not close live connections, reset libp2p dial backoff, recreate the host, or replace listeners.
+- Show local route state, generation, last change/reason, recovery notification, and reachability reassessment in Overview and headless status. Continue to label route selection separately from Internet reachability.
+- Add debounce, route/interface change, long-pause, generation invalidation, provider-backoff, Recovery wake, and TUI tests.
+- No dependency, firewall, router, route, port-forwarding, or public-IP service changes. No WAN testing was performed for this candidate; QUIC migration is not claimed.
+
 ## v0.5.11.2 — Smart Recovery (development)
 
 - Keep a single bounded Recovery worker and preserve per-peer exponential backoff while allowing a genuinely new endpoint to bring that peer forward, subject to a 15-second per-peer hint cooldown.

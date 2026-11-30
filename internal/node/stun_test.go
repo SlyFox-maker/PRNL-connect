@@ -10,6 +10,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/pornaul/pornaul/internal/control"
 )
 
 func TestNodeSharesQUICSocketForSTUNAndChangesPolicy(t *testing.T) {
@@ -137,6 +138,58 @@ func TestAutoSTUNDoesNotRequireExistingProvider(t *testing.T) {
 	}
 	if autoSTUNEligible(nil) {
 		t.Fatal("Auto STUN should remain inactive without a confirmed public endpoint")
+	}
+}
+
+func TestNetworkGenerationStalesSTUNObservationsAndResetsProviderBackoff(t *testing.T) {
+	old := STUNObservation{NetworkGeneration: 3, Status: "observed · unverified"}
+	if got := withCurrentNetworkGeneration(old, 4); got.Status != "stale · unverified" || old.Status != "observed · unverified" {
+		t.Fatalf("old STUN observation was not presented as stale without mutating history: got=%+v old=%+v", got, old)
+	}
+	current := STUNObservation{NetworkGeneration: 4, Status: "observed · unverified"}
+	if got := withCurrentNetworkGeneration(current, 4); got.Status != "observed · unverified" {
+		t.Fatalf("current STUN observation was incorrectly marked stale: %+v", got)
+	}
+
+	id := registryTestID(t)
+	peerID, err := peer.Decode(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := "/ip4/1.1.1.1/udp/41000"
+	state := control.State{
+		PeerID:          id,
+		ListenAddresses: []string{candidate + "/quic-v1/p2p/" + id},
+		STUN:            &control.STUNState{Supported: true, ServiceReady: true, Candidates: []string{candidate}},
+	}
+	monitor := newNetworkChangeMonitor(nil)
+	monitor.mu.Lock()
+	monitor.status.Generation = 4
+	monitor.mu.Unlock()
+	key := id + "\x00" + candidate
+	n := &Node{
+		networkMonitor: monitor,
+		stunBackoffs:   map[string]stunProbeBackoff{key: {attempts: 8, next: time.Now().Add(time.Hour), networkGeneration: 3}},
+		stunProbeQueue: make(chan stunProbe, 1),
+	}
+	n.observeSTUNProvider(peerID, state)
+	backoff := n.stunBackoffs[key]
+	if backoff.networkGeneration != 4 || backoff.attempts != 1 || !backoff.next.After(time.Now()) {
+		t.Fatalf("network change did not reset just this provider's bounded probe backoff: %+v", backoff)
+	}
+	select {
+	case probe := <-n.stunProbeQueue:
+		if probe.networkGeneration != 4 || probe.peer != peerID {
+			t.Fatalf("queued STUN probe has stale provenance: %+v", probe)
+		}
+	default:
+		t.Fatal("fresh-generation provider probe was not queued")
+	}
+	n.observeSTUNProvider(peerID, state)
+	select {
+	case probe := <-n.stunProbeQueue:
+		t.Fatalf("provider backoff allowed an immediate duplicate probe: %+v", probe)
+	default:
 	}
 }
 

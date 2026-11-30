@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.11.2"
+const version = "0.5.11.3"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -258,6 +258,22 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 	fmt.Println("DHT mode: auto-server")
 	reachability := peer.Snapshot()
 	fmt.Printf("Network reachability: %s (IPv4: %s, IPv6: %s; source: %s)\n", reachability.Reachability, reachability.IPv4Reachability, reachability.IPv6Reachability, reachability.ReachabilitySource)
+	localNetwork := reachability.Network
+	lastNetworkChange := "none"
+	if !localNetwork.LastChange.IsZero() {
+		lastNetworkChange = localNetwork.LastChange.Local().Format("2006-01-02 15:04:05")
+	}
+	changeReason := "none"
+	if localNetwork.ChangeReason != "" {
+		changeReason = localNetwork.ChangeReason
+	}
+	recoveryNotice := "none"
+	if !localNetwork.RecoveryNotified.IsZero() {
+		recoveryNotice = localNetwork.RecoveryNotified.Local().Format("2006-01-02 15:04:05")
+	}
+	fmt.Printf("Local network: %s (generation %d; route selection only, not Internet reachability)\n", localNetwork.State, localNetwork.Generation)
+	fmt.Printf("Last network change: %s; reason: %s; confirmed: %t\n", lastNetworkChange, changeReason, localNetwork.ChangeConfirmed)
+	fmt.Printf("Network monitor: %s; Recovery notified: %s; reachability reassessment: %s\n", localNetwork.Monitoring, recoveryNotice, localNetwork.ReachabilityReassessment)
 	fmt.Printf("Active connections: %d\n", peer.ConnectionCount())
 	recovery := peer.Snapshot().Recovery
 	fmt.Printf("Recovery: %s (%d candidates)\n", recovery.State, recovery.Candidates)
@@ -347,6 +363,12 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 				fmt.Printf("Peer registry was not loaded: %v; existing file preserved\n", event.Err)
 			case "reachability-changed":
 				fmt.Printf("Network reachability: %s (IPv4: %s, IPv6: %s; source: %s)\n", event.Reachability, event.IPv4Reachability, event.IPv6Reachability, event.ReachabilitySource)
+			case "network-changed":
+				label := "recheck"
+				if event.NetworkChangeConfirmed {
+					label = "changed"
+				}
+				fmt.Printf("Local network %s: generation %d (%s)\n", label, event.NetworkGeneration, event.NetworkChangeReason)
 			case "reachability-subscription-failed":
 				fmt.Printf("Reachability monitoring unavailable: %v\n", event.Err)
 			case "stun-state-changed", "stun-policy-changed":

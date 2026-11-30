@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/event"
@@ -12,8 +13,11 @@ import (
 func (n *Node) runReachability(sub event.Subscription) {
 	defer n.workers.Done()
 	defer sub.Close()
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
+	reachabilityTicker := time.NewTicker(5 * time.Minute)
+	defer reachabilityTicker.Stop()
+	networkTicker := time.NewTicker(networkChangePollInterval)
+	defer networkTicker.Stop()
+	n.pollNetworkChange()
 	for {
 		select {
 		case <-n.ctx.Done():
@@ -23,10 +27,13 @@ func (n *Node) runReachability(sub event.Subscription) {
 				return
 			}
 			changed := false
+			autoNATResult := false
 			switch value := incoming.(type) {
 			case event.EvtLocalReachabilityChanged:
+				autoNATResult = true
 				changed = n.reachability.updateGlobal(value.Reachability, time.Now())
 			case event.EvtHostReachableAddrsChanged:
+				autoNATResult = true
 				changed = n.reachability.updateConfirmed(value.Reachable, value.Unreachable, value.Unknown, time.Now())
 			case event.EvtLocalAddressesUpdated:
 				n.reachability.setListening(n.host.Addrs())
@@ -45,13 +52,70 @@ func (n *Node) runReachability(sub event.Subscription) {
 					n.emit(Event{Kind: "external-address-observed", PeerID: value.Peer, Connections: n.ConnectionCount()})
 				}
 			}
+			if autoNATResult {
+				n.updateReachabilityReassessment()
+			}
 			if changed {
 				n.publishReachability()
 			}
-		case <-ticker.C:
+		case <-reachabilityTicker.C:
 			n.publishReachability()
+		case <-networkTicker.C:
+			n.pollNetworkChange()
 		}
 	}
+}
+
+func (n *Node) pollNetworkChange() {
+	if n.networkMonitor == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(n.ctx, 2*time.Second)
+	change, err := n.networkMonitor.Poll(ctx, time.Now())
+	cancel()
+	if err != nil || change == nil {
+		return
+	}
+	n.reachability.setNetworkGeneration(change.status.Generation)
+	if change.initial {
+		n.refreshCoordinationCandidates()
+		return
+	}
+	n.reachability.setListening(n.host.Addrs())
+	n.publishReachability()
+	n.wakeRecoveryAfterNetworkChange(time.Now())
+	n.networkMonitor.SetRecoveryNotified(time.Now())
+	for _, id := range n.host.Network().Peers() {
+		if state, ok := n.control.RemoteState(id); ok {
+			n.observeSTUNProvider(id, state)
+		}
+		n.queueSync(id, true)
+	}
+	select {
+	case n.relayPolicyWake <- struct{}{}:
+	default:
+	}
+	n.emit(Event{
+		Kind:                   "network-changed",
+		PeerID:                 n.host.ID(),
+		Connections:            n.ConnectionCount(),
+		NetworkState:           change.status.State,
+		NetworkGeneration:      change.status.Generation,
+		NetworkChangeReason:    change.status.ChangeReason,
+		NetworkChangeConfirmed: change.status.ChangeConfirmed,
+	})
+}
+
+func (n *Node) updateReachabilityReassessment() {
+	if n.networkMonitor == nil {
+		return
+	}
+	snapshot := n.reachability.snapshot(time.Now())
+	status := "pending fresh libp2p AutoNAT evidence"
+	if snapshot.Current && snapshot.NetworkGeneration == n.networkMonitor.Snapshot().Generation {
+		status = "fresh libp2p AutoNAT evidence received"
+	}
+	n.networkMonitor.SetReachabilityReassessment(status)
 }
 
 func (n *Node) publishReachability() {

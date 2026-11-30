@@ -184,6 +184,20 @@ func TestIdentifyQUICObservationBecomesUnverifiedCoordinationHint(t *testing.T) 
 	if observedCandidate.PeerID == "" {
 		t.Fatalf("no unverified observed endpoint candidate was created: %+v", a.coordCandidates.Diagnostics(a.host.ID()))
 	}
+	a.reachability.setNetworkGeneration(a.reachability.snapshot(time.Now()).NetworkGeneration + 1)
+	a.refreshCoordinationCandidates()
+	if got := a.reachability.snapshot(time.Now()).Observed[0].Status; got != "stale · unconfirmed" {
+		t.Fatalf("previous-generation endpoint did not remain marked stale: %q", got)
+	}
+	for _, candidate := range a.coordCandidates.ForPeer(a.host.ID(), time.Now()) {
+		if candidate.Source == coordination.SourceObserved && candidate.Address == observedCandidate.Address {
+			t.Fatalf("stale observation remained eligible for coordination: %+v", candidate)
+		}
+	}
+	if !a.reachability.observeOnSocket(observed, b.host.ID(), "libp2p-quic-v1", socketID, generation, time.Now()) {
+		t.Fatal("fresh Identify observation after a network change was not recognized")
+	}
+	a.refreshCoordinationCandidates()
 	time.Sleep(5 * time.Millisecond)
 	if a.reachability.observeOnSocket(observed, b.host.ID(), "libp2p-quic-v1", socketID, generation, time.Now()) {
 		t.Fatal("refreshing a duplicate Identify observation unexpectedly created a new record")

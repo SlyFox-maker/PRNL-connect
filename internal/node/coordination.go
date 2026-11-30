@@ -39,10 +39,18 @@ func (n *Node) refreshCoordinationCandidates() {
 	var rejected []string
 	rejectedCount := 0
 	policy := n.coordinationCandidatePolicy()
+	reachability := n.reachability.snapshot(now)
+	networkGeneration := reachability.NetworkGeneration
 	addrs := make(map[string]struct{})
 	confirmed := make(map[string]bool)
-	for _, raw := range n.reachability.snapshot(now).PublicAddresses {
+	currentObserved := make(map[string]bool)
+	for _, raw := range reachability.PublicAddresses {
 		confirmed[raw] = true
+	}
+	for _, observation := range reachability.Observed {
+		if observation.NetworkGeneration == networkGeneration && observation.Status == "observed · unconfirmed" {
+			currentObserved[coordinationAddressKey(observation.Address)] = true
+		}
 	}
 	for _, raw := range n.host.Network().ListenAddresses() {
 		address := raw
@@ -90,6 +98,9 @@ func (n *Node) refreshCoordinationCandidates() {
 				break
 			}
 		}
+		if source != coordination.SourceVerified && !currentObserved[coordinationAddressKey(address.String())] && !n.isCurrentLocalNetworkAddress(address) {
+			continue
+		}
 		socketID := address.String()
 		for i, local := range n.stunLocalSockets {
 			if sameUDPFamily(local, address) {
@@ -113,7 +124,7 @@ func (n *Node) refreshCoordinationCandidates() {
 	}
 	for _, observation := range n.reachability.snapshot(now).Observed {
 		age := now.Sub(observation.LastObserved)
-		if observation.Scope != "global-looking" || observation.Status != "observed · unconfirmed" || observation.Transport != "libp2p-quic-v1" || observation.SocketID == "" || observation.SocketGeneration == 0 || age < 0 || age > 2*time.Minute {
+		if observation.NetworkGeneration != networkGeneration || observation.Scope != "global-looking" || observation.Status != "observed · unconfirmed" || observation.Transport != "libp2p-quic-v1" || observation.SocketID == "" || observation.SocketGeneration == 0 || age < 0 || age > 2*time.Minute {
 			continue
 		}
 		observed, err := ma.NewMultiaddr(observation.Address)
@@ -157,7 +168,7 @@ func (n *Node) refreshCoordinationCandidates() {
 	n.stunMu.RUnlock()
 	for _, observation := range observations {
 		age := now.Sub(observation.Checked)
-		if observation.Status == "failed" || observation.Checked.IsZero() || age < 0 || age > 2*time.Minute || observation.SocketID == "" || observation.SocketGeneration == 0 {
+		if observation.NetworkGeneration != networkGeneration || observation.Status == "failed" || observation.Status == "stale · unverified" || observation.Checked.IsZero() || age < 0 || age > 2*time.Minute || observation.SocketID == "" || observation.SocketGeneration == 0 {
 			continue
 		}
 		address, err := observedQUICAddress(observation.Endpoint)
@@ -184,6 +195,37 @@ func (n *Node) refreshCoordinationCandidates() {
 	}
 	_ = n.coordCandidates.ReplaceWithPolicy(n.host.ID(), candidates, now, policy)
 	n.coordCandidates.SetDiagnostics(n.host.ID(), len(candidates), rejectedCount, rejected, now)
+}
+
+func coordinationAddressKey(raw string) string {
+	address, err := ma.NewMultiaddr(raw)
+	if err != nil {
+		return raw
+	}
+	if _, err := address.ValueForProtocol(ma.P_QUIC_V1); err == nil {
+		address = address.Decapsulate(ma.StringCast("/quic-v1"))
+	}
+	if _, err := address.ValueForProtocol(ma.P_P2P); err == nil {
+		if info, err := peer.AddrInfoFromP2pAddr(address); err == nil {
+			address = address.Decapsulate(ma.StringCast("/p2p/" + info.ID.String()))
+		}
+	}
+	return address.String()
+}
+
+func (n *Node) isCurrentLocalNetworkAddress(address ma.Multiaddr) bool {
+	if n.networkMonitor == nil || address == nil {
+		return false
+	}
+	for _, protocol := range []int{ma.P_IP4, ma.P_IP6} {
+		raw, err := address.ValueForProtocol(protocol)
+		if err != nil {
+			continue
+		}
+		ip, err := netip.ParseAddr(raw)
+		return err == nil && n.networkMonitor.HasLocalAddress(ip.Unmap())
+	}
+	return false
 }
 
 // identifySocket binds a remote Identify observation to the currently shared

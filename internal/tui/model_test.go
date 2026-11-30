@@ -449,6 +449,16 @@ func TestRecoveryOverviewAndManualEntryPoint(t *testing.T) {
 	m.applyEntryResult(result)
 }
 
+func TestOverviewShowsUnknownNetworkGenerationWithoutInventingAChange(t *testing.T) {
+	core := testCore(testPeerID(t))
+	core.snapshot.Network = node.NetworkStatus{State: "route-selected", Generation: 1, Monitoring: "active"}
+	m := newModel(context.Background(), core, "0.5.11.3")
+	view := strings.Join(m.renderOverview(120), "\n")
+	if !strings.Contains(view, "Network generation   1") || !strings.Contains(view, "Last network change   — · —") {
+		t.Fatalf("initial network snapshot claimed a change that has not occurred:\n%s", view)
+	}
+}
+
 func TestViewAdaptsToSmallTerminal(t *testing.T) {
 	core := testCore(testPeerID(t), node.PeerSummary{PeerID: testPeerID(t), Addresses: []string{"/ip4/127.0.0.1/tcp/4001"}})
 	m := newModel(context.Background(), core, "0.2.2")

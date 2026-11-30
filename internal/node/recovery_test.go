@@ -205,6 +205,46 @@ func TestRecoveryNewAddressExpeditesPeerBackoffOncePerCooldown(t *testing.T) {
 	}
 }
 
+func TestNetworkChangeWakesOnlyExistingRecoveryRetriesWithCooldown(t *testing.T) {
+	first, second, untouched := registryTestID(t), registryTestID(t), registryTestID(t)
+	firstID, err := peer.Decode(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := peer.Decode(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untouchedID, err := peer.Decode(untouched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	n := &Node{
+		retries: map[peer.ID]retryState{
+			firstID:     {failures: 5, next: now.Add(time.Minute), lastAttemptAt: now.Add(-time.Minute)},
+			secondID:    {failures: 7, next: now.Add(time.Minute), lastAttemptAt: now.Add(-time.Minute), lastHintWake: now.Add(-5 * time.Second)},
+			untouchedID: {failures: 2, next: now.Add(time.Minute)},
+		},
+		recoveryWake: make(chan struct{}, 1),
+	}
+	n.wakeRecoveryAfterNetworkChange(now)
+	if got := n.retries[firstID]; !got.next.Equal(now) || got.failures != 5 {
+		t.Fatalf("eligible retry was not accelerated without resetting backoff: %+v", got)
+	}
+	if got := n.retries[secondID]; !got.next.Equal(now.Add(10*time.Second)) || got.failures != 7 {
+		t.Fatalf("recent hint cooldown was not respected: %+v", got)
+	}
+	if got := n.retries[untouchedID]; !got.next.Equal(now.Add(time.Minute)) || got.failures != 2 {
+		t.Fatalf("retry with no previous attempt was changed: %+v", got)
+	}
+	select {
+	case <-n.recoveryWake:
+	default:
+		t.Fatal("existing Recovery worker was not notified")
+	}
+}
+
 func TestRecoveryDialsNewConfiguredEndpointDuringPeerBackoff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()

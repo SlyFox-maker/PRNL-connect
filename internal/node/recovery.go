@@ -238,6 +238,26 @@ func (n *Node) wakeRecovery() {
 	}
 }
 
+// wakeRecoveryAfterNetworkChange accelerates only existing per-peer retries.
+// Failure counts and libp2p's address-level backoff remain untouched.
+func (n *Node) wakeRecoveryAfterNetworkChange(now time.Time) {
+	n.recoveryMu.Lock()
+	for id, state := range n.retries {
+		if state.lastAttemptAt.IsZero() || !state.next.After(now) {
+			continue
+		}
+		eligibleAt := now
+		if !state.lastHintWake.IsZero() && state.lastHintWake.Add(recoveryNewAddressCooldown).After(eligibleAt) {
+			eligibleAt = state.lastHintWake.Add(recoveryNewAddressCooldown)
+		}
+		state.next = eligibleAt
+		state.lastHintWake = eligibleAt
+		n.retries[id] = state
+	}
+	n.recoveryMu.Unlock()
+	n.wakeRecovery()
+}
+
 func recoveryAddressStrings(addresses []multiaddr.Multiaddr) []string {
 	result := make([]string, 0, len(addresses))
 	for _, address := range addresses {

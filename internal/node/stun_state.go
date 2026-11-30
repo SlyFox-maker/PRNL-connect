@@ -20,14 +20,15 @@ import (
 const stunObservationTTL = 10 * time.Minute
 
 type STUNObservation struct {
-	Provider         string
-	Endpoint         string
-	SocketID         string
-	SocketGeneration uint64
-	Checked          time.Time
-	RTT              time.Duration
-	Status           string
-	Error            string
+	Provider          string
+	Endpoint          string
+	SocketID          string
+	SocketGeneration  uint64
+	NetworkGeneration uint64
+	Checked           time.Time
+	RTT               time.Duration
+	Status            string
+	Error             string
 }
 
 type STUNSnapshot struct {
@@ -49,13 +50,15 @@ type STUNSnapshot struct {
 }
 
 type stunProbe struct {
-	peer      peer.ID
-	candidate string
+	peer              peer.ID
+	candidate         string
+	networkGeneration uint64
 }
 
 type stunProbeBackoff struct {
-	attempts uint8
-	next     time.Time
+	attempts          uint8
+	next              time.Time
+	networkGeneration uint64
 }
 
 func (n *Node) currentSTUNMode() string {
@@ -191,8 +194,15 @@ func (n *Node) observeSTUNProvider(id peer.ID, state control.State) {
 			continue
 		}
 		key := id.String() + "\x00" + candidate
+		networkGeneration := uint64(0)
+		if n.networkMonitor != nil {
+			networkGeneration = n.networkMonitor.Snapshot().Generation
+		}
 		n.stunMu.Lock()
 		backoff := n.stunBackoffs[key]
+		if backoff.networkGeneration != networkGeneration {
+			backoff = stunProbeBackoff{networkGeneration: networkGeneration}
+		}
 		if backoff.next.After(time.Now()) {
 			n.stunMu.Unlock()
 			continue
@@ -212,7 +222,7 @@ func (n *Node) observeSTUNProvider(id peer.ID, state control.State) {
 		}
 		n.stunMu.Unlock()
 		select {
-		case n.stunProbeQueue <- stunProbe{peer: id, candidate: candidate}:
+		case n.stunProbeQueue <- stunProbe{peer: id, candidate: candidate, networkGeneration: networkGeneration}:
 		default:
 			return
 		}
@@ -274,6 +284,10 @@ func (n *Node) ProbeSTUNPeer(ctx context.Context, id peer.ID) (STUNObservation, 
 	if !ok || state.PeerID != id.String() {
 		return STUNObservation{}, fmt.Errorf("no authenticated ControlState is available for %s", id)
 	}
+	networkGeneration := uint64(0)
+	if n.networkMonitor != nil {
+		networkGeneration = n.networkMonitor.Snapshot().Generation
+	}
 	var lastErr error
 	probes := 0
 	for _, raw := range state.ListenAddresses {
@@ -325,7 +339,10 @@ func (n *Node) ProbeSTUNPeer(ctx context.Context, id peer.ID) (STUNObservation, 
 			lastErr = fmt.Errorf("probe %s: %w", target, probeErr)
 			continue
 		}
-		observation := STUNObservation{Provider: id.String(), Endpoint: stunservice.EndpointString(mapped), SocketID: n.stunSocketID(socket), SocketGeneration: 1, Checked: time.Now(), RTT: rtt, Status: "diagnostic · observed, unverified"}
+		observation := STUNObservation{Provider: id.String(), Endpoint: stunservice.EndpointString(mapped), SocketID: n.stunSocketID(socket), SocketGeneration: 1, NetworkGeneration: networkGeneration, Checked: time.Now(), RTT: rtt, Status: "diagnostic · observed, unverified"}
+		if n.networkMonitor != nil && n.networkMonitor.Snapshot().Generation != networkGeneration {
+			observation.Status = "stale · unverified"
+		}
 		key := id.String() + "\x00diagnostic\x00" + raw
 		n.stunMu.Lock()
 		n.stunObservations[key] = observation
@@ -368,6 +385,12 @@ func (n *Node) runSTUNProbes() {
 			if err != nil || !publicUDPAddress(address) {
 				continue
 			}
+			if probe.networkGeneration == 0 && n.networkMonitor != nil {
+				probe.networkGeneration = n.networkMonitor.Snapshot().Generation
+			}
+			if n.networkMonitor != nil && probe.networkGeneration != n.networkMonitor.Snapshot().Generation {
+				continue
+			}
 			ip, errIP := address.ValueForProtocol(multiaddr.P_IP4)
 			if errIP != nil {
 				ip, errIP = address.ValueForProtocol(multiaddr.P_IP6)
@@ -388,7 +411,7 @@ func (n *Node) runSTUNProbes() {
 			ctx, cancel := context.WithTimeout(n.ctx, 4*time.Second)
 			mapped, rtt, err := n.stun.Probe(ctx, local, remote)
 			cancel()
-			observation := STUNObservation{Provider: probe.peer.String(), Endpoint: probe.candidate, SocketID: n.stunSocketID(local), SocketGeneration: 1, Checked: time.Now(), RTT: rtt, Status: "observed · unverified"}
+			observation := STUNObservation{Provider: probe.peer.String(), Endpoint: probe.candidate, SocketID: n.stunSocketID(local), SocketGeneration: 1, NetworkGeneration: probe.networkGeneration, Checked: time.Now(), RTT: rtt, Status: "observed · unverified"}
 			kind := "stun-probe-succeeded"
 			if err != nil {
 				observation.Status = "failed"
@@ -396,6 +419,9 @@ func (n *Node) runSTUNProbes() {
 				kind = "stun-probe-failed"
 			} else {
 				observation.Endpoint = mapped.String()
+			}
+			if n.networkMonitor != nil && n.networkMonitor.Snapshot().Generation != probe.networkGeneration {
+				observation.Status = "stale · unverified"
 			}
 			n.stunMu.Lock()
 			key := probe.peer.String() + "\x00" + probe.candidate
@@ -405,6 +431,7 @@ func (n *Node) runSTUNProbes() {
 			if err == nil {
 				backoff.attempts = 0
 				backoff.next = time.Now().Add(10 * time.Minute)
+				backoff.networkGeneration = probe.networkGeneration
 				n.stunBackoffs[key] = backoff
 			}
 			n.stunMu.Unlock()
@@ -454,6 +481,10 @@ func (n *Node) stunSocketAddresses() []string {
 
 func (n *Node) stunSnapshot() STUNSnapshot {
 	policyMode := n.currentSTUNMode()
+	currentNetworkGeneration := uint64(0)
+	if n.networkMonitor != nil {
+		currentNetworkGeneration = n.networkMonitor.Snapshot().Generation
+	}
 	result := STUNSnapshot{Mode: policyMode, ServiceStatus: "unavailable", Supported: n.stun != nil}
 	result.UnavailableReason = n.stunUnavailable
 	result.PublicQUICCandidates = len(n.localSTUNCandidates(true))
@@ -489,12 +520,19 @@ func (n *Node) stunSnapshot() STUNSnapshot {
 	result.UpdatedAt = n.stunUpdated
 	for _, observation := range n.stunObservations {
 		if time.Since(observation.Checked) <= stunObservationTTL {
-			result.Observations = append(result.Observations, observation)
+			result.Observations = append(result.Observations, withCurrentNetworkGeneration(observation, currentNetworkGeneration))
 		}
 	}
 	n.stunMu.RUnlock()
 	slices.SortFunc(result.Observations, func(a, b STUNObservation) int { return a.Checked.Compare(b.Checked) })
 	return result
+}
+
+func withCurrentNetworkGeneration(observation STUNObservation, generation uint64) STUNObservation {
+	if observation.NetworkGeneration != generation {
+		observation.Status = "stale · unverified"
+	}
+	return observation
 }
 
 func stunSocketLabel(addr net.Addr) string {
