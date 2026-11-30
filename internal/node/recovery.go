@@ -54,9 +54,11 @@ type retryState struct {
 }
 
 type coordinatorRejectionState struct {
-	failures        uint8
-	next            time.Time
-	lastFailureSeen time.Time
+	failures          uint8
+	next              time.Time
+	lastFailureSeen   time.Time
+	lastHintRecheck   time.Time
+	targetFingerprint string
 }
 
 // PeerRecoveryStatus is the latest local connection decision for one peer.
@@ -569,10 +571,15 @@ func (n *Node) liveTransport(id peer.ID) string {
 
 func (n *Node) coordinationCoordinators(target peer.ID) []peer.ID {
 	var eligible []peer.ID
+	targetRecord, targetKnown := n.registry.peerRecord(target.String())
+	targetFingerprint := recoveryHintFingerprint(targetRecord, targetKnown)
 	n.recoveryMu.Lock()
 	now := time.Now()
 	blocked := make(map[string]coordinatorRejectionState, len(n.coordinationNegative))
 	for key, state := range n.coordinationNegative {
+		if strings.HasPrefix(key, target.String()+"\x00") && coordinatorTargetHintChanged(&state, targetFingerprint, now) {
+			n.coordinationNegative[key] = state
+		}
 		if !state.next.After(now) && now.Sub(state.lastFailureSeen) > 30*time.Minute {
 			delete(n.coordinationNegative, key)
 		} else {
@@ -663,6 +670,44 @@ func coordinationNegativeKey(target, coordinator peer.ID) string {
 	return target.String() + "\x00" + coordinator.String()
 }
 
+func recoveryHintFingerprint(record PeerRecord, exists bool) string {
+	if !exists {
+		return ""
+	}
+	var fingerprint strings.Builder
+	fmt.Fprintf(&fingerprint, "%d\x00%s\x00%s\x00%s\x00%d", record.Revision, record.Incarnation, record.Source, record.Confidence, record.LastConnected.UnixNano())
+	for _, address := range record.Addresses {
+		fingerprint.WriteByte(0)
+		fingerprint.WriteString(address)
+	}
+	for _, address := range record.LastSuccessfulAddresses {
+		fingerprint.WriteByte(0)
+		fingerprint.WriteString(address.Address)
+		fingerprint.WriteByte(0)
+		fmt.Fprint(&fingerprint, address.LastSuccessful.UnixNano())
+	}
+	return fingerprint.String()
+}
+
+// coordinatorTargetHintChanged permits a bounded re-evaluation after the
+// target's material dial hints change. Duplicate DHT observations do not alter
+// the fingerprint, and repeated changes cannot bypass the pair cooldown.
+func coordinatorTargetHintChanged(state *coordinatorRejectionState, fingerprint string, now time.Time) bool {
+	if state == nil || state.targetFingerprint == fingerprint {
+		return false
+	}
+	state.targetFingerprint = fingerprint
+	state.next = now
+	if !state.lastHintRecheck.IsZero() {
+		earliest := state.lastHintRecheck.Add(coordinatorRejectCooldown)
+		if earliest.After(state.next) {
+			state.next = earliest
+		}
+	}
+	state.lastHintRecheck = now
+	return true
+}
+
 func coordinatorRejectionDelay(failures uint8) time.Duration {
 	if failures == 0 {
 		failures = 1
@@ -679,6 +724,8 @@ func (n *Node) cacheCoordinatorRejections(target peer.ID) {
 		return
 	}
 	now := time.Now()
+	targetRecord, targetKnown := n.registry.peerRecord(target.String())
+	targetFingerprint := recoveryHintFingerprint(targetRecord, targetKnown)
 	sessions := n.coordination.Snapshot()
 	n.recoveryMu.Lock()
 	defer n.recoveryMu.Unlock()
@@ -697,6 +744,8 @@ func (n *Node) cacheCoordinatorRejections(target peer.ID) {
 				state.failures = min(state.failures+1, uint8(8))
 				state.next = now.Add(coordinatorRejectionDelay(state.failures))
 				state.lastFailureSeen = session.StartedAt
+				state.lastHintRecheck = now
+				state.targetFingerprint = targetFingerprint
 				n.coordinationNegative[key] = state
 			}
 		}

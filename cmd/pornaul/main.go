@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.11.5"
+const version = "0.5.11.5.1"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -366,7 +366,7 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 			case "connected":
 				fmt.Printf("Peer connected: %s\n", event.PeerID)
 			case "disconnected":
-				fmt.Printf("Peer disconnected: %s\n", event.PeerID)
+				fmt.Printf("Peer disconnected: %s (%s)\n", event.PeerID, event.ConnectionDetail)
 			case "peer-indirect":
 				fmt.Printf("Indirect peer learned: %s via %s\n", event.PeerID, event.NextHop)
 			case "peer-state-received", "peer-state-changed":

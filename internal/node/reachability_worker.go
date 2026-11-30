@@ -77,12 +77,12 @@ func (n *Node) pollNetworkChange() {
 		return
 	}
 	n.reachability.setNetworkGeneration(change.status.Generation)
-	if n.portMapping != nil {
-		n.portMapping.Refresh(change.status.Generation)
-	}
 	if change.initial {
 		n.refreshCoordinationCandidates()
 		return
+	}
+	if n.portMapping != nil {
+		n.portMapping.Refresh(change.status.Generation)
 	}
 	n.reachability.setListening(n.host.Addrs())
 	n.publishReachability()

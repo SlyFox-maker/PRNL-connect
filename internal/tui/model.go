@@ -2394,6 +2394,9 @@ func formatEvent(at time.Time, event node.Event) string {
 	if event.NextHop != "" {
 		label += " via " + shortID(event.NextHop)
 	}
+	if event.Kind == "disconnected" && event.ConnectionDetail != "" {
+		label += " · " + event.ConnectionDetail
+	}
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)
 	}

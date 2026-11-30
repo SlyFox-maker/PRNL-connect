@@ -180,6 +180,28 @@ func TestManagerCloseRemovesOwnedLiveMappings(t *testing.T) {
 	}
 }
 
+func TestManagerParentCancellationRemovesOwnedLiveMappings(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	network := &testListenNetwork{addresses: mustAddresses(t, "/ip4/0.0.0.0/udp/4001/quic-v1")}
+	gateway := &testGateway{address: netip.MustParseAddr("192.168.1.4"), protocol: ProtocolNATPMP, lifetime: time.Hour}
+	manager := New(ctx, network, func(context.Context) (Gateway, error) { return gateway, nil })
+	if !waitFor(func() bool { return manager.Snapshot().ActiveMappings == 1 }) {
+		cancel()
+		t.Fatalf("timed out waiting for mapping before parent cancellation: %+v", manager.Snapshot())
+	}
+	cancel()
+	if !waitFor(func() bool {
+		_, removes := gateway.counts()
+		return removes == 1
+	}) {
+		_ = manager.Close()
+		t.Fatalf("parent cancellation did not clean up the owned mapping: snapshot=%+v", manager.Snapshot())
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func mustAddresses(t *testing.T, raw ...string) []ma.Multiaddr {
 	t.Helper()
 	addresses := make([]ma.Multiaddr, 0, len(raw))

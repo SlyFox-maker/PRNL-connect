@@ -93,6 +93,7 @@ type Event struct {
 	NetworkChangeConfirmed bool
 	Coordination           *coordination.Session
 	PortMapping            *portmapping.Event
+	ConnectionDetail       string
 }
 
 // PeerSummary is a read-only view of one peer known to the routing or connection layers.
@@ -399,13 +400,20 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	source := &relayCandidateSource{}
 	quicSockets := &sharedQUICManager{}
 	recoveryPolicy := &recoveryAddressPolicy{diagnostic: options.RelayDiagnostic || options.STUNDiagnostic}
+	ctx, cancel := context.WithCancel(parent)
+	contextTransferred := false
+	defer func() {
+		if !contextTransferred {
+			cancel()
+		}
+	}()
 	// Enable libp2p's bounded AutoNAT v1 dial-back service as well as the v2
 	// service. The default service rate limits remain in effect.
 	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.SwarmOpts(libp2pswarm.WithDialRanker(recoveryPolicy.rank)), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
 	var portMappingManager *portmapping.Manager
 	if portMappingMode == "enabled" {
 		hostOptions = append(hostOptions, libp2p.NATManager(func(network network.Network) basichost.NATManager {
-			portMappingManager = portmapping.New(context.Background(), network, portmapping.DiscoverDefaultGateway)
+			portMappingManager = portmapping.New(ctx, network, portmapping.DiscoverDefaultGateway)
 			return portMappingManager
 		}))
 	}
@@ -436,6 +444,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	cleanupHost := true
 	defer func() {
 		if cleanupHost {
+			cancel()
 			if portMappingManager != nil {
 				_ = portMappingManager.Close()
 			}
@@ -452,7 +461,6 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		return nil, fmt.Errorf("create Pornaul DHT: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(parent)
 	n := &Node{
 		host:                 h,
 		configuredListen:     slices.Clone(options.ListenAddresses),
@@ -560,7 +568,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.9"
+		version = "0.5.11.5.1"
 	}
 	n.control = control.New(h, version, roles)
 	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
@@ -643,6 +651,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		return nil, fmt.Errorf("subscribe to address and reachability events: %w", err)
 	}
 	cleanupHost = false
+	contextTransferred = true
 	if n.registryLoadErr != nil {
 		n.emit(Event{Kind: "registry-load-failed", Err: n.registryLoadErr})
 	}
@@ -1161,6 +1170,10 @@ func (n *Node) Close() error {
 }
 
 func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Conn) {
+	connectionDetail := ""
+	if kind == "disconnected" {
+		connectionDetail = connectionCloseDetail(connection, time.Now())
+	}
 	if kind == "connected" {
 		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
 			n.emit(Event{Kind: "direct-connected", PeerID: id, Connections: n.ConnectionCount()})
@@ -1230,7 +1243,7 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 			kind = "bootstrap-disconnected"
 		}
 	}
-	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount()})
+	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount(), ConnectionDetail: connectionDetail})
 	n.refreshSTUNPolicy()
 	n.wakeRecovery()
 	if kind == "connected" {

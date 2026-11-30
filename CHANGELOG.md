@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.11.5.1 — Connectivity Bugfix (research)
+
+- Tie the port-mapping manager to the node lifecycle so cancellation stops its worker and triggers best-effort cleanup of only its owned finite leases.
+- Treat the first network snapshot as a baseline rather than a network change; this avoids invalidating and recreating mappings that were already established during host startup.
+- Re-evaluate a coordinator's cached target rejection when the target receives materially changed dial hints, with a per-pair cooldown that duplicate or rapidly changing hints cannot bypass.
+- Include connection transport, direction, age, stream count, and limited status in disconnect diagnostics. libp2p's disconnect notification does not provide the close cause, so logs explicitly avoid inventing one.
+- Keep AutoNAT `Unknown` when no current incoming reachability evidence exists; a mapping, outbound connection, or Identify observation is not treated as proof.
+- Add regression tests for the confirmed lifecycle, baseline, hint-cache, and disconnect-diagnostic cases. WAN retesting is blocked because this shared DHT automatically discovers and dials peers outside the authorized A/B/C test set.
+- See [Connectivity Bugfix v0.5.11.5.1](docs/connectivity-bugfix-v0.5.11.5.1.md) for findings and validation boundaries.
+
 ## v0.5.11.5 — Automatic Port Mapping (research)
 
 - Enable temporary research-build automatic mapping by default at the application configuration layer; core API callers remain disabled unless they explicitly opt in. Public-release consent and per-profile settings are deferred.

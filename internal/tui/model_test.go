@@ -431,6 +431,14 @@ func TestSnapshotDistinguishesConnectedFromKnownPeers(t *testing.T) {
 	}
 }
 
+func TestDisconnectedEventShowsConnectionContextAndUnreportedCause(t *testing.T) {
+	detail := "tcp inbound · open 267ms · streams 2 · limited false · close cause unavailable from libp2p notifier"
+	formatted := formatEvent(time.Now(), node.Event{Kind: "disconnected", ConnectionDetail: detail})
+	if !strings.Contains(formatted, "tcp inbound") || !strings.Contains(formatted, "close cause unavailable from libp2p notifier") {
+		t.Fatalf("disconnection event omitted available diagnostics: %q", formatted)
+	}
+}
+
 func TestRecoveryOverviewAndManualEntryPoint(t *testing.T) {
 	core := testCore(testPeerID(t))
 	core.snapshot.Recovery = node.RecoveryStatus{State: "retrying", Candidates: 2, LastError: "dial failed", NextAttempt: time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)}

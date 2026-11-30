@@ -136,6 +136,35 @@ func TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure(t *testing.T) {
 	}
 }
 
+func TestCoordinatorRejectionRechecksAfterMaterialTargetHintChange(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	state := coordinatorRejectionState{
+		failures:          4,
+		next:              now.Add(5 * time.Minute),
+		lastFailureSeen:   now,
+		lastHintRecheck:   now,
+		targetFingerprint: "revision-1/address-a",
+	}
+	if coordinatorTargetHintChanged(&state, "revision-1/address-a", now.Add(10*time.Second)) {
+		t.Fatal("duplicate target information changed the rejection cache")
+	}
+	if !coordinatorTargetHintChanged(&state, "revision-2/address-b", now.Add(10*time.Second)) {
+		t.Fatal("changed target dial hint did not trigger a re-evaluation")
+	}
+	if want := now.Add(45 * time.Second); !state.next.Equal(want) {
+		t.Fatalf("first re-evaluation time = %s, want bounded cooldown %s", state.next, want)
+	}
+	if state.failures != 4 {
+		t.Fatalf("fresh hint reset coordinator failure history: %d", state.failures)
+	}
+	if !coordinatorTargetHintChanged(&state, "revision-3/address-c", now.Add(20*time.Second)) {
+		t.Fatal("second material target hint change was ignored")
+	}
+	if want := now.Add(55 * time.Second); !state.next.Equal(want) {
+		t.Fatalf("repeated hint change bypassed pair cooldown: next=%s want=%s", state.next, want)
+	}
+}
+
 func TestIdentifyQUICObservationBecomesUnverifiedCoordinationHint(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
