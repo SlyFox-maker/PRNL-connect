@@ -197,6 +197,12 @@ The following remain unverified on WAN: AutoNAT v1/v2 behavior across other netw
 
 The earlier bounded SSH health checks timed out before a binary transfer. No remote files or services were changed during those checks.
 
+### Additional user-reported physical Windows testing
+
+After the v0.5.10 Linux/WAN report, the user reported testing the portable Windows build on a physical computer. Reported successes include Windows/Linux interoperability, several participants behind the same NAT, initial Windows entry through the public VPS, Windows recovery after restart without that VPS, and automatic recovery after a brief full stop of all three participants. These are manual observations supplied by the user; they were not independently reproduced in this session, and the exact executable hash used for those runs was not supplied.
+
+The same report records that a longer complete outage needed the public VPS to return before the network recovered; cold-joining Windows using the externally observed Arch/Pornaul endpoints failed in the attempted scenario; and Windows did not directly reconnect when it was the only live NAT participant while Arch had been offline for about ten minutes. The exact failure cause was not established. These results do not generalize to other NAT/CGNAT implementations. See [Adaptive NAT Keepalive Research](adaptive-nat-keepalive-research.md) for the transport-source audit and controlled outage-duration procedure.
+
 Local validation on 2026-11-29 used the existing persistent Go caches and serial package execution:
 
 ```sh
