@@ -35,6 +35,159 @@ func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
 	}
 }
 
+func TestHistoricalPeerWithRecentSuccessfulConnectionRemainsRecoveryCandidate(t *testing.T) {
+	now := time.Now()
+	addressed := PeerRecord{
+		PeerID:        registryTestID(t),
+		Source:        "connection",
+		Confidence:    "historical",
+		LastSeen:      now.Add(-time.Hour),
+		LastConnected: now.Add(-time.Hour),
+	}
+	if !historicalRecoveryEligible(addressed, now) {
+		t.Fatal("recent previously connected peer should be retried even while another peer is connected")
+	}
+	addressed.LastConnected = now.Add(-recoveryHistoryLifetime - time.Second)
+	if historicalRecoveryEligible(addressed, now) {
+		t.Fatal("expired historical recovery candidate remained eligible")
+	}
+	addressed.Source = "configuration"
+	if !historicalRecoveryEligible(addressed, now) {
+		t.Fatal("explicitly configured entry point should remain eligible")
+	}
+	addressed.Source = "connection"
+	addressed.LastConnected = time.Time{}
+	if historicalRecoveryEligible(addressed, now) {
+		t.Fatal("third-party historic hint without a successful connection should not be dialed automatically")
+	}
+}
+
+func TestRegistryAutosavesEndpointBeforeShutdown(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "profile", "network-state.json")
+	n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RegistryPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	remote := registryTestID(t)
+	endpoint := "/ip4/198.51.100.21/udp/43430/quic-v1"
+	if !n.registry.markConnected(remote, []string{endpoint}, time.Now()) {
+		t.Fatal("endpoint was not added to local registry")
+	}
+	n.requestRegistrySave()
+	if err := waitFor(3*time.Second, func() bool {
+		loaded := newRegistry(n.PeerID())
+		if err := loaded.load(path, time.Now()); err != nil {
+			return false
+		}
+		for _, record := range loaded.peerSnapshot() {
+			if record.PeerID == remote && len(record.LastSuccessfulAddresses) == 1 && record.LastSuccessfulAddresses[0].Address == endpoint {
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatalf("registry did not persist authenticated endpoint before shutdown: %v", err)
+	}
+}
+
+func TestRecoveryReconnectsPersistedDirectPeerWhileAnotherPeerIsConnected(t *testing.T) {
+	newNode := func(registryPath string) *Node {
+		t.Helper()
+		key, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RegistryPath: registryPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	registryPath := filepath.Join(t.TempDir(), "profile", "network-state.json")
+	local, coordinator, historical := newNode(registryPath), newNode(""), newNode("")
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if err := local.host.Connect(ctx, peer.AddrInfo{ID: coordinator.host.ID(), Addrs: coordinator.host.Addrs()}); err != nil {
+		t.Fatalf("connect current entry peer: %v", err)
+	}
+	if err := waitFor(3*time.Second, func() bool { return local.Connected(coordinator.host.ID()) }); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Minute)
+	local.registry.markConnected(historical.PeerID(), historical.ListenAddresses(), now)
+	local.registry.mu.Lock()
+	record := local.registry.peers[historical.PeerID()]
+	record.Confidence = "historical"
+	record.Source = "connection"
+	record.LastSeen = now
+	local.registry.peers[historical.PeerID()] = record
+	local.registry.mu.Unlock()
+	local.wakeRecovery()
+	remote, _ := peer.Decode(historical.PeerID())
+	if err := waitFor(8*time.Second, func() bool { return local.Connected(remote) }); err != nil {
+		t.Fatalf("historical peer was not recovered while another peer stayed connected: %v", err)
+	}
+}
+
+func TestRestartedNodeAutomaticallyReconnectsPersistedPeer(t *testing.T) {
+	localKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "profile", "network-state.json")
+	local, err := StartWithOptions(context.Background(), localKey, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RegistryPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := StartWithOptions(context.Background(), remoteKey, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+	if err != nil {
+		_ = local.Close()
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	localID := local.PeerID()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if err := local.host.Connect(ctx, peer.AddrInfo{ID: remote.host.ID(), Addrs: remote.host.Addrs()}); err != nil {
+		cancel()
+		_ = local.Close()
+		t.Fatalf("initial direct connection: %v", err)
+	}
+	if err := waitFor(3*time.Second, func() bool { return local.Connected(remote.host.ID()) }); err != nil {
+		cancel()
+		_ = local.Close()
+		t.Fatal(err)
+	}
+	if err := local.Close(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	restarted, err := StartWithOptions(context.Background(), localKey, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RegistryPath: path})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if restarted.PeerID() != localID {
+		cancel()
+		t.Fatalf("Peer ID changed on restart: got %s want %s", restarted.PeerID(), localID)
+	}
+	if err := waitFor(8*time.Second, func() bool { return restarted.Connected(remote.host.ID()) }); err != nil {
+		cancel()
+		t.Fatalf("node did not restore its saved direct peer without manual Ping: %v", err)
+	}
+	cancel()
+}
+
 func TestRecoveryDefersCoordinationForLibp2pBackoffAndUDPBlackHole(t *testing.T) {
 	for _, test := range []struct {
 		err  error

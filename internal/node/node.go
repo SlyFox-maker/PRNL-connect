@@ -163,6 +163,7 @@ type Node struct {
 	registry             *registry
 	registryPath         string
 	registryLoadErr      error
+	registrySave         chan struct{}
 	syncQueue            chan syncRequest
 	bootstrap            peer.ID
 	ctx                  context.Context
@@ -441,6 +442,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		stunBackoffs:         make(map[string]stunProbeBackoff),
 		stunProbeQueue:       make(chan stunProbe, 32),
 		registryPath:         options.RegistryPath,
+		registrySave:         make(chan struct{}, 1),
 	}
 	n.relayMode.Store(mode)
 	if options.ForceRelay != "" {
@@ -598,6 +600,9 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	n.workers.Add(1)
 	go n.runRecovery()
+	n.workers.Add(1)
+	go n.runRegistryPersistence()
+	n.requestRegistrySave()
 	n.workers.Add(1)
 	go n.runPingQueue()
 	n.workers.Add(1)
@@ -861,7 +866,7 @@ func (n *Node) Snapshot() Snapshot {
 	for _, id := range ordered {
 		peerInfo := n.host.Peerstore().PeerInfo(id)
 		connections := n.host.Network().ConnsToPeer(id)
-		addressDetails := makePeerAddressDetails(connections, peerInfo.Addrs, registryByID[id].Addresses, registryByID[id].Source)
+		addressDetails := makePeerAddressDetails(connections, peerInfo.Addrs, registryByID[id].Addresses, registryByID[id].LastSuccessfulAddresses, registryByID[id].Source, time.Now())
 		addresses := make([]string, 0, len(addressDetails))
 		for _, detail := range addressDetails {
 			addresses = append(addresses, detail.Address)
@@ -1101,6 +1106,7 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 			addresses = append(addresses, conn.RemoteMultiaddr().String())
 		}
 		n.registry.markConnected(id.String(), addresses, time.Now())
+		n.requestRegistrySave()
 		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
 			n.emit(Event{Kind: "relay-connected", PeerID: id, Connections: n.ConnectionCount()})
 		}
@@ -1235,7 +1241,9 @@ func (n *Node) noteDiscovered(info peer.AddrInfo) {
 	for _, address := range info.Addrs {
 		addresses = append(addresses, address.String())
 	}
-	n.registry.observeHint(control.PeerHint{PeerID: id.String(), Addresses: addresses}, "dht", time.Now())
+	if n.registry.observeHint(control.PeerHint{PeerID: id.String(), Addresses: addresses}, "dht", time.Now()) {
+		n.requestRegistrySave()
+	}
 	n.stateMu.Lock()
 	n.lastActivity[id] = time.Now()
 	n.stateMu.Unlock()

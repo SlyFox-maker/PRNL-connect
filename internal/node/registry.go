@@ -18,31 +18,41 @@ import (
 )
 
 const (
-	maxRegistryPeers  = 256
-	maxRegistryRoutes = 512
-	maxRegistryFile   = 1 << 20
-	peerLifetime      = 7 * 24 * time.Hour
-	maxRouteLifetime  = 10 * time.Minute
-	maxRouteHops      = 8
+	maxRegistryPeers          = 256
+	maxRegistryRoutes         = 512
+	maxRegistryFile           = 1 << 20
+	peerLifetime              = 7 * 24 * time.Hour
+	successfulAddressLifetime = 24 * time.Hour
+	maxRouteLifetime          = 10 * time.Minute
+	maxRouteHops              = 8
+	maxSuccessfulAddresses    = 8
 )
 
 // PeerRecord distinguishes authenticated state from a third-party hint.
 type PeerRecord struct {
-	PeerID               string                     `json:"peer_id"`
-	Version              string                     `json:"version,omitempty"`
-	Roles                []string                   `json:"roles,omitempty"`
-	Capabilities         []string                   `json:"capabilities,omitempty"`
-	ControlProtocols     []string                   `json:"control_protocols,omitempty"`
-	ProxyProtocols       []string                   `json:"proxy_protocols,omitempty"`
-	Transports           []string                   `json:"transports,omitempty"`
-	Addresses            []string                   `json:"addresses,omitempty"`
-	Source               string                     `json:"source"`
-	LastSeen             time.Time                  `json:"last_seen"`
-	LastConnected        time.Time                  `json:"last_connected,omitempty"`
-	Revision             uint64                     `json:"revision"`
-	Incarnation          string                     `json:"incarnation,omitempty"`
-	Confidence           string                     `json:"confidence"` // direct, indirect, or historical
-	ReportedReachability *control.ReachabilityState `json:"reported_reachability,omitempty"`
+	PeerID                  string                     `json:"peer_id"`
+	Version                 string                     `json:"version,omitempty"`
+	Roles                   []string                   `json:"roles,omitempty"`
+	Capabilities            []string                   `json:"capabilities,omitempty"`
+	ControlProtocols        []string                   `json:"control_protocols,omitempty"`
+	ProxyProtocols          []string                   `json:"proxy_protocols,omitempty"`
+	Transports              []string                   `json:"transports,omitempty"`
+	Addresses               []string                   `json:"addresses,omitempty"`
+	LastSuccessfulAddresses []SuccessfulPeerAddress    `json:"last_successful_addresses,omitempty"`
+	Source                  string                     `json:"source"`
+	LastSeen                time.Time                  `json:"last_seen"`
+	LastConnected           time.Time                  `json:"last_connected,omitempty"`
+	Revision                uint64                     `json:"revision"`
+	Incarnation             string                     `json:"incarnation,omitempty"`
+	Confidence              string                     `json:"confidence"` // direct, indirect, or historical
+	ReportedReachability    *control.ReachabilityState `json:"reported_reachability,omitempty"`
+}
+
+// SuccessfulPeerAddress records an endpoint used by an authenticated direct
+// libp2p connection. It is a historical dial hint, not reachability proof.
+type SuccessfulPeerAddress struct {
+	Address        string    `json:"address"`
+	LastSuccessful time.Time `json:"last_successful"`
 }
 
 // NeighborRecord describes a live direct neighbor, never an inferred route.
@@ -142,8 +152,10 @@ func (r *registry) observeState(state control.State, source string, now time.Tim
 	if !exists && len(r.peers) >= maxRegistryPeers {
 		return false
 	}
-	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: retainRelayHints(state.ListenAddresses, old.Addresses, state.PeerID), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
-	return !exists || old.Revision != state.Revision || old.Incarnation != state.Incarnation || old.Confidence != "direct"
+	addresses := retainRelayHints(normalizeAddresses(state.ListenAddresses), old.Addresses, state.PeerID)
+	changed := !exists || old.Revision != state.Revision || old.Incarnation != state.Incarnation || old.Confidence != "direct" || !slices.Equal(old.Addresses, addresses)
+	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: addresses, LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
+	return changed
 }
 
 func (r *registry) observeHint(h control.PeerHint, source string, now time.Time) bool {
@@ -159,8 +171,10 @@ func (r *registry) observeHint(h control.PeerHint, source string, now time.Time)
 	if !exists && len(r.peers) >= maxRegistryPeers {
 		return false
 	}
-	r.peers[h.PeerID] = PeerRecord{PeerID: h.PeerID, Addresses: append([]string(nil), h.Addresses...), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: h.Revision, Incarnation: h.Incarnation, Confidence: "indirect"}
-	return !exists || old.Revision != h.Revision || old.Incarnation != h.Incarnation || old.Confidence != "indirect"
+	addresses := normalizeAddresses(h.Addresses)
+	changed := !exists || old.Revision != h.Revision || old.Incarnation != h.Incarnation || old.Confidence != "indirect" || !slices.Equal(old.Addresses, addresses)
+	r.peers[h.PeerID] = PeerRecord{PeerID: h.PeerID, Addresses: addresses, LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: h.Revision, Incarnation: h.Incarnation, Confidence: "indirect"}
+	return changed
 }
 
 func (r *registry) peerSnapshot() []PeerRecord {
@@ -174,6 +188,7 @@ func (r *registry) peerSnapshot() []PeerRecord {
 		record.ProxyProtocols = append([]string(nil), record.ProxyProtocols...)
 		record.Transports = append([]string(nil), record.Transports...)
 		record.Addresses = append([]string(nil), record.Addresses...)
+		record.LastSuccessfulAddresses = cloneSuccessfulAddresses(record.LastSuccessfulAddresses)
 		record.ReportedReachability = cloneReachability(record.ReportedReachability)
 		out = append(out, record)
 	}
@@ -241,15 +256,15 @@ func (r *registry) updateRTT(id string, rtt time.Duration, now time.Time) {
 	r.neighbors[id] = neighbor
 }
 
-func (r *registry) markConnected(id string, addresses []string, now time.Time) {
+func (r *registry) markConnected(id string, addresses []string, now time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if id == r.local {
-		return
+		return false
 	}
 	record, exists := r.peers[id]
 	if !exists && len(r.peers) >= maxRegistryPeers {
-		return
+		return false
 	}
 	if !exists {
 		record = PeerRecord{PeerID: id, Source: "connection", Confidence: "indirect"}
@@ -257,9 +272,58 @@ func (r *registry) markConnected(id string, addresses []string, now time.Time) {
 	if len(addresses) > 0 && validAddresses(addresses, id) {
 		record.Addresses = retainRelayHints(addresses, record.Addresses, id)
 	}
+	var changed bool
+	record.LastSuccessfulAddresses, changed = rememberSuccessfulAddresses(record.LastSuccessfulAddresses, addresses, id, now)
 	record.LastSeen = now
 	record.LastConnected = now
 	r.peers[id] = record
+	return changed
+}
+
+func cloneSuccessfulAddresses(addresses []SuccessfulPeerAddress) []SuccessfulPeerAddress {
+	return append([]SuccessfulPeerAddress(nil), addresses...)
+}
+
+func rememberSuccessfulAddresses(previous []SuccessfulPeerAddress, rawAddresses []string, expected string, now time.Time) ([]SuccessfulPeerAddress, bool) {
+	byAddress := make(map[string]time.Time, len(previous)+len(rawAddresses))
+	for _, entry := range previous {
+		if entry.Address == "" || entry.LastSuccessful.IsZero() || entry.LastSuccessful.After(now.Add(time.Minute)) || !validAddresses([]string{entry.Address}, expected) {
+			continue
+		}
+		byAddress[entry.Address] = entry.LastSuccessful
+	}
+	changed := false
+	for _, raw := range rawAddresses {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil || transportFor(address) == "libp2p-relay-v2" || transportFor(address) == "" || !validAddresses([]string{raw}, expected) {
+			continue
+		}
+		if info, err := peer.AddrInfoFromP2pAddr(address); err == nil {
+			if info.ID.String() != expected || len(info.Addrs) != 1 {
+				continue
+			}
+			address = info.Addrs[0]
+		}
+		canonical := address.String()
+		if _, exists := byAddress[canonical]; !exists {
+			changed = true
+		}
+		byAddress[canonical] = now
+	}
+	result := make([]SuccessfulPeerAddress, 0, min(len(byAddress), maxSuccessfulAddresses))
+	for address, lastSuccessful := range byAddress {
+		result = append(result, SuccessfulPeerAddress{Address: address, LastSuccessful: lastSuccessful})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if !result[i].LastSuccessful.Equal(result[j].LastSuccessful) {
+			return result[i].LastSuccessful.After(result[j].LastSuccessful)
+		}
+		return result[i].Address < result[j].Address
+	})
+	if len(result) > maxSuccessfulAddresses {
+		result = result[:maxSuccessfulAddresses]
+	}
+	return result, changed
 }
 
 // retainRelayHints keeps a previously authenticated circuit address as a dial
@@ -276,7 +340,13 @@ func retainRelayHints(current, previous []string, expected string) []string {
 			result = append(result, raw)
 		}
 	}
-	return result
+	return normalizeAddresses(result)
+}
+
+func normalizeAddresses(addresses []string) []string {
+	result := slices.Clone(addresses)
+	slices.Sort(result)
+	return slices.Compact(result)
 }
 
 func (r *registry) setManualEntry(id string, addresses []string, now time.Time) bool {
@@ -312,6 +382,7 @@ func (r *registry) addManualEntries(entries map[string][]string, now time.Time) 
 				record.Addresses = append(record.Addresses, address)
 			}
 		}
+		record.Addresses = normalizeAddresses(record.Addresses)
 		record.LastSeen = now
 		r.peers[id] = record
 	}
@@ -330,12 +401,15 @@ func (r *registry) addConfiguredEntry(id string, addresses []string, now time.Ti
 	}
 	if !exists {
 		record = PeerRecord{PeerID: id, Source: "configuration", Confidence: "indirect"}
+	} else if record.Confidence == "historical" || record.Source == "" {
+		record.Source = "configuration"
 	}
 	for _, address := range addresses {
 		if !slices.Contains(record.Addresses, address) && len(record.Addresses) < 16 {
 			record.Addresses = append(record.Addresses, address)
 		}
 	}
+	record.Addresses = normalizeAddresses(record.Addresses)
 	record.LastSeen = now
 	r.peers[id] = record
 	return true
@@ -352,7 +426,7 @@ func (r *registry) setEntryPoint(id string, addresses []string, source string, n
 		return false
 	}
 	record.PeerID = id
-	record.Addresses = append([]string(nil), addresses...)
+	record.Addresses = normalizeAddresses(addresses)
 	record.Source = source
 	record.LastSeen = now
 	if record.Confidence == "" {
@@ -566,6 +640,7 @@ func (r *registry) load(path string, now time.Time) error {
 		if p.PeerID == r.local || !validPeerID(p.PeerID) || !validAddresses(p.Addresses, p.PeerID) || p.LastSeen.Before(now.Add(-peerLifetime)) || p.LastSeen.After(now.Add(time.Minute)) || p.LastConnected.After(now.Add(time.Minute)) {
 			continue
 		}
+		p.LastSuccessfulAddresses = validSuccessfulAddresses(p.LastSuccessfulAddresses, p.PeerID, now)
 		p.Confidence = "historical"
 		r.peers[p.PeerID] = p
 	}
@@ -597,6 +672,7 @@ func (r *registry) save(path string, now time.Time) error {
 	saved := registryDisk{Schema: 1}
 	for _, p := range r.peers {
 		if p.LastSeen.After(now.Add(-peerLifetime)) {
+			p.LastSuccessfulAddresses = cloneSuccessfulAddresses(p.LastSuccessfulAddresses)
 			saved.Peers = append(saved.Peers, p)
 		}
 	}
@@ -642,4 +718,22 @@ func (r *registry) save(path string, now time.Time) error {
 		return err
 	}
 	return os.Rename(f.Name(), path)
+}
+
+func validSuccessfulAddresses(addresses []SuccessfulPeerAddress, expected string, now time.Time) []SuccessfulPeerAddress {
+	if len(addresses) > maxSuccessfulAddresses {
+		addresses = addresses[:maxSuccessfulAddresses]
+	}
+	result := make([]SuccessfulPeerAddress, 0, len(addresses))
+	for _, entry := range addresses {
+		if entry.Address == "" || entry.LastSuccessful.IsZero() || entry.LastSuccessful.After(now.Add(time.Minute)) || entry.LastSuccessful.Before(now.Add(-peerLifetime)) || !validAddresses([]string{entry.Address}, expected) {
+			continue
+		}
+		address, err := multiaddr.NewMultiaddr(entry.Address)
+		if err != nil || transportFor(address) == "" || transportFor(address) == "libp2p-relay-v2" {
+			continue
+		}
+		result = append(result, entry)
+	}
+	return result
 }

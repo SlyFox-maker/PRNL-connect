@@ -11,22 +11,23 @@ import (
 )
 
 type recentConfig struct {
-	ListenAddresses      []string `json:"listen_addresses"`
-	IdentityPath         string   `json:"identity_path"`
-	Bootstrap            bool     `json:"bootstrap"`
-	BootstrapPeer        string   `json:"bootstrap_peer,omitempty"`
-	EntryPoints          []string `json:"entry_points,omitempty"`
-	NetworkID            string   `json:"network_id,omitempty"`
-	Profile              string   `json:"profile,omitempty"`
-	Relay                bool     `json:"relay,omitempty"`
-	RelayMode            string   `json:"relay_mode,omitempty"`
-	RelayMaxReservations int      `json:"relay_max_reservations,omitempty"`
-	RelayMaxCircuits     int      `json:"relay_max_circuits,omitempty"`
-	RelayCircuitsPerPeer int      `json:"relay_circuits_per_peer,omitempty"`
-	RelayReservationTTL  string   `json:"relay_reservation_ttl,omitempty"`
-	RelayCircuitDuration string   `json:"relay_circuit_duration,omitempty"`
-	RelayCircuitBytes    int64    `json:"relay_circuit_bytes,omitempty"`
-	STUNMode             string   `json:"stun_mode,omitempty"`
+	ListenAddresses             []string `json:"listen_addresses"`
+	PreferredUDPListenAddresses []string `json:"preferred_udp_listen_addresses,omitempty"`
+	IdentityPath                string   `json:"identity_path"`
+	Bootstrap                   bool     `json:"bootstrap"`
+	BootstrapPeer               string   `json:"bootstrap_peer,omitempty"`
+	EntryPoints                 []string `json:"entry_points,omitempty"`
+	NetworkID                   string   `json:"network_id,omitempty"`
+	Profile                     string   `json:"profile,omitempty"`
+	Relay                       bool     `json:"relay,omitempty"`
+	RelayMode                   string   `json:"relay_mode,omitempty"`
+	RelayMaxReservations        int      `json:"relay_max_reservations,omitempty"`
+	RelayMaxCircuits            int      `json:"relay_max_circuits,omitempty"`
+	RelayCircuitsPerPeer        int      `json:"relay_circuits_per_peer,omitempty"`
+	RelayReservationTTL         string   `json:"relay_reservation_ttl,omitempty"`
+	RelayCircuitDuration        string   `json:"relay_circuit_duration,omitempty"`
+	RelayCircuitBytes           int64    `json:"relay_circuit_bytes,omitempty"`
+	STUNMode                    string   `json:"stun_mode,omitempty"`
 }
 
 type activeProfileConfig struct {
@@ -170,20 +171,21 @@ func loadRecentRun(path string) (*Config, error) {
 		return nil, fmt.Errorf("recent settings are incomplete")
 	}
 	cfg := Config{
-		ListenAddresses:      saved.ListenAddresses,
-		IdentityPath:         saved.IdentityPath,
-		Bootstrap:            saved.Bootstrap,
-		BootstrapPeer:        saved.BootstrapPeer,
-		EntryPoints:          append([]string(nil), saved.EntryPoints...),
-		NetworkID:            networkIDOrDefault(saved.NetworkID),
-		Profile:              saved.Profile,
-		Relay:                saved.Relay,
-		RelayMode:            saved.RelayMode,
-		RelayMaxReservations: saved.RelayMaxReservations,
-		RelayMaxCircuits:     saved.RelayMaxCircuits,
-		RelayCircuitsPerPeer: saved.RelayCircuitsPerPeer,
-		RelayCircuitBytes:    saved.RelayCircuitBytes,
-		STUNMode:             saved.STUNMode,
+		ListenAddresses:             saved.ListenAddresses,
+		PreferredUDPListenAddresses: append([]string(nil), saved.PreferredUDPListenAddresses...),
+		IdentityPath:                saved.IdentityPath,
+		Bootstrap:                   saved.Bootstrap,
+		BootstrapPeer:               saved.BootstrapPeer,
+		EntryPoints:                 append([]string(nil), saved.EntryPoints...),
+		NetworkID:                   networkIDOrDefault(saved.NetworkID),
+		Profile:                     saved.Profile,
+		Relay:                       saved.Relay,
+		RelayMode:                   saved.RelayMode,
+		RelayMaxReservations:        saved.RelayMaxReservations,
+		RelayMaxCircuits:            saved.RelayMaxCircuits,
+		RelayCircuitsPerPeer:        saved.RelayCircuitsPerPeer,
+		RelayCircuitBytes:           saved.RelayCircuitBytes,
+		STUNMode:                    saved.STUNMode,
 	}
 	if saved.RelayCircuitDuration != "" {
 		cfg.RelayCircuitDuration, err = time.ParseDuration(saved.RelayCircuitDuration)
@@ -274,22 +276,23 @@ func ProfileDir(profile string) (string, error) {
 
 func saveRecentRun(path string, cfg Config) error {
 	data, err := json.MarshalIndent(recentConfig{
-		ListenAddresses:      cfg.ListenAddresses,
-		IdentityPath:         cfg.IdentityPath,
-		Bootstrap:            cfg.Bootstrap,
-		BootstrapPeer:        cfg.BootstrapPeer,
-		EntryPoints:          append([]string(nil), cfg.EntryPoints...),
-		NetworkID:            networkIDOrDefault(cfg.NetworkID),
-		Profile:              cfg.Profile,
-		Relay:                cfg.Relay,
-		RelayMode:            cfg.RelayMode,
-		RelayMaxReservations: cfg.RelayMaxReservations,
-		RelayMaxCircuits:     cfg.RelayMaxCircuits,
-		RelayCircuitsPerPeer: cfg.RelayCircuitsPerPeer,
-		RelayReservationTTL:  cfg.RelayReservationTTL.String(),
-		RelayCircuitDuration: cfg.RelayCircuitDuration.String(),
-		RelayCircuitBytes:    cfg.RelayCircuitBytes,
-		STUNMode:             cfg.STUNMode,
+		ListenAddresses:             cfg.ListenAddresses,
+		PreferredUDPListenAddresses: append([]string(nil), cfg.PreferredUDPListenAddresses...),
+		IdentityPath:                cfg.IdentityPath,
+		Bootstrap:                   cfg.Bootstrap,
+		BootstrapPeer:               cfg.BootstrapPeer,
+		EntryPoints:                 append([]string(nil), cfg.EntryPoints...),
+		NetworkID:                   networkIDOrDefault(cfg.NetworkID),
+		Profile:                     cfg.Profile,
+		Relay:                       cfg.Relay,
+		RelayMode:                   cfg.RelayMode,
+		RelayMaxReservations:        cfg.RelayMaxReservations,
+		RelayMaxCircuits:            cfg.RelayMaxCircuits,
+		RelayCircuitsPerPeer:        cfg.RelayCircuitsPerPeer,
+		RelayReservationTTL:         cfg.RelayReservationTTL.String(),
+		RelayCircuitDuration:        cfg.RelayCircuitDuration.String(),
+		RelayCircuitBytes:           cfg.RelayCircuitBytes,
+		STUNMode:                    cfg.STUNMode,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode recent settings: %w", err)

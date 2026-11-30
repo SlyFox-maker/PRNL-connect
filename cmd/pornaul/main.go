@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.9"
+const version = "0.5.10"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -174,25 +174,37 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	peer, err := node.StartWithOptions(ctx, key, node.Options{
-		ListenAddresses:     cfg.ListenAddresses,
-		Bootstrap:           cfg.Bootstrap,
-		BootstrapPeer:       cfg.BootstrapPeer,
-		EntryPoints:         cfg.EntryPoints,
-		Version:             version,
-		STUNMode:            cfg.STUNMode,
-		STUNDiagnostic:      cfg.STUNDiagnostic,
-		RegistryPath:        registryPath,
-		Relay:               cfg.Relay,
-		RelayMode:           cfg.RelayMode,
-		RelayLimits:         node.RelayLimits{MaxReservations: cfg.RelayMaxReservations, MaxCircuits: cfg.RelayMaxCircuits, MaxCircuitsPerPeer: cfg.RelayCircuitsPerPeer, ReservationTTL: cfg.RelayReservationTTL, CircuitDuration: cfg.RelayCircuitDuration, CircuitBytes: cfg.RelayCircuitBytes},
-		RelayDiagnostic:     cfg.RelayDiagnostic,
-		ForceRelay:          cfg.ForceRelay,
-		BlockDirectPeer:     cfg.BlockDirectPeer,
-		RelayOnlyPeer:       cfg.RelayOnlyPeer,
-		DisableHolePunching: cfg.DisableHolePunching,
-		HolePunchLocalTest:  cfg.HolePunchLocalTest,
-	})
+	startNode := func(listenAddresses []string) (*node.Node, error) {
+		return node.StartWithOptions(ctx, key, node.Options{
+			ListenAddresses:     listenAddresses,
+			Bootstrap:           cfg.Bootstrap,
+			BootstrapPeer:       cfg.BootstrapPeer,
+			EntryPoints:         cfg.EntryPoints,
+			Version:             version,
+			STUNMode:            cfg.STUNMode,
+			STUNDiagnostic:      cfg.STUNDiagnostic,
+			RegistryPath:        registryPath,
+			Relay:               cfg.Relay,
+			RelayMode:           cfg.RelayMode,
+			RelayLimits:         node.RelayLimits{MaxReservations: cfg.RelayMaxReservations, MaxCircuits: cfg.RelayMaxCircuits, MaxCircuitsPerPeer: cfg.RelayCircuitsPerPeer, ReservationTTL: cfg.RelayReservationTTL, CircuitDuration: cfg.RelayCircuitDuration, CircuitBytes: cfg.RelayCircuitBytes},
+			RelayDiagnostic:     cfg.RelayDiagnostic,
+			ForceRelay:          cfg.ForceRelay,
+			BlockDirectPeer:     cfg.BlockDirectPeer,
+			RelayOnlyPeer:       cfg.RelayOnlyPeer,
+			DisableHolePunching: cfg.DisableHolePunching,
+			HolePunchLocalTest:  cfg.HolePunchLocalTest,
+		})
+	}
+	preferredListen, preferredPortUsed := config.ApplyPreferredUDPListenAddresses(cfg.ListenAddresses, cfg.PreferredUDPListenAddresses)
+	peer, err := startNode(preferredListen)
+	if err != nil && preferredPortUsed {
+		preferredErr := err
+		peer, err = startNode(cfg.ListenAddresses)
+		if err != nil {
+			return fmt.Errorf("saved UDP listen port could not be reused (%v); automatic port fallback also failed: %w", preferredErr, err)
+		}
+		fmt.Fprintln(os.Stderr, "Network: the saved QUIC UDP port was unavailable; using an OS-assigned port")
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "start libp2p host") && cfg.Bootstrap {
 			return fmt.Errorf("cannot listen on the selected bootstrap port: %w; choose another port with the startup wizard or -listen", err)
@@ -200,7 +212,9 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	if cfg.Profile != "" {
-		if err := config.SaveLastRun(cfg); err != nil {
+		settings := cfg
+		settings.PreferredUDPListenAddresses = config.AssignedUDPListenAddresses(cfg.ListenAddresses, peer.Snapshot().ListeningAddresses, peer.PeerID())
+		if err := config.SaveLastRun(settings); err != nil {
 			_ = peer.Close()
 			return fmt.Errorf("save recent settings: %w", err)
 		}

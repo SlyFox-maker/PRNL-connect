@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/event"
@@ -148,6 +149,9 @@ func (n *Node) receivedState(id peer.ID, state control.State) {
 			kind = "peer-state-changed"
 		}
 		n.emit(Event{Kind: kind, PeerID: id, Revision: state.Revision, Connections: n.ConnectionCount()})
+		n.requestRegistrySave()
+		n.wakeRecovery()
+		n.syncOtherNeighbors(id)
 	}
 	n.refreshNeighbor(id)
 	n.refreshSTUNPolicy()
@@ -155,14 +159,25 @@ func (n *Node) receivedState(id peer.ID, state control.State) {
 
 func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertisement) {
 	peers := make([]control.PeerHint, 0, 8)
-	for _, record := range n.registry.peerSnapshot() {
+	records := n.registry.peerSnapshot()
+	sort.Slice(records, func(i, j int) bool {
+		if !records[i].LastConnected.Equal(records[j].LastConnected) {
+			return records[i].LastConnected.After(records[j].LastConnected)
+		}
+		if !records[i].LastSeen.Equal(records[j].LastSeen) {
+			return records[i].LastSeen.After(records[j].LastSeen)
+		}
+		return records[i].PeerID < records[j].PeerID
+	})
+	now := time.Now()
+	for _, record := range records {
 		if len(peers) == 8 {
 			break
 		}
-		if record.Confidence != "direct" || len(record.Addresses) == 0 || time.Since(record.LastSeen) > 10*time.Minute {
+		if record.Confidence != "direct" || now.Sub(record.LastSeen) > 10*time.Minute {
 			continue
 		}
-		addresses := shareableHintAddresses(record.Addresses)
+		addresses := shareablePeerAddresses(record, now, n.relayDiagnostic)
 		if len(addresses) == 0 {
 			continue
 		}
@@ -174,9 +189,47 @@ func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertiseme
 	return peers, routes
 }
 
-// shareableHintAddresses prioritizes a public relay path while keeping
-// diagnostic private/loopback circuits out of third-party gossip.
+func shareablePeerAddresses(record PeerRecord, now time.Time, allowDiagnosticLoopback bool) []string {
+	var successful []string
+	entries := slices.Clone(record.LastSuccessfulAddresses)
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].LastSuccessful.Equal(entries[j].LastSuccessful) {
+			return entries[i].LastSuccessful.After(entries[j].LastSuccessful)
+		}
+		return entries[i].Address < entries[j].Address
+	})
+	for _, entry := range entries {
+		age := now.Sub(entry.LastSuccessful)
+		if entry.Address == "" || entry.LastSuccessful.IsZero() || age < 0 || age > successfulAddressLifetime {
+			continue
+		}
+		address, err := multiaddr.NewMultiaddr(entry.Address)
+		if err != nil || transportFor(address) == "" || transportFor(address) == "libp2p-relay-v2" || !manet.IsPublicAddr(address) {
+			continue
+		}
+		successful = append(successful, address.String())
+	}
+	declared := shareableHintAddressesWithPolicy(record.Addresses, allowDiagnosticLoopback)
+	result := make([]string, 0, 2)
+	for _, address := range append(successful, declared...) {
+		if slices.Contains(result, address) {
+			continue
+		}
+		result = append(result, address)
+		if len(result) == 2 {
+			break
+		}
+	}
+	return result
+}
+
+// shareableHintAddresses prioritizes public relay paths and excludes
+// loopback listeners from ordinary peer gossip.
 func shareableHintAddresses(addresses []string) []string {
+	return shareableHintAddressesWithPolicy(addresses, false)
+}
+
+func shareableHintAddressesWithPolicy(addresses []string, allowDiagnosticLoopback bool) []string {
 	var direct, relayed []string
 	for _, raw := range addresses {
 		addr, err := multiaddr.NewMultiaddr(raw)
@@ -188,9 +241,16 @@ func shareableHintAddresses(addresses []string) []string {
 				relayed = append(relayed, raw)
 			}
 		} else {
+			if ip, ok := multiaddrIP(addr); ok {
+				if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsLoopback() && !allowDiagnosticLoopback {
+					continue
+				}
+			}
 			direct = append(direct, raw)
 		}
 	}
+	slices.Sort(direct)
+	slices.Sort(relayed)
 	result := make([]string, 0, 2)
 	if len(direct) > 0 {
 		result = append(result, direct[0])
@@ -210,6 +270,23 @@ func (n *Node) receivedExchange(sender peer.ID, peers []control.PeerHint, routes
 	for _, hint := range peers {
 		if n.registry.observeHint(hint, sender.String(), now) {
 			if id, err := peer.Decode(hint.PeerID); err == nil {
+				addresses := make([]multiaddr.Multiaddr, 0, len(hint.Addresses))
+				for _, raw := range hint.Addresses {
+					address, err := multiaddr.NewMultiaddr(raw)
+					if err != nil {
+						continue
+					}
+					if embedded, err := peer.AddrInfoFromP2pAddr(address); err == nil {
+						if embedded.ID != id || len(embedded.Addrs) != 1 {
+							continue
+						}
+						addresses = append(addresses, embedded.Addrs[0])
+					} else {
+						addresses = append(addresses, address)
+					}
+				}
+				n.host.Peerstore().AddAddrs(id, addresses, peerstore.TempAddrTTL)
+				n.requestRegistrySave()
 				n.emit(Event{Kind: "peer-indirect", PeerID: id, NextHop: sender, Connections: n.ConnectionCount()})
 			}
 			n.wakeRecovery()
@@ -239,6 +316,22 @@ func (n *Node) receivedExchange(sender peer.ID, peers []control.PeerHint, routes
 					n.emit(Event{Kind: kind, PeerID: id, NextHop: sender, Revision: ad.Revision, Connections: n.ConnectionCount()})
 				}
 			}
+		}
+	}
+}
+
+func (n *Node) syncOtherNeighbors(except peer.ID) {
+	ids := n.host.Network().Peers()
+	slices.SortFunc(ids, func(a, b peer.ID) int { return strings.Compare(a.String(), b.String()) })
+	queued := 0
+	for _, id := range ids {
+		if id == except {
+			continue
+		}
+		n.queueSync(id, false)
+		queued++
+		if queued == 8 {
+			return
 		}
 	}
 }

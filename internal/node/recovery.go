@@ -19,12 +19,14 @@ import (
 )
 
 const (
-	recoveryBaseDelay         = 2 * time.Second
-	recoveryMaxDelay          = 2 * time.Minute
-	recoveryMaxConnections    = 4
-	recoveryAttemptTimeout    = 2 * operationTimeout
-	coordinatorRejectCooldown = 45 * time.Second
-	coordinatorRejectMaxDelay = 5 * time.Minute
+	recoveryBaseDelay           = 2 * time.Second
+	recoveryMaxDelay            = 2 * time.Minute
+	recoveryMaxConnections      = 4
+	recoveryAttemptTimeout      = 2 * operationTimeout
+	recoveryHistoryLifetime     = 24 * time.Hour
+	recoveryMaxAddressesPerPeer = 8
+	coordinatorRejectCooldown   = 45 * time.Second
+	coordinatorRejectMaxDelay   = 5 * time.Minute
 )
 
 // RecoveryStatus describes bounded background dialing, not a live connection.
@@ -79,36 +81,37 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 	if err != nil || record.LastSeen.IsZero() || now.Sub(record.LastSeen) > peerLifetime || record.LastSeen.After(now.Add(time.Minute)) {
 		return nil
 	}
-	addresses := make([]multiaddr.Multiaddr, 0, len(record.Addresses))
-	for _, raw := range record.Addresses {
+	addresses := make([]multiaddr.Multiaddr, 0, len(record.LastSuccessfulAddresses)+len(record.Addresses))
+	seen := make(map[string]struct{}, cap(addresses))
+	appendAddress := func(raw string) {
 		address, err := multiaddr.NewMultiaddr(raw)
 		if err != nil {
-			continue
+			return
 		}
 		if embedded, err := peer.AddrInfoFromP2pAddr(address); err == nil {
 			if embedded.ID != id || len(embedded.Addrs) != 1 {
-				continue
+				return
 			}
 			address = embedded.Addrs[0]
 		} else if _, err := address.ValueForProtocol(multiaddr.P_P2P); err == nil {
-			continue
+			return
 		}
 		var ip netip.Addr
 		if rawIP, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
 			ip, err = netip.ParseAddr(rawIP)
 			if err != nil {
-				continue
+				return
 			}
 		} else if rawIP, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
 			ip, err = netip.ParseAddr(rawIP)
 			if err != nil {
-				continue
+				return
 			}
 		} else {
-			continue
+			return
 		}
 		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
-			continue
+			return
 		}
 		port := ""
 		if value, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
@@ -117,11 +120,27 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 			port = value
 		}
 		if port == "" || port == "0" {
-			continue
+			return
 		}
+		if _, exists := seen[address.String()]; exists {
+			return
+		}
+		seen[address.String()] = struct{}{}
 		addresses = append(addresses, address)
 	}
-	return addresses
+	for _, entry := range record.LastSuccessfulAddresses {
+		age := now.Sub(entry.LastSuccessful)
+		if !entry.LastSuccessful.IsZero() && age >= 0 && age <= successfulAddressLifetime {
+			appendAddress(entry.Address)
+		}
+	}
+	for _, raw := range record.Addresses {
+		appendAddress(raw)
+		if len(addresses) == recoveryMaxAddressesPerPeer {
+			break
+		}
+	}
+	return addresses[:min(len(addresses), recoveryMaxAddressesPerPeer)]
 }
 
 func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
@@ -129,6 +148,9 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 	for _, record := range n.registry.peerSnapshot() {
 		id, err := peer.Decode(record.PeerID)
 		if err != nil || id == n.host.ID() {
+			continue
+		}
+		if !historicalRecoveryEligible(record, now) {
 			continue
 		}
 		addrs := usableRecordAddresses(record, now)
@@ -173,6 +195,20 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 		return a.id.String() < b.id.String()
 	})
 	return candidates
+}
+
+func historicalRecoveryEligible(record PeerRecord, now time.Time) bool {
+	if record.Confidence != "historical" {
+		return true
+	}
+	if record.Source == "configuration" || record.Source == "manual" {
+		return true
+	}
+	if record.LastConnected.IsZero() || record.LastConnected.After(now.Add(time.Minute)) {
+		return false
+	}
+	age := now.Sub(record.LastConnected)
+	return age >= 0 && age <= recoveryHistoryLifetime
 }
 
 func (n *Node) restorePeerstore(now time.Time) {
@@ -239,12 +275,6 @@ func (n *Node) runRecovery() {
 		for i := range candidates {
 			candidate := &candidates[i]
 			if n.Connected(candidate.id) {
-				continue
-			}
-			if connected > 0 && candidate.confidence == "historical" {
-				// Once online, recover fresh authenticated hints and discovered
-				// peers, but do not fan out to the historical registry. A circuit
-				// hint is still only a dial hint, not a proven reservation.
 				continue
 			}
 			state := n.retries[candidate.id]
@@ -597,6 +627,7 @@ func (n *Node) AddEntryPoints(rawAddresses []string) error {
 	if !n.registry.addManualEntries(entries, now) {
 		return errors.New("entry points are invalid or exceed the peer registry capacity")
 	}
+	n.requestRegistrySave()
 	for id, info := range infos {
 		n.host.Peerstore().AddAddrs(id, info, peerstore.TempAddrTTL)
 	}

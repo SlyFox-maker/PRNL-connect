@@ -179,17 +179,17 @@ The following fixes are based on the field observations above and source inspect
 
 ### Validation boundary
 
-The previous WAN observation remains valid only for the v0.5.9 binary: VPS #2 reported public IPv4 reachability, while the ordinary peers did not establish a direct link or Relay reservation. The latest v0.5.10 full test run had one intermittent failure in `TestLocalQUICDCUtRUpgradeThroughRelay`; its isolated retry passed. Focused Race Detector checks and the Linux build passed. A WAN repeat could not be started: after the initial read-only VPS checks, subsequent bounded SSH health/inspection commands timed out, before any updated binary was transferred or any remote files were changed. No WAN claim is made for the modified binary.
+The prior WAN observation applies only to the v0.5.9 binary: VPS #2 reported public IPv4 reachability, while the ordinary peers did not establish a direct link or Relay reservation. No updated v0.5.10 binary was run on WAN. The last bounded SSH health/inspection attempts timed out before any binary transfer or remote file change, so those WAN scenarios remain unverified for this working tree.
 
-Local checks used the existing persistent Go caches and one-package parallelism:
+Local validation on 2026-11-29 used the existing persistent Go caches and serial package execution:
 
 ```sh
-GOMAXPROCS=1 go test -p 1 -timeout 360s ./...
-GOMAXPROCS=1 go test -race -p 1 -run 'TestReachabilityManagerConcurrentSnapshots|TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure|TestIdentifyQUICObservationBecomesUnverifiedCoordinationHint|TestCoordinatorRejectionDelayUsesBoundedExponentialBackoff' -timeout 120s ./internal/node
+GOMAXPROCS=1 go test -p 1 -timeout 600s ./...
+GOMAXPROCS=1 go test -race -p 1 -timeout 180s -run 'TestRegistryAutosavesEndpointBeforeShutdown|TestRestartedNodeAutomaticallyReconnectsPersistedPeer|TestRecoveryReconnectsPersistedDirectPeerWhileAnotherPeerIsConnected|TestStatePropagationAndIndirectPeer' ./internal/node
 GOMAXPROCS=1 go build -p 1 -buildvcs=false -o /tmp/pornaul-v0510-stabilization ./cmd/pornaul
 ```
 
-The full-suite command exited nonzero only on the intermittent DCUtR test documented in [DCUtR Integration Test Stabilization](dcutr-test-stabilization.md); one isolated retry of that test passed. The Race Detector and build commands exited successfully. The binary is retained at that single temporary path for the next field run. SSH was not used to copy or start it after the health checks began timing out.
+The full suite passed across all packages; Go reported cached results from the already completed serial suite. The targeted Race Detector command passed. The application build succeeded and overwrote the existing single research binary at `/tmp/pornaul-v0510-stabilization`; no duplicate binary was created. The historical intermittent DCUtR integration failure remains a release blocker in [DCUtR Integration Test Stabilization](dcutr-test-stabilization.md), even though the latest full-suite invocation passed. No updated binary was transferred or started on a VPS.
 
 ### Manual three-machine retest commands
 
@@ -229,6 +229,23 @@ Replace the placeholder with the copied address. Ordinary peers select TCP/UDP l
 
 For a headless deployment, add `-headless` to each launch command. Headless mode reports reachability source, Relay eligibility, STUN waiting reason, connections, and recovery errors; use the TUI invocation above when manually pinging. In **Peers**, select the other participant and press `P`; record Direct versus Relayed state and the Ping result. In **Overview**, record global/IPv4/IPv6 reachability and Auto STUN/Relay reasons. In **Events**, record reservation, coordination, Recovery, and DCUtR results. Stop each foreground process with Ctrl+C. Restart a peer with the same profile and confirm its Peer ID is unchanged and Recovery uses saved hints.
 
-The untagged candidate still displays application version `0.5.9`; identify this build by the `feature/real-network-stabilization` commit, not by the banner. These commands do not imply that the WAN scenarios have already passed.
+The updated candidate displays application version `0.5.10`; identify the exact build by its `feature/real-network-stabilization` commit as well. These commands do not imply that the WAN scenarios have already passed.
 
 Still unverified on WAN are: AutoNAT v1/v2 after enabling the service handler, automatic STUN service activation, real Relay reservations and circuits, usable externally observed candidates for two NATed peers, WAN DCUtR, Relay→Direct upgrade, mediator shutdown with direct-path retention, restart recovery, asymmetric latency, and address-display stability over time. Public VPS outbound connectivity is not evidence for NAT traversal.
+
+## Persistent direct recovery implementation review
+
+The supplied v0.5.9 field report recorded that VPS #1's external UDP port changed after restart and that Arch could not reconnect while VPS #2 was unavailable. Source inspection confirmed that an ordinary peer profile persisted `/udp/0/quic-v1`, so the OS selected a new local UDP port after restart. It also confirmed that the registry reused a single address list for declared listener addresses and the remote endpoint used by an authenticated connection; later Control State could replace the latter. Address-only changes were not included in the update predicate, and Recovery skipped all historical peers whenever a different peer was connected. These are code-path causes; they do not prove exactly which NAT mapping changed in the supplied WAN run.
+
+The current working tree addresses these causes as follows:
+
+| Area | Change | What it establishes |
+| --- | --- | --- |
+| Profile UDP port | Persist the actual active UDP/QUIC listener port in the selected profile. Reuse it for a wildcard listener where available, then fall back to an OS-assigned port if occupied. | A stable local UDP port is attempted across restarts. It does not guarantee a stable public NAT mapping. |
+| Successful peer endpoint | Store up to eight recent endpoints used by authenticated direct connections, independently of remote Control State listener declarations. Apply a 24-hour dial-hint TTL and Peer ID/address validation. | The last working endpoint survives later state replacement and normal registry persistence; it is not presented as confirmed reachability. |
+| Recovery | Retry recent locally connected historical peers even when one other peer remains connected. Keep configured entry points, existing backoff/jitter, one Recovery owner, the current connection cap, and eight addresses per peer attempt. | A reachable saved peer can be restored without manually selecting the original bootstrap. Attempts remain bounded; an unreachable changed mapping still needs an available alternate path. |
+| Registry writes | A single cancellable worker coalesces registry writes, and shutdown retains the final synchronous save. | Recent updates normally reach disk before an orderly process exit; power loss can still occur before the debounce flush. |
+| Address updates and propagation | Normalize address lists, treat same-revision address changes as updates, refresh Peerstore dial hints, wake Recovery, and request a bounded sync to up to eight other connected peers. Only recently direct records are shared. Loopback is excluded outside explicit Relay Diagnostic Mode; public-looking successful endpoints remain unverified hints. | A connected segment can carry an updated endpoint one hop through the existing Control Protocol. This is not recursive topology gossip or proof that another receiver can use the endpoint. |
+| Inspector | Show previous authenticated endpoints as historical/stale alongside active connections and current candidates. | A retained address cannot be mistaken for a live connection. |
+
+Automated test results for this implementation, the updated-build WAN boundary, and the DCUtR blocker status are recorded below. The comparison of recovery mechanisms and architectural limits is in [Persistent Direct Recovery Research](persistent-recovery-research.md).

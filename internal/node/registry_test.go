@@ -173,6 +173,60 @@ func TestRegistryPersistenceAndRestartRevision(t *testing.T) {
 	}
 }
 
+func TestAuthenticatedEndpointSurvivesStateReplacementAndRegistryRestart(t *testing.T) {
+	local, remote := registryTestID(t), registryTestID(t)
+	r := newRegistry(local)
+	now := time.Now()
+	used := "/ip4/198.51.100.20/udp/43430/quic-v1"
+	if !r.markConnected(remote, []string{used}, now) {
+		t.Fatal("authenticated direct endpoint was not recorded")
+	}
+	declared := "/ip4/192.168.1.5/tcp/4100/p2p/" + remote
+	if !r.observeState(control.State{PeerID: remote, ListenAddresses: []string{declared}, Revision: 2, Incarnation: "restart"}, remote, now.Add(time.Second)) {
+		t.Fatal("remote state address update was not observed")
+	}
+	path := filepath.Join(t.TempDir(), "network-state.json")
+	if err := r.save(path, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	loaded := newRegistry(local)
+	if err := loaded.load(path, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	peers := loaded.peerSnapshot()
+	if len(peers) != 1 || len(peers[0].LastSuccessfulAddresses) != 1 {
+		t.Fatalf("authenticated address missing after restart: %+v", peers)
+	}
+	entry := peers[0].LastSuccessfulAddresses[0]
+	if entry.Address != used || !entry.LastSuccessful.Equal(now) {
+		t.Fatalf("unexpected persisted endpoint: %+v", entry)
+	}
+	usable := usableRecordAddresses(peers[0], now.Add(3*time.Second))
+	if len(usable) != 2 || usable[0].String() != used || usable[1].String() != "/ip4/192.168.1.5/tcp/4100" {
+		t.Fatalf("authenticated historical endpoint was not prioritized as a dial hint: %v", usable)
+	}
+}
+
+func TestStateAddressNormalizationDetectsRealChangesWithoutOrderChurn(t *testing.T) {
+	local, remote := registryTestID(t), registryTestID(t)
+	r := newRegistry(local)
+	now := time.Now()
+	first := "/ip4/192.168.1.10/tcp/4100/p2p/" + remote
+	second := "/ip4/192.168.1.11/tcp/4100/p2p/" + remote
+	state := control.State{PeerID: remote, ListenAddresses: []string{first, second}, Revision: 4, Incarnation: "same"}
+	if !r.observeState(state, remote, now) {
+		t.Fatal("initial state was not recorded")
+	}
+	state.ListenAddresses = []string{second, first}
+	if r.observeState(state, remote, now.Add(time.Second)) {
+		t.Fatal("address order alone caused a registry update")
+	}
+	state.ListenAddresses = []string{first}
+	if !r.observeState(state, remote, now.Add(2*time.Second)) {
+		t.Fatal("same-revision address replacement was not detected")
+	}
+}
+
 func TestCorruptRegistryIsPreserved(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "profile", "network.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -202,47 +256,55 @@ func TestCorruptRegistryIsPreserved(t *testing.T) {
 }
 
 func TestStatePropagationAndIndirectPeer(t *testing.T) {
-	start := func() *Node {
+	start := func(diagnostic bool) *Node {
 		t.Helper()
 		key, _, err := crypto.GenerateEd25519Key(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, Version: "0.3.3"})
+		n, err := StartWithOptions(context.Background(), key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, Version: "0.3.3", RelayDiagnostic: diagnostic})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = n.Close() })
 		return n
 	}
-	a, c := start(), start()
+	a, b := start(true), start(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := c.host.Connect(ctx, peer.AddrInfo{ID: a.host.ID(), Addrs: a.host.Addrs()}); err != nil {
-		t.Fatal(err)
+	// This test verifies metadata propagation only. An explicit diagnostic node
+	// may share a loopback hint; recovery's dial therefore remains local.
+	cID := registryTestID(t)
+	a.registry.mu.Lock()
+	a.registry.peers[cID] = PeerRecord{
+		PeerID: cID, Addresses: []string{"/ip4/127.0.0.1/tcp/1"},
+		Source: "authenticated test fixture", LastSeen: time.Now(),
+		LastConnected: time.Now(), Revision: 1, Incarnation: "test",
+		Confidence: "direct",
 	}
-	if _, err := a.ControlState(ctx, c.host.ID()); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	b := start()
+	a.registry.mu.Unlock()
 	if err := b.host.Connect(ctx, peer.AddrInfo{ID: a.host.ID(), Addrs: a.host.Addrs()}); err != nil {
 		t.Fatal(err)
+	}
+	a.registry.mu.Lock()
+	cRecord := a.registry.peers[cID]
+	a.registry.mu.Unlock()
+	if peers, _ := a.provideExchange(); len(peers) == 0 || peers[0].PeerID != cID {
+		t.Fatalf("connected peer was not eligible for Control Protocol propagation: record=%+v hints=%+v", cRecord, peers)
 	}
 	if err := a.control.Sync(ctx, b.host.ID()); err != nil {
 		t.Fatal(err)
 	}
 	if err := waitFor(5*time.Second, func() bool {
 		for _, record := range b.RegistryPeers() {
-			if record.PeerID == c.PeerID() && record.Confidence == "indirect" {
+			if record.PeerID == cID && record.Confidence == "indirect" {
 				return true
 			}
 		}
 		return false
 	}); err != nil {
-		t.Fatal("indirect peer was not propagated")
+		aHints, _ := a.provideExchange()
+		t.Fatalf("indirect peer was not propagated: registry=%+v outgoing hints=%+v", b.RegistryPeers(), aHints)
 	}
 	if err := a.EnableRole(ctx, "bootstrap"); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,8 @@ package node
 import (
 	"net/netip"
 	"sort"
+	"strings"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
 	ma "github.com/multiformats/go-multiaddr"
@@ -10,7 +12,7 @@ import (
 
 const maxPeerAddressDetails = 32
 
-func makePeerAddressDetails(connections []network.Conn, peerstoreAddrs []ma.Multiaddr, registryAddrs []string, registrySource string) []PeerAddressSummary {
+func makePeerAddressDetails(connections []network.Conn, peerstoreAddrs []ma.Multiaddr, registryAddrs []string, successful []SuccessfulPeerAddress, registrySource string, now time.Time) []PeerAddressSummary {
 	byAddress := make(map[string]PeerAddressSummary)
 	for _, conn := range connections {
 		address := conn.RemoteMultiaddr()
@@ -22,6 +24,20 @@ func makePeerAddressDetails(connections []network.Conn, peerstoreAddrs []ma.Mult
 			status = "active relayed"
 		}
 		byAddress[address.String()] = PeerAddressSummary{Address: address.String(), Status: status, Source: "authenticated connection"}
+	}
+	for _, entry := range successful {
+		if entry.Address == "" || entry.LastSuccessful.IsZero() {
+			continue
+		}
+		age := now.Sub(entry.LastSuccessful)
+		status := "last successful · " + age.Round(time.Minute).String() + " ago"
+		if age < 0 || age > successfulAddressLifetime {
+			status = "stale · last successful " + entry.LastSuccessful.Local().Format("2006-01-02 15:04")
+		}
+		addPeerAddressHint(byAddress, entry.Address, "previous authenticated connection")
+		if previous, exists := byAddress[entry.Address]; !exists || peerAddressRank(previous) > 2 {
+			byAddress[entry.Address] = PeerAddressSummary{Address: entry.Address, Status: status, Source: "previous authenticated connection"}
+		}
 	}
 	for _, address := range peerstoreAddrs {
 		if address == nil {
@@ -96,15 +112,18 @@ func multiaddrIP(address ma.Multiaddr) (netip.Addr, bool) {
 }
 
 func peerAddressRank(address PeerAddressSummary) int {
+	if strings.HasPrefix(address.Status, "last successful ·") {
+		return 2
+	}
 	switch address.Status {
 	case "active direct":
 		return 0
 	case "active relayed":
 		return 1
 	case "candidate · unverified", "relay candidate · unverified":
-		return 2
-	case "local hint · unverified":
 		return 3
+	case "local hint · unverified":
+		return 4
 	default:
 		return 4
 	}

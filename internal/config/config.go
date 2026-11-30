@@ -13,31 +13,32 @@ import (
 
 // Config contains the settings needed to start one libp2p host.
 type Config struct {
-	ListenAddresses      []string
-	IdentityPath         string
-	Bootstrap            bool
-	BootstrapPeer        string
-	EntryPoints          []string
-	NetworkID            string
-	NetworkFile          string
-	Headless             bool
-	Profile              string
-	Relay                bool
-	RelayMode            string
-	RelayMaxReservations int
-	RelayMaxCircuits     int
-	RelayCircuitsPerPeer int
-	RelayReservationTTL  time.Duration
-	RelayCircuitDuration time.Duration
-	RelayCircuitBytes    int64
-	RelayDiagnostic      bool
-	ForceRelay           string
-	BlockDirectPeer      string
-	RelayOnlyPeer        string
-	DisableHolePunching  bool
-	HolePunchLocalTest   bool
-	STUNMode             string
-	STUNDiagnostic       bool
+	ListenAddresses             []string
+	PreferredUDPListenAddresses []string
+	IdentityPath                string
+	Bootstrap                   bool
+	BootstrapPeer               string
+	EntryPoints                 []string
+	NetworkID                   string
+	NetworkFile                 string
+	Headless                    bool
+	Profile                     string
+	Relay                       bool
+	RelayMode                   string
+	RelayMaxReservations        int
+	RelayMaxCircuits            int
+	RelayCircuitsPerPeer        int
+	RelayReservationTTL         time.Duration
+	RelayCircuitDuration        time.Duration
+	RelayCircuitBytes           int64
+	RelayDiagnostic             bool
+	ForceRelay                  string
+	BlockDirectPeer             string
+	RelayOnlyPeer               string
+	DisableHolePunching         bool
+	HolePunchLocalTest          bool
+	STUNMode                    string
+	STUNDiagnostic              bool
 }
 
 type listenFlag []string

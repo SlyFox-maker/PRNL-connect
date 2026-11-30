@@ -309,6 +309,26 @@ func TestPublicRelayHintPreferredButLocalCircuitNotGossiped(t *testing.T) {
 	}
 }
 
+func TestSharedHintsPreferRecentAuthenticatedPublicEndpointAndRejectLoopback(t *testing.T) {
+	now := time.Now()
+	record := PeerRecord{
+		Addresses: []string{
+			"/ip4/127.0.0.1/tcp/4001",
+			"/ip4/10.0.0.2/tcp/4001",
+		},
+		LastSuccessfulAddresses: []SuccessfulPeerAddress{{Address: "/ip4/8.8.8.8/udp/43430/quic-v1", LastSuccessful: now}},
+	}
+	got := shareablePeerAddresses(record, now, false)
+	if len(got) != 2 || got[0] != "/ip4/8.8.8.8/udp/43430/quic-v1" || got[1] != "/ip4/10.0.0.2/tcp/4001" {
+		t.Fatalf("unexpected shared address hints: %v", got)
+	}
+	record.LastSuccessfulAddresses[0].LastSuccessful = now.Add(-successfulAddressLifetime - time.Second)
+	got = shareablePeerAddresses(record, now, false)
+	if slices.Contains(got, "/ip4/8.8.8.8/udp/43430/quic-v1") || slices.Contains(got, "/ip4/127.0.0.1/tcp/4001") {
+		t.Fatalf("stale or loopback address was shared: %v", got)
+	}
+}
+
 func TestNodeTreatsLimitedCircuitAsConnected(t *testing.T) {
 	r := relayTestNode(t, Options{Relay: true})
 	a := relayTestNode(t, Options{})

@@ -3,6 +3,7 @@ package node
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	ma "github.com/multiformats/go-multiaddr"
 )
@@ -13,8 +14,8 @@ func TestPeerAddressDetailsAreSortedAndDoNotPromoteLocalHints(t *testing.T) {
 		ma.StringCast("/ip4/1.1.1.1/udp/4001/quic-v1"),
 		ma.StringCast("/ip4/127.0.0.1/tcp/4001"),
 	}
-	first := makePeerAddressDetails(nil, addrs, []string{addrs[1].String(), addrs[0].String()}, "dht")
-	second := makePeerAddressDetails(nil, addrs, []string{addrs[0].String(), addrs[1].String()}, "dht")
+	first := makePeerAddressDetails(nil, addrs, []string{addrs[1].String(), addrs[0].String()}, nil, "dht", time.Now())
+	second := makePeerAddressDetails(nil, addrs, []string{addrs[0].String(), addrs[1].String()}, nil, "dht", time.Now())
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("address ordering depends on source order:\n%+v\n%+v", first, second)
 	}
