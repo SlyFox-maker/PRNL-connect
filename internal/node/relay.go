@@ -75,6 +75,8 @@ type RelaySnapshot struct {
 	Mode                 string
 	ServiceStatus        string
 	CapacityStatus       string
+	PolicyEligible       bool
+	PolicyReason         string
 	Reservations         int
 	Circuits             int
 	RejectedReservations uint64

@@ -13,15 +13,18 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/coordination"
 )
 
 const (
-	recoveryBaseDelay      = 2 * time.Second
-	recoveryMaxDelay       = 2 * time.Minute
-	recoveryMaxConnections = 4
-	recoveryAttemptTimeout = 2 * operationTimeout
+	recoveryBaseDelay         = 2 * time.Second
+	recoveryMaxDelay          = 2 * time.Minute
+	recoveryMaxConnections    = 4
+	recoveryAttemptTimeout    = 2 * operationTimeout
+	coordinatorRejectCooldown = 45 * time.Second
+	coordinatorRejectMaxDelay = 5 * time.Minute
 )
 
 // RecoveryStatus describes bounded background dialing, not a live connection.
@@ -40,6 +43,12 @@ type retryState struct {
 	selectedTransport      string
 	lastSuccessfulStrategy string
 	coordinationSession    string
+}
+
+type coordinatorRejectionState struct {
+	failures        uint8
+	next            time.Time
+	lastFailureSeen time.Time
 }
 
 // PeerRecoveryStatus is the latest local connection decision for one peer.
@@ -375,6 +384,12 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	if n.Connected(target) {
 		return n.liveStrategy(target), n.liveTransport(target), "", nil
 	}
+	if ctx.Err() != nil {
+		return "direct", "", "", directErr
+	}
+	if reason := coordinationDeferralReason(directErr); reason != "" {
+		return "direct", "", "", fmt.Errorf("%s: %w", reason, directErr)
+	}
 	if n.coordination == nil {
 		return "direct", "", "", directErr
 	}
@@ -396,12 +411,24 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	n.recoveryMu.Unlock()
 	session, coordErr := n.coordination.Coordinate(coordCtx, target, coordinators)
 	if coordErr != nil {
+		n.cacheCoordinatorRejections(target)
 		if n.Connected(target) {
 			return n.liveStrategy(target), n.liveTransport(target), session.ID, nil
 		}
 		return "coordinated-quic", "", session.ID, fmt.Errorf("direct path failed: %w; coordinated QUIC failed: %w", directErr, coordErr)
 	}
 	return "coordinated-quic", n.liveTransport(target), session.ID, nil
+}
+
+func coordinationDeferralReason(err error) string {
+	switch {
+	case errors.Is(err, swarm.ErrDialBackoff):
+		return "direct dial deferred by libp2p per-address backoff"
+	case errors.Is(err, swarm.ErrDialRefusedBlackHole):
+		return "direct UDP dial suppressed by libp2p black-hole detection"
+	default:
+		return ""
+	}
 }
 
 func (n *Node) liveStrategy(id peer.ID) string {
@@ -428,6 +455,17 @@ func (n *Node) liveTransport(id peer.ID) string {
 
 func (n *Node) coordinationCoordinators(target peer.ID) []peer.ID {
 	var result []peer.ID
+	n.recoveryMu.Lock()
+	now := time.Now()
+	blocked := make(map[string]coordinatorRejectionState, len(n.coordinationNegative))
+	for key, state := range n.coordinationNegative {
+		if !state.next.After(now) && now.Sub(state.lastFailureSeen) > 30*time.Minute {
+			delete(n.coordinationNegative, key)
+		} else {
+			blocked[key] = state
+		}
+	}
+	n.recoveryMu.Unlock()
 	for _, id := range n.host.Network().Peers() {
 		if id == target {
 			continue
@@ -436,10 +474,67 @@ func (n *Node) coordinationCoordinators(target peer.ID) []peer.ID {
 		if !ok || !slices.Contains(state.Capabilities, "connection-coordination-v1") || !slices.Contains(state.ControlProtocols, string(coordination.ProtocolID)) {
 			continue
 		}
+		if blocked[coordinationNegativeKey(target, id)].next.After(now) {
+			continue
+		}
 		result = append(result, id)
 	}
 	slices.SortFunc(result, func(a, b peer.ID) int { return strings.Compare(a.String(), b.String()) })
 	return result
+}
+
+func coordinationNegativeKey(target, coordinator peer.ID) string {
+	return target.String() + "\x00" + coordinator.String()
+}
+
+func coordinatorRejectionDelay(failures uint8) time.Duration {
+	if failures == 0 {
+		failures = 1
+	}
+	shift := min(failures-1, uint8(7))
+	delay := coordinatorRejectCooldown * time.Duration(1<<shift)
+	delay = min(delay, coordinatorRejectMaxDelay)
+	delay += time.Duration(rand.Int64N(int64(delay/4) + 1))
+	return min(delay, coordinatorRejectMaxDelay)
+}
+
+func (n *Node) cacheCoordinatorRejections(target peer.ID) {
+	if n.coordination == nil || target == "" {
+		return
+	}
+	now := time.Now()
+	sessions := n.coordination.Snapshot()
+	n.recoveryMu.Lock()
+	defer n.recoveryMu.Unlock()
+	for _, session := range sessions {
+		if session.Peer != target.String() || session.LastError != "coordinator is not connected to target" || session.Coordinator == "" {
+			continue
+		}
+		coordinator, err := peer.Decode(session.Coordinator)
+		if err == nil && coordinator != target && coordinator != n.host.ID() {
+			key := coordinationNegativeKey(target, coordinator)
+			state := n.coordinationNegative[key]
+			if session.StartedAt.After(state.lastFailureSeen) {
+				if now.Sub(state.lastFailureSeen) > 30*time.Minute {
+					state.failures = 0
+				}
+				state.failures = min(state.failures+1, uint8(8))
+				state.next = now.Add(coordinatorRejectionDelay(state.failures))
+				state.lastFailureSeen = session.StartedAt
+				n.coordinationNegative[key] = state
+			}
+		}
+	}
+	for len(n.coordinationNegative) > 512 {
+		var oldestKey string
+		var oldest time.Time
+		for key, state := range n.coordinationNegative {
+			if oldestKey == "" || state.next.Before(oldest) || (state.next.Equal(oldest) && key < oldestKey) {
+				oldestKey, oldest = key, state.next
+			}
+		}
+		delete(n.coordinationNegative, oldestKey)
+	}
 }
 
 // AddEntryPoint saves and dials a new full multiaddress without restarting the node.

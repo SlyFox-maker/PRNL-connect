@@ -12,6 +12,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/coordination"
 )
 
@@ -22,7 +23,11 @@ func (n *Node) CoordinatePeer(ctx context.Context, target peer.ID) (coordination
 		return coordination.Session{}, errors.New("connection coordination is unavailable")
 	}
 	n.refreshCoordinationCandidates()
-	return n.coordination.Coordinate(ctx, target, n.coordinationCoordinators(target))
+	session, err := n.coordination.Coordinate(ctx, target, n.coordinationCoordinators(target))
+	if err != nil {
+		n.cacheCoordinatorRejections(target)
+	}
+	return session, err
 }
 
 func (n *Node) refreshCoordinationCandidates() {
@@ -106,6 +111,44 @@ func (n *Node) refreshCoordinationCandidates() {
 			rejected = appendReason(rejected, err.Error())
 		}
 	}
+	for _, observation := range n.reachability.snapshot(now).Observed {
+		age := now.Sub(observation.LastObserved)
+		if observation.Scope != "global-looking" || observation.Status != "observed · unconfirmed" || observation.Transport != "libp2p-quic-v1" || observation.SocketID == "" || observation.SocketGeneration == 0 || age < 0 || age > 2*time.Minute {
+			continue
+		}
+		observed, err := ma.NewMultiaddr(observation.Address)
+		if err != nil {
+			continue
+		}
+		ip, errIP := observed.ValueForProtocol(ma.P_IP4)
+		if errIP != nil {
+			ip, errIP = observed.ValueForProtocol(ma.P_IP6)
+		}
+		port, errPort := observed.ValueForProtocol(ma.P_UDP)
+		if errIP != nil || errPort != nil {
+			continue
+		}
+		address, err := observedQUICAddress(net.JoinHostPort(ip, port))
+		if err != nil {
+			continue
+		}
+		candidate, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, coordination.SourceObserved, 60, observation.SocketID, observation.SocketGeneration, policy)
+		if err != nil {
+			rejectedCount++
+			rejected = appendReason(rejected, err.Error())
+			continue
+		}
+		remaining := 2*time.Minute - age
+		if remaining < coordination.MinCandidateLifetime {
+			continue
+		}
+		candidate.TTLMillis = uint32(remaining / time.Millisecond)
+		candidate.ObservedAt = observation.LastObserved
+		if _, exists := addrs[candidate.Address]; !exists {
+			candidates = append(candidates, candidate)
+			addrs[candidate.Address] = struct{}{}
+		}
+	}
 	n.stunMu.RLock()
 	observations := make([]STUNObservation, 0, len(n.stunObservations))
 	for _, observation := range n.stunObservations {
@@ -124,7 +167,11 @@ func (n *Node) refreshCoordinationCandidates() {
 		candidate, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, coordination.SourceSTUN, 75, observation.SocketID, observation.SocketGeneration, policy)
 		if err == nil {
 			remaining := 2*time.Minute - age
-			candidate.TTLMillis = uint32(min(remaining, 20*time.Second) / time.Millisecond)
+			remaining = min(remaining, 20*time.Second)
+			if remaining < coordination.MinCandidateLifetime {
+				continue
+			}
+			candidate.TTLMillis = uint32(remaining / time.Millisecond)
 			candidate.ObservedAt = observation.Checked
 			candidates = append(candidates, candidate)
 		} else {
@@ -137,6 +184,30 @@ func (n *Node) refreshCoordinationCandidates() {
 	}
 	_ = n.coordCandidates.ReplaceWithPolicy(n.host.ID(), candidates, now, policy)
 	n.coordCandidates.SetDiagnostics(n.host.ID(), len(candidates), rejectedCount, rejected, now)
+}
+
+// identifySocket binds a remote Identify observation to the currently shared
+// local QUIC UDP socket. Generation is fixed for this host lifetime because
+// libp2p does not replace its listening socket in place.
+func (n *Node) identifySocket(local ma.Multiaddr) (string, uint64) {
+	if local == nil || transportFor(local) != "libp2p-quic-v1" {
+		return "", 0
+	}
+	localPort, err := local.ValueForProtocol(ma.P_UDP)
+	if err != nil {
+		return "", 0
+	}
+	for index, socket := range n.stunLocalSockets {
+		address, err := ma.NewMultiaddr(socket)
+		if err != nil || !sameUDPFamily(socket, local) {
+			continue
+		}
+		port, err := address.ValueForProtocol(ma.P_UDP)
+		if err == nil && port == localPort {
+			return n.stunSocketID(index), 1
+		}
+	}
+	return "", 0
 }
 
 func (n *Node) coordinationCandidatePolicy() coordination.CandidatePolicy {
@@ -280,7 +351,14 @@ func observedQUICAddress(endpoint string) (ma.Multiaddr, error) {
 	if ip.Is4() {
 		protocolName = "ip4"
 	}
-	return ma.NewMultiaddr(fmt.Sprintf("/%s/%s/udp/%s/quic-v1", protocolName, ip.String(), port))
+	address, err := ma.NewMultiaddr(fmt.Sprintf("/%s/%s/udp/%s/quic-v1", protocolName, ip.String(), port))
+	if err != nil {
+		return nil, err
+	}
+	if !manet.IsPublicAddr(address) {
+		return nil, errors.New("observed endpoint is not publicly routable")
+	}
+	return address, nil
 }
 
 func parsePeer(raw string) peer.ID { id, _ := peer.Decode(raw); return id }

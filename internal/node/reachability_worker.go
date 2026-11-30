@@ -31,7 +31,17 @@ func (n *Node) runReachability(sub event.Subscription) {
 			case event.EvtLocalAddressesUpdated:
 				n.reachability.setListening(n.host.Addrs())
 			case event.EvtPeerIdentificationCompleted:
-				if value.Conn != nil && value.Peer == value.Conn.RemotePeer() && n.reachability.observe(value.ObservedAddr, value.Peer, time.Now()) {
+				if value.Conn != nil && value.Peer == value.Conn.RemotePeer() {
+					transport := transportFor(value.Conn.LocalMultiaddr())
+					socketID, generation := n.identifySocket(value.Conn.LocalMultiaddr())
+					changed = n.reachability.observeOnSocket(value.ObservedAddr, value.Peer, transport, socketID, generation, time.Now())
+					if !changed {
+						// A duplicate observation refreshes its age without emitting a
+						// duplicate event; refresh candidate expiry from that timestamp.
+						n.refreshCoordinationCandidates()
+					}
+				}
+				if changed {
 					n.emit(Event{Kind: "external-address-observed", PeerID: value.Peer, Connections: n.ConnectionCount()})
 				}
 			}
@@ -57,18 +67,28 @@ func (n *Node) publishReachability() {
 		}
 		public = append(public, address.Encapsulate(mustPeerID(n.PeerID())).String())
 	}
-	declaration := control.ReachabilityState{Global: snapshot.Global, IPv4: snapshot.IPv4, IPv6: snapshot.IPv6, Source: snapshot.Source, UpdatedAt: snapshot.LastChecked, PublicAddresses: public}
+	declaration := control.ReachabilityState{Global: snapshot.Global, IPv4: controlFamilyReachability(snapshot.IPv4), IPv6: controlFamilyReachability(snapshot.IPv6), Source: snapshot.Source, UpdatedAt: snapshot.LastChecked, PublicAddresses: public}
 	revision, changed := n.control.SetReachability(declaration)
 	if !changed {
 		n.refreshSTUNPolicy()
 		n.refreshCoordinationCandidates()
 		return
 	}
-	n.emit(Event{Kind: "reachability-changed", PeerID: n.host.ID(), Reachability: snapshot.Global, IPv4Reachability: snapshot.IPv4, IPv6Reachability: snapshot.IPv6, Revision: revision, Connections: n.ConnectionCount()})
+	n.emit(Event{Kind: "reachability-changed", PeerID: n.host.ID(), Reachability: snapshot.Global, ReachabilitySource: snapshot.Source, IPv4Reachability: snapshot.IPv4, IPv6Reachability: snapshot.IPv6, Revision: revision, Connections: n.ConnectionCount()})
 	for _, id := range n.host.Network().Peers() {
 		n.queueSync(id, true)
 	}
 	n.refreshSTUNPolicy()
 	n.refreshCoordinationCandidates()
 	n.wakeRecovery()
+}
+
+// AutoNAT v2 failures describe a specific address check, not a globally
+// private host. The current Control Protocol enum has no unreachable value,
+// so preserve wire compatibility by publishing that family as unknown.
+func controlFamilyReachability(status string) string {
+	if status == "public" {
+		return status
+	}
+	return "unknown"
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/coordination"
 )
 
@@ -102,5 +103,93 @@ func TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure(t *testing.T) {
 	}
 	if successfulCoordinator != goodCoordinator.host.ID() {
 		t.Fatalf("Recovery did not fall back to the alternate coordinator: got %s want %s; sessions=%+v", successfulCoordinator, goodCoordinator.PeerID(), a.Snapshot().Coordination)
+	}
+	a.cacheCoordinatorRejections(b.host.ID())
+	negativeKey := coordinationNegativeKey(b.host.ID(), badCoordinator.host.ID())
+	a.recoveryMu.Lock()
+	negative := a.coordinationNegative[negativeKey]
+	a.recoveryMu.Unlock()
+	if negative.failures != 1 || !negative.next.After(time.Now()) {
+		t.Fatalf("first target-connectivity rejection was not cached with backoff: %+v", negative)
+	}
+	a.cacheCoordinatorRejections(b.host.ID())
+	a.recoveryMu.Lock()
+	unchanged := a.coordinationNegative[negativeKey]
+	a.recoveryMu.Unlock()
+	if unchanged.failures != negative.failures {
+		t.Fatalf("same retained rejection was counted repeatedly: before=%+v after=%+v", negative, unchanged)
+	}
+	for _, candidate := range a.coordinationCoordinators(b.host.ID()) {
+		if candidate == badCoordinator.host.ID() {
+			t.Fatal("coordinator that rejected target connectivity was not temporarily suppressed")
+		}
+	}
+}
+
+func TestIdentifyQUICObservationBecomesUnverifiedCoordinationHint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	newNode := func() *Node {
+		t.Helper()
+		key, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"}, DisableHolePunching: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := newNode(), newNode()
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: b.host.ID(), Addrs: b.host.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	connections := a.host.Network().ConnsToPeer(b.host.ID())
+	if len(connections) == 0 {
+		t.Fatal("expected an authenticated QUIC connection")
+	}
+	socketID, generation := a.identifySocket(connections[0].LocalMultiaddr())
+	if socketID == "" || generation == 0 {
+		t.Fatalf("could not bind Identify to the local shared UDP socket: %s", connections[0].LocalMultiaddr())
+	}
+	observed := ma.StringCast("/ip4/1.1.1.1/udp/53000/quic-v1")
+	if !a.reachability.observeOnSocket(observed, b.host.ID(), "libp2p-quic-v1", socketID, generation, time.Now()) {
+		t.Fatal("Identify observation was not recorded")
+	}
+	a.refreshCoordinationCandidates()
+	candidates := a.coordCandidates.ForPeer(a.host.ID(), time.Now())
+	var observedCandidate coordination.Candidate
+	for _, candidate := range candidates {
+		if candidate.Source != coordination.SourceObserved {
+			continue
+		}
+		if candidate.Verification != "unverified" || candidate.SocketID != socketID || candidate.SocketGeneration != generation {
+			t.Fatalf("candidate did not preserve unverified socket provenance: %+v", candidate)
+		}
+		observedCandidate = candidate
+		break
+	}
+	if observedCandidate.PeerID == "" {
+		t.Fatalf("no unverified observed endpoint candidate was created: %+v", a.coordCandidates.Diagnostics(a.host.ID()))
+	}
+	time.Sleep(5 * time.Millisecond)
+	if a.reachability.observeOnSocket(observed, b.host.ID(), "libp2p-quic-v1", socketID, generation, time.Now()) {
+		t.Fatal("refreshing a duplicate Identify observation unexpectedly created a new record")
+	}
+	a.refreshCoordinationCandidates()
+	refreshed := false
+	for _, candidate := range a.coordCandidates.ForPeer(a.host.ID(), time.Now()) {
+		if candidate.Source == coordination.SourceObserved && candidate.Address == observedCandidate.Address {
+			if !candidate.ExpiresAt.After(observedCandidate.ExpiresAt) {
+				t.Fatalf("duplicate Identify observation did not extend candidate expiry: before=%s after=%s", observedCandidate.ExpiresAt, candidate.ExpiresAt)
+			}
+			refreshed = true
+			break
+		}
+	}
+	if !refreshed {
+		t.Fatal("refreshed Identify candidate was missing")
 	}
 }

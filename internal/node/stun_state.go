@@ -31,19 +31,21 @@ type STUNObservation struct {
 }
 
 type STUNSnapshot struct {
-	Mode              string
-	ServiceStatus     string
-	UnavailableReason string
-	Supported         bool
-	KnownProviders    int
-	LocalSockets      []string
-	Observations      []STUNObservation
-	Requests          uint64
-	Responses         uint64
-	Probes            uint64
-	Failures          uint64
-	RateLimited       uint64
-	UpdatedAt         time.Time
+	Mode                 string
+	ServiceStatus        string
+	PolicyReason         string
+	UnavailableReason    string
+	Supported            bool
+	KnownProviders       int
+	PublicQUICCandidates int
+	LocalSockets         []string
+	Observations         []STUNObservation
+	Requests             uint64
+	Responses            uint64
+	Probes               uint64
+	Failures             uint64
+	RateLimited          uint64
+	UpdatedAt            time.Time
 }
 
 type stunProbe struct {
@@ -454,11 +456,15 @@ func (n *Node) stunSnapshot() STUNSnapshot {
 	policyMode := n.currentSTUNMode()
 	result := STUNSnapshot{Mode: policyMode, ServiceStatus: "unavailable", Supported: n.stun != nil}
 	result.UnavailableReason = n.stunUnavailable
+	result.PublicQUICCandidates = len(n.localSTUNCandidates(true))
 	if n.stun != nil {
 		serviceMode := n.stun.Mode()
 		switch {
 		case serviceMode == stunservice.ModeDisabled && policyMode == "auto":
 			result.ServiceStatus = "standby · waiting for reachability and provider"
+			if result.PublicQUICCandidates == 0 {
+				result.PolicyReason = "waiting for per-address AutoNAT confirmation of a public UDP/QUIC endpoint"
+			}
 		case serviceMode == stunservice.ModeDisabled:
 			result.ServiceStatus = "disabled"
 		case policyMode == "enabled":

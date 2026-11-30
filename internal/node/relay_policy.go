@@ -1,6 +1,7 @@
 package node
 
 import (
+	"errors"
 	"math/rand/v2"
 	"slices"
 	"time"
@@ -13,7 +14,11 @@ type relayPolicyState struct{ eligible, ineligible int }
 
 // autoRelayEligible is deliberately conservative. Remote declarations are only
 // hints: only an authenticated, connected, ready relay counts as an alternative.
-func (n *Node) autoRelayEligible(now time.Time) bool {
+func (n *Node) autoRelayEligibility(now time.Time) (bool, string) {
+	return n.autoRelayEligibilityWithResources(now, n.relaySnapshot().Resources)
+}
+
+func (n *Node) autoRelayEligibilityWithResources(now time.Time, resources RelayResourceSnapshot) (bool, string) {
 	reach := n.reachability.snapshot(now)
 	publicAddress := len(reach.PublicAddresses) > 0
 	if !publicAddress {
@@ -24,7 +29,6 @@ func (n *Node) autoRelayEligible(now time.Time) bool {
 			}
 		}
 	}
-	r := n.relaySnapshot().Resources
 	connected, alternatives := 0, 0
 	for _, id := range n.host.Network().Peers() {
 		if !n.Connected(id) {
@@ -36,25 +40,45 @@ func (n *Node) autoRelayEligible(now time.Time) bool {
 			alternatives++
 		}
 	}
-	return relayPolicyEligible(reach, publicAddress, r, n.relayLimits, connected, alternatives)
+	return relayPolicyDecision(reach, publicAddress, resources, n.relayLimits, connected, alternatives)
 }
 
 func relayPolicyEligible(reach ReachabilitySnapshot, publicAddress bool, r RelayResourceSnapshot, limits RelayLimits, connected, alternatives int) bool {
+	eligible, _ := relayPolicyDecision(reach, publicAddress, r, limits, connected, alternatives)
+	return eligible
+}
+
+func relayPolicyDecision(reach ReachabilitySnapshot, publicAddress bool, r RelayResourceSnapshot, limits RelayLimits, connected, alternatives int) (bool, string) {
 	if reach.Global != "public" || !reach.Current || !publicAddress || connected < 1 || alternatives >= 2 {
-		return false
-	}
-	// A v1 global Public result must not override a conflicting v2 address
-	// failure when no v2 address has been confirmed reachable.
-	if len(reach.PublicAddresses) == 0 && (reach.IPv4 == "private" || reach.IPv6 == "private") {
-		return false
+		switch {
+		case reach.Global != "public":
+			return false, "waiting for confirmed public reachability"
+		case !reach.Current:
+			return false, "reachability evidence is stale"
+		case !publicAddress:
+			return false, "no globally routable listening address is available"
+		case connected < 1:
+			return false, "waiting for an authenticated connected peer"
+		default:
+			return false, "at least two authenticated Relay providers are already connected"
+		}
 	}
 	if !r.Available || r.MemoryLimit <= 0 || r.ConnectionLimit <= 0 || r.StreamLimit <= 0 {
-		return false
+		return false, "libp2p resource limits are unavailable"
 	}
-	if r.MemoryBytes*4 >= r.MemoryLimit*3 || r.Connections*4 >= r.ConnectionLimit*3 || r.Streams*4 >= r.StreamLimit*3 {
-		return false
+	if r.MemoryBytes*4 >= r.MemoryLimit*3 {
+		return false, "memory usage is above the 75% Relay admission threshold"
 	}
-	return limits.MaxReservations > 0 && limits.MaxCircuits > 0
+	if r.Connections*4 >= r.ConnectionLimit*3 {
+		return false, "connection usage is above the 75% Relay admission threshold"
+	}
+	if r.Streams*4 >= r.StreamLimit*3 {
+		return false, "stream usage is above the 75% Relay admission threshold"
+	}
+	if limits.MaxReservations <= 0 || limits.MaxCircuits <= 0 {
+		return false, "configured Relay limits do not permit service"
+	}
+	return true, "eligible"
 }
 
 func (n *Node) runRelayPolicy() {
@@ -64,12 +88,23 @@ func (n *Node) runRelayPolicy() {
 	timer := time.NewTimer(time.Duration(5+rand.IntN(20)) * time.Second)
 	defer timer.Stop()
 	state := relayPolicyState{}
+	lastReportedReason := ""
+	lastReportedAt := time.Time{}
 	for {
 		select {
 		case <-n.ctx.Done():
 			return
 		case <-timer.C:
-			n.reconcileRelayPolicy(&state, n.autoRelayEligible(time.Now()), time.Now())
+			now := time.Now()
+			eligible, reason := n.autoRelayEligibility(now)
+			if !eligible && (reason != lastReportedReason || now.Sub(lastReportedAt) >= 5*time.Minute) {
+				n.emit(Event{Kind: "relay-policy-wait", PeerID: n.host.ID(), Err: errors.New(reason), Connections: n.ConnectionCount()})
+				lastReportedReason, lastReportedAt = reason, now
+			}
+			if eligible {
+				lastReportedReason = ""
+			}
+			n.reconcileRelayPolicy(&state, eligible, now)
 			timer.Reset(relayPolicyInterval + time.Duration(rand.IntN(10))*time.Second)
 		}
 	}

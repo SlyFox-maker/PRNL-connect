@@ -26,14 +26,17 @@ type AddressReachability struct {
 }
 
 // ObservedExternalAddress is an unverified address reported by a connected
-// Identify peer. This application-level diagnostic record is not itself used
-// as a dial hint; libp2p may separately aggregate the same report in host.Addrs.
+// Identify peer. It remains unverified and may only be used as a bounded
+// coordination hint after transport, socket, and freshness checks.
 type ObservedExternalAddress struct {
-	Address      string
-	SourcePeerID string
-	Scope        string
-	Status       string
-	LastObserved time.Time
+	Address          string
+	SourcePeerID     string
+	Scope            string
+	Status           string
+	LastObserved     time.Time
+	Transport        string
+	SocketID         string
+	SocketGeneration uint64
 }
 
 // ReachabilitySnapshot is a copy of local observations at one point in time.
@@ -98,6 +101,10 @@ func observedScope(address multiaddr.Multiaddr) string {
 }
 
 func (m *reachabilityManager) observe(address multiaddr.Multiaddr, source peer.ID, at time.Time) bool {
+	return m.observeOnSocket(address, source, "", "", 0, at)
+}
+
+func (m *reachabilityManager) observeOnSocket(address multiaddr.Multiaddr, source peer.ID, transport, socketID string, generation uint64, at time.Time) bool {
 	if address == nil || source == "" {
 		return false
 	}
@@ -107,6 +114,9 @@ func (m *reachabilityManager) observe(address multiaddr.Multiaddr, source peer.I
 	defer m.mu.Unlock()
 	if existing, ok := m.observed[key]; ok {
 		existing.LastObserved = at
+		existing.Transport = transport
+		existing.SocketID = socketID
+		existing.SocketGeneration = generation
 		m.observed[key] = existing
 		return false
 	}
@@ -122,7 +132,8 @@ func (m *reachabilityManager) observe(address multiaddr.Multiaddr, source peer.I
 	}
 	m.observed[key] = ObservedExternalAddress{
 		Address: raw, SourcePeerID: source.String(), Scope: observedScope(address),
-		Status: "observed · unconfirmed", LastObserved: at,
+		Status: "observed · unconfirmed", LastObserved: at, Transport: transport,
+		SocketID: socketID, SocketGeneration: generation,
 	}
 	return true
 }
@@ -179,7 +190,7 @@ func (m *reachabilityManager) updateConfirmed(reachable, unreachable, unknown []
 		}
 	}
 	add(unknown, "unknown")
-	add(unreachable, "private")
+	add(unreachable, "unreachable")
 	add(reachable, "public")
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -223,7 +234,7 @@ func (m *reachabilityManager) snapshot(now time.Time) ReachabilitySnapshot {
 		result.Source = "stale"
 		result.LastChecked = m.global.at
 	}
-	var v4Public, v6Public, v4Private, v6Private, v4Unknown, v6Unknown bool
+	var v4Public, v6Public, v4Unreachable, v6Unreachable, v4Unknown, v6Unknown bool
 	for address, check := range m.confirmed {
 		multiaddress, err := multiaddr.NewMultiaddr(address)
 		if err != nil || !fresh(check, now) {
@@ -232,11 +243,11 @@ func (m *reachabilityManager) snapshot(now time.Time) ReachabilitySnapshot {
 		switch publicIPFamily(multiaddress) {
 		case 4:
 			v4Public = v4Public || check.status == "public"
-			v4Private = v4Private || check.status == "private"
+			v4Unreachable = v4Unreachable || check.status == "unreachable"
 			v4Unknown = v4Unknown || check.status == "unknown"
 		case 6:
 			v6Public = v6Public || check.status == "public"
-			v6Private = v6Private || check.status == "private"
+			v6Unreachable = v6Unreachable || check.status == "unreachable"
 			v6Unknown = v6Unknown || check.status == "unknown"
 		}
 		if check.status == "public" {
@@ -248,24 +259,20 @@ func (m *reachabilityManager) snapshot(now time.Time) ReachabilitySnapshot {
 	}
 	if v4Public {
 		result.IPv4 = "public"
-	} else if v4Private && !v4Unknown {
-		result.IPv4 = "private"
+	} else if v4Unreachable && !v4Unknown {
+		result.IPv4 = "unreachable"
 	}
 	if v6Public {
 		result.IPv6 = "public"
-	} else if v6Private && !v6Unknown {
-		result.IPv6 = "private"
+	} else if v6Unreachable && !v6Unknown {
+		result.IPv6 = "unreachable"
 	}
 	if v4Public || v6Public {
 		result.Global = "public"
 		result.Source = "autonat-v2"
 		result.Current = true
-	} else if result.Global == "unknown" && result.IPv4 == "private" && result.IPv6 == "private" {
-		result.Global = "private"
-		result.Source = "autonat-v2"
-		result.Current = true
 	}
-	if (v4Private || v4Unknown || v6Private || v6Unknown) && !fresh(m.global, now) && result.Source != "autonat-v2" {
+	if (v4Unreachable || v4Unknown || v6Unreachable || v6Unknown) && !fresh(m.global, now) && result.Source != "autonat-v2" {
 		result.Source = "autonat-v2"
 		result.Current = true
 	}

@@ -515,8 +515,11 @@ func (m *model) handlePeerAction(key tea.Key, id peer.ID) (tea.Model, tea.Cmd) {
 	case strings.EqualFold(key.Text, "c"):
 		return *m, m.connectCommand(id)
 	case strings.EqualFold(key.Text, "y"):
-		if info, ok := m.peers[id]; ok && len(info.Addresses) > 0 {
-			return *m, copyClipboardCmd(m.ctx, m.clipboard, info.Addresses[0])
+		if info, ok := m.peers[id]; ok {
+			address := preferredPeerAddress(info)
+			if address != "address unavailable" {
+				return *m, copyClipboardCmd(m.ctx, m.clipboard, address)
+			}
 		}
 	}
 	return *m, nil
@@ -622,7 +625,7 @@ func (m *model) submit() tea.Cmd {
 			if row.info.Connected {
 				state = "connected"
 			}
-			m.addOutput(fmt.Sprintf("%d  %s  %s  %s", row.index, shortID(row.info.PeerID), state, preferredAddress(row.info.Addresses)))
+			m.addOutput(fmt.Sprintf("%d  %s  %s  %s", row.index, shortID(row.info.PeerID), state, preferredPeerAddress(row.info)))
 		}
 	case "connections":
 		if len(args) != 0 {
@@ -636,7 +639,7 @@ func (m *model) submit() tea.Cmd {
 				continue
 			}
 			connected++
-			m.addOutput(fmt.Sprintf("%d  %s  %s", row.index, row.info.PeerID, preferredAddress(row.info.Addresses)))
+			m.addOutput(fmt.Sprintf("%d  %s  %s", row.index, row.info.PeerID, preferredPeerAddress(row.info)))
 		}
 		if connected == 0 {
 			m.addOutput("No active participant connections.")
@@ -660,11 +663,17 @@ func (m *model) submit() tea.Cmd {
 		m.addOutput("Status: " + connectionStatus(info.Connected))
 		m.addOutput("RTT: " + durationString(info.RTT))
 		m.addOutput("Last activity: " + activityString(info.LastActivity))
-		if len(info.Addresses) == 0 {
+		if len(info.AddressDetails) == 0 && len(info.Addresses) == 0 {
 			m.addOutput("Known addresses: none")
 		}
-		for _, address := range info.Addresses {
-			m.addOutput("Address: " + address)
+		if len(info.AddressDetails) > 0 {
+			for _, address := range info.AddressDetails {
+				m.addOutput(fmt.Sprintf("Address [%s · %s]: %s", address.Status, address.Source, address.Address))
+			}
+		} else {
+			for _, address := range info.Addresses {
+				m.addOutput("Address [unverified hint]: " + address)
+			}
 		}
 	case "ping":
 		if len(args) != 1 {
@@ -1293,6 +1302,7 @@ func (m model) renderOverview(width int) []string {
 		"Last checked          " + checkedTime(m.status.ReachabilityChecked),
 		"Relay Service         " + nonempty(m.status.Relay.ServiceStatus),
 		"Relay policy          " + nonempty(m.status.Relay.Mode),
+		"Relay Auto eligibility " + autoRelayEligibilityLabel(m.status.Relay),
 		"Relay capacity        " + nonempty(m.status.Relay.CapacityStatus),
 		fmt.Sprintf("Relay reservations    %d served · %d advertised paths", m.status.Relay.Reservations, len(m.status.Relay.UsedRelays)),
 		fmt.Sprintf("Relay circuits        %d/%d · reservations %d/%d", m.status.Relay.Circuits, m.status.Relay.Limits.MaxCircuits, m.status.Relay.Reservations, m.status.Relay.Limits.MaxReservations),
@@ -1306,10 +1316,14 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("Recovery       %s · %d candidates%s", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates, recoveryErrorSuffix(m.status.Recovery.LastError)),
 		"Distributed STUN      " + nonempty(m.status.STUN.ServiceStatus),
 		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
+		fmt.Sprintf("STUN public UDP paths %d confirmed", m.status.STUN.PublicQUICCandidates),
 		fmt.Sprintf("STUN traffic          %d requests · %d responses · %d probes · %d failed · %d limited", m.status.STUN.Requests, m.status.STUN.Responses, m.status.STUN.Probes, m.status.STUN.Failures, m.status.STUN.RateLimited),
 	}
 	if m.status.STUNDiagnostic {
 		lines = append(lines, warningStyle.Render("STUN LOCAL DIAGNOSTIC MODE · selected connected peers only"))
+	}
+	if m.status.STUN.PolicyReason != "" {
+		lines = append(lines, wrapText("STUN Auto waiting  "+m.status.STUN.PolicyReason, width-2)...)
 	}
 	for _, diagnostic := range m.status.TransportDiagnostics {
 		style := mutedStyle
@@ -1422,6 +1436,16 @@ func (m model) renderOverview(width int) []string {
 	return lines
 }
 
+func autoRelayEligibilityLabel(snapshot node.RelaySnapshot) string {
+	if snapshot.Mode != "auto" {
+		return "not in Auto mode"
+	}
+	if snapshot.PolicyEligible {
+		return "eligible"
+	}
+	return nonempty(snapshot.PolicyReason)
+}
+
 func activeCoordinationCount(sessions []coordination.Session) int {
 	count := 0
 	for _, session := range sessions {
@@ -1524,10 +1548,10 @@ func reachabilityStyle(status string) string {
 	switch status {
 	case "public":
 		return connectedStyle.Render(status)
-	case "private":
+	case "private", "unreachable":
 		return warningStyle.Render(status)
 	default:
-		return mutedStyle.Render("unknown")
+		return mutedStyle.Render(nonempty(status))
 	}
 }
 
@@ -1562,7 +1586,10 @@ func (m model) renderPeerTable(width int) []string {
 		} else if class == "indirect" {
 			stateStyle = warningStyle
 		}
-		address := compactAddress(preferredAddress(row.info.Addresses))
+		address := compactAddress(preferredPeerAddress(row.info))
+		if !row.info.Connected && preferredPeerAddressStatus(row.info) == "candidate · unverified" {
+			address += " ?"
+		}
 		line := fmt.Sprintf("%02d  %-13s  %-24s  %-10s  %-7s  %s", row.index, shortID(row.info.PeerID), truncateText(address, 24), class, durationString(row.info.RTT), activityString(row.info.LastActivity))
 		if width < 78 {
 			shortClass := class
@@ -1639,11 +1666,18 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 		lines = append(lines, wrapText(line, width-2)...)
 	}
 	lines = append(lines, headingStyle.Render("KNOWN ADDRESSES"))
-	if len(info.Addresses) == 0 {
+	if len(info.AddressDetails) > 0 {
+		for _, entry := range info.AddressDetails {
+			lines = append(lines, wrapText(entry.Status+" · "+entry.Source, width-4)...)
+			lines = append(lines, wrapAddress(entry.Address, width-4)...)
+		}
+	} else if len(info.Addresses) == 0 {
 		lines = append(lines, mutedStyle.Render("No known addresses."))
-	}
-	for _, address := range info.Addresses {
-		lines = append(lines, wrapAddress(address, width-4)...)
+	} else {
+		for _, address := range info.Addresses {
+			lines = append(lines, wrapText("unverified hint", width-4)...)
+			lines = append(lines, wrapAddress(address, width-4)...)
+		}
 	}
 	lines = append(lines, mutedStyle.Render("P ping · C connect · Y copy first address · Esc back"))
 	return lines
@@ -1772,7 +1806,7 @@ func (m model) renderDHT(width int) []string {
 		if info.Connected {
 			state = "connected"
 		}
-		line := fmt.Sprintf("%02d  %-20s  %-24s  %s", i+1, shortID(id), compactAddress(preferredAddress(info.Addresses)), state)
+		line := fmt.Sprintf("%02d  %-20s  %-24s  %s", i+1, shortID(id), compactAddress(preferredPeerAddress(info)), state)
 		if id == m.selectedDHT {
 			line = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› " + strings.TrimSpace(truncateText(line, width-2)))
 		} else {
@@ -2125,6 +2159,24 @@ func preferredAddress(addresses []string) string {
 	return addresses[0]
 }
 
+func preferredPeerAddress(info node.PeerSummary) string {
+	for _, address := range info.AddressDetails {
+		if address.Status == "active direct" || address.Status == "active relayed" || address.Status == "candidate · unverified" || address.Status == "relay candidate · unverified" {
+			return address.Address
+		}
+	}
+	return "address unavailable"
+}
+
+func preferredPeerAddressStatus(info node.PeerSummary) string {
+	for _, address := range info.AddressDetails {
+		if address.Status == "active direct" || address.Status == "active relayed" || address.Status == "candidate · unverified" || address.Status == "relay candidate · unverified" {
+			return address.Status
+		}
+	}
+	return "unknown"
+}
+
 func shortID(id peer.ID) string {
 	value := id.String()
 	if len(value) <= 20 {
@@ -2223,6 +2275,9 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Recovery connection failed"
 	case "reachability-changed":
 		label = "Network reachability " + nonempty(event.Reachability) + " · IPv4 " + nonempty(event.IPv4Reachability) + " · IPv6 " + nonempty(event.IPv6Reachability)
+		if event.ReachabilitySource != "" {
+			label += " · source " + event.ReachabilitySource
+		}
 	case "reachability-subscription-failed":
 		label = "Reachability updates unavailable"
 	case "relay-reservation-established":
@@ -2245,6 +2300,8 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Relay drain cancelled"
 	case "relay-policy-failed":
 		label = "Automatic Relay transition failed"
+	case "relay-policy-wait":
+		label = "Relay Auto waiting"
 	case "relay-candidate-offered":
 		label = "AutoRelay candidate offered"
 	case "relay-candidate-skipped":
@@ -2279,13 +2336,13 @@ func formatEvent(at time.Time, event node.Event) string {
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)
 	}
-	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "hole-punch-failed" || strings.HasPrefix(event.Kind, "coordination-")) {
+	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "relay-policy-wait" || event.Kind == "hole-punch-failed" || strings.HasPrefix(event.Kind, "coordination-")) {
 		label += " · " + event.Err.Error()
 	}
 	style := mutedStyle
 	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" {
 		style = connectedStyle
-	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" {
+	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
 		style = warningStyle
 	} else if strings.Contains(event.Kind, "changed") {
 		style = headingStyle

@@ -250,6 +250,9 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 	relay := peer.Snapshot().Relay
 	fmt.Printf("Relay policy: %s\n", relay.Mode)
 	fmt.Printf("Relay Service: %s; served reservations: %d/%d; circuits: %d/%d; rejected reservations: %d; rejected circuits: %d; advertised relay paths: %d\n", relay.ServiceStatus, relay.Reservations, relay.Limits.MaxReservations, relay.Circuits, relay.Limits.MaxCircuits, relay.RejectedReservations, relay.RejectedCircuits, len(relay.UsedRelays))
+	if relay.Mode == "auto" {
+		fmt.Printf("Auto Relay eligibility: %t (%s)\n", relay.PolicyEligible, relay.PolicyReason)
+	}
 	if relay.Diagnostic {
 		fmt.Println("RELAY DIAGNOSTIC MODE: enabled (local test only)")
 		if relay.ForcedAddress != "" {
@@ -265,7 +268,10 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 	hp := peer.Snapshot().HolePunch
 	fmt.Printf("Hole Punching: enabled=%t; attempts=%d; succeeded=%d; failed=%d\n", hp.Enabled, hp.Attempts, hp.Successes, hp.Failures)
 	stun := reachability.STUN
-	fmt.Printf("Distributed STUN: mode=%s; service=%s; providers=%d; requests=%d; responses=%d; probes=%d; probe failures=%d; rate-limited=%d\n", stun.Mode, stun.ServiceStatus, stun.KnownProviders, stun.Requests, stun.Responses, stun.Probes, stun.Failures, stun.RateLimited)
+	fmt.Printf("Distributed STUN: mode=%s; service=%s; confirmed public UDP candidates=%d; providers=%d; requests=%d; responses=%d; probes=%d; probe failures=%d; rate-limited=%d\n", stun.Mode, stun.ServiceStatus, stun.PublicQUICCandidates, stun.KnownProviders, stun.Requests, stun.Responses, stun.Probes, stun.Failures, stun.RateLimited)
+	if stun.PolicyReason != "" {
+		fmt.Println("STUN Auto eligibility:", stun.PolicyReason)
+	}
 	if hp.LocalTest {
 		fmt.Println("LOCAL DCUtR TEST MODE: loopback addresses used only for this test")
 	}
@@ -326,12 +332,12 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 			case "registry-load-failed":
 				fmt.Printf("Peer registry was not loaded: %v; existing file preserved\n", event.Err)
 			case "reachability-changed":
-				fmt.Printf("Network reachability: %s (IPv4: %s, IPv6: %s)\n", event.Reachability, event.IPv4Reachability, event.IPv6Reachability)
+				fmt.Printf("Network reachability: %s (IPv4: %s, IPv6: %s; source: %s)\n", event.Reachability, event.IPv4Reachability, event.IPv6Reachability, event.ReachabilitySource)
 			case "reachability-subscription-failed":
 				fmt.Printf("Reachability monitoring unavailable: %v\n", event.Err)
 			case "stun-state-changed", "stun-policy-changed":
 				state := peer.Snapshot().STUN
-				fmt.Printf("Distributed STUN: mode=%s; service=%s; providers=%d\n", state.Mode, state.ServiceStatus, state.KnownProviders)
+				fmt.Printf("Distributed STUN: mode=%s; service=%s; confirmed public UDP candidates=%d; providers=%d\n", state.Mode, state.ServiceStatus, state.PublicQUICCandidates, state.KnownProviders)
 			case "stun-probe-succeeded":
 				fmt.Printf("STUN observation received from %s RTT=%s (unverified)\n", event.PeerID, event.RTT)
 			case "stun-probe-failed":
@@ -349,6 +355,8 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 				fmt.Printf("Relay request rejected: %v\n", event.Err)
 			case "relay-mode-changed", "relay-draining", "relay-drain-cancelled", "relay-policy-failed":
 				fmt.Printf("Relay policy: %s: %v\n", event.Kind, event.Err)
+			case "relay-policy-wait":
+				fmt.Printf("Relay Auto is waiting: %v\n", event.Err)
 			case "relay-candidate-offered", "relay-candidate-skipped", "relay-source-empty", "relay-reservation-attempt", "relay-reservation-failed":
 				fmt.Printf("Relay diagnostic: %s %s: %v\n", event.Kind, event.PeerID, event.Err)
 			case "hole-punch-started":

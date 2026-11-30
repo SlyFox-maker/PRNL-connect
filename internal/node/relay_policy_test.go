@@ -21,6 +21,9 @@ func TestAutoRelayPolicyRequiresConfirmedReachabilityDemandAndHeadroom(t *testin
 	if !relayPolicyEligible(reach, true, resources, limits, 1, 0) {
 		t.Fatal("eligible public node was rejected")
 	}
+	if !relayPolicyEligible(ReachabilitySnapshot{Global: "public", Current: true, IPv4: "unreachable"}, true, resources, limits, 1, 0) {
+		t.Fatal("an unreachable v2 UDP address incorrectly overruled separate positive global reachability")
+	}
 	for _, check := range []struct {
 		name                    string
 		reach                   ReachabilitySnapshot
@@ -29,7 +32,6 @@ func TestAutoRelayPolicyRequiresConfirmedReachabilityDemandAndHeadroom(t *testin
 		connected, alternatives int
 	}{
 		{"unknown reachability", ReachabilitySnapshot{Global: "unknown"}, true, resources, 1, 0},
-		{"conflicting address result", ReachabilitySnapshot{Global: "public", Current: true, IPv4: "private"}, true, resources, 1, 0},
 		{"no confirmed public address", reach, false, resources, 1, 0},
 		{"no network demand", reach, true, resources, 0, 0},
 		{"two alternatives", reach, true, resources, 1, 2},
@@ -39,6 +41,24 @@ func TestAutoRelayPolicyRequiresConfirmedReachabilityDemandAndHeadroom(t *testin
 		if relayPolicyEligible(check.reach, check.public, check.resources, limits, check.connected, check.alternatives) {
 			t.Errorf("%s incorrectly activated Relay", check.name)
 		}
+		if eligible, reason := relayPolicyDecision(check.reach, check.public, check.resources, limits, check.connected, check.alternatives); eligible || reason == "" {
+			t.Errorf("%s did not produce an ineligibility reason: eligible=%t reason=%q", check.name, eligible, reason)
+		}
+	}
+}
+
+func TestCoordinatorRejectionDelayUsesBoundedExponentialBackoff(t *testing.T) {
+	first := coordinatorRejectionDelay(1)
+	second := coordinatorRejectionDelay(2)
+	late := coordinatorRejectionDelay(8)
+	if first < coordinatorRejectCooldown || first > coordinatorRejectCooldown*5/4 {
+		t.Fatalf("first delay outside base+jitter: %s", first)
+	}
+	if second < 2*coordinatorRejectCooldown || second > 2*coordinatorRejectCooldown*5/4 {
+		t.Fatalf("second delay outside exponential+jitter range: %s", second)
+	}
+	if late > coordinatorRejectMaxDelay || late < coordinatorRejectMaxDelay*3/4 {
+		t.Fatalf("maximum delay outside bounded range: %s", late)
 	}
 }
 

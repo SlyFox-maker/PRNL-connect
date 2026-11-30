@@ -12,6 +12,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 )
 
 const (
@@ -140,6 +141,9 @@ func ValidateCandidateWithPolicy(candidate Candidate, expected peer.ID, policy C
 			}
 			if err := candidateIPPolicyError(ip, policy); err != nil {
 				return err
+			}
+			if !policy.AllowLoopback && !policy.AllowPrivate && !manet.IsPublicAddr(base) {
+				return errors.New("candidate address is not publicly routable")
 			}
 		} else if raw, err = base.ValueForProtocol(multiaddr.P_IP6); err == nil {
 			ip, parseErr := netip.ParseAddr(raw)

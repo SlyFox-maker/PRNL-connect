@@ -33,8 +33,13 @@ func TestReachabilityUnknownIndependentFamiliesAndExpiry(t *testing.T) {
 		t.Fatal("first confirmed update did not change state")
 	}
 	state := m.snapshot(now)
-	if state.Global != "public" || state.IPv4 != "public" || state.IPv6 != "private" || !slices.Equal(state.PublicAddresses, []string{v4.String()}) {
+	if state.Global != "public" || state.IPv4 != "public" || state.IPv6 != "unreachable" || !slices.Equal(state.PublicAddresses, []string{v4.String()}) {
 		t.Fatalf("independent family state: %+v", state)
+	}
+	for _, address := range state.Addresses {
+		if address.Address == v6.String() && (address.Status != "unreachable" || !address.Current) {
+			t.Fatalf("failed AutoNAT v2 dial-back was not represented as address-specific unreachable: %+v", address)
+		}
 	}
 	for _, address := range state.Addresses {
 		if address.Address == local.String() && (address.Status != "unknown" || address.Current) {
@@ -57,6 +62,14 @@ func TestReachabilityUnknownIndependentFamiliesAndExpiry(t *testing.T) {
 	if !onlyV1.updateGlobal(network.ReachabilityPrivate, now) || onlyV1.snapshot(now).Global != "private" || onlyV1.snapshot(now).IPv4 != "unknown" {
 		t.Fatal("v1 global update was not recorded")
 	}
+	onlyV2Negative := newReachabilityManager()
+	if !onlyV2Negative.updateConfirmed(nil, []multiaddr.Multiaddr{v4, v6}, nil, now) {
+		t.Fatal("negative v2 results were not recorded")
+	}
+	negative := onlyV2Negative.snapshot(now)
+	if negative.Global != "unknown" || negative.IPv4 != "unreachable" || negative.IPv6 != "unreachable" {
+		t.Fatalf("per-address dial-back failures incorrectly implied global private reachability: %+v", negative)
+	}
 }
 
 func TestReachabilityManagerConcurrentSnapshots(t *testing.T) {
@@ -78,6 +91,22 @@ func TestReachabilityManagerConcurrentSnapshots(t *testing.T) {
 		}(i)
 	}
 	workers.Wait()
+}
+
+func TestControlFamilyReachabilityDoesNotPublishNegativeV2AsPrivate(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{input: "public", want: "public"},
+		{input: "unreachable", want: "unknown"},
+		{input: "private", want: "unknown"},
+		{input: "unknown", want: "unknown"},
+	} {
+		if got := controlFamilyReachability(test.input); got != test.want {
+			t.Fatalf("control family status for %q = %q, want %q", test.input, got, test.want)
+		}
+	}
 }
 
 func TestIdentifyObservationRemainsUnconfirmedAndExpires(t *testing.T) {

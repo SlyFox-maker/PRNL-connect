@@ -161,6 +161,32 @@ func TestOverviewShowsReachabilityWithoutTreatingListenAsPublic(t *testing.T) {
 	}
 }
 
+func TestReachabilityStatusDistinguishesUnreachableFromUnknown(t *testing.T) {
+	if got := reachabilityStyle("unreachable"); !strings.Contains(got, "unreachable") {
+		t.Fatalf("address-specific negative AutoNAT result was hidden: %q", got)
+	}
+	if got := reachabilityStyle("unknown"); !strings.Contains(got, "unknown") {
+		t.Fatalf("unknown reachability was hidden: %q", got)
+	}
+}
+
+func TestPeerAddressSelectionDoesNotPromoteLocalEndpoints(t *testing.T) {
+	info := node.PeerSummary{AddressDetails: []node.PeerAddressSummary{
+		{Address: "/ip4/192.168.1.20/tcp/4001", Status: "local hint · unverified"},
+		{Address: "/ip4/127.0.0.1/tcp/4001", Status: "local hint · unverified"},
+	}}
+	if got := preferredPeerAddress(info); got != "address unavailable" {
+		t.Fatalf("local hint became the primary address: %q", got)
+	}
+	info.AddressDetails = append(info.AddressDetails, node.PeerAddressSummary{Address: "/ip4/198.51.100.8/udp/45000/quic-v1", Status: "candidate · unverified"})
+	if got := preferredPeerAddress(info); got != "/ip4/198.51.100.8/udp/45000/quic-v1" {
+		t.Fatalf("unverified public-looking candidate was not preferred: %q", got)
+	}
+	if got := preferredPeerAddressStatus(info); got != "candidate · unverified" {
+		t.Fatalf("candidate status was lost: %q", got)
+	}
+}
+
 func TestOverviewSeparatesBoundObservedAndAdvertisedAddresses(t *testing.T) {
 	core := testCore(testPeerID(t))
 	listen := "/ip4/192.168.1.10/tcp/4001/p2p/" + core.snapshot.PeerID.String()
@@ -1080,6 +1106,24 @@ func TestOverviewSeparatesConfiguredAndActiveListeners(t *testing.T) {
 	view := strings.Join(m.renderOverview(100), "\n")
 	if !strings.Contains(view, "CONFIGURED LISTEN ADDRESSES") || !strings.Contains(view, "/udp/0/quic-v1") || !strings.Contains(view, "ACTIVE LISTENING ADDRESSES") || !strings.Contains(view, "/udp/45678/quic-v1") {
 		t.Fatalf("overview does not distinguish configured from active listener addresses:\n%s", view)
+	}
+}
+
+func TestOverviewExplainsAutomaticServiceEligibility(t *testing.T) {
+	core := testCore(testPeerID(t))
+	core.snapshot.Relay.Mode = "auto"
+	core.snapshot.Relay.PolicyReason = "waiting for confirmed public reachability"
+	core.snapshot.STUN.PublicQUICCandidates = 0
+	core.snapshot.STUN.PolicyReason = "waiting for per-address AutoNAT confirmation of a public UDP/QUIC endpoint"
+	m := newModel(context.Background(), core, "0.5.10")
+	view := strings.Join(m.renderOverview(120), "\n")
+	for _, text := range []string{"Relay Auto eligibility", "waiting for confirmed public reachability", "STUN public UDP paths 0 confirmed", "waiting for per-address AutoNAT confirmation"} {
+		if !strings.Contains(view, text) {
+			t.Errorf("Overview is missing %q:\n%s", text, view)
+		}
+	}
+	if event := formatEvent(time.Now(), node.Event{Kind: "relay-policy-wait", Err: errors.New("resource threshold reached")}); !strings.Contains(event, "resource threshold reached") {
+		t.Fatalf("Relay policy wait reason is missing from Events: %s", event)
 	}
 }
 

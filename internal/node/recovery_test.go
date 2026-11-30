@@ -12,6 +12,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/multiformats/go-multiaddr"
 )
 
@@ -31,6 +32,21 @@ func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
 	record.LastSeen = now.Add(-peerLifetime - time.Second)
 	if len(usableRecordAddresses(record, now)) != 0 {
 		t.Fatal("expired addresses remained dialable")
+	}
+}
+
+func TestRecoveryDefersCoordinationForLibp2pBackoffAndUDPBlackHole(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{swarm.ErrDialBackoff, "libp2p per-address backoff"},
+		{swarm.ErrDialRefusedBlackHole, "black-hole detection"},
+		{errors.New("connection refused"), ""},
+	} {
+		if got := coordinationDeferralReason(test.err); !strings.Contains(got, test.want) {
+			t.Fatalf("coordination deferral reason for %v = %q, want contains %q", test.err, got, test.want)
+		}
 	}
 }
 
