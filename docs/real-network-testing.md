@@ -1,6 +1,6 @@
 # Real Network Testing Plan
 
-These scenarios verify production libp2p behavior across actual interfaces. A local loopback test, a successful Ping, or an AutoNAT `Unknown` state does not prove NAT/CGNAT traversal. Do not open firewall/router ports, enable UPnP/NAT-PMP, or change VPS firewall rules as part of these checks.
+These scenarios verify production libp2p behavior across actual interfaces. A local loopback test, a successful Ping, or an AutoNAT `Unknown` state does not prove NAT/CGNAT traversal. Do not open firewall/router ports or change VPS firewall rules as part of these checks. This plan predates v0.5.11.5; that research build automatically requests finite UPnP/NAT-PMP mappings for active PRNL listeners. Follow [Automatic Port Mapping Research](automatic-port-mapping-research.md) before running v0.5.11.5 on a gateway you are not authorized to administer.
 
 ## Prepare an invitation
 

@@ -1311,6 +1311,7 @@ func (m model) renderOverview(width int) []string {
 		"IPv4 Reachability     " + reachabilityStyle(m.status.IPv4Reachability),
 		"IPv6 Reachability     " + reachabilityStyle(m.status.IPv6Reachability),
 		"Last checked          " + checkedTime(m.status.ReachabilityChecked),
+		"Automatic Port Mapping " + nonempty(m.status.PortMapping.Mode) + " · " + nonempty(m.status.PortMapping.GatewayStatus),
 		"Local network         " + networkState + " · local route view only",
 		"IPv4 route selection  " + nonempty(m.status.Network.IPv4Route),
 		"IPv6 route selection  " + nonempty(m.status.Network.IPv6Route),
@@ -1336,6 +1337,15 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
 		fmt.Sprintf("STUN public UDP paths %d confirmed", m.status.STUN.PublicQUICCandidates),
 		fmt.Sprintf("STUN traffic          %d requests · %d responses · %d probes · %d failed · %d limited", m.status.STUN.Requests, m.status.STUN.Responses, m.status.STUN.Probes, m.status.STUN.Failures, m.status.STUN.RateLimited),
+	}
+	if m.status.PortMapping.Protocol != "" {
+		lines = append(lines, "Port mapping protocol  "+m.status.PortMapping.Protocol)
+	}
+	for _, mapping := range m.status.PortMapping.Mappings[:min(2, len(m.status.PortMapping.Mappings))] {
+		lines = append(lines, wrapText(fmt.Sprintf("Mapping %s  %s → %s · %s · expires %s", mapping.Protocol, mapping.Internal, mapping.External, mapping.Status, checkedTime(mapping.ExpiresAt)), width-2)...)
+	}
+	if m.status.PortMapping.LastError != "" {
+		lines = append(lines, wrapText("Port mapping detail  "+m.status.PortMapping.LastError, width-2)...)
 	}
 	if m.status.STUNDiagnostic {
 		lines = append(lines, warningStyle.Render("STUN LOCAL DIAGNOSTIC MODE · selected connected peers only"))
@@ -2240,6 +2250,21 @@ func connectionStatus(connected bool) string {
 	return "disconnected"
 }
 
+func nonemptyPortMapping(event *node.Event) string {
+	if event == nil || event.PortMapping == nil {
+		return "details unavailable"
+	}
+	mapping := event.PortMapping
+	parts := []string{mapping.Protocol, mapping.Internal}
+	if mapping.External != "" {
+		parts = append(parts, mapping.External)
+	}
+	if mapping.Reason != "" {
+		parts = append(parts, mapping.Reason)
+	}
+	return strings.Join(parts, " · ")
+}
+
 func formatEvent(at time.Time, event node.Event) string {
 	label := event.Kind
 	switch event.Kind {
@@ -2306,6 +2331,16 @@ func formatEvent(at time.Time, event node.Event) string {
 		if event.NetworkChangeConfirmed {
 			label = fmt.Sprintf("Local network changed · generation %d · %s", event.NetworkGeneration, nonempty(event.NetworkChangeReason))
 		}
+	case "port-mapping-gateway-discovered":
+		label = "Port mapping gateway discovered · " + nonemptyPortMapping(&event)
+	case "port-mapping-gateway-unavailable":
+		label = "Port mapping gateway unavailable"
+	case "port-mapping-mapping-active":
+		label = "Port mapping active · unverified · " + nonemptyPortMapping(&event)
+	case "port-mapping-mapping-failed":
+		label = "Port mapping unavailable · " + nonemptyPortMapping(&event)
+	case "port-mapping-mapping-removed":
+		label = "Port mapping removed · " + nonemptyPortMapping(&event)
 	case "relay-reservation-established":
 		label = "Relay reservation established"
 	case "relay-reservation-lost":

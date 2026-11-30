@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.11.4"
+const version = "0.5.11.5"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -139,6 +139,9 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 	if cfg.STUNMode == "" {
 		cfg.STUNMode = "auto"
 	}
+	if cfg.PortMappingMode == "" {
+		cfg.PortMappingMode = config.DefaultPortMappingMode
+	}
 	if cfg.RelayMaxReservations == 0 {
 		limits := node.DefaultRelayLimits()
 		cfg.RelayMaxReservations = limits.MaxReservations
@@ -177,6 +180,7 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 	startNode := func(listenAddresses []string) (*node.Node, error) {
 		return node.StartWithOptions(ctx, key, node.Options{
 			ListenAddresses:     listenAddresses,
+			PortMappingMode:     cfg.PortMappingMode,
 			Bootstrap:           cfg.Bootstrap,
 			BootstrapPeer:       cfg.BootstrapPeer,
 			EntryPoints:         cfg.EntryPoints,
@@ -285,6 +289,14 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 	fmt.Printf("Active connections: %d\n", peer.ConnectionCount())
 	recovery := peer.Snapshot().Recovery
 	fmt.Printf("Recovery: %s (%d candidates)\n", recovery.State, recovery.Candidates)
+	portMapping := peer.Snapshot().PortMapping
+	fmt.Printf("Automatic port mapping: %s · %s · %d active mapping(s)\n", portMapping.Mode, portMapping.GatewayStatus, portMapping.ActiveMappings)
+	if portMapping.Protocol != "" {
+		fmt.Println("Port mapping protocol:", portMapping.Protocol)
+	}
+	if portMapping.LastError != "" {
+		fmt.Println("Port mapping detail:", portMapping.LastError)
+	}
 	relay := peer.Snapshot().Relay
 	fmt.Printf("Relay policy: %s\n", relay.Mode)
 	fmt.Printf("Relay Service: %s; served reservations: %d/%d; circuits: %d/%d; rejected reservations: %d; rejected circuits: %d; advertised relay paths: %d\n", relay.ServiceStatus, relay.Reservations, relay.Limits.MaxReservations, relay.Circuits, relay.Limits.MaxCircuits, relay.RejectedReservations, relay.RejectedCircuits, len(relay.UsedRelays))
@@ -377,6 +389,17 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 					label = "changed"
 				}
 				fmt.Printf("Local network %s: generation %d (%s)\n", label, event.NetworkGeneration, event.NetworkChangeReason)
+			case "port-mapping-gateway-discovered", "port-mapping-gateway-unavailable", "port-mapping-mapping-active", "port-mapping-mapping-failed", "port-mapping-mapping-removed":
+				if event.PortMapping != nil {
+					fmt.Printf("Port mapping %s: %s %s", strings.TrimPrefix(event.Kind, "port-mapping-"), event.PortMapping.Protocol, event.PortMapping.Internal)
+					if event.PortMapping.External != "" {
+						fmt.Printf(" → %s", event.PortMapping.External)
+					}
+					if event.PortMapping.Reason != "" {
+						fmt.Printf(" (%s)", event.PortMapping.Reason)
+					}
+					fmt.Println()
+				}
 			case "reachability-subscription-failed":
 				fmt.Printf("Reachability monitoring unavailable: %v\n", event.Err)
 			case "stun-state-changed", "stun-policy-changed":

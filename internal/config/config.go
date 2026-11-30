@@ -11,9 +11,13 @@ import (
 	"time"
 )
 
+// DefaultPortMappingMode is the temporary policy for research builds.
+const DefaultPortMappingMode = "enabled"
+
 // Config contains the settings needed to start one libp2p host.
 type Config struct {
 	ListenAddresses             []string
+	PortMappingMode             string
 	PreferredUDPListenAddresses []string
 	IdentityPath                string
 	Bootstrap                   bool
@@ -147,7 +151,7 @@ func Parse(args []string) (Config, error) {
 	if *stunMode != "auto" && *stunMode != "enabled" && *stunMode != "disabled" {
 		return Config{}, errors.New("-stun-mode must be auto, enabled, or disabled")
 	}
-	cfg := Config{ListenAddresses: addresses, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
+	cfg := Config{ListenAddresses: addresses, PortMappingMode: DefaultPortMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
 	if cfg.NetworkFile != "" {
 		network, err := ReadNetworkConfig(cfg.NetworkFile)
 		if err != nil {
@@ -180,6 +184,7 @@ func DefaultPeerConfig() (Config, error) {
 	}
 	return Config{
 		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/udp/0/quic-v1"},
+		PortMappingMode: DefaultPortMappingMode,
 		IdentityPath:    filepath.Join(profileDir, "identity.key"),
 		Profile:         "default",
 		NetworkID:       NetworkID, RelayMode: "auto",

@@ -1,6 +1,6 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.11.4 is the IPv6 Direct development candidate on the v0.5.10 NAT Traversal Preview line. It combines AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, circuit recovery, portable network configuration, profile persistence, Distributed STUN Binding over libp2p's QUIC UDP socket, automatic signed-candidate coordination through already connected peers, and family-specific route diagnostics. IPv4 remains supported independently. The local IPv6 tests validate loopback TCP/QUIC and dual-stack listeners only; this environment has no IPv6 default route, so real WAN IPv6 reachability and firewall behavior remain untested. Earlier manual WAN results apply only to their recorded machines and conditions, not to all NAT/CGNAT or IPv6 networks. See [IPv6 Direct Research](docs/ipv6-direct-research.md) and [Network Change Detection Research](docs/network-change-detection-research.md).
+PRNL CONNECT v0.5.11.5 is the Automatic Port Mapping research candidate on the v0.5.10 NAT Traversal Preview line. It combines AutoNAT v1/v2, Circuit Relay v2, AutoRelay, Hole Punching/DCUtR, Automatic Relay Role, Admission Control, Resource Management, circuit recovery, portable network configuration, profile persistence, Distributed STUN Binding over libp2p's QUIC UDP socket, automatic signed-candidate coordination through already connected peers, family-specific route diagnostics, and best-effort finite UPnP/NAT-PMP mappings for active IPv4 TCP/UDP listeners. IPv4 remains supported independently. The local IPv6 tests validate loopback TCP/QUIC and dual-stack listeners only; this environment has no IPv6 default route, so real WAN IPv6 reachability and firewall behavior remain untested. Earlier manual WAN results apply only to their recorded machines and conditions, not to all NAT/CGNAT or IPv6 networks. See [Automatic Port Mapping Research](docs/automatic-port-mapping-research.md), [IPv6 Direct Research](docs/ipv6-direct-research.md), and [Network Change Detection Research](docs/network-change-detection-research.md).
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -17,6 +17,12 @@ Connection coordination runs automatically from Recovery after ordinary dialing 
 - Linux amd64; Windows 10/11 amd64 and arm64 portable test builds are provided separately
 - A network interface; a reachable entry point is required for initial connection when no direct path exists
 - A terminal for the Startup Wizard and dashboard; use `-headless` on servers
+
+## Automatic Port Mapping research policy
+
+In v0.5.11.5 research builds, Automatic Port Mapping is enabled on application startup without a per-launch prompt. The application can request finite UPnP or NAT-PMP mappings only for active PRNL IPv4 TCP and UDP/QUIC listeners. Unsupported gateways and rejected mappings do not stop the node. PCP is not currently implemented. PRNL does not change the system firewall, enable DMZ, or request permanent leases.
+
+A router's accepted mapping is displayed as `mapped · unverified`; AutoNAT must independently confirm inbound reachability. Mapping support and WAN/NAT behavior have not been validated across real routers, double NAT, or CGNAT. This default is temporary for research builds; explicit per-profile settings and consent for public distribution remain future work. See [Automatic Port Mapping Research](docs/automatic-port-mapping-research.md).
 
 No extra system package is required to build or run the core. Linux clipboard integration is optional: install `wl-clipboard` for Wayland (`wl-copy`, `wl-paste`) or `xclip`/`xsel` for X11. Windows uses the native clipboard.
 

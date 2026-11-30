@@ -171,6 +171,10 @@ For PRNL's existing libp2p streams, DCUtR remains the native relay-assisted upgr
 
 STUN only observes an address/port mapping; it does not ask a gateway to forward inbound traffic. UPnP IGD, NAT-PMP, and PCP can request a mapping from a compatible local gateway. NAT-PMP explicitly automates creation of NAT port mappings; PCP gives a host control over translated/forwarded packets at a NAT or simple firewall. Those are configuration changes to network equipment, have gateway-specific policy/availability, and do not automatically control an upstream carrier NAT. They were **not invoked** here because router changes are outside the allowed experiment. PRNL should continue to require explicit user consent before trying any such mapping protocol, and should report a mapping only after the gateway confirms it and an independent peer verifies the endpoint.
 
+### v0.5.11.5 research-build policy update
+
+The later v0.5.11.5 research build temporarily enables finite UPnP and NAT-PMP mappings by default for active PRNL IPv4 TCP/UDP listeners, without a per-launch prompt. This supersedes the consent recommendation above only for that explicitly scoped research build; it does not mean any router mapping was attempted during the experiments documented here. PCP remains unimplemented, public-distribution consent is deferred, and a gateway's mapping response is still not proof of inbound reachability. See [Automatic Port Mapping Research](automatic-port-mapping-research.md).
+
 ## Research conclusions and next experiments
 
 1. STUN candidate gathering plus synchronized outbound UDP sends worked between this Arch host and VPS. RFC 5780 tests on the selected UDP port found endpoint-independent mapping but address-and-port-dependent filtering on both sides. That combination is consistent with the observed result: each peer's outbound send opened the exact return path from the other candidate. The endpoints were stable enough for the tested 12-second window; longer-term mapping lifetime and behavior after idle remain unmeasured.

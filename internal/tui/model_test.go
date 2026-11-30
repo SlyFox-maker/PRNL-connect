@@ -17,6 +17,7 @@ import (
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/node"
+	"github.com/pornaul/pornaul/internal/portmapping"
 )
 
 type fakeCore struct {
@@ -198,9 +199,13 @@ func TestOverviewSeparatesBoundObservedAndAdvertisedAddresses(t *testing.T) {
 		Address: observed, SourcePeerID: testPeerID(t).String(), Scope: "global-looking", Status: "observed · unconfirmed", LastObserved: time.Now(),
 	}}
 	core.snapshot.AdvertisedAddresses = []node.AddressReachability{{Address: advertised, Status: "unconfirmed", Source: "libp2p advertised"}}
+	core.snapshot.PortMapping = portmapping.Snapshot{
+		Mode: "enabled", GatewayStatus: "active", Protocol: "NAT-PMP", ActiveMappings: 1,
+		Mappings: []portmapping.MappingSnapshot{{Protocol: "udp", Internal: "192.168.1.10:4001/UDP", External: "203.0.113.7:4001", Status: "mapped · unverified", ExpiresAt: time.Now().Add(time.Hour)}},
+	}
 	m := newModel(context.Background(), core, "0.5.0")
 	view := strings.Join(m.renderOverview(120), "\n")
-	for _, expected := range []string{"LISTENING ADDRESSES · local bind", listen, "OBSERVED EXTERNAL ADDRESSES · Identify · unconfirmed", observed, "global-looking", "ADVERTISED ADDRESSES · libp2p host.Addrs", "unconfirmed · /ip4/1.1.1.1/tcp/4001/p2p", core.snapshot.PeerID.String(), "libp2p advertised"} {
+	for _, expected := range []string{"LISTENING ADDRESSES · local bind", listen, "OBSERVED EXTERNAL ADDRESSES · Identify · unconfirmed", observed, "global-looking", "ADVERTISED ADDRESSES · libp2p host.Addrs", "unconfirmed · /ip4/1.1.1.1/tcp/4001/p2p", core.snapshot.PeerID.String(), "libp2p advertised", "Automatic Port Mapping enabled · active", "NAT-PMP", "mapped · unverified"} {
 		if !strings.Contains(view, expected) {
 			t.Fatalf("overview missing %q: %s", expected, view)
 		}

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.11.5 — Automatic Port Mapping (research)
+
+- Enable temporary research-build automatic mapping by default at the application configuration layer; core API callers remain disabled unless they explicitly opt in. Public-release consent and per-profile settings are deferred.
+- Add a libp2p `NATManager` adapter for bounded, finite UPnP IGD and NAT-PMP leases on active IPv4 TCP and UDP/QUIC listeners. Never retry a rejected finite lease as permanent; PCP is not implemented.
+- Feed only globally routable mapped IPv4 addresses into libp2p host address management. Keep gateway mapping acceptance separate from AutoNAT reachability confirmation and show mapped endpoints as unverified.
+- Re-evaluate mappings after Network Generation changes, retain existing Recovery/Relay paths, bound retries and mapping count, and best-effort remove only verified PRNL-owned mappings at listener close or shutdown.
+- Add fake-gateway tests for listener scope, finite leases, fallback, foreign mapping protection, generation refresh, and cleanup. No real gateway request or WAN test was performed.
+- Document current support and manual WAN test plan in [Automatic Port Mapping Research](docs/automatic-port-mapping-research.md).
+
 ## v0.5.11.4 — IPv6 Direct (development)
 
 - Keep IPv4 and IPv6 listeners independent, preserving IPv4-only operation; add local IPv6-only and dual-stack TCP/QUIC startup and connection coverage.

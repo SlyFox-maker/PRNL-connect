@@ -25,6 +25,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/protocol"
 	routingdiscovery "github.com/libp2p/go-libp2p/p2p/discovery/routing"
 	"github.com/libp2p/go-libp2p/p2p/host/autorelay"
+	basichost "github.com/libp2p/go-libp2p/p2p/host/basic"
 	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
 	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
@@ -36,6 +37,7 @@ import (
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/netpolicy"
+	"github.com/pornaul/pornaul/internal/portmapping"
 	"github.com/pornaul/pornaul/internal/stunservice"
 )
 
@@ -52,6 +54,7 @@ const (
 // Options configures one Pornaul node.
 type Options struct {
 	ListenAddresses     []string
+	PortMappingMode     string
 	STUNDiagnostic      bool
 	Bootstrap           bool
 	BootstrapPeer       string
@@ -89,6 +92,7 @@ type Event struct {
 	NetworkChangeReason    string
 	NetworkChangeConfirmed bool
 	Coordination           *coordination.Session
+	PortMapping            *portmapping.Event
 }
 
 // PeerSummary is a read-only view of one peer known to the routing or connection layers.
@@ -151,6 +155,7 @@ type Snapshot struct {
 	Relay                     RelaySnapshot
 	HolePunch                 HolePunchSnapshot
 	STUN                      STUNSnapshot
+	PortMapping               portmapping.Snapshot
 	STUNDiagnostic            bool
 	Coordination              []coordination.Session
 	CoordinationCoordinators  int
@@ -230,6 +235,7 @@ type Node struct {
 	stunProbeQueue       chan stunProbe
 	coordCandidates      *coordination.CandidateManager
 	coordination         *coordination.Service
+	portMapping          *portmapping.Manager
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -248,6 +254,13 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	if len(options.ListenAddresses) == 0 {
 		return nil, fmt.Errorf("at least one listen address is required")
+	}
+	portMappingMode := options.PortMappingMode
+	if portMappingMode == "" {
+		portMappingMode = "disabled"
+	}
+	if portMappingMode != "enabled" && portMappingMode != "disabled" {
+		return nil, fmt.Errorf("port mapping mode must be enabled or disabled")
 	}
 	limits := options.RelayLimits
 	if limits == (RelayLimits{}) {
@@ -389,6 +402,13 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	// Enable libp2p's bounded AutoNAT v1 dial-back service as well as the v2
 	// service. The default service rate limits remain in effect.
 	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.SwarmOpts(libp2pswarm.WithDialRanker(recoveryPolicy.rank)), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
+	var portMappingManager *portmapping.Manager
+	if portMappingMode == "enabled" {
+		hostOptions = append(hostOptions, libp2p.NATManager(func(network network.Network) basichost.NATManager {
+			portMappingManager = portmapping.New(context.Background(), network, portmapping.DiscoverDefaultGateway)
+			return portMappingManager
+		}))
+	}
 	var testGate *relayTestGater
 	if blocked != "" || only != "" {
 		testGate = &relayTestGater{blocked: blocked, only: only}
@@ -408,11 +428,17 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	h, err := libp2p.New(hostOptions...)
 	if err != nil {
+		if portMappingManager != nil {
+			_ = portMappingManager.Close()
+		}
 		return nil, fmt.Errorf("start libp2p host: %w", err)
 	}
 	cleanupHost := true
 	defer func() {
 		if cleanupHost {
+			if portMappingManager != nil {
+				_ = portMappingManager.Close()
+			}
 			_ = h.Close()
 		}
 	}()
@@ -457,6 +483,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		isBootstrap:          options.Bootstrap,
 		quicSockets:          quicSockets,
 		stunMode:             stunMode,
+		portMapping:          portMappingManager,
 		stunDiagnostic:       options.STUNDiagnostic,
 		stunObservations:     make(map[string]STUNObservation),
 		stunBackoffs:         make(map[string]stunProbeBackoff),
@@ -645,6 +672,10 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	go n.runSTUNProbes()
 	n.workers.Add(1)
 	go n.runCoordinationEvents()
+	if n.portMapping != nil {
+		n.workers.Add(1)
+		go n.runPortMappingEvents()
+	}
 	return n, nil
 }
 
@@ -807,6 +838,10 @@ func (n *Node) Snapshot() Snapshot {
 		statuses = append(statuses, status)
 	}
 	coordinationSessions := n.coordination.Snapshot()
+	portMappingStatus := portmapping.Snapshot{Mode: "disabled", GatewayStatus: "disabled"}
+	if n.portMapping != nil {
+		portMappingStatus = n.portMapping.Snapshot()
+	}
 	coordinatorCount := 0
 	for _, id := range n.host.Network().Peers() {
 		state, ok := n.control.RemoteState(id)
@@ -842,6 +877,7 @@ func (n *Node) Snapshot() Snapshot {
 		Relay:                     n.relaySnapshot(),
 		HolePunch:                 n.holePunch.snapshot(),
 		STUN:                      n.stunSnapshot(),
+		PortMapping:               portMappingStatus,
 		STUNDiagnostic:            n.stunDiagnostic,
 		Coordination:              coordinationSessions,
 		CoordinationCoordinators:  coordinatorCount,
@@ -1084,6 +1120,11 @@ func (n *Node) Close() error {
 		n.roleMu.Lock()
 		defer n.roleMu.Unlock()
 		n.host.Network().StopNotify(n.notifier)
+		if n.portMapping != nil {
+			if err := n.portMapping.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close port mapping manager: %w", err))
+			}
+		}
 		if n.coordination != nil {
 			if err := n.coordination.Close(); err != nil {
 				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close connection coordination: %w", err))

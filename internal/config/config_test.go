@@ -18,6 +18,9 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.IdentityPath != "data/identity.key" {
 		t.Fatalf("identity path = %q", cfg.IdentityPath)
 	}
+	if cfg.PortMappingMode != "enabled" {
+		t.Fatalf("research default port mapping mode = %q, want enabled", cfg.PortMappingMode)
+	}
 }
 
 func TestParseBootstrapDefaultsToPort4001(t *testing.T) {

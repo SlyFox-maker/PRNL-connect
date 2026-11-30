@@ -31,6 +31,9 @@ func TestStartListenAndClose(t *testing.T) {
 	if len(addresses) != 1 {
 		t.Fatalf("got %d listen addresses, want 1", len(addresses))
 	}
+	if snapshot := n.Snapshot(); snapshot.PortMapping.Mode != "disabled" || snapshot.PortMapping.GatewayStatus != "disabled" {
+		t.Fatalf("core API enabled port mapping without an explicit mode: %+v", snapshot.PortMapping)
+	}
 	if err := n.Close(); err != nil {
 		t.Fatal(err)
 	}
