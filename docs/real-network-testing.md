@@ -1,5 +1,7 @@
 # Real Network Testing Plan
 
+The v0.5.11.5 three-machine WAN attempt and its isolation boundary are recorded in [WAN Integration Testing v0.5.11.5](wan-integration-testing-v0.5.11.5.md).
+
 These scenarios verify production libp2p behavior across actual interfaces. A local loopback test, a successful Ping, or an AutoNAT `Unknown` state does not prove NAT/CGNAT traversal. Do not open firewall/router ports or change VPS firewall rules as part of these checks. This plan predates v0.5.11.5; that research build automatically requests finite UPnP/NAT-PMP mappings for active PRNL listeners. Follow [Automatic Port Mapping Research](automatic-port-mapping-research.md) before running v0.5.11.5 on a gateway you are not authorized to administer.
 
 ## Prepare an invitation
