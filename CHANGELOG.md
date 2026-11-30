@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.11.8 — Long-Term Recovery (research)
+
+- Retain bounded Peer ID and peer-history records independently from address freshness; invalid or expired endpoints no longer cause the peer record to be discarded.
+- Track the observation time of a peer's current address list separately from general metadata. Repeated identical indirect hints do not renew endpoint freshness.
+- Keep existing address lifetimes: seven days for general/local authenticated address hints, 24 hours for successful endpoints and authenticated-neighbor hints, 30 minutes for DHT hints, and five minutes for Peerstore-only hints.
+- Let stale historical identities use the existing bounded DHT `FindPeer` path when a routing table is available, including records whose previous address has expired. Keep one Recovery worker, the per-peer five-minute lookup cooldown, and the batch limit of eight; cold lookup selection no longer starves peers beyond the first batch.
+- Show address observation time separately in peer details. Preserve startup UDP port preference and finite UPnP/NAT-PMP mapping behavior without claiming an external mapping survives network changes.
+- Add age-boundary and migration tests, duplicate-hint regression coverage, cold-candidate ordering coverage, and a two-node local six-day historical endpoint reconnect/Ping test.
+- No WAN, NAT/CGNAT, new gateway, or public-network experiment was run. No dependency or protocol schema change.
+- See [Long-Term Recovery Research](docs/long-term-recovery-research.md).
+
 ## v0.5.11.7 — Distributed Entry Points (research)
 
 - Allow a returning profile to use a fresh saved peer hint received from an authenticated neighbor as a bounded alternative entry point, even if it has never connected to that peer directly.

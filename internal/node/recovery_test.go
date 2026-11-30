@@ -27,13 +27,57 @@ func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
 		"/ip4/0.0.0.0/tcp/4103",
 		"/ip4/192.168.1.4/tcp/0",
 	}}
+	record.AddressesObservedAt = now
 	addresses := usableRecordAddresses(record, now)
 	if len(addresses) != 1 || addresses[0].String() != "/ip4/127.0.0.1/tcp/4101" {
 		t.Fatalf("usable addresses = %v", addresses)
 	}
-	record.LastSeen = now.Add(-peerLifetime - time.Second)
+	record.LastSeen = now
+	record.AddressesObservedAt = now.Add(-peerLifetime - time.Second)
 	if len(usableRecordAddresses(record, now)) != 0 {
 		t.Fatal("expired addresses remained dialable")
+	}
+}
+
+func TestAddressFreshnessUsesSeparateBoundedTimestamp(t *testing.T) {
+	now := time.Now()
+	id := registryTestID(t)
+	address := "/ip4/8.8.8.8/tcp/4100"
+	ages := []struct {
+		age time.Duration
+		ok  bool
+	}{
+		{10 * time.Minute, true},
+		{30 * time.Minute, true},
+		{time.Hour, true},
+		{24 * time.Hour, true},
+		{peerLifetime, true},
+		{peerLifetime + time.Second, false},
+		{14 * 24 * time.Hour, false},
+		{21 * 24 * time.Hour, false},
+	}
+	for _, test := range ages {
+		record := PeerRecord{
+			PeerID: id, LastSeen: now, AddressesObservedAt: now.Add(-test.age),
+			Addresses: []string{address},
+		}
+		got := len(usableRecordAddresses(record, now)) > 0
+		if got != test.ok {
+			t.Errorf("address age %s: usable=%t, want %t", test.age, got, test.ok)
+		}
+	}
+	// The independently timestamped authenticated endpoint remains usable for
+	// its existing shorter lifetime even if general peer metadata is older.
+	record := PeerRecord{
+		PeerID: id, LastSeen: now.Add(-21 * 24 * time.Hour),
+		LastSuccessfulAddresses: []SuccessfulPeerAddress{{Address: address, LastSuccessful: now.Add(-time.Hour)}},
+	}
+	if got := len(usableRecordAddresses(record, now)); got != 1 {
+		t.Fatalf("recent authenticated endpoint was coupled to old peer metadata: got %d addresses", got)
+	}
+	record.LastSuccessfulAddresses[0].LastSuccessful = now.Add(-successfulAddressLifetime - time.Second)
+	if got := len(usableRecordAddresses(record, now)); got != 0 {
+		t.Fatalf("expired authenticated endpoint remained usable: got %d addresses", got)
 	}
 }
 
@@ -61,6 +105,55 @@ func TestHistoricalPeerWithRecentSuccessfulConnectionRemainsRecoveryCandidate(t 
 	addressed.LastConnected = time.Time{}
 	if historicalRecoveryEligible(addressed, now) {
 		t.Fatal("third-party historic hint without a successful connection should not be dialed automatically")
+	}
+}
+
+func TestHistoricalDirectEndpointRemainsBoundedRecoveryHint(t *testing.T) {
+	now := time.Now()
+	peerID := registryTestID(t)
+	address := "/ip4/8.8.8.8/tcp/4100"
+	record := PeerRecord{
+		PeerID: peerID, Source: peerID, Confidence: "historical",
+		LastSeen: now.Add(-6 * 24 * time.Hour), AddressesObservedAt: now.Add(-6 * 24 * time.Hour),
+		LastConnected: now.Add(-6 * 24 * time.Hour), Addresses: []string{address},
+	}
+	if !historicalRecoveryEligible(record, now) || len(usableRecordAddresses(record, now)) != 1 {
+		t.Fatal("a previously authenticated endpoint inside the existing seven-day address policy was not retained as a bounded hint")
+	}
+	record.AddressesObservedAt = now.Add(-peerLifetime - time.Second)
+	if historicalRecoveryEligible(record, now) || len(usableRecordAddresses(record, now)) != 0 {
+		t.Fatal("an endpoint past its address lifetime remained dialable")
+	}
+	record.AddressesObservedAt = now.Add(-time.Hour)
+	record.LastConnected = time.Time{}
+	if historicalRecoveryEligible(record, now) {
+		t.Fatal("authenticated state without a successful local connection became a recovery entry point")
+	}
+}
+
+func TestColdLookupSelectionRotatesAcrossHistoricalPeers(t *testing.T) {
+	now := time.Now()
+	records := make([]PeerRecord, 18)
+	lastLookup := make(map[string]time.Time, len(records))
+	queried := make(map[string]struct{}, maxColdLookupCandidates)
+	for i := range records {
+		records[i] = PeerRecord{
+			PeerID: registryTestID(t), LastSeen: now.Add(-21 * 24 * time.Hour),
+			LastConnected: now.Add(-21 * 24 * time.Hour),
+		}
+		if i < maxColdLookupCandidates {
+			lastLookup[records[i].PeerID] = now
+			queried[records[i].PeerID] = struct{}{}
+		}
+	}
+	orderColdLookupCandidates(records, lastLookup)
+	for i := 0; i < maxColdLookupCandidates; i++ {
+		if _, seen := queried[records[i].PeerID]; seen {
+			t.Fatalf("previously queried peer %s was selected ahead of never-queried history", records[i].PeerID)
+		}
+	}
+	if len(records) < maxColdLookupCandidates {
+		t.Fatal("test setup did not include the bounded lookup batch")
 	}
 }
 

@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -204,6 +205,109 @@ func TestAuthenticatedEndpointSurvivesStateReplacementAndRegistryRestart(t *test
 	usable := usableRecordAddresses(peers[0], now.Add(3*time.Second))
 	if len(usable) != 2 || usable[0].String() != used || usable[1].String() != "/ip4/192.168.1.5/tcp/4100" {
 		t.Fatalf("authenticated historical endpoint was not prioritized as a dial hint: %v", usable)
+	}
+}
+
+func TestRegistryRetainsPeerHistoryAfterEndpointExpiry(t *testing.T) {
+	local, remote, malformed := registryTestID(t), registryTestID(t), registryTestID(t)
+	r := newRegistry(local)
+	now := time.Now()
+	address := "/ip4/8.8.8.8/tcp/4100/p2p/" + remote
+	observed := now.Add(-21 * 24 * time.Hour)
+	if !r.observeState(control.State{PeerID: remote, ListenAddresses: []string{address}, Revision: 1}, remote, observed) {
+		t.Fatal("initial peer state was not recorded")
+	}
+	r.mu.Lock()
+	r.peers[malformed] = PeerRecord{PeerID: malformed, LastSeen: observed, Addresses: []string{"not-a-multiaddress"}}
+	r.mu.Unlock()
+	path := filepath.Join(t.TempDir(), "network-state.json")
+	if err := r.save(path, now); err != nil {
+		t.Fatal(err)
+	}
+	loaded := newRegistry(local)
+	if err := loaded.load(path, now); err != nil {
+		t.Fatal(err)
+	}
+	peers := loaded.peerSnapshot()
+	if len(peers) != 2 || peers[0].Confidence != "historical" || peers[1].Confidence != "historical" {
+		t.Fatalf("old peer identity/history was discarded: %+v", peers)
+	}
+	var directRecord, malformedRecord PeerRecord
+	for _, record := range peers {
+		if record.PeerID == remote {
+			directRecord = record
+		} else if record.PeerID == malformed {
+			malformedRecord = record
+		}
+	}
+	if !directRecord.AddressesObservedAt.Equal(observed) {
+		t.Fatalf("endpoint observation time changed during persistence: got %s want %s", directRecord.AddressesObservedAt, observed)
+	}
+	if usable := usableRecordAddresses(directRecord, now); len(usable) != 0 {
+		t.Fatalf("weeks-old endpoint remained dialable: %v", usable)
+	}
+	if historicalRecoveryEligible(directRecord, now) {
+		t.Fatal("stale endpoint was treated as a current recovery candidate")
+	}
+	if !historicalLookupEligible(directRecord, now) || len(malformedRecord.Addresses) != 0 || !historicalLookupEligible(malformedRecord, now) {
+		t.Fatal("historical Peer ID was not eligible for bounded DHT refresh")
+	}
+}
+
+func TestRegistryMigratesLegacyAddressTimestamp(t *testing.T) {
+	local, remote := registryTestID(t), registryTestID(t)
+	now := time.Now()
+	lastSeen := now.Add(-8 * 24 * time.Hour)
+	legacy := registryDisk{Schema: 1, Peers: []PeerRecord{{
+		PeerID: remote, Source: remote, LastSeen: lastSeen,
+		Addresses: []string{"/ip4/8.8.8.8/tcp/4100"}, Confidence: "direct",
+	}}}
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "network-state.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := newRegistry(local)
+	if err := loaded.load(path, now); err != nil {
+		t.Fatal(err)
+	}
+	record, ok := loaded.peerRecord(remote)
+	if !ok || !record.AddressesObservedAt.Equal(lastSeen) {
+		t.Fatalf("legacy address freshness was not migrated: %+v", record)
+	}
+	if len(usableRecordAddresses(record, now)) != 0 {
+		t.Fatal("legacy expired endpoint was made fresh during migration")
+	}
+}
+
+func TestRepeatedIndirectHintDoesNotRefreshEndpointAge(t *testing.T) {
+	local, target, source := registryTestID(t), registryTestID(t), registryTestID(t)
+	r := newRegistry(local)
+	now := time.Now()
+	hint := control.PeerHint{PeerID: target, Addresses: []string{"/ip4/8.8.8.8/tcp/4100"}, Revision: 1, Incarnation: "same"}
+	if !r.observeHint(hint, source, now) {
+		t.Fatal("initial indirect hint was not stored")
+	}
+	hint.Revision++
+	secondSeen := now.Add(recoveryHistoryLifetime + time.Minute)
+	if !r.observeHint(hint, source, secondSeen) {
+		t.Fatal("new peer metadata revision was not recorded")
+	}
+	record, ok := r.peerRecord(target)
+	if !ok {
+		t.Fatal("indirect peer history disappeared")
+	}
+	if !record.LastSeen.Equal(secondSeen) {
+		t.Fatalf("peer metadata timestamp was not updated: %s", record.LastSeen)
+	}
+	if !record.AddressesObservedAt.Equal(now) {
+		t.Fatalf("identical indirect endpoint was incorrectly refreshed: %s", record.AddressesObservedAt)
+	}
+	if historicalRecoveryEligible(record, secondSeen) {
+		t.Fatal("replayed indirect metadata renewed an expired endpoint's recovery eligibility")
 	}
 }
 

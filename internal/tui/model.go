@@ -1692,6 +1692,10 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 	if info.UpgradeStatus != "" {
 		lines = append(lines, wrapText("Last DCUtR     "+info.UpgradeStatus, width-2)...)
 	}
+	addressesObservedAt := record.AddressesObservedAt
+	if addressesObservedAt.IsZero() {
+		addressesObservedAt = record.LastSeen
+	}
 	for _, line := range []string{
 		"Version        " + nonempty(record.Version),
 		"Roles          " + joined(record.Roles),
@@ -1702,6 +1706,7 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 		"Source         " + nonempty(record.Source),
 		fmt.Sprintf("Revision       %d", record.Revision),
 		"Last update    " + updatedString(record.LastSeen),
+		"Address update " + updatedString(addressesObservedAt),
 	} {
 		lines = append(lines, wrapText(line, width-2)...)
 	}

@@ -45,6 +45,7 @@ type PeerRecord struct {
 	LastSuccessfulAddresses []SuccessfulPeerAddress    `json:"last_successful_addresses,omitempty"`
 	Source                  string                     `json:"source"`
 	LastSeen                time.Time                  `json:"last_seen"`
+	AddressesObservedAt     time.Time                  `json:"addresses_observed_at,omitempty"`
 	LastConnected           time.Time                  `json:"last_connected,omitempty"`
 	Revision                uint64                     `json:"revision"`
 	Incarnation             string                     `json:"incarnation,omitempty"`
@@ -152,6 +153,26 @@ func validAddresses(addresses []string, expected string) bool {
 	return true
 }
 
+func addressObservationTime(record PeerRecord) time.Time {
+	if !record.AddressesObservedAt.IsZero() {
+		return record.AddressesObservedAt
+	}
+	return record.LastSeen
+}
+
+func validatedPeerAddresses(addresses []string, expected string) []string {
+	if len(addresses) > 16 {
+		addresses = addresses[:16]
+	}
+	valid := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		if validAddresses([]string{address}, expected) {
+			valid = append(valid, address)
+		}
+	}
+	return normalizeAddresses(valid)
+}
+
 func (r *registry) observeState(state control.State, source string, now time.Time) bool {
 	if !validPeerID(state.PeerID) || state.PeerID == r.local || !validAddresses(state.ListenAddresses, state.PeerID) {
 		return false
@@ -167,7 +188,7 @@ func (r *registry) observeState(state control.State, source string, now time.Tim
 	}
 	addresses := retainRelayHints(normalizeAddresses(state.ListenAddresses), old.Addresses, state.PeerID)
 	changed := !exists || old.Revision != state.Revision || old.Incarnation != state.Incarnation || old.Confidence != "direct" || !slices.Equal(old.Addresses, addresses)
-	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: addresses, RoutingAddressHints: append([]PeerAddressHint(nil), old.RoutingAddressHints...), LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
+	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: addresses, AddressesObservedAt: now, RoutingAddressHints: append([]PeerAddressHint(nil), old.RoutingAddressHints...), LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
 	return changed
 }
 
@@ -185,8 +206,16 @@ func (r *registry) observeHint(h control.PeerHint, source string, now time.Time)
 		return false
 	}
 	addresses := normalizeAddresses(h.Addresses)
+	addressesChanged := !exists || !slices.Equal(old.Addresses, addresses)
 	changed := !exists || old.Revision != h.Revision || old.Incarnation != h.Incarnation || old.Confidence != "indirect" || !slices.Equal(old.Addresses, addresses)
-	r.peers[h.PeerID] = PeerRecord{PeerID: h.PeerID, Addresses: addresses, RoutingAddressHints: append([]PeerAddressHint(nil), old.RoutingAddressHints...), LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: h.Revision, Incarnation: h.Incarnation, Confidence: "indirect"}
+	addressesObservedAt := old.AddressesObservedAt
+	if addressesObservedAt.IsZero() {
+		addressesObservedAt = old.LastSeen
+	}
+	if addressesChanged {
+		addressesObservedAt = now
+	}
+	r.peers[h.PeerID] = PeerRecord{PeerID: h.PeerID, Addresses: addresses, AddressesObservedAt: addressesObservedAt, RoutingAddressHints: append([]PeerAddressHint(nil), old.RoutingAddressHints...), LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: h.Revision, Incarnation: h.Incarnation, Confidence: "indirect"}
 	return changed
 }
 
@@ -395,7 +424,11 @@ func (r *registry) markConnected(id string, addresses []string, now time.Time) b
 		record = PeerRecord{PeerID: id, Source: "connection", Confidence: "indirect"}
 	}
 	if len(addresses) > 0 && validAddresses(addresses, id) {
-		record.Addresses = retainRelayHints(addresses, record.Addresses, id)
+		updated := retainRelayHints(addresses, record.Addresses, id)
+		if !slices.Equal(record.Addresses, updated) {
+			record.Addresses = updated
+			record.AddressesObservedAt = now
+		}
 	}
 	var changed bool
 	record.LastSuccessfulAddresses, changed = rememberSuccessfulAddresses(record.LastSuccessfulAddresses, addresses, id, now)
@@ -508,6 +541,7 @@ func (r *registry) addManualEntries(entries map[string][]string, now time.Time) 
 			}
 		}
 		record.Addresses = normalizeAddresses(record.Addresses)
+		record.AddressesObservedAt = now
 		record.LastSeen = now
 		r.peers[id] = record
 	}
@@ -535,6 +569,7 @@ func (r *registry) addConfiguredEntry(id string, addresses []string, now time.Ti
 		}
 	}
 	record.Addresses = normalizeAddresses(record.Addresses)
+	record.AddressesObservedAt = now
 	record.LastSeen = now
 	r.peers[id] = record
 	return true
@@ -551,7 +586,9 @@ func (r *registry) setEntryPoint(id string, addresses []string, source string, n
 		return false
 	}
 	record.PeerID = id
-	record.Addresses = normalizeAddresses(addresses)
+	newAddresses := normalizeAddresses(addresses)
+	record.AddressesObservedAt = now
+	record.Addresses = newAddresses
 	record.Source = source
 	record.LastSeen = now
 	if record.Confidence == "" {
@@ -762,9 +799,29 @@ func (r *registry) load(path string, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, p := range saved.Peers {
-		if p.PeerID == r.local || !validPeerID(p.PeerID) || !validAddresses(p.Addresses, p.PeerID) || p.LastSeen.Before(now.Add(-peerLifetime)) || p.LastSeen.After(now.Add(time.Minute)) || p.LastConnected.After(now.Add(time.Minute)) {
+		if p.PeerID == r.local || !validPeerID(p.PeerID) {
 			continue
 		}
+		// Older registry schemas used LastSeen for both record metadata and
+		// address freshness. Preserve that value as a conservative migration.
+		if p.AddressesObservedAt.IsZero() {
+			p.AddressesObservedAt = p.LastSeen
+		}
+		if p.LastSeen.After(now.Add(time.Minute)) {
+			p.LastSeen = time.Time{}
+		}
+		if p.LastConnected.After(now.Add(time.Minute)) {
+			p.LastConnected = time.Time{}
+		}
+		if p.AddressesObservedAt.After(now.Add(time.Minute)) {
+			// Keep the peer history but reject addresses with a corrupt future
+			// freshness timestamp.
+			p.Addresses = nil
+			p.AddressesObservedAt = time.Time{}
+		}
+		// Invalid/expired endpoint data must not erase the independently useful
+		// Peer ID history. Retain only bounded, syntactically valid address hints.
+		p.Addresses = validatedPeerAddresses(p.Addresses, p.PeerID)
 		p.LastSuccessfulAddresses = validSuccessfulAddresses(p.LastSuccessfulAddresses, p.PeerID, now)
 		p.RoutingAddressHints = validRoutingAddressHints(p.RoutingAddressHints, p.PeerID, now)
 		p.Confidence = "historical"
@@ -797,7 +854,7 @@ func (r *registry) save(path string, now time.Time) error {
 	r.mu.RLock()
 	saved := registryDisk{Schema: 1}
 	for _, p := range r.peers {
-		if p.LastSeen.After(now.Add(-peerLifetime)) {
+		if validPeerID(p.PeerID) {
 			p.LastSuccessfulAddresses = cloneSuccessfulAddresses(p.LastSuccessfulAddresses)
 			p.RoutingAddressHints = validRoutingAddressHints(p.RoutingAddressHints, p.PeerID, now)
 			saved.Peers = append(saved.Peers, p)

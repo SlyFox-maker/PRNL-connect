@@ -53,6 +53,8 @@ These systems provide design context only; their source code and protocols were 
 
 The architecture remains intentionally simpler than a global reputation system or generic ICE agent. The candidate source and address are locally bounded; only authenticated libp2p connections establish neighbor state.
 
+The policy in this v0.5.11.7 stage note was extended in v0.5.11.8: Peer Registry identity history now survives address expiry, while direct endpoint candidates use their separate seven-day freshness bound. Authenticated-neighbor hints retain their 24-hour freshness bound and repeated identical hints do not renew it. See [Long-Term Recovery Research](long-term-recovery-research.md).
+
 ## Validation
 
 - Added a unit test for a fresh persisted third-party peer hint, expiry, self-source rejection, and invalid source rejection.

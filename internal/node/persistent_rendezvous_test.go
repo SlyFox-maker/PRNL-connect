@@ -163,6 +163,21 @@ func TestRecoveryRefreshesChangedEndpointThroughDHTPeerRouting(t *testing.T) {
 	if !a.Connected(c.host.ID()) {
 		t.Fatal("A lost its only DHT entry peer before endpoint refresh")
 	}
+	// Model an endpoint last seen weeks ago while retaining B's Peer ID. The
+	// ordinary address must now be non-dialable; Recovery should use the cold
+	// historical identity to ask the reachable DHT for a fresh candidate.
+	agedAt := time.Now().Add(-21 * 24 * time.Hour)
+	a.registry.mu.Lock()
+	staleRecord := a.registry.peers[bID.String()]
+	staleRecord.Confidence = "historical"
+	staleRecord.LastSeen = agedAt
+	staleRecord.AddressesObservedAt = agedAt
+	staleRecord.LastConnected = agedAt
+	for i := range staleRecord.LastSuccessfulAddresses {
+		staleRecord.LastSuccessfulAddresses[i].LastSuccessful = agedAt
+	}
+	a.registry.peers[bID.String()] = staleRecord
+	a.registry.mu.Unlock()
 	oldPortNum, err := net.LookupPort("tcp", oldPort)
 	if err != nil {
 		t.Fatal(err)
@@ -406,4 +421,112 @@ func TestDistributedEntryPointRecoveryAfterOriginalBootstrapStops(t *testing.T) 
 	if _, err := a.Ping(ctx, idB); err != nil {
 		t.Fatalf("Ping through recovered alternative entry point: %v", err)
 	}
+}
+
+func TestLongTermRecoveryUsesBoundedHistoricalDirectEndpoint(t *testing.T) {
+	keyA, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyB, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryPath := filepath.Join(t.TempDir(), "profile", "network-state.json")
+	options := Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, DisableHolePunching: true, RelayDiagnostic: true}
+	b, err := StartWithOptions(context.Background(), keyB, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	aOptions := options
+	aOptions.RegistryPath = registryPath
+	a, err := StartWithOptions(context.Background(), keyA, aOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if a != nil {
+			_ = a.Close()
+		}
+	}()
+	bID := b.host.ID()
+	addrs := make([]multiaddr.Multiaddr, 0)
+	for _, raw := range b.ListenAddresses() {
+		address, parseErr := multiaddr.NewMultiaddr(raw)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		if info, parseErr := peer.AddrInfoFromP2pAddr(address); parseErr == nil {
+			addrs = append(addrs, info.Addrs...)
+		}
+	}
+	a.host.Peerstore().AddAddrs(bID, addrs, peerstore.PermanentAddrTTL)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	if err := a.Connect(ctx, bID); err != nil {
+		cancel()
+		t.Fatalf("initial direct connection: %v", err)
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		record, ok := a.registry.peerRecord(bID.String())
+		return ok && record.Source == bID.String() && record.LastConnected.After(time.Time{}) && len(record.Addresses) > 0
+	}); err != nil {
+		cancel()
+		t.Fatalf("authenticated peer state was not persisted: %v; peers=%+v", err, a.RegistryPeers())
+	}
+	cancel()
+	savedRegistry := a.registry
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a = nil
+
+	// Simulate a six-day interruption without waiting: this is inside the
+	// existing seven-day address-hint lifetime but beyond the 24-hour successful
+	// connection lifetime.
+	now := time.Now()
+	old := now.Add(-6 * 24 * time.Hour)
+	record, ok := savedRegistry.peerRecord(bID.String())
+	if !ok {
+		t.Fatal("saved registry did not contain B")
+	}
+	record.LastSeen = old
+	record.AddressesObservedAt = old
+	record.LastConnected = old
+	for i := range record.LastSuccessfulAddresses {
+		record.LastSuccessfulAddresses[i].LastSuccessful = old
+	}
+	// Rewrite through the registry's bounded atomic writer to retain the normal
+	// format, mode, and file-size checks while aging only test-owned timestamps.
+	savedRegistry.mu.Lock()
+	savedRegistry.peers[bID.String()] = record
+	savedRegistry.mu.Unlock()
+	if err := savedRegistry.save(registryPath, now); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err = StartWithOptions(context.Background(), keyA, aOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.PeerID() != keyPeerID(t, keyA) {
+		t.Fatalf("identity changed during long-term restart: %s", a.PeerID())
+	}
+	if err := waitFor(20*time.Second, func() bool { return a.Connected(bID) }); err != nil {
+		t.Fatalf("Recovery did not dial the usable historical endpoint: %v; status=%+v; peer=%+v", err, a.recoverySnapshot(), a.peerRecoverySnapshot(bID))
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := a.Ping(ctx, bID); err != nil {
+		t.Fatalf("Ping after long-term recovery: %v", err)
+	}
+}
+
+func keyPeerID(t *testing.T, key crypto.PrivKey) string {
+	t.Helper()
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id.String()
 }

@@ -94,9 +94,13 @@ type recoveryCandidate struct {
 // A retained address is only a dial hint; libp2p authenticates the remote Peer ID.
 func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiaddr {
 	id, err := peer.Decode(record.PeerID)
-	if err != nil || record.LastSeen.IsZero() || now.Sub(record.LastSeen) > peerLifetime || record.LastSeen.After(now.Add(time.Minute)) {
+	if err != nil {
 		return nil
 	}
+	// Older registry files used LastSeen for both peer metadata and address age.
+	addressesObservedAt := addressObservationTime(record)
+	addressesAge := now.Sub(addressesObservedAt)
+	addressesFresh := !addressesObservedAt.IsZero() && addressesAge >= 0 && addressesAge <= peerLifetime
 	addresses := make([]multiaddr.Multiaddr, 0, len(record.LastSuccessfulAddresses)+len(record.Addresses))
 	seen := make(map[string]struct{}, cap(addresses))
 	appendAddress := func(raw string) {
@@ -150,10 +154,12 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 			appendAddress(entry.Address)
 		}
 	}
-	for _, raw := range record.Addresses {
-		appendAddress(raw)
-		if len(addresses) == recoveryMaxAddressesPerPeer {
-			break
+	if addressesFresh {
+		for _, raw := range record.Addresses {
+			appendAddress(raw)
+			if len(addresses) == recoveryMaxAddressesPerPeer {
+				break
+			}
 		}
 	}
 	return addresses[:min(len(addresses), recoveryMaxAddressesPerPeer)]
@@ -167,13 +173,13 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 		if err != nil || id == n.host.ID() {
 			continue
 		}
-		if !historicalRecoveryEligible(record, now) {
+		addrs := n.recoveryAddresses(record, now)
+		if !historicalRecoveryEligible(record, now) || len(addrs) == 0 {
 			if historicalLookupEligible(record, now) {
 				cold = append(cold, record)
 			}
 			continue
 		}
-		addrs := n.recoveryAddresses(record, now)
 		if n.relayDiagnostic && now.Sub(record.LastSeen) < 10*time.Minute && n.Connected(n.forcedRelay.relayPeer()) {
 			if circuit := n.forcedRelay.circuitHint(id); circuit != nil {
 				addrs = append(addrs, circuit)
@@ -192,12 +198,15 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 		candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id, Addrs: addrs}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source, confidence: record.Confidence, relayPath: relayPath})
 	}
 	if n.dhtRoutingReady() {
-		sort.Slice(cold, func(i, j int) bool {
-			if !cold[i].LastConnected.Equal(cold[j].LastConnected) {
-				return cold[i].LastConnected.After(cold[j].LastConnected)
+		lookupTimes := make(map[string]time.Time, len(cold))
+		n.recoveryMu.Lock()
+		for _, record := range cold {
+			if id, err := peer.Decode(record.PeerID); err == nil {
+				lookupTimes[record.PeerID] = n.retries[id].lastAddressLookupAt
 			}
-			return cold[i].PeerID < cold[j].PeerID
-		})
+		}
+		n.recoveryMu.Unlock()
+		orderColdLookupCandidates(cold, lookupTimes)
 		for _, record := range cold[:min(len(cold), maxColdLookupCandidates)] {
 			id, err := peer.Decode(record.PeerID)
 			if err == nil && !n.Connected(id) {
@@ -231,6 +240,24 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 	return candidates
 }
 
+// orderColdLookupCandidates gives never-looked-up peers and the longest-waiting
+// identities first, so a bounded batch does not permanently starve older peers.
+func orderColdLookupCandidates(cold []PeerRecord, lastLookup map[string]time.Time) {
+	sort.Slice(cold, func(i, j int) bool {
+		left, right := lastLookup[cold[i].PeerID], lastLookup[cold[j].PeerID]
+		if !left.Equal(right) {
+			return left.Before(right)
+		}
+		if !cold[i].LastConnected.Equal(cold[j].LastConnected) {
+			return cold[i].LastConnected.After(cold[j].LastConnected)
+		}
+		if !cold[i].LastSeen.Equal(cold[j].LastSeen) {
+			return cold[i].LastSeen.After(cold[j].LastSeen)
+		}
+		return cold[i].PeerID < cold[j].PeerID
+	})
+}
+
 func (n *Node) recoveryAddresses(record PeerRecord, now time.Time) []multiaddr.Multiaddr {
 	addresses := n.recoveryPolicy.filterRecordAddresses(record, now)
 	for _, hint := range record.RoutingAddressHints {
@@ -259,18 +286,11 @@ func uniqueMultiaddrs(addresses []multiaddr.Multiaddr) []multiaddr.Multiaddr {
 	return result
 }
 
-func historicalLookupEligible(record PeerRecord, now time.Time) bool {
-	if record.Confidence != "historical" || record.LastConnected.IsZero() || record.LastConnected.After(now.Add(time.Minute)) {
-		return false
-	}
-	age := now.Sub(record.LastConnected)
-	return age >= 0 && age <= peerLifetime
+func historicalLookupEligible(record PeerRecord, _ time.Time) bool {
+	return record.Confidence == "historical" && validPeerID(record.PeerID)
 }
 
 func historicalRecoveryEligible(record PeerRecord, now time.Time) bool {
-	if record.Confidence != "historical" {
-		return true
-	}
 	for _, hint := range record.RoutingAddressHints {
 		if validRoutingAddressHint(hint, record.PeerID, now) {
 			return true
@@ -284,17 +304,30 @@ func historicalRecoveryEligible(record PeerRecord, now time.Time) bool {
 	// node has never connected to the hinted peer directly. Source identifies
 	// the authenticated neighbor that supplied the hint; the address remains
 	// unverified and still passes recoveryAddressPolicy before dialing.
+	addressesObservedAt := addressObservationTime(record)
 	if source, err := peer.Decode(record.Source); err == nil && source.String() != record.PeerID {
-		age := now.Sub(record.LastSeen)
+		age := now.Sub(addressesObservedAt)
 		if age >= 0 && age <= recoveryHistoryLifetime {
 			return true
 		}
 	}
-	if record.LastConnected.IsZero() || record.LastConnected.After(now.Add(time.Minute)) {
-		return false
+	if !record.LastConnected.IsZero() && !record.LastConnected.After(now.Add(time.Minute)) {
+		connectionAge := now.Sub(record.LastConnected)
+		if connectionAge >= 0 && connectionAge <= recoveryHistoryLifetime {
+			return true
+		}
+		// A locally authenticated endpoint may remain a lower-confidence
+		// recovery hint for the existing seven-day address lifetime. Do not
+		// extend that window for an address most recently supplied by a third
+		// party; those Control hints retain their shorter 24-hour policy above.
+		sourceID, sourceErr := peer.Decode(record.Source)
+		locallyAuthenticated := record.Source == "connection" || sourceErr == nil && sourceID.String() == record.PeerID
+		addressAge := now.Sub(addressesObservedAt)
+		if locallyAuthenticated && len(record.Addresses) > 0 && connectionAge <= peerLifetime && addressAge >= 0 && addressAge <= peerLifetime {
+			return true
+		}
 	}
-	age := now.Sub(record.LastConnected)
-	return age >= 0 && age <= recoveryHistoryLifetime
+	return false
 }
 
 func (n *Node) restorePeerstore(now time.Time) {
