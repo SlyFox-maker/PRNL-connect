@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.13.4.1 — Genesis Connectivity & External STUN Fallback (research candidate)
+
+- Add explicit `disabled`, `auto`, and `manual` external STUN policies, defaulting to disabled for new and existing profiles. Auto fallback runs only when local/AutoNAT/mapping/Identify/Distributed STUN/Relay candidates and a fresh query to connected Direct peers produce no eligible candidate.
+- Reuse the existing Pion STUN Binding implementation and the exact shared QUIC UDP socket. Keep results local, short-lived, network/socket-generation bound, and `observed-unverified`; do not infer reachability, persist raw observations, or publish them through Control State, DHT, Registry, or gossip.
+- Use Cloudflare as the sole built-in provider. Google and Russian providers require explicit custom configuration; Russian providers additionally require opt-in, run last, and can be hard-denied. Bound requests, provider count, concurrency, cooldowns and cancellation; stop after each socket family has a fresh result and cancel in-flight fallback on authenticated P2P connection.
+- Preserve signed Invite v2 JSON structure while distinguishing `identify`, `peer-assisted`, and `external-stun` candidate provenance in its existing signed source field. Record actual selected sources and keep Interactive Invite/Accept candidate refresh cancellable and asynchronous in TUI.
+- Add controlled local fake-STUN, policy, provenance, profile persistence, address validation, and TUI coverage. Public STUN availability is not part of automated tests. Limited WAN Genesis succeeded on the tested paths: one peer used Cloudflare-observed candidates, the receiver already had a finite NAT-PMP mapping, peer-assisted observations later admitted a clean third peer without further external requests, and one Recovery restart succeeded. This does not generalize to NAT/CGNAT. WAN DCUtR, broad automatic Relay/STUN behavior, IPv6 ingress, and long-term recovery remain unverified; the known DCUtR instability remains a public-release blocker. See [Genesis Connectivity v0.5.13.4.1](docs/genesis-connectivity-v0.5.13.4.1.md).
+- No dependency, push, merge, tag, or release is included.
+
 ## v0.5.13.3 — Interactive Invite / Accept & Coordinated Connectivity
 
 - Add a signed, short-lived, out-of-band Invite → Accept → Confirm handshake on `prnlconnect://session/v1/`, bound to the persistent libp2p identities, exact prior messages, participants, and `pornaul-main` network.
