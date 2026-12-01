@@ -11,12 +11,14 @@ The complete Go suite, `go vet`, targeted Race Detector runs, and Linux amd64 an
 
 This does **not** establish that the networking core is fully stable. The previously documented intermittent DCUtR integration-test startup failure remains unresolved and release-blocking. This pass had one successful full-suite run and does not establish DCUtR reliability over repeated CI runs. New WAN tests were not performed. The five manual WAN scenarios below are recorded from the user's report and are not represented as tests run by this pass.
 
+The follow-up v0.5.12.1 WAN investigation and its subsequent continuation are documented in [wan-connectivity-stabilization-report.md](wan-connectivity-stabilization-report.md). The user confirmed that the previously unknown peers were their old test profiles and authorized continuing controlled experiments across Arch, Pornaul VM, and VPS2. Those experiments observed automatic Recovery, direct QUIC, and successful Ping for the tested peers. They did not establish WAN DCUtR, Relay fallback, Distributed STUN, or general NAT traversal. Two targeted source defects were fixed and covered by focused tests; the patched source was only run on Arch, while VM and VPS2 retained the previous binary.
+
 ## Test environment and method
 
 - Linux Arch environment; Go test/build parallelism was limited to one with `GOMAXPROCS=1`, `GOMEMLIMIT=450MiB`, and `-p 1`.
 - Existing persistent Go build and module caches were reused. No duplicate cache was created or cleared.
 - Before resource-intensive work, `/` had 31 GiB free and `/tmp` had about 3.5 GiB free. Available RAM varied from roughly 0.8 to 1.2 GiB during the run; swap was already heavily occupied by the desktop environment. Checks were run sequentially.
-- Network integration and stress tests used loopback addresses and isolated test keys/registries. No public-network load, gateway mapping request, system service, firewall, router, SSH, or VPS operation was performed.
+- Network integration and stress tests in the original v0.5.12 pass used loopback addresses and isolated test keys/registries. The later v0.5.12.1 WAN attempt is separate; it used SSH only for research-machine management and PRNL's finite mappings for its own active listeners. It changed no firewall, router configuration, system service, or unrelated mapping.
 - Tests that save profiles/configuration use `t.TempDir()` and/or a test-owned `XDG_CONFIG_HOME`; identity and Registry integration fixtures use test-owned temporary paths. The local process resource probe used temporary identity and Registry paths and removed its own directory on exit.
 - Timed expiry was accelerated using the existing test configuration (`CircuitDuration=3s`) and the production recovery path. Timestamp/TTL tests use controlled timestamps. No multi-minute idle wait or production default change was introduced.
 
@@ -181,10 +183,10 @@ Both temporary build outputs and the process-probe identities/Registries were re
 
 ## Findings, remaining issues, and readiness
 
-- **New production defects:** none reproducibly found in this pass; no network-core fix was justified.
+- **v0.5.12.1 source defects:** Control State allowed up to 64 addresses while Registry rejected states above its 16-address storage cap; the Registry now validates the protocol bound and stores at most 16. PRNL's event-only reachability view could expire before libp2p's retained state; a guarded periodic reconciliation and network-generation invalidation are now covered by focused tests. See the WAN report for evidence and limits.
 - **Test improvement:** `TestRecoveryDialsCircuitWithoutOwnReservation` now logs runtime heap, goroutines, Linux FD/socket counts, connections, streams, Registry/route counts, Recovery candidates, and Relay reservation/circuit counts at checkpoints and after explicit shutdown. The test remains 10 warm-up plus 50 measured cycles and retains its existing assertions.
 - **Known release blocker:** intermittent local DCUtR startup/setup failures from earlier runs remain unexplained. One passing run does not clear the blocker; do not weaken assertions or infer production reliability.
-- **WAN evidence:** five user-reported WAN scenarios are recorded separately above. No new SSH/WAN/public-network or router test occurred in this pass.
+- **WAN evidence:** five earlier user-reported scenarios are recorded separately above. The additional v0.5.12.1 three-machine findings, confirmed code defects, and remaining unverified scenarios are documented in [wan-connectivity-stabilization-report.md](wan-connectivity-stabilization-report.md).
 - **Not established:** arbitrary NAT/CGNAT traversal, real AutoNAT dial-back, WAN Relay/DCUtR, real gateway behavior, public IPv6, broad peer-scale load, physical Windows behavior, prolonged all-path outage behavior, or resource overhead of active animated Topology.
 - **Data Plane readiness:** the Control Plane has broad local unit and integration coverage, including bounded Relay recovery and shutdown. It is **not declared fully stable** while the DCUtR blocker and external network coverage remain open. No Data Plane work should start from this report alone.
 
