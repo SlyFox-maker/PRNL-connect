@@ -18,6 +18,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/node"
 )
@@ -78,6 +79,16 @@ type advancedInviteImporter interface {
 	AddAdvancedInvite(config.AdvancedInvite) error
 }
 
+type interactiveInviteCore interface {
+	CreateInteractiveInvite() (string, invite.InteractiveSession, error)
+	AcceptInteractiveInvite(string) (string, invite.InteractiveSession, error)
+	ConfirmInteractiveAccept(string) (string, invite.InteractiveSession, error)
+	ReviewInteractiveConfirm(string) (invite.InteractiveConfirm, invite.InteractiveSession, error)
+	StartInteractiveConnection(context.Context, string) (invite.InteractiveSession, error)
+	StartInteractiveSession(context.Context, string) (invite.InteractiveSession, error)
+	CancelInteractiveSession(string) bool
+}
+
 type networkEventMsg struct{ event node.Event }
 type tickMsg struct{}
 type pingResultMsg struct {
@@ -105,6 +116,16 @@ type entryResultMsg struct {
 type advancedInviteConnectResultMsg struct {
 	peerID peer.ID
 	err    error
+}
+type interactiveSessionResultMsg struct {
+	session invite.InteractiveSession
+	err     error
+}
+
+type interactiveConfirmReview struct {
+	raw     string
+	value   invite.InteractiveConfirm
+	session invite.InteractiveSession
 }
 type roleResultMsg struct {
 	role    string
@@ -199,6 +220,7 @@ type model struct {
 	bootstrapEverConnected      bool
 	bootstrapFailed             bool
 	pendingInvite               *config.AdvancedInvite
+	pendingInteractiveConfirm   *interactiveConfirmReview
 }
 
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
@@ -344,6 +366,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refresh()
 		return m, nil
+	case interactiveSessionResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Interactive session " + msg.session.State + ": " + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive session %s · %s · %d candidate(s) · %s", msg.session.State, shortID(peer.ID(msg.session.PeerID)), msg.session.CandidateCount, nonempty(msg.session.Transport))))
+		}
+		m.refresh()
+		return m, nil
 	case roleResultMsg:
 		m.rolePending = false
 		if msg.err != nil {
@@ -396,6 +426,8 @@ func (m model) View() tea.View {
 		lines = append(lines, m.renderHelp(width)...)
 	case m.pendingInvite != nil:
 		lines = append(lines, m.renderAdvancedInviteReview(width)...)
+	case m.pendingInteractiveConfirm != nil:
+		lines = append(lines, m.renderInteractiveConfirmReview(width)...)
 	case m.detailPeer != "":
 		lines = append(lines, visibleDetail(m.renderPeerDetails(width, m.detailPeer), m.detailScroll, max(1, m.height-10))...)
 	case m.detailRoute != "":
@@ -448,6 +480,20 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			value := *m.pendingInvite
 			m.pendingInvite = nil
 			return *m, m.advancedInviteConnectCmd(value)
+		}
+		return *m, nil
+	}
+	if m.pendingInteractiveConfirm != nil {
+		if key.Code == tea.KeyEscape || strings.EqualFold(key.Text, "n") {
+			m.addOutput("Interactive connection cancelled; no network attempt was started.")
+			m.pendingInteractiveConfirm = nil
+			return *m, nil
+		}
+		if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn || strings.EqualFold(key.Text, "y") {
+			raw := m.pendingInteractiveConfirm.raw
+			m.pendingInteractiveConfirm = nil
+			m.addOutput("Starting the bounded direct candidate checks. Existing Relay connections are preserved.")
+			return *m, m.interactiveConnectCommand(raw)
 		}
 		return *m, nil
 	}
@@ -760,8 +806,8 @@ func (m *model) submit() tea.Cmd {
 	command := strings.ToLower(parts[0])
 	args := parts[1:]
 	if command != "clear" {
-		if command == "connect" && len(args) == 1 && strings.HasPrefix(strings.ToLower(args[0]), config.ConnectURIScheme+"://invite/v2/") {
-			m.addOutput(mutedStyle.Render("› connect <Advanced Invite v2 redacted>"))
+		if len(args) == 1 && isInvitationToken(args[0]) && (command == "connect" || command == "accept" || command == "confirm" || command == "connect-session") {
+			m.addOutput(mutedStyle.Render("› " + command + " <invitation token redacted>"))
 		} else {
 			m.addOutput(mutedStyle.Render("› ") + line)
 		}
@@ -772,8 +818,9 @@ func (m *model) submit() tea.Cmd {
 			m.addOutput(errorStyle.Render("Usage: help"))
 			return nil
 		}
-		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all>")
-		m.addOutput("connect <multiaddress-or-prnlconnect-link> · invite [v1|v2] · invite <public-ip> <tcp-port|-> <quic-port|-> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all> · Peer numbers stay stable for this session.")
+		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive] · accept <interactive-invite> · confirm <interactive-accept> · connect-session <confirm-token>")
+		m.addOutput("session status · session cancel <id> · session refresh · coordinate <number|peer-id> · stun <peer> · network import/export · dht · clear · exit")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -898,6 +945,106 @@ func (m *model) submit() tea.Cmd {
 		}
 		m.addOutput("Requesting a bounded direct QUIC coordination attempt through connected peers…")
 		return m.coordinateCommand(id)
+	case "accept":
+		if len(args) != 1 {
+			m.addOutput(errorStyle.Render("Usage: accept <interactive-Invite-URI>"))
+			return nil
+		}
+		api, ok := m.core.(interactiveInviteCore)
+		if !ok {
+			m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
+			return nil
+		}
+		acceptURI, session, err := api.AcceptInteractiveInvite(args[0])
+		if err != nil {
+			m.addOutput(errorStyle.Render("Interactive Invite rejected: " + err.Error()))
+			return nil
+		}
+		m.addOutput(connectedStyle.Render(fmt.Sprintf("Invite accepted · %s · %d signed candidates · session %s · earliest candidate %s", shortID(peer.ID(session.PeerID)), session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil))))
+		m.addOutput(warningStyle.Render("No network request was made. Send this Accept to the Invite initiator."))
+		return copyClipboardCmd(m.ctx, m.clipboard, acceptURI)
+	case "confirm":
+		if len(args) != 1 {
+			m.addOutput(errorStyle.Render("Usage: confirm <interactive-Accept-URI>"))
+			return nil
+		}
+		api, ok := m.core.(interactiveInviteCore)
+		if !ok {
+			m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
+			return nil
+		}
+		confirmURI, session, err := api.ConfirmInteractiveAccept(args[0])
+		if err != nil {
+			m.addOutput(errorStyle.Render("Interactive Accept rejected: " + err.Error()))
+			return nil
+		}
+		m.addOutput(connectedStyle.Render(fmt.Sprintf("Confirm created for %s · %d candidates", shortID(peer.ID(session.PeerID)), session.CandidateCount)))
+		m.addOutput(warningStyle.Render("Copy this Confirm to the responder. No network activity starts until both participants explicitly start the session."))
+		m.addOutput("After delivering the Confirm, run: session start " + session.ID)
+		return copyClipboardCmd(m.ctx, m.clipboard, confirmURI)
+	case "connect-session":
+		if len(args) != 1 {
+			m.addOutput(errorStyle.Render("Usage: connect-session <interactive-Confirm-URI>"))
+			return nil
+		}
+		api, ok := m.core.(interactiveInviteCore)
+		if !ok {
+			m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
+			return nil
+		}
+		value, session, err := api.ReviewInteractiveConfirm(args[0])
+		if err != nil {
+			m.addOutput(errorStyle.Render("Interactive Confirm rejected: " + err.Error()))
+			return nil
+		}
+		m.pendingInteractiveConfirm = &interactiveConfirmReview{raw: args[0], value: value, session: session}
+		return nil
+	case "session":
+		if len(args) == 1 && strings.EqualFold(args[0], "status") {
+			m.refresh()
+			if len(m.status.InteractiveSessions) == 0 {
+				m.addOutput("No local Interactive Invite sessions.")
+				return nil
+			}
+			for _, session := range m.status.InteractiveSessions {
+				m.addOutput(fmt.Sprintf("%s · %s · %s · %d candidates · session %s · earliest candidate %s%s", session.ID, shortID(peer.ID(session.PeerID)), session.State, session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil), sessionErrorSuffix(session.LastError)))
+			}
+			return nil
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "cancel") {
+			api, ok := m.core.(interactiveInviteCore)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
+				return nil
+			}
+			if api.CancelInteractiveSession(args[1]) {
+				m.addOutput("Interactive session cancelled; any established connection remains open.")
+			} else {
+				m.addOutput(errorStyle.Render("No cancellable Interactive Invite session with that ID."))
+			}
+			m.refresh()
+			return nil
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "start") {
+			m.addOutput("Starting the bounded direct checks for session " + args[1] + ".")
+			return m.interactiveSessionStartCommand(args[1])
+		}
+		if len(args) == 1 && strings.EqualFold(args[0], "refresh") {
+			api, ok := m.core.(interactiveInviteCore)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
+				return nil
+			}
+			uri, session, err := api.CreateInteractiveInvite()
+			if err != nil {
+				m.addOutput(errorStyle.Render("Candidate refresh failed: " + err.Error()))
+				return nil
+			}
+			m.addOutput(fmt.Sprintf("Fresh Invite created · %d current candidate(s) · session %s · earliest candidate %s", session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil)))
+			return copyClipboardCmd(m.ctx, m.clipboard, uri)
+		}
+		m.addOutput(errorStyle.Render("Usage: session status | session start <id> | session cancel <id> | session refresh"))
+		return nil
 	case "stun":
 		if len(args) != 1 {
 			m.addOutput(errorStyle.Render("Usage: stun <number|peer-id> (requires -stun-diagnostic)"))
@@ -967,12 +1114,27 @@ func (m *model) submit() tea.Cmd {
 		}
 	case "invite":
 		if len(args) <= 1 {
+			if len(args) == 1 && strings.EqualFold(args[0], "interactive") {
+				api, ok := m.core.(interactiveInviteCore)
+				if !ok {
+					m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
+					return nil
+				}
+				uri, session, err := api.CreateInteractiveInvite()
+				if err != nil {
+					m.addOutput(errorStyle.Render("Cannot create Interactive Invite: " + err.Error()))
+					return nil
+				}
+				m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite created · %d fresh candidate(s) · session %s · earliest candidate %s", session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil))))
+				m.addOutput(warningStyle.Render("The recipient will receive only signed candidate hints. No network activity begins until both sides confirm."))
+				return copyClipboardCmd(m.ctx, m.clipboard, uri)
+			}
 			format := "v1"
 			if len(args) == 1 {
 				format = strings.ToLower(args[0])
 			}
 			if format != "v1" && format != "v2" {
-				m.addOutput(errorStyle.Render("Usage: invite [v1|v2] or invite <public-ip> <tcp-port|-> <quic-port|->"))
+				m.addOutput(errorStyle.Render("Usage: invite [v1|v2|interactive] or invite <public-ip> <tcp-port|-> <quic-port|->"))
 				return nil
 			}
 			if format == "v2" {
@@ -1148,6 +1310,32 @@ func (m *model) advancedInviteConnectCmd(value config.AdvancedInvite) tea.Cmd {
 	}
 }
 
+func (m *model) interactiveConnectCommand(raw string) tea.Cmd {
+	return func() tea.Msg {
+		api, ok := m.core.(interactiveInviteCore)
+		if !ok {
+			return interactiveSessionResultMsg{err: errors.New("the active network core does not support Interactive Invite")}
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, 35*time.Second)
+		defer cancel()
+		session, err := api.StartInteractiveConnection(ctx, raw)
+		return interactiveSessionResultMsg{session: session, err: err}
+	}
+}
+
+func (m *model) interactiveSessionStartCommand(id string) tea.Cmd {
+	return func() tea.Msg {
+		api, ok := m.core.(interactiveInviteCore)
+		if !ok {
+			return interactiveSessionResultMsg{err: errors.New("the active network core does not support Interactive Invite")}
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, 35*time.Second)
+		defer cancel()
+		session, err := api.StartInteractiveSession(ctx, id)
+		return interactiveSessionResultMsg{session: session, err: err}
+	}
+}
+
 func advancedInviteSummary(value config.AdvancedInvite) []string {
 	candidates := value.UsableCandidates(time.Now())
 	families, transports, sources, claims := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -1207,6 +1395,29 @@ func advancedInviteSummary(value config.AdvancedInvite) []string {
 	}
 }
 
+func isInvitationToken(value string) bool {
+	lower := strings.ToLower(value)
+	return strings.HasPrefix(lower, config.ConnectURIScheme+"://invite/") || strings.HasPrefix(lower, "prnlconnect://session/v1/")
+}
+
+func sessionErrorSuffix(value string) string {
+	if value == "" {
+		return ""
+	}
+	return " · " + value
+}
+
+func remainingDuration(until time.Time) string {
+	if until.IsZero() {
+		return "unknown"
+	}
+	left := time.Until(until).Round(time.Second)
+	if left <= 0 {
+		return "stale"
+	}
+	return left.String()
+}
+
 func (m *model) renderAdvancedInviteReview(width int) []string {
 	value := *m.pendingInvite
 	lines := []string{headingStyle.Render("ADVANCED INVITE REVIEW"), connectedStyle.Render("Signature valid · libp2p Peer ID bound to signing key")}
@@ -1216,6 +1427,48 @@ func (m *model) renderAdvancedInviteReview(width int) []string {
 		lines = append(lines, errorStyle.Render("No fresh candidate is currently usable; import will be rejected without dialing."))
 	}
 	lines = append(lines, "Press Y or Enter to accept and attempt a bounded connection; N or Esc to cancel.")
+	for i := range lines {
+		lines[i] = truncateStyled(lines[i], width)
+	}
+	return []string{borderStyle.Width(max(1, width-2)).Render(strings.Join(lines, "\n"))}
+}
+
+func (m *model) renderInteractiveConfirmReview(width int) []string {
+	value := m.pendingInteractiveConfirm.value
+	state := value.Invite.State
+	if m.status.PeerID.String() == value.Initiator {
+		state = value.Accept.State
+	}
+	transports := make(map[string]struct{})
+	sources := make(map[string]struct{})
+	lines := []string{headingStyle.Render("INTERACTIVE CONNECTION REVIEW"), connectedStyle.Render("Confirm signature and Invite/Accept transcript verified"),
+		"Remote Peer ID  " + m.pendingInteractiveConfirm.session.PeerID,
+		"Session         " + value.SessionID,
+		fmt.Sprintf("Fresh candidates %d · network epoch %d · state rev %d", len(state.Candidates), state.NetworkEpoch, state.Revision),
+		"Session expires " + remainingDuration(time.UnixMilli(value.ExpiresAt)),
+		"Earliest candidate expiry " + remainingDuration(m.pendingInteractiveConfirm.session.CandidateFreshUntil)}
+	for _, candidate := range state.Candidates {
+		transports[candidate.Transport] = struct{}{}
+		sources[candidate.Source] = struct{}{}
+		lines = append(lines, wrapText(fmt.Sprintf("[%s · %s · %s] %s", candidate.Transport, candidate.Family, candidate.Claim, candidate.Multiaddr), width-6)...)
+	}
+	transportNames := make([]string, 0, len(transports))
+	for value := range transports {
+		transportNames = append(transportNames, value)
+	}
+	slices.Sort(transportNames)
+	sourceNames := make([]string, 0, len(sources))
+	for value := range sources {
+		sourceNames = append(sourceNames, value)
+	}
+	slices.Sort(sourceNames)
+	lines = append(lines, "Transports      "+strings.Join(transportNames, ", "), "Sources         "+strings.Join(sourceNames, ", "))
+	if state.Diagnostic {
+		lines = append(lines, warningStyle.Render("LOCAL DIAGNOSTIC: loopback candidates only; this is not evidence of NAT traversal."))
+	} else {
+		lines = append(lines, warningStyle.Render("Candidates are signed hints, not reachability proof. The connection must authenticate this Peer ID."))
+	}
+	lines = append(lines, "No network activity has started. Press Y or Enter to authorize bounded direct checks; N or Esc cancels.")
 	for i := range lines {
 		lines[i] = truncateStyled(lines[i], width)
 	}
@@ -1719,6 +1972,7 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("Control        %s · rev %d", controlStatus, m.status.ControlRevision),
 		fmt.Sprintf("Coordination   %d coordinators · %s", m.status.CoordinationCoordinators, coordinationSummary(m.status.Coordination, m.status.CoordinationStats)),
 		fmt.Sprintf("Auto-connect   direct first · %d active coordination sessions", activeCoordinationCount(m.status.Coordination)),
+		fmt.Sprintf("Interactive Invite %d local session(s) · use session status", len(m.status.InteractiveSessions)),
 		fmt.Sprintf("Recovery       %s · %d candidates%s", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates, recoveryErrorSuffix(m.status.Recovery.LastError)),
 		"Distributed STUN      " + nonempty(m.status.STUN.ServiceStatus),
 		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
@@ -2331,7 +2585,7 @@ func (m model) renderSettings(width int) []string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       session status · session refresh · session cancel <id>", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
 	}
@@ -2345,6 +2599,8 @@ func (m model) renderFooter(width int) string {
 	hints := "←/→ tabs · ↑/↓ select/scroll · PgUp/PgDn page · Tab focus · Enter details · : commands · ? help · M menu · Q quit"
 	if m.pendingInvite != nil {
 		hints = "Advanced Invite review · Y/Enter accept and dial · N/Esc cancel"
+	} else if m.pendingInteractiveConfirm != nil {
+		hints = "Interactive Confirm review · Y/Enter authorize bounded checks · N/Esc cancel"
 	} else if m.commandMode {
 		hints = "Enter run · Esc cancel · ←/→ cursor · Backspace/Delete edit · Ctrl+Shift+V or Ctrl+V paste"
 	} else if m.activeTab == tabPeers {
@@ -2727,6 +2983,31 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Connection coordination request rejected"
 	case "coordination-cancelled":
 		label = "Connection coordination cancelled"
+	case "interactive-invite-created":
+		label = "Interactive Invite created"
+	case "interactive-invite-accepted":
+		label = "Interactive Invite accepted · no dial started"
+	case "interactive-confirm-created":
+		label = "Interactive Confirm created"
+	case "interactive-connectivity-started":
+		label = "Interactive direct checks started"
+	case "interactive-connectivity-attempt":
+		if event.InteractiveSession != nil {
+			label = fmt.Sprintf("Interactive direct check %d", event.InteractiveSession.Attempts)
+		}
+	case "interactive-connectivity-succeeded":
+		label = "Interactive authenticated connection established"
+		if event.InteractiveSession != nil && event.InteractiveSession.State == "connected via relay" {
+			label = "Interactive authenticated Relay connection established"
+		}
+	case "interactive-connectivity-failed":
+		label = "Interactive direct checks failed"
+	case "interactive-candidates-stale":
+		label = "Interactive candidates stale · refresh Invite"
+	case "interactive-relay-fallback":
+		label = "Interactive direct checks failed · Relay retained"
+	case "interactive-session-cancelled":
+		label = "Interactive session cancelled"
 	case "disconnected":
 		label = "Disconnected"
 	case "bootstrap-connected":
@@ -2838,11 +3119,11 @@ func formatEvent(at time.Time, event node.Event) string {
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)
 	}
-	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "relay-policy-wait" || strings.HasPrefix(event.Kind, "hole-punch-") || strings.HasPrefix(event.Kind, "direct-dial-") || strings.HasPrefix(event.Kind, "coordination-")) {
+	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "relay-policy-wait" || strings.HasPrefix(event.Kind, "hole-punch-") || strings.HasPrefix(event.Kind, "direct-dial-") || strings.HasPrefix(event.Kind, "coordination-") || strings.HasPrefix(event.Kind, "interactive-")) {
 		label += " · " + event.Err.Error()
 	}
 	style := mutedStyle
-	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" || event.Kind == "recovery-address-refreshed" {
+	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" || event.Kind == "recovery-address-refreshed" || event.Kind == "interactive-connectivity-succeeded" || event.Kind == "interactive-invite-accepted" {
 		style = connectedStyle
 	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "unavailable") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
 		style = warningStyle

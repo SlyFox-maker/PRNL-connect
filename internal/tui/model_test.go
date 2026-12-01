@@ -16,6 +16,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/node"
 	"github.com/pornaul/pornaul/internal/portmapping"
 )
@@ -40,6 +41,49 @@ type advancedInviteFakeCore struct {
 	generated config.AdvancedInvite
 	imported  []config.AdvancedInvite
 }
+
+type interactiveInviteFakeCore struct {
+	*fakeCore
+	inviteURI     string
+	acceptURI     string
+	confirmURI    string
+	accepted      []string
+	confirmed     []string
+	reviewed      []string
+	started       []string
+	startSessions []string
+	cancelled     []string
+}
+
+func (f *interactiveInviteFakeCore) CreateInteractiveInvite() (string, invite.InteractiveSession, error) {
+	return f.inviteURI, invite.InteractiveSession{ID: "session-01", PeerID: testPeerIDString(f), State: "awaiting accept", CandidateCount: 2, ExpiresAt: time.Now().Add(time.Minute)}, nil
+}
+func (f *interactiveInviteFakeCore) AcceptInteractiveInvite(raw string) (string, invite.InteractiveSession, error) {
+	f.accepted = append(f.accepted, raw)
+	return f.acceptURI, invite.InteractiveSession{ID: "session-01", PeerID: "peer-a", State: "awaiting confirm", CandidateCount: 3, ExpiresAt: time.Now().Add(time.Minute)}, nil
+}
+func (f *interactiveInviteFakeCore) ConfirmInteractiveAccept(raw string) (string, invite.InteractiveSession, error) {
+	f.confirmed = append(f.confirmed, raw)
+	return f.confirmURI, invite.InteractiveSession{ID: "session-01", PeerID: "peer-b", State: "ready to connect", CandidateCount: 3, ExpiresAt: time.Now().Add(time.Minute)}, nil
+}
+func (f *interactiveInviteFakeCore) ReviewInteractiveConfirm(raw string) (invite.InteractiveConfirm, invite.InteractiveSession, error) {
+	f.reviewed = append(f.reviewed, raw)
+	return invite.InteractiveConfirm{SessionID: "session-01", Initiator: "peer-a", Responder: "peer-b", ExpiresAt: time.Now().Add(time.Minute).UnixMilli(), Invite: invite.InteractiveInvite{State: invite.InteractiveCandidateState{PeerID: "peer-a", Candidates: []invite.InviteCandidate{{Transport: "quic-v1", Family: "ipv4", Claim: "observed-unverified", Multiaddr: "/ip4/8.8.8.8/udp/4101/quic-v1/p2p/peer-a"}}}}}, invite.InteractiveSession{ID: "session-01", PeerID: "peer-a", State: "awaiting local confirmation", CandidateCount: 2, ExpiresAt: time.Now().Add(time.Minute)}, nil
+}
+func (f *interactiveInviteFakeCore) StartInteractiveConnection(_ context.Context, raw string) (invite.InteractiveSession, error) {
+	f.started = append(f.started, raw)
+	return invite.InteractiveSession{ID: "session-01", PeerID: "peer-a", State: "connected direct", Transport: "libp2p-quic-v1"}, nil
+}
+func (f *interactiveInviteFakeCore) StartInteractiveSession(_ context.Context, id string) (invite.InteractiveSession, error) {
+	f.startSessions = append(f.startSessions, id)
+	return invite.InteractiveSession{ID: id, PeerID: "peer-b", State: "connected direct", Transport: "libp2p-quic-v1"}, nil
+}
+func (f *interactiveInviteFakeCore) CancelInteractiveSession(id string) bool {
+	f.cancelled = append(f.cancelled, id)
+	return true
+}
+
+func testPeerIDString(f *interactiveInviteFakeCore) string { return f.snapshot.PeerID.String() }
 
 func (f *advancedInviteFakeCore) CreateAdvancedInvite() (config.AdvancedInvite, error) {
 	return f.generated, nil
@@ -588,6 +632,84 @@ func TestInviteV2CreatesAndCopiesSignedURIWithoutLoggingIt(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(m.output, "\n"), "Signed candidate claims do not prove reachability") {
 		t.Fatalf("invite status omitted trust warning: %v", m.output)
+	}
+}
+
+func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
+	localID := testPeerID(t)
+	core := &interactiveInviteFakeCore{fakeCore: testCore(localID),
+		inviteURI: "prnlconnect://session/v1/invite/example", acceptURI: "prnlconnect://session/v1/accept/example",
+		confirmURI: "prnlconnect://session/v1/confirm/example"}
+	clipboard := &fakeClipboard{}
+	m := newModel(context.Background(), core, "0.5.13.3")
+	m.clipboard = clipboard
+
+	m.input.Set("invite interactive")
+	copyInvite := m.submit()
+	if copyInvite == nil {
+		t.Fatal("interactive Invite did not schedule clipboard copy")
+	}
+	if result, ok := copyInvite().(clipboardCopyResultMsg); !ok || result.err != nil || clipboard.value != core.inviteURI {
+		t.Fatalf("interactive Invite copy failed: %#v", result)
+	}
+
+	m.input.Set("accept " + core.inviteURI)
+	copyAccept := m.submit()
+	if copyAccept == nil {
+		t.Fatal("acceptance did not return a signed response token")
+	}
+	copyAccept()
+	if len(core.accepted) != 1 || core.accepted[0] != core.inviteURI || len(core.started) != 0 {
+		t.Fatal("Invite acceptance initiated networking or lost its token")
+	}
+	if strings.Contains(strings.Join(m.output, "\n"), core.inviteURI) {
+		t.Fatal("raw Invite URI was written to TUI output history")
+	}
+
+	m.input.Set("confirm " + core.acceptURI)
+	copyConfirm := m.submit()
+	if copyConfirm == nil {
+		t.Fatal("initiator did not create a Confirm")
+	}
+	copyConfirm()
+	if len(core.confirmed) != 1 || len(core.started) != 0 {
+		t.Fatal("creating Confirm started a network operation before both parties could prepare")
+	}
+
+	m.input.Set("session start session-01")
+	start := m.submit()
+	if start == nil {
+		t.Fatal("session start command was not accepted")
+	}
+	if result, ok := start().(interactiveSessionResultMsg); !ok || result.err != nil {
+		t.Fatalf("session start result = %#v", result)
+	}
+	if !slices.Equal(core.startSessions, []string{"session-01"}) {
+		t.Fatalf("initiator start IDs = %v", core.startSessions)
+	}
+
+	m.input.Set("connect-session " + core.confirmURI)
+	if cmd := m.submit(); cmd != nil {
+		t.Fatal("importing Confirm initiated networking before review")
+	}
+	if len(core.reviewed) != 1 || len(core.started) != 0 || m.pendingInteractiveConfirm == nil {
+		t.Fatal("Confirm was not held for explicit local approval")
+	}
+	view := m.View().Content
+	for _, want := range []string{"INTERACTIVE CONNECTION REVIEW", "Confirm signature", "No network activity has started"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("Confirm review missing %q:\n%s", want, view)
+		}
+	}
+	cmd := sendKey(&m, press('y', "y"))
+	if cmd == nil {
+		t.Fatal("Y did not authorize interactive checks")
+	}
+	if result, ok := cmd().(interactiveSessionResultMsg); !ok || result.err != nil {
+		t.Fatalf("confirmed interactive result = %#v", result)
+	}
+	if !slices.Equal(core.started, []string{core.confirmURI}) {
+		t.Fatalf("confirmed token was not started: %v", core.started)
 	}
 }
 

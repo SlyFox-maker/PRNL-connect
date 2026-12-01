@@ -1,0 +1,331 @@
+package node
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/pornaul/pornaul/internal/invite"
+)
+
+func TestInteractiveInviteRoundTripConnectsTwoNodesWithoutCoordinator(t *testing.T) {
+	for _, test := range []struct{ name, listen, transport string }{
+		{name: "quic", listen: "/ip4/127.0.0.1/udp/0/quic-v1", transport: "libp2p-quic-v1"},
+		{name: "tcp", listen: "/ip4/127.0.0.1/tcp/0", transport: "libp2p-tcp"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			defer cancel()
+			keyA, idA := newInteractiveNodeKey(t)
+			keyB, idB := newInteractiveNodeKey(t)
+			start := func(key libcrypto.PrivKey, blocked peer.ID) *Node {
+				t.Helper()
+				n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{test.listen},
+					RelayDiagnostic: true, BlockDirectPeer: blocked.String(), STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+					Version: "v0.5.13.3"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = n.Close() })
+				return n
+			}
+			a := start(keyA, idB)
+			b := start(keyB, idA)
+			if a.PeerID() == b.PeerID() {
+				t.Fatal("independent nodes share identity")
+			}
+
+			inviteURI, issued, err := a.CreateInteractiveInvite()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if issued.State != "awaiting accept" {
+				t.Fatalf("unexpected initial state: %+v", issued)
+			}
+			acceptURI, accepted, err := b.AcceptInteractiveInvite(inviteURI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if accepted.State != "awaiting confirm" {
+				t.Fatalf("unexpected response state: %+v", accepted)
+			}
+			duplicateAccept, _, err := b.AcceptInteractiveInvite(inviteURI)
+			if err != nil || duplicateAccept != acceptURI {
+				t.Fatalf("duplicate Invite import did not return the same Accept: %v", err)
+			}
+			if a.Connected(idB) || b.Connected(idA) {
+				t.Fatal("candidate import/Accept caused an unauthorized dial before Confirm")
+			}
+
+			confirmURI, ready, err := a.ConfirmInteractiveAccept(acceptURI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ready.State != "ready to connect" {
+				t.Fatalf("unexpected initiator confirmation state: %+v", ready)
+			}
+			if _, _, err := b.ReviewInteractiveConfirm(confirmURI); err != nil {
+				t.Fatal(err)
+			}
+			if a.Connected(idB) || b.Connected(idA) {
+				t.Fatal("reviewing Confirm initiated a connection before explicit start")
+			}
+
+			type result struct {
+				view inviteSessionView
+				err  error
+			}
+			results := make(chan result, 2)
+			go func() {
+				view, err := a.StartInteractiveConnection(ctx, confirmURI)
+				results <- result{inviteSessionView{view.State, view.Transport}, err}
+			}()
+			go func() {
+				view, err := b.StartInteractiveConnection(ctx, confirmURI)
+				results <- result{inviteSessionView{view.State, view.Transport}, err}
+			}()
+			for range 2 {
+				select {
+				case got := <-results:
+					if got.err != nil || got.view.state != "connected direct" {
+						t.Fatalf("interactive attempt failed: state=%s transport=%s err=%v", got.view.state, got.view.transport, got.err)
+					}
+				case <-ctx.Done():
+					t.Fatal("interactive attempts exceeded their bounded session: ", ctx.Err())
+				}
+			}
+			if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
+				t.Fatal("session did not establish authenticated direct connections")
+			}
+			if a.host.Network().Connectedness(idB) != network.Connected || b.host.Network().Connectedness(idA) != network.Connected {
+				t.Fatal("direct libp2p neighbor state was not updated")
+			}
+			if _, ok := a.CachedControlState(idB); !ok {
+				t.Fatal("Control Protocol state was not retained after interactive connection")
+			}
+			if _, err := a.Ping(ctx, idB); err != nil {
+				t.Fatalf("Ping after interactive connection: %v", err)
+			}
+			if _, err := a.StartInteractiveConnection(ctx, confirmURI); err == nil || !strings.Contains(err.Error(), "already used") {
+				t.Fatalf("replayed Confirm was not rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestInteractiveSessionCancellationIsBounded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	start := func(key libcrypto.PrivKey, blocked peer.ID) *Node {
+		t.Helper()
+		n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, BlockDirectPeer: blocked.String(), STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a := start(keyA, idB)
+	b := start(keyB, idA)
+	uri, _, err := a.CreateInteractiveInvite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := invite.ParseInteractiveInviteURI(uri, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateB, err := b.localInteractiveState(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateB.Candidates[0].Multiaddr = strings.Replace(stateB.Candidates[0].Multiaddr, "/ip4/127.0.0.1/", "/ip4/127.0.0.2/", 1)
+	for index := range stateB.Candidates {
+		if stateB.Candidates[index].ExpiresAt > original.ExpiresAt {
+			stateB.Candidates[index].ExpiresAt = original.ExpiresAt
+		}
+	}
+	answerValue, err := invite.NewInteractiveAccept(b.host.Peerstore().PrivKey(b.host.ID()), original, stateB, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := invite.FormatInteractiveAcceptURI(answerValue, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm, _, err := a.ConfirmInteractiveAccept(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.ReviewInteractiveConfirm(confirm); err != nil {
+		t.Fatal(err)
+	}
+	attemptCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = a.StartInteractiveConnection(attemptCtx, confirm) }()
+	time.Sleep(40 * time.Millisecond)
+	if !a.CancelInteractiveSession(a.interactiveSnapshot()[0].ID) {
+		stop()
+		t.Fatal("active session could not be cancelled")
+	}
+	stop()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled interactive dial did not stop promptly")
+	}
+	if got := a.interactiveSnapshot()[0].State; got != "cancelled" {
+		t.Fatalf("cancelled state was overwritten: %q", got)
+	}
+}
+
+func TestInteractiveNetworkGenerationInvalidatesPendingSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	key, _ := newInteractiveNodeKey(t)
+	n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"}, RelayDiagnostic: true,
+		STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	if _, _, err := n.CreateInteractiveInvite(); err != nil {
+		t.Fatal(err)
+	}
+	before := n.interactiveSnapshot()[0]
+	n.invalidateInteractiveSessions(n.reachability.snapshot(time.Now()).NetworkGeneration + 1)
+	after := n.interactiveSnapshot()[0]
+	if after.State != "waiting for fresh candidates" || !strings.Contains(after.LastError, "network generation changed") {
+		t.Fatalf("network-generation change did not invalidate the pending signed candidates: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestInteractiveSessionsHaveGlobalAndPerPeerBounds(t *testing.T) {
+	now := time.Now()
+	n := &Node{interactiveSessions: make(map[string]*interactiveSessionEntry)}
+	peerID := "peer-candidate"
+	n.interactiveSessions["one"] = &interactiveSessionEntry{view: invite.InteractiveSession{PeerID: peerID, State: "awaiting accept", ExpiresAt: now.Add(time.Minute)}}
+	n.interactiveSessions["two"] = &interactiveSessionEntry{view: invite.InteractiveSession{PeerID: peerID, State: "awaiting accept", ExpiresAt: now.Add(time.Minute)}}
+	n.interactiveSessions["three"] = &interactiveSessionEntry{view: invite.InteractiveSession{PeerID: peerID, State: "awaiting accept", ExpiresAt: now.Add(time.Minute)}}
+	n.interactiveSessions["four"] = &interactiveSessionEntry{view: invite.InteractiveSession{PeerID: peerID, State: "awaiting accept", ExpiresAt: now.Add(time.Minute)}}
+	n.interactiveMu.Lock()
+	err := n.checkInteractiveCapacityLocked(peerID, now)
+	n.interactiveMu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "per-peer") {
+		t.Fatalf("per-peer session bound was not enforced: %v", err)
+	}
+	missing := interactiveSessionLimit - len(n.interactiveSessions)
+	for index := 0; index < missing; index++ {
+		id := fmt.Sprintf("other-%02d", index)
+		n.interactiveSessions[id] = &interactiveSessionEntry{view: invite.InteractiveSession{PeerID: id, State: "awaiting accept", ExpiresAt: now.Add(time.Minute)}}
+	}
+	n.interactiveMu.Lock()
+	err = n.checkInteractiveCapacityLocked("new-peer", now)
+	n.interactiveMu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "session limit") {
+		t.Fatalf("global session bound was not enforced: %v", err)
+	}
+}
+
+func TestInteractiveDirectFailureRetainsExistingRelayConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	relay := relayTestNode(t, Options{Relay: true})
+	relayAddress := relay.ListenAddresses()[0]
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	start := func(key libcrypto.PrivKey, blocked peer.ID) *Node {
+		t.Helper()
+		n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"},
+			BootstrapPeer: relayAddress, RelayDiagnostic: true, ForceRelay: relayAddress, RelayOnlyPeer: relay.PeerID(),
+			BlockDirectPeer: blocked.String(), STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true, Version: "v0.5.13.3"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a := start(keyA, idB)
+	b := start(keyB, idA)
+	if err := waitFor(12*time.Second, func() bool {
+		return a.Snapshot().Relay.ForcedAddress != "" && b.Snapshot().Relay.ForcedAddress != ""
+	}); err != nil {
+		t.Fatalf("test peers did not obtain their Relay reservations: %v", err)
+	}
+	if err := a.AddEntryPoint(ctx, b.Snapshot().Relay.ForcedAddress); err != nil {
+		t.Fatalf("establish initial Relay connection: %v", err)
+	}
+	if err := waitFor(5*time.Second, func() bool { return a.connectionCounts(idB).relayed > 0 }); err != nil {
+		t.Fatal("initial authenticated Relay connection was not established")
+	}
+	if a.connectionCounts(idB).direct != 0 {
+		t.Fatal("diagnostic test unexpectedly established a direct connection")
+	}
+
+	inviteURI, _, err := a.CreateInteractiveInvite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := invite.ParseInteractiveInviteURI(inviteURI, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateB, err := b.localInteractiveState(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range stateB.Candidates {
+		stateB.Candidates[index].Multiaddr = strings.Replace(stateB.Candidates[index].Multiaddr, "/ip4/127.0.0.1/", "/ip4/127.0.0.2/", 1)
+		if stateB.Candidates[index].ExpiresAt > original.ExpiresAt {
+			stateB.Candidates[index].ExpiresAt = original.ExpiresAt
+		}
+	}
+	answer, err := invite.NewInteractiveAccept(b.host.Peerstore().PrivKey(b.host.ID()), original, stateB, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, err := invite.FormatInteractiveAcceptURI(answer, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmURI, _, err := a.ConfirmInteractiveAccept(acceptURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.ReviewInteractiveConfirm(confirmURI); err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.StartInteractiveConnection(ctx, confirmURI)
+	if err == nil || view.State != "relay fallback retained" {
+		t.Fatalf("failed direct attempt should report retained Relay fallback: state=%q err=%v", view.State, err)
+	}
+	if a.connectionCounts(idB).relayed == 0 || a.connectionCounts(idB).direct != 0 {
+		t.Fatal("direct candidate failure closed the existing Relay path or established an unverified path")
+	}
+	if _, err := a.Ping(ctx, idB); err != nil {
+		t.Fatalf("existing Relay stopped carrying Ping after failed direct check: %v", err)
+	}
+}
+
+type inviteSessionView struct{ state, transport string }
+
+func newInteractiveNodeKey(t *testing.T) (libcrypto.PrivKey, peer.ID) {
+	t.Helper()
+	key, _, err := libcrypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, id
+}

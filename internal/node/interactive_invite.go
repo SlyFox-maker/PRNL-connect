@@ -1,0 +1,918 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/netip"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
+	ma "github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/invite"
+)
+
+const (
+	interactiveSessionLimit      = 32
+	interactiveSessionsPerPeer   = 4
+	interactiveTerminalRetention = 5 * time.Minute
+	interactiveAttemptWindow     = 28 * time.Second
+	interactiveDialTimeout       = 7 * time.Second
+	interactiveDialRounds        = 3
+	interactiveCandidateTTL      = 2 * time.Minute
+)
+
+type interactiveSessionEntry struct {
+	view       invite.InteractiveSession
+	invite     invite.InteractiveInvite
+	accept     *invite.InteractiveAccept
+	confirm    *invite.InteractiveConfirm
+	acceptURI  string
+	confirmURI string
+	cancel     context.CancelFunc
+}
+
+// CreateInteractiveInvite creates a fresh signed candidate exchange using the
+// existing v2 candidate collector and the host's current libp2p identity.
+func (n *Node) CreateInteractiveInvite() (string, invite.InteractiveSession, error) {
+	if n == nil || n.ctx.Err() != nil || n.control == nil {
+		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	now := time.Now()
+	advanced, err := n.CreateAdvancedInvite()
+	var value invite.InteractiveInvite
+	if err == nil {
+		key := n.host.Peerstore().PrivKey(n.host.ID())
+		value, err = invite.NewInteractiveInvite(key, advanced, n.control.LocalState().Revision, now)
+	} else if n.relayDiagnostic {
+		value, err = n.newDiagnosticInteractiveInvite(now)
+	}
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	uri, err := invite.FormatInteractiveInviteURI(value)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	view := invite.InteractiveSession{ID: value.SessionID, PeerID: value.State.PeerID, Direction: "initiator", State: "awaiting accept",
+		CandidateCount: len(value.State.Candidates), IssuedAt: time.UnixMilli(value.IssuedAt), ExpiresAt: time.UnixMilli(value.ExpiresAt),
+		CandidateFreshUntil: interactiveCandidateFreshUntil(value.State), UpdatedAt: now}
+	if err := n.storeInteractiveEntry(value.SessionID, &interactiveSessionEntry{view: view, invite: value}, now); err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	n.emitInteractive("interactive-invite-created", view, nil)
+	return uri, view, nil
+}
+
+// AcceptInteractiveInvite validates an imported Invite, explicitly accepts it,
+// and returns a signed response. This method never starts a network dial.
+func (n *Node) AcceptInteractiveInvite(raw string) (string, invite.InteractiveSession, error) {
+	if n == nil || n.ctx.Err() != nil {
+		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	now := time.Now()
+	value, err := invite.ParseInteractiveInviteURI(raw, now)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	if value.State.PeerID == n.host.ID().String() {
+		return "", invite.InteractiveSession{}, errors.New("cannot accept an Invite created by this node")
+	}
+	if value.State.Diagnostic && !n.relayDiagnostic {
+		return "", invite.InteractiveSession{}, errors.New("this Invite contains loopback-only test candidates; start with -relay-diagnostic to accept a local test")
+	}
+	n.interactiveMu.Lock()
+	n.pruneInteractiveLocked(now)
+	if entry := n.interactiveSessions[value.SessionID]; entry != nil {
+		if !sameInteractiveInvite(entry.invite, value) {
+			n.interactiveMu.Unlock()
+			return "", invite.InteractiveSession{}, errors.New("session ID was already used by a different Invite")
+		}
+		if entry.accept != nil {
+			uri, view := entry.acceptURI, entry.view
+			n.interactiveMu.Unlock()
+			return uri, view, nil
+		}
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, errors.New("duplicate Invite import is already being processed")
+	}
+	if err := n.checkInteractiveCapacityLocked(value.State.PeerID, now); err != nil {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, err
+	}
+	n.interactiveMu.Unlock()
+	state, err := n.localInteractiveState(now)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	for index := range state.Candidates {
+		if state.Candidates[index].ExpiresAt > value.ExpiresAt {
+			state.Candidates[index].ExpiresAt = value.ExpiresAt
+		}
+		if state.Candidates[index].ExpiresAt <= state.Candidates[index].ObservedAt {
+			return "", invite.InteractiveSession{}, errors.New("local candidates expire before this Invite session; create a fresh Invite")
+		}
+	}
+	key := n.host.Peerstore().PrivKey(n.host.ID())
+	answer, err := invite.NewInteractiveAccept(key, value, state, now)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	uri, err := invite.FormatInteractiveAcceptURI(answer, value)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	view := invite.InteractiveSession{ID: value.SessionID, PeerID: value.State.PeerID, Direction: "responder", State: "awaiting confirm",
+		CandidateCount: len(value.State.Candidates) + len(answer.State.Candidates), IssuedAt: time.UnixMilli(value.IssuedAt), ExpiresAt: time.UnixMilli(answer.ExpiresAt),
+		CandidateFreshUntil: earlierCandidateFreshUntil(value.State, answer.State), UpdatedAt: now}
+	entry := &interactiveSessionEntry{view: view, invite: value, accept: &answer, acceptURI: uri}
+	n.interactiveMu.Lock()
+	if existing := n.interactiveSessions[value.SessionID]; existing != nil {
+		n.interactiveMu.Unlock()
+		return n.AcceptInteractiveInvite(raw)
+	}
+	if err := n.checkInteractiveCapacityLocked(value.State.PeerID, now); err != nil {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, err
+	}
+	n.interactiveSessions[value.SessionID] = entry
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-invite-accepted", view, nil)
+	return uri, view, nil
+}
+
+// ConfirmInteractiveAccept validates the signed response to a locally issued
+// Invite and returns a transcript-bound Confirm token. It does not dial.
+func (n *Node) ConfirmInteractiveAccept(raw string) (string, invite.InteractiveSession, error) {
+	answer, err := invite.DecodeInteractiveAcceptURI(raw)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	n.interactiveMu.Lock()
+	n.pruneInteractiveLocked(time.Now())
+	entry := n.interactiveSessions[answer.SessionID]
+	if entry == nil || entry.view.Direction != "initiator" {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, errors.New("no live local Invite session matches this Accept; create a fresh Invite")
+	}
+	original := entry.invite
+	if entry.confirm != nil {
+		uri, view := entry.confirmURI, entry.view
+		n.interactiveMu.Unlock()
+		return uri, view, nil
+	}
+	n.interactiveMu.Unlock()
+	if err := invite.VerifyInteractiveAccept(answer, original, time.Now()); err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	key := n.host.Peerstore().PrivKey(n.host.ID())
+	confirm, err := invite.NewInteractiveConfirm(key, original, answer, time.Now())
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	uri, err := invite.FormatInteractiveConfirmURI(confirm)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	n.interactiveMu.Lock()
+	entry = n.interactiveSessions[answer.SessionID]
+	if entry == nil || entry.confirm != nil {
+		n.interactiveMu.Unlock()
+		return n.ConfirmInteractiveAccept(raw)
+	}
+	entry.accept = &answer
+	entry.confirm = &confirm
+	entry.confirmURI = uri
+	entry.view.State = "ready to connect"
+	entry.view.PeerID = answer.Responder
+	entry.view.CandidateCount = len(original.State.Candidates) + len(answer.State.Candidates)
+	entry.view.CandidateFreshUntil = earlierCandidateFreshUntil(original.State, answer.State)
+	entry.view.ExpiresAt = time.UnixMilli(confirm.ExpiresAt)
+	entry.view.UpdatedAt = time.Now()
+	view := entry.view
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-confirm-created", view, nil)
+	return uri, view, nil
+}
+
+// ReviewInteractiveConfirm verifies a token and records it locally without
+// network activity. TUI callers show this summary and ask the user to confirm.
+func (n *Node) ReviewInteractiveConfirm(raw string) (invite.InteractiveConfirm, invite.InteractiveSession, error) {
+	now := time.Now()
+	value, err := invite.ParseInteractiveConfirmURI(raw, n.host.ID(), now)
+	if err != nil {
+		return value, invite.InteractiveSession{}, err
+	}
+	if value.Initiator == n.host.ID().String() {
+		return value, invite.InteractiveSession{}, errors.New("this node created the Confirm; use the issued local session instead")
+	}
+	return n.recordReviewedConfirm(value, now)
+}
+
+func (n *Node) recordReviewedConfirm(value invite.InteractiveConfirm, now time.Time) (invite.InteractiveConfirm, invite.InteractiveSession, error) {
+	if (value.Invite.State.Diagnostic || value.Accept.State.Diagnostic) && !n.relayDiagnostic {
+		return value, invite.InteractiveSession{}, errors.New("this Invite uses loopback-only diagnostic candidates; start this node with -relay-diagnostic to review them")
+	}
+	remoteState := value.Invite.State
+	if n.host.ID().String() == value.Initiator {
+		remoteState = value.Accept.State
+	}
+	if len(remoteState.Candidates) == 0 {
+		return value, invite.InteractiveSession{}, errors.New("Confirm contains no candidates")
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	n.pruneInteractiveLocked(now)
+	if entry := n.interactiveSessions[value.SessionID]; entry != nil {
+		if entry.confirm != nil && !sameInteractiveConfirm(*entry.confirm, value) {
+			return value, invite.InteractiveSession{}, errors.New("session ID was already used by a different Confirm")
+		}
+		if entry.view.PeerID != value.Initiator && entry.view.PeerID != value.Responder {
+			return value, invite.InteractiveSession{}, errors.New("Confirm participants do not match the stored session")
+		}
+		if !sameInteractiveInvite(entry.invite, value.Invite) || entry.accept != nil && !sameInteractiveAccept(*entry.accept, value.Accept, entry.invite) {
+			return value, invite.InteractiveSession{}, errors.New("Confirm transcript does not match the previously imported Invite and Accept")
+		}
+		if entry.confirm == nil {
+			copyValue := value
+			entry.confirm = &copyValue
+		}
+		if entry.view.Direction == "responder" {
+			entry.view.State = "awaiting local confirmation"
+			entry.view.UpdatedAt = now
+		}
+		return value, entry.view, nil
+	}
+	if err := n.checkInteractiveCapacityLocked(value.Initiator, now); err != nil {
+		return value, invite.InteractiveSession{}, err
+	}
+	view := invite.InteractiveSession{ID: value.SessionID, PeerID: value.Initiator, Direction: "responder", State: "awaiting local confirmation",
+		CandidateCount: len(value.Invite.State.Candidates) + len(value.Accept.State.Candidates), IssuedAt: time.UnixMilli(value.IssuedAt),
+		ExpiresAt: time.UnixMilli(value.ExpiresAt), CandidateFreshUntil: earlierCandidateFreshUntil(value.Invite.State, value.Accept.State), UpdatedAt: now}
+	copyValue := value
+	n.interactiveSessions[value.SessionID] = &interactiveSessionEntry{view: view, invite: value.Invite, accept: &value.Accept, confirm: &copyValue}
+	return value, view, nil
+}
+
+// StartInteractiveConnection begins bounded direct checks and an optional
+// signed Relay fallback only after explicit user approval. It uses the
+// existing host, shared transport sockets, dial semaphore and libp2p dialer.
+func (n *Node) StartInteractiveConnection(ctx context.Context, raw string) (invite.InteractiveSession, error) {
+	if ctx == nil {
+		return invite.InteractiveSession{}, errors.New("interactive connection context is required")
+	}
+	value, err := invite.ParseInteractiveConfirmURI(raw, n.host.ID(), time.Now())
+	if err != nil {
+		return invite.InteractiveSession{}, err
+	}
+	var view invite.InteractiveSession
+	if value.Initiator == n.host.ID().String() {
+		// The inviter's own Confirm is still explicit user authorization when
+		// invoked through this API; review it without treating it as an import.
+		if err := n.reviewLocallyIssuedConfirm(value); err != nil {
+			return invite.InteractiveSession{}, err
+		}
+		view = n.interactiveSession(value.SessionID)
+	} else {
+		_, view, err = n.recordReviewedConfirm(value, time.Now())
+		if err != nil {
+			return invite.InteractiveSession{}, err
+		}
+	}
+	if (value.Invite.State.Diagnostic || value.Accept.State.Diagnostic) && !n.relayDiagnostic {
+		return view, errors.New("loopback diagnostic candidates require -relay-diagnostic")
+	}
+	n.interactiveMu.Lock()
+	n.pruneInteractiveLocked(time.Now())
+	entry := n.interactiveSessions[value.SessionID]
+	if entry == nil {
+		n.interactiveMu.Unlock()
+		return view, errors.New("interactive session state is unavailable; import the token again")
+	}
+	if started := n.interactiveStarted[value.SessionID]; started.After(time.Now()) {
+		current := entry.view
+		n.interactiveMu.Unlock()
+		return current, errors.New("this Confirm was already used; create a fresh Invite/Accept session before retrying")
+	}
+	if entry.view.State == "checking" {
+		current := entry.view
+		n.interactiveMu.Unlock()
+		return current, errors.New("interactive checks are already active for this session")
+	}
+	active := 0
+	for _, current := range n.interactiveSessions {
+		if current.view.State == "checking" {
+			active++
+			if current.view.PeerID == entry.view.PeerID {
+				currentView := entry.view
+				n.interactiveMu.Unlock()
+				return currentView, errors.New("another interactive connectivity session for this participant is already active")
+			}
+		}
+	}
+	if active >= cap(n.dialSem) {
+		current := entry.view
+		n.interactiveMu.Unlock()
+		return current, errors.New("interactive attempt concurrency limit reached; wait for an active session to finish")
+	}
+	localState := value.Invite.State
+	remoteState := value.Accept.State
+	if n.host.ID().String() == value.Responder {
+		localState, remoteState = value.Accept.State, value.Invite.State
+	}
+	if localState.NetworkEpoch != 0 && n.reachability.snapshot(time.Now()).NetworkGeneration != localState.NetworkEpoch {
+		entry.view.State = "waiting for fresh candidates"
+		entry.view.LastError = "local network generation changed since the signed candidates were collected"
+		entry.view.UpdatedAt = time.Now()
+		current := entry.view
+		n.interactiveMu.Unlock()
+		n.emitInteractive("interactive-candidates-stale", current, errors.New(current.LastError))
+		return current, errors.New("local network changed; create a fresh Invite and Accept")
+	}
+	if entry.cancel != nil {
+		entry.cancel()
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, interactiveAttemptWindow)
+	stopNodeCancel := context.AfterFunc(n.ctx, cancel)
+	entry.cancel = cancel
+	entry.view.State = "checking direct candidates"
+	entry.view.Attempts = 0
+	entry.view.LastError = ""
+	entry.view.UpdatedAt = time.Now()
+	entry.view.CandidateCount = len(value.Invite.State.Candidates) + len(value.Accept.State.Candidates)
+	entry.view.CandidateFreshUntil = earlierCandidateFreshUntil(value.Invite.State, value.Accept.State)
+	n.interactiveStarted[value.SessionID] = time.UnixMilli(value.ExpiresAt)
+	current := entry.view
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-connectivity-started", current, nil)
+	defer func() { stopNodeCancel(); cancel() }()
+
+	target, err := peer.Decode(remoteState.PeerID)
+	if err != nil || target == n.host.ID() {
+		return n.finishInteractive(value.SessionID, "rejected", errors.New("Confirm target identity is invalid"))
+	}
+	if n.host.Network().Connectedness(target) == network.Connected || n.host.Network().Connectedness(target) == network.Limited {
+		if n.connectionCounts(target).direct > 0 {
+			return n.finishInteractive(value.SessionID, "already connected directly", nil)
+		}
+	}
+	directAddresses, relayAddresses := interactiveAddresses(remoteState, target, time.Now())
+	if len(directAddresses) == 0 && len(relayAddresses) == 0 {
+		return n.finishInteractive(value.SessionID, "waiting for fresh candidates", errors.New("the peer's signed candidates have expired; request a fresh Invite"))
+	}
+	var lastErr error
+	if len(directAddresses) == 0 {
+		lastErr = errors.New("no fresh direct candidates were included")
+	}
+	if !interactiveCandidatesFresh(localState, time.Now()) {
+		return n.finishInteractive(value.SessionID, "waiting for fresh candidates", errors.New("the local candidates shared with the peer have expired; create a fresh Invite"))
+	}
+	for attempt := 0; attempt < interactiveDialRounds && len(directAddresses) > 0; attempt++ {
+		if err := attemptCtx.Err(); err != nil {
+			break
+		}
+		if localState.NetworkEpoch != 0 && n.reachability.snapshot(time.Now()).NetworkGeneration != localState.NetworkEpoch {
+			lastErr = errors.New("local network generation changed during the interactive session")
+			return n.finishInteractive(value.SessionID, "waiting for fresh candidates", lastErr)
+		}
+		if n.host.Network().Connectedness(target) == network.Connected && n.connectionCounts(target).direct > 0 {
+			return n.finishInteractive(value.SessionID, "connected direct", nil)
+		}
+		n.updateInteractiveAttempt(value.SessionID, attempt+1)
+		dialCtx, cancelDial := context.WithTimeout(attemptCtx, interactiveDialTimeout)
+		lastErr = n.dialInteractiveAddresses(dialCtx, target, directAddresses, true)
+		cancelDial()
+		if n.host.Network().Connectedness(target) == network.Connected && n.connectionCounts(target).direct > 0 {
+			if err := n.verifyControlAndPing(attemptCtx, target); err != nil {
+				return n.finishInteractive(value.SessionID, "connected direct", fmt.Errorf("direct connection established, post-connect validation failed: %w", err))
+			}
+			return n.finishInteractive(value.SessionID, "connected direct", nil)
+		}
+		if errors.Is(lastErr, libp2pswarm.ErrDialBackoff) {
+			lastErr = fmt.Errorf("libp2p native dial backoff is active; duplicate candidate retries stopped: %w", lastErr)
+			break
+		}
+		if lastErr == nil {
+			lastErr = errors.New("libp2p dial completed without an authenticated direct connection")
+		}
+		if attempt+1 < interactiveDialRounds {
+			delay := time.Second + time.Duration(attempt)*time.Second + time.Duration(rand.Int64N(500))*time.Millisecond
+			if err := waitInteractive(attemptCtx, delay); err != nil {
+				lastErr = err
+				break
+			}
+		}
+	}
+	if attemptCtx.Err() != nil {
+		lastErr = attemptCtx.Err()
+	}
+	if interactiveConnectedness(n.host.Network().Connectedness(target)) && n.connectionCounts(target).relayed > 0 {
+		return n.finishInteractive(value.SessionID, "relay fallback retained", fmt.Errorf("direct candidates did not connect; existing Relay path remains active: %w", lastErr))
+	}
+	if len(relayAddresses) > 0 && attemptCtx.Err() == nil {
+		dialCtx, cancelDial := context.WithTimeout(attemptCtx, interactiveDialTimeout)
+		relayErr := n.dialInteractiveAddresses(dialCtx, target, relayAddresses, false)
+		cancelDial()
+		if relayErr == nil && (n.host.Network().Connectedness(target) == network.Connected || n.host.Network().Connectedness(target) == network.Limited) && n.connectionCounts(target).relayed > 0 {
+			if err := n.verifyControlAndPing(attemptCtx, target); err != nil {
+				return n.finishInteractive(value.SessionID, "connected via relay", fmt.Errorf("authenticated Relay connection established, post-connect validation failed: %w", err))
+			}
+			return n.finishInteractive(value.SessionID, "connected via relay", nil)
+		}
+		if relayErr != nil {
+			if lastErr == nil {
+				lastErr = errors.New("direct candidates were not usable")
+			}
+			lastErr = fmt.Errorf("direct candidates failed (%v); signed Relay candidate failed: %w", lastErr, relayErr)
+		} else if n.connectionCounts(target).relayed == 0 {
+			lastErr = errors.New("libp2p Relay dial returned without an authenticated Relay connection")
+		}
+	}
+	if interactiveConnectedness(n.host.Network().Connectedness(target)) && n.connectionCounts(target).relayed > 0 {
+		return n.finishInteractive(value.SessionID, "relay fallback retained", fmt.Errorf("direct candidates failed; the existing Relay path remains active: %w", lastErr))
+	}
+	return n.finishInteractive(value.SessionID, "unreachable", fmt.Errorf("all bounded direct candidate attempts failed: %w", lastErr))
+}
+
+func interactiveConnectedness(value network.Connectedness) bool {
+	return value == network.Connected || value == network.Limited
+}
+
+// StartInteractiveSession starts a locally issued session after the Confirm
+// token has been delivered out of band. The token is not logged or persisted.
+func (n *Node) StartInteractiveSession(ctx context.Context, id string) (invite.InteractiveSession, error) {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[id]
+	if entry == nil || entry.confirm == nil || entry.view.Direction != "initiator" {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveSession{}, errors.New("no locally issued Confirm is available for that session")
+	}
+	value := *entry.confirm
+	n.interactiveMu.Unlock()
+	raw, err := invite.FormatInteractiveConfirmURI(value)
+	if err != nil {
+		return invite.InteractiveSession{}, err
+	}
+	return n.StartInteractiveConnection(ctx, raw)
+}
+
+func (n *Node) reviewLocallyIssuedConfirm(value invite.InteractiveConfirm) error {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[value.SessionID]
+	if entry == nil || entry.view.Direction != "initiator" || entry.confirm == nil || !sameInteractiveConfirm(*entry.confirm, value) {
+		return errors.New("this node has no matching locally issued Confirm session")
+	}
+	return nil
+}
+
+func (n *Node) newDiagnosticInteractiveInvite(now time.Time) (invite.InteractiveInvite, error) {
+	key := n.host.Peerstore().PrivKey(n.host.ID())
+	if key == nil {
+		return invite.InteractiveInvite{}, errors.New("the running host identity key is unavailable")
+	}
+	state := n.control.LocalState()
+	candidates := make([]invite.InviteCandidate, 0, invite.InteractiveSessionMaxPeers)
+	expires := now.Add(interactiveCandidateTTL)
+	for _, address := range n.host.Network().ListenAddresses() {
+		transport := inviteTransport(address)
+		if transport != "tcp" && transport != "quic-v1" {
+			continue
+		}
+		var rawIP string
+		family := "ipv4"
+		if rawIP, _ = address.ValueForProtocol(ma.P_IP4); rawIP == "" {
+			rawIP, _ = address.ValueForProtocol(ma.P_IP6)
+			family = "ipv6"
+		}
+		ip, err := netip.ParseAddr(rawIP)
+		if err != nil || !ip.IsLoopback() {
+			continue
+		}
+		full := address.Encapsulate(ma.StringCast("/p2p/" + n.host.ID().String()))
+		candidates = append(candidates, invite.InviteCandidate{Multiaddr: full.String(), Transport: transport, Family: family,
+			Source: "diagnostic", Claim: "diagnostic-loopback", ObservedAt: now.UnixMilli(), ExpiresAt: expires.UnixMilli(),
+			NetworkEpoch: n.reachability.snapshot(now).NetworkGeneration})
+	}
+	if len(candidates) == 0 {
+		return invite.InteractiveInvite{}, errors.New("diagnostic mode found no loopback TCP or QUIC listener")
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Multiaddr < candidates[j].Multiaddr })
+	if len(candidates) > invite.InteractiveSessionMaxPeers {
+		candidates = candidates[:invite.InteractiveSessionMaxPeers]
+	}
+	interactiveState := invite.InteractiveCandidateState{PeerID: n.host.ID().String(), NetworkID: invite.InteractiveNetworkID, AppVersion: state.Version,
+		Protocols: interactiveSortedCopy(state.ControlProtocols), Transports: interactiveSortedCopy(state.Transports),
+		Capabilities: interactiveSortedCopy(state.Capabilities), ProxyProtocols: interactiveSortedCopy(state.ProxyProtocols),
+		Revision: state.Revision, NetworkEpoch: n.reachability.snapshot(now).NetworkGeneration,
+		Candidates: candidates, Diagnostic: true}
+	sessionID, err := invite.NewInteractiveSessionID()
+	if err != nil {
+		return invite.InteractiveInvite{}, err
+	}
+	return invite.NewInteractiveInviteFromState(key, sessionID, interactiveState, now, expires)
+}
+
+func (n *Node) localInteractiveState(now time.Time) (invite.InteractiveCandidateState, error) {
+	advanced, err := n.CreateAdvancedInvite()
+	if err != nil {
+		if n.relayDiagnostic {
+			diagnostic, diagErr := n.newDiagnosticInteractiveInvite(now)
+			if diagErr == nil {
+				return diagnostic.State, nil
+			}
+		}
+		return invite.InteractiveCandidateState{}, err
+	}
+	state := n.control.LocalState()
+	return invite.InteractiveCandidateState{PeerID: advanced.PeerID, AppVersion: advanced.AppVersion,
+		NetworkID: advanced.NetworkID,
+		Protocols: interactiveSortedCopy(advanced.Protocols), Transports: interactiveSortedCopy(advanced.Transports),
+		Capabilities: interactiveSortedCopy(advanced.Capabilities), ProxyProtocols: interactiveSortedCopy(advanced.ProxyProtocols),
+		Revision: state.Revision, NetworkEpoch: advanced.NetworkEpoch, Candidates: slices.Clone(advanced.Candidates)}, nil
+}
+
+func interactiveSortedCopy(values []string) []string {
+	result := append([]string{}, values...)
+	slices.Sort(result)
+	return slices.Compact(result)
+}
+
+func (n *Node) storeInteractiveEntry(id string, entry *interactiveSessionEntry, now time.Time) error {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	n.pruneInteractiveLocked(now)
+	if err := n.checkInteractiveCapacityLocked(entry.view.PeerID, now); err != nil {
+		return err
+	}
+	if existing := n.interactiveSessions[id]; existing != nil {
+		return errors.New("interactive session ID is already in use")
+	}
+	n.interactiveSessions[id] = entry
+	return nil
+}
+
+func (n *Node) checkInteractiveCapacityLocked(peerID string, now time.Time) error {
+	if len(n.interactiveSessions) >= interactiveSessionLimit {
+		return errors.New("interactive session limit reached; cancel or wait for an earlier session to expire")
+	}
+	count := 0
+	for _, entry := range n.interactiveSessions {
+		if entry.view.PeerID == peerID && !interactiveTerminal(entry.view.State) && entry.view.ExpiresAt.After(now) {
+			count++
+		}
+	}
+	if count >= interactiveSessionsPerPeer {
+		return errors.New("interactive per-peer session limit reached")
+	}
+	return nil
+}
+
+func (n *Node) pruneInteractiveLocked(now time.Time) {
+	for id, entry := range n.interactiveSessions {
+		if !now.Before(entry.view.ExpiresAt) && !interactiveTerminal(entry.view.State) {
+			entry.view.State = "expired"
+			entry.view.UpdatedAt = now
+			entry.view.LastError = "signed session expired"
+			if entry.cancel != nil {
+				entry.cancel()
+				entry.cancel = nil
+			}
+		}
+		if interactiveTerminal(entry.view.State) && now.Sub(entry.view.UpdatedAt) > interactiveTerminalRetention {
+			delete(n.interactiveSessions, id)
+		}
+	}
+	for id, expiry := range n.interactiveStarted {
+		if !now.Before(expiry) {
+			delete(n.interactiveStarted, id)
+		}
+	}
+}
+
+func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
+	if n == nil {
+		return
+	}
+	now := time.Now()
+	var invalidated []invite.InteractiveSession
+	n.interactiveMu.Lock()
+	for _, entry := range n.interactiveSessions {
+		if interactiveTerminal(entry.view.State) || !entry.view.ExpiresAt.After(now) {
+			continue
+		}
+		localState := entry.invite.State
+		if localState.PeerID != n.host.ID().String() {
+			if entry.accept == nil {
+				continue
+			}
+			localState = entry.accept.State
+		}
+		if localState.NetworkEpoch == networkGeneration {
+			continue
+		}
+		if entry.cancel != nil {
+			entry.cancel()
+			entry.cancel = nil
+		}
+		entry.view.State = "waiting for fresh candidates"
+		entry.view.UpdatedAt = now
+		entry.view.LastError = "local network generation changed; create a fresh Invite and Accept"
+		invalidated = append(invalidated, entry.view)
+	}
+	n.interactiveMu.Unlock()
+	for _, session := range invalidated {
+		n.emitInteractive("interactive-candidates-stale", session, errors.New(session.LastError))
+	}
+}
+
+func interactiveTerminal(state string) bool {
+	switch state {
+	case "connected direct", "connected via relay", "already connected directly", "relay fallback retained", "unreachable", "waiting for fresh candidates", "expired", "cancelled", "rejected":
+		return true
+	}
+	return false
+}
+
+func (n *Node) interactiveSnapshot() []invite.InteractiveSession {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	now := time.Now()
+	n.pruneInteractiveLocked(now)
+	result := make([]invite.InteractiveSession, 0, len(n.interactiveSessions))
+	for _, entry := range n.interactiveSessions {
+		result = append(result, entry.view)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].IssuedAt.Before(result[j].IssuedAt) })
+	return result
+}
+
+func (n *Node) interactiveSession(id string) invite.InteractiveSession {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	if entry := n.interactiveSessions[id]; entry != nil {
+		return entry.view
+	}
+	return invite.InteractiveSession{}
+}
+
+func (n *Node) updateInteractiveAttempt(id string, attempt int) {
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[id]; entry != nil {
+		entry.view.Attempts = attempt
+		entry.view.UpdatedAt = time.Now()
+	}
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-connectivity-attempt", n.interactiveSession(id), nil)
+}
+
+func (n *Node) finishInteractive(id, state string, err error) (invite.InteractiveSession, error) {
+	n.interactiveMu.Lock()
+	var view invite.InteractiveSession
+	if entry := n.interactiveSessions[id]; entry != nil {
+		if entry.view.State == "cancelled" {
+			view = entry.view
+			n.interactiveMu.Unlock()
+			return view, context.Canceled
+		}
+		if entry.view.State == "waiting for fresh candidates" {
+			view = entry.view
+			n.interactiveMu.Unlock()
+			if err == nil {
+				err = errors.New(view.LastError)
+			}
+			return view, err
+		}
+		entry.view.State = state
+		entry.view.UpdatedAt = time.Now()
+		entry.view.LastError = ""
+		if err != nil {
+			entry.view.LastError = err.Error()
+		}
+		if state == "connected direct" || state == "connected via relay" {
+			entry.view.Transport = interactiveConnectedTransport(n, entry.view.PeerID)
+		}
+		if entry.cancel != nil {
+			entry.cancel()
+			entry.cancel = nil
+		}
+		view = entry.view
+	}
+	n.interactiveMu.Unlock()
+	kind := "interactive-connectivity-failed"
+	if state == "connected direct" || state == "connected via relay" || state == "already connected directly" {
+		kind = "interactive-connectivity-succeeded"
+	}
+	if state == "relay fallback retained" {
+		kind = "interactive-relay-fallback"
+	}
+	n.emitInteractive(kind, view, err)
+	return view, err
+}
+
+func interactiveConnectedTransport(n *Node, peerID string) string {
+	id, err := peer.Decode(peerID)
+	if err != nil {
+		return "unknown"
+	}
+	for _, conn := range n.host.Network().ConnsToPeer(id) {
+		if transportFor(conn.RemoteMultiaddr()) != "libp2p-relay-v2" {
+			return transportFor(conn.RemoteMultiaddr())
+		}
+	}
+	return "unknown"
+}
+
+func (n *Node) emitInteractive(kind string, view invite.InteractiveSession, err error) {
+	var id peer.ID
+	if view.PeerID != "" {
+		id, _ = peer.Decode(view.PeerID)
+	}
+	copyView := view
+	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount(), InteractiveSession: &copyView, Err: err})
+}
+
+func sameInteractiveInvite(a, b invite.InteractiveInvite) bool {
+	left, errA := invite.FormatInteractiveInviteURI(a)
+	right, errB := invite.FormatInteractiveInviteURI(b)
+	return errA == nil && errB == nil && left == right
+}
+func sameInteractiveConfirm(a, b invite.InteractiveConfirm) bool {
+	left, errA := invite.FormatInteractiveConfirmURI(a)
+	right, errB := invite.FormatInteractiveConfirmURI(b)
+	return errA == nil && errB == nil && left == right
+}
+
+func sameInteractiveAccept(a, b invite.InteractiveAccept, original invite.InteractiveInvite) bool {
+	left, errA := invite.FormatInteractiveAcceptURI(a, original)
+	right, errB := invite.FormatInteractiveAcceptURI(b, original)
+	return errA == nil && errB == nil && left == right
+}
+
+func interactiveAddresses(state invite.InteractiveCandidateState, target peer.ID, now time.Time) (direct, relay []ma.Multiaddr) {
+	var quic, tcp, relayed []ma.Multiaddr
+	seen := make(map[string]struct{})
+	for _, candidate := range state.Candidates {
+		if candidate.ExpiresAt <= now.UnixMilli() {
+			continue
+		}
+		address, err := ma.NewMultiaddr(candidate.Multiaddr)
+		if err != nil {
+			continue
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || info.ID != target || len(info.Addrs) != 1 {
+			continue
+		}
+		if _, ok := seen[info.Addrs[0].String()]; ok {
+			continue
+		}
+		seen[info.Addrs[0].String()] = struct{}{}
+		if candidate.Transport == "quic-v1" {
+			quic = append(quic, info.Addrs[0])
+		} else if candidate.Transport == "tcp" {
+			tcp = append(tcp, info.Addrs[0])
+		} else if candidate.Transport == "relay-v2" {
+			relayed = append(relayed, info.Addrs[0])
+		}
+	}
+	return append(quic, tcp...), relayed
+}
+
+func interactiveCandidatesFresh(state invite.InteractiveCandidateState, now time.Time) bool {
+	for _, candidate := range state.Candidates {
+		if candidate.ExpiresAt > now.UnixMilli() {
+			return true
+		}
+	}
+	return false
+}
+
+func interactiveCandidateFreshUntil(state invite.InteractiveCandidateState) time.Time {
+	var earliest time.Time
+	for _, candidate := range state.Candidates {
+		expires := time.UnixMilli(candidate.ExpiresAt)
+		if earliest.IsZero() || expires.Before(earliest) {
+			earliest = expires
+		}
+	}
+	return earliest
+}
+
+func earlierCandidateFreshUntil(states ...invite.InteractiveCandidateState) time.Time {
+	var earliest time.Time
+	for _, state := range states {
+		candidateExpiry := interactiveCandidateFreshUntil(state)
+		if !candidateExpiry.IsZero() && (earliest.IsZero() || candidateExpiry.Before(earliest)) {
+			earliest = candidateExpiry
+		}
+	}
+	return earliest
+}
+
+func (n *Node) dialInteractiveAddresses(ctx context.Context, target peer.ID, addresses []ma.Multiaddr, forceDirect bool) error {
+	if len(addresses) == 0 {
+		return errors.New("no fresh approved direct candidates")
+	}
+	select {
+	case n.dialSem <- struct{}{}:
+		defer func() { <-n.dialSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if forceDirect {
+		client := n.host.ID().String() < target.String()
+		ctx = network.WithForceDirectDial(ctx, "pornaul interactive invite")
+		ctx = network.WithSimultaneousConnect(ctx, client, "pornaul interactive invite")
+	}
+	if n.relayDiagnostic && n.testGate != nil && n.testGate.blocked == target && n.testGate.only == "" {
+		n.testGate.setCoordination(target, true)
+		defer n.testGate.setCoordination(target, false)
+	}
+	if err := n.host.Connect(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
+		return fmt.Errorf("libp2p direct candidate dial: %w", err)
+	}
+	return nil
+}
+
+func (n *Node) verifyControlAndPing(ctx context.Context, target peer.ID) error {
+	deadline := time.NewTimer(4 * time.Second)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer deadline.Stop()
+	defer ticker.Stop()
+	for {
+		if _, ok := n.control.RemoteState(target); ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("authenticated connection is up but Control Protocol state was not received")
+		case <-ticker.C:
+		}
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := n.Ping(pingCtx, target); err != nil {
+		return fmt.Errorf("libp2p Ping after connection: %w", err)
+	}
+	return nil
+}
+
+func waitInteractive(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// CancelInteractiveSession cancels an in-progress dial and marks the local
+// session terminal. It does not close an already established peer connection.
+func (n *Node) CancelInteractiveSession(id string) bool {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[id]
+	if entry == nil || interactiveTerminal(entry.view.State) {
+		n.interactiveMu.Unlock()
+		return false
+	}
+	if entry.cancel != nil {
+		entry.cancel()
+		entry.cancel = nil
+	}
+	entry.view.State = "cancelled"
+	entry.view.UpdatedAt = time.Now()
+	entry.view.LastError = "cancelled by user"
+	view := entry.view
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-session-cancelled", view, context.Canceled)
+	return true
+}
+
+func (n *Node) CancelInteractivePeer(id peer.ID) int {
+	if id == "" {
+		return 0
+	}
+	count := 0
+	for _, session := range n.interactiveSnapshot() {
+		if session.PeerID == id.String() && n.CancelInteractiveSession(session.ID) {
+			count++
+		}
+	}
+	return count
+}
+
+// RefreshInteractiveInvite is an explicit convenience alias for generating a
+// new session with freshly collected candidates.
+func (n *Node) RefreshInteractiveInvite() (string, invite.InteractiveSession, error) {
+	return n.CreateInteractiveInvite()
+}

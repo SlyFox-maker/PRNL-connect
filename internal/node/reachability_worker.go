@@ -106,6 +106,7 @@ func (n *Node) pollNetworkChange() {
 		n.refreshCoordinationCandidates()
 		return
 	}
+	n.invalidateInteractiveSessions(change.status.Generation)
 	if n.portMapping != nil {
 		n.portMapping.Refresh(change.status.Generation)
 	}

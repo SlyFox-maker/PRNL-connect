@@ -37,6 +37,7 @@ import (
 	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/portmapping"
 	"github.com/pornaul/pornaul/internal/stunservice"
@@ -95,6 +96,7 @@ type Event struct {
 	NetworkChangeReason    string
 	NetworkChangeConfirmed bool
 	Coordination           *coordination.Session
+	InteractiveSession     *invite.InteractiveSession
 	PortMapping            *portmapping.Event
 	ConnectionDetail       string
 }
@@ -178,6 +180,7 @@ type Snapshot struct {
 	Coordination              []coordination.Session
 	CoordinationCoordinators  int
 	CoordinationStats         coordination.Stats
+	InteractiveSessions       []invite.InteractiveSession
 }
 
 // RouteSummary is a route candidate with a status computed by the network core.
@@ -254,6 +257,9 @@ type Node struct {
 	stunProbeQueue       chan stunProbe
 	coordCandidates      *coordination.CandidateManager
 	coordination         *coordination.Service
+	interactiveMu        sync.Mutex
+	interactiveSessions  map[string]*interactiveSessionEntry
+	interactiveStarted   map[string]time.Time
 	portMapping          *portmapping.Manager
 }
 
@@ -495,6 +501,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		retries:              make(map[peer.ID]retryState),
 		coordinationNegative: make(map[string]coordinatorRejectionState),
 		recoveryPolicy:       recoveryPolicy,
+		interactiveSessions:  make(map[string]*interactiveSessionEntry),
+		interactiveStarted:   make(map[string]time.Time),
 		recoveryWake:         make(chan struct{}, 1),
 		discoveryWake:        make(chan struct{}, 1),
 		relayPolicyWake:      make(chan struct{}, 1),
@@ -587,7 +595,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.13.2"
+		version = "0.5.13.3"
 	}
 	n.control = control.New(h, version, roles)
 	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
@@ -910,6 +918,7 @@ func (n *Node) Snapshot() Snapshot {
 		Coordination:              coordinationSessions,
 		CoordinationCoordinators:  coordinatorCount,
 		CoordinationStats:         n.coordination.Stats(),
+		InteractiveSessions:       n.interactiveSnapshot(),
 	}
 	result.TransportDiagnostics = transportDiagnostics(result.ConfiguredListenAddresses, result.ListeningAddresses, result.STUN.UnavailableReason)
 	result.Relay.PolicyEligible, result.Relay.PolicyReason = n.autoRelayEligibilityWithResources(time.Now(), result.Relay.Resources)

@@ -150,7 +150,26 @@ func TestColdJoinThroughOrdinaryPeerAfterBootstrapStops(t *testing.T) {
 }
 
 func TestColdJoinWaitsWithoutEntryPointThenUsesAlternative(t *testing.T) {
-	entry := coldJoinTestNode(t, coldJoinKey(t), Options{})
+	// Pick the minimum and maximum of a small generated key set so the test
+	// always has an unavailable Peer ID ordered before the live peer. Repeatedly
+	// hoping a random ID sorts below an already selected peer made this test
+	// flaky for peers near the bottom of the ID ordering.
+	var lowestKey, highestKey crypto.PrivKey
+	var lowestID, highestID peer.ID
+	for lowestKey == nil || lowestID == highestID {
+		key := coldJoinKey(t)
+		id, err := peer.IDFromPrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lowestKey == nil || id < lowestID {
+			lowestKey, lowestID = key, id
+		}
+		if highestKey == nil || id > highestID {
+			highestKey, highestID = key, id
+		}
+	}
+	entry := coldJoinTestNode(t, highestKey, Options{})
 	registryPath := filepath.Join(t.TempDir(), "cold-profile-network-state.json")
 	joining := coldJoinTestNode(t, coldJoinKey(t), Options{RegistryPath: registryPath})
 	initial := joining.Snapshot().Recovery
@@ -166,21 +185,7 @@ func TestColdJoinWaitsWithoutEntryPointThenUsesAlternative(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var offlineID peer.ID
-	for attempt := 0; attempt < 32; attempt++ {
-		key := coldJoinKey(t)
-		id, err := peer.IDFromPrivateKey(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if id.String() < entry.PeerID() {
-			offlineID = id
-			break
-		}
-	}
-	if offlineID == "" {
-		t.Fatal("could not create deterministic first unavailable Peer ID")
-	}
+	offlineID := lowestID
 	// A local IPv6-only first candidate must not prevent fallback to the live
 	// IPv4 peer on hosts where IPv6 has no usable route or listener.
 	offline := fmt.Sprintf("/ip6/::1/tcp/%d/p2p/%s", port, offlineID)

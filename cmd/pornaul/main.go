@@ -1,22 +1,27 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/identity"
+	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/node"
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.13.2"
+const version = "0.5.13.3"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -331,14 +336,213 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 	if hp.LocalTest {
 		fmt.Println("LOCAL DCUtR TEST MODE: loopback addresses used only for this test")
 	}
-	go logEvents(ctx, peer, peer.Events())
-	<-ctx.Done()
+	fmt.Println("Headless session commands: invite interactive · accept <URI> · confirm <URI> · connect-session <URI> · session status/start/cancel/refresh")
+	headlessCtx, cancel := context.WithCancel(ctx)
+	commandsDone := make(chan struct{})
+	go logEvents(headlessCtx, peer, peer.Events())
+	go func() {
+		defer close(commandsDone)
+		runHeadlessCommands(headlessCtx, peer, os.Stdin, os.Stdout, cancel)
+	}()
+	<-headlessCtx.Done()
+	cancel()
+	<-commandsDone
 	fmt.Println("Status: shutting down")
 	if err := peer.Close(); err != nil {
 		return err
 	}
 	fmt.Println("Status: stopped")
 	return nil
+}
+
+type headlessSessionResult struct {
+	action  string
+	session invite.InteractiveSession
+	err     error
+}
+
+func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, output io.Writer, stop context.CancelFunc) {
+	lines := make(chan string, 8)
+	results := make(chan headlessSessionResult, 2)
+	inputDone := make(chan struct{})
+	var workers sync.WaitGroup
+	defer func() {
+		if closer, ok := input.(io.Closer); ok {
+			_ = closer.Close()
+			<-inputDone
+		}
+		workers.Wait()
+	}()
+	go func() {
+		defer close(inputDone)
+		defer close(lines)
+		scanner := bufio.NewScanner(input)
+		scanner.Buffer(make([]byte, 4096), invite.InteractiveSessionMaxBytes+1024)
+		for scanner.Scan() {
+			select {
+			case lines <- scanner.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			select {
+			case lines <- "__input_error__ " + err.Error():
+			case <-ctx.Done():
+			}
+		}
+	}()
+	active := 0
+	start := func(action string, work func() (invite.InteractiveSession, error)) {
+		if active >= 2 {
+			fmt.Fprintln(output, "Interactive attempt concurrency limit reached; wait or cancel a session.")
+			return
+		}
+		active++
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			view, err := work()
+			select {
+			case results <- headlessSessionResult{action: action, session: view, err: err}:
+			case <-ctx.Done():
+			}
+		}()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case result := <-results:
+			if active > 0 {
+				active--
+			}
+			if result.err != nil {
+				fmt.Fprintf(output, "Interactive %s: %s: %v\n", result.action, result.session.State, result.err)
+			} else {
+				fmt.Fprintf(output, "Interactive %s: %s · peer=%s · transport=%s · attempts=%d\n", result.action, result.session.State, result.session.PeerID, result.session.Transport, result.session.Attempts)
+			}
+		case line, ok := <-lines:
+			if !ok {
+				lines = nil
+				continue
+			}
+			if strings.HasPrefix(line, "__input_error__ ") {
+				fmt.Fprintln(output, "Command input:", strings.TrimPrefix(line, "__input_error__ "))
+				continue
+			}
+			args := strings.Fields(line)
+			if len(args) == 0 {
+				continue
+			}
+			switch strings.ToLower(args[0]) {
+			case "help":
+				fmt.Fprintln(output, "invite interactive | accept <Invite-URI> | confirm <Accept-URI> | connect-session <Confirm-URI>")
+				fmt.Fprintln(output, "session status | session start <id> | session cancel <id> | session refresh | exit")
+			case "invite":
+				if len(args) != 2 || !strings.EqualFold(args[1], "interactive") {
+					fmt.Fprintln(output, "Usage: invite interactive")
+					continue
+				}
+				token, session, err := core.CreateInteractiveInvite()
+				if err != nil {
+					fmt.Fprintln(output, "Interactive Invite failed:", err)
+					continue
+				}
+				fmt.Fprintf(output, "Interactive Invite ready · session=%s · candidates=%d · session %s · earliest candidate %s\nINTERACTIVE_INVITE_URI=%s\n", session.ID, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil), token)
+			case "accept":
+				if len(args) != 2 {
+					fmt.Fprintln(output, "Usage: accept <interactive-Invite-URI>")
+					continue
+				}
+				token, session, err := core.AcceptInteractiveInvite(args[1])
+				if err != nil {
+					fmt.Fprintln(output, "Interactive Invite rejected:", err)
+					continue
+				}
+				fmt.Fprintf(output, "Interactive Invite accepted · no dial started\nINTERACTIVE_ACCEPT_URI=%s\n", token)
+				fmt.Fprintf(output, "Session %s · peer=%s · candidates=%d\n", session.ID, session.PeerID, session.CandidateCount)
+			case "confirm":
+				if len(args) != 2 {
+					fmt.Fprintln(output, "Usage: confirm <interactive-Accept-URI>")
+					continue
+				}
+				token, session, err := core.ConfirmInteractiveAccept(args[1])
+				if err != nil {
+					fmt.Fprintln(output, "Interactive Accept rejected:", err)
+					continue
+				}
+				fmt.Fprintf(output, "Confirm ready · deliver before starting either side\nINTERACTIVE_CONFIRM_URI=%s\n", token)
+				fmt.Fprintf(output, "Then run: session start %s\n", session.ID)
+			case "connect-session":
+				if len(args) != 2 {
+					fmt.Fprintln(output, "Usage: connect-session <interactive-Confirm-URI>")
+					continue
+				}
+				_, session, err := core.ReviewInteractiveConfirm(args[1])
+				if err != nil {
+					fmt.Fprintln(output, "Interactive Confirm rejected:", err)
+					continue
+				}
+				fmt.Fprintf(output, "Explicit CLI confirmation accepted · peer=%s · candidates=%d\n", session.PeerID, session.CandidateCount)
+				confirmURI := args[1]
+				start("connect", func() (invite.InteractiveSession, error) { return core.StartInteractiveConnection(ctx, confirmURI) })
+			case "session":
+				if len(args) == 2 && strings.EqualFold(args[1], "status") {
+					for _, session := range core.Snapshot().InteractiveSessions {
+						fmt.Fprintf(output, "%s · %s · %s · %d candidates · session %s · earliest candidate %s%s\n", session.ID, session.PeerID, session.State, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil), headlessSessionError(session.LastError))
+					}
+					continue
+				}
+				if len(args) == 2 && strings.EqualFold(args[1], "refresh") {
+					token, session, err := core.RefreshInteractiveInvite()
+					if err != nil {
+						fmt.Fprintln(output, "Candidate refresh failed:", err)
+						continue
+					}
+					fmt.Fprintf(output, "Fresh Invite · session=%s · candidates=%d\nINTERACTIVE_INVITE_URI=%s\n", session.ID, session.CandidateCount, token)
+					continue
+				}
+				if len(args) == 3 && strings.EqualFold(args[1], "start") {
+					id := args[2]
+					start("start", func() (invite.InteractiveSession, error) { return core.StartInteractiveSession(ctx, id) })
+					continue
+				}
+				if len(args) == 3 && strings.EqualFold(args[1], "cancel") {
+					if core.CancelInteractiveSession(args[2]) {
+						fmt.Fprintln(output, "Interactive session cancelled; established connections remain open.")
+					} else {
+						fmt.Fprintln(output, "No cancellable session with that ID.")
+					}
+					continue
+				}
+				fmt.Fprintln(output, "Usage: session status | session start <id> | session cancel <id> | session refresh")
+			case "exit", "quit":
+				stop()
+				return
+			default:
+				fmt.Fprintln(output, "Unknown headless command. Type help.")
+			}
+		}
+	}
+}
+
+func headlessSessionError(value string) string {
+	if value == "" {
+		return ""
+	}
+	return " · " + value
+}
+
+func remaining(until time.Time) string {
+	if until.IsZero() {
+		return "unknown"
+	}
+	left := time.Until(until).Round(time.Second)
+	if left <= 0 {
+		return "stale"
+	}
+	return left.String()
 }
 
 func isTerminal(file *os.File) bool {
@@ -449,6 +653,14 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 					fmt.Println()
 				} else if event.Err != nil {
 					fmt.Printf("Connection coordination %s: %v\n", strings.TrimPrefix(event.Kind, "coordination-"), event.Err)
+				}
+			case "interactive-invite-created", "interactive-invite-accepted", "interactive-confirm-created", "interactive-connectivity-started", "interactive-connectivity-attempt", "interactive-connectivity-succeeded", "interactive-connectivity-failed", "interactive-candidates-stale", "interactive-relay-fallback", "interactive-session-cancelled":
+				if event.InteractiveSession != nil {
+					fmt.Printf("Interactive session %s: %s peer=%s attempts=%d", strings.TrimPrefix(event.Kind, "interactive-"), event.InteractiveSession.State, event.InteractiveSession.PeerID, event.InteractiveSession.Attempts)
+					if event.Err != nil {
+						fmt.Printf(" error=%v", event.Err)
+					}
+					fmt.Println()
 				}
 			case "relay-fallback":
 				fmt.Printf("Relay fallback remains: %s\n", event.PeerID)
