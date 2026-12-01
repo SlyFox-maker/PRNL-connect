@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"runtime/pprof"
 	"slices"
@@ -18,6 +19,7 @@ import (
 )
 
 func TestRecoveryDialsCircuitWithoutOwnReservation(t *testing.T) {
+	processGoroutinesBefore := runtime.NumGoroutine()
 	r := relayTestNode(t, Options{Relay: true, RelayLimits: RelayLimits{MaxReservations: 1, MaxCircuits: 3, CircuitDuration: 3 * time.Second, CircuitBytes: 64 * 1024}})
 	address := r.ListenAddresses()[0]
 	a := relayTestNode(t, Options{BootstrapPeer: address, RelayDiagnostic: true, ForceRelay: address, RelayOnlyPeer: r.PeerID(), DisableHolePunching: true})
@@ -65,6 +67,7 @@ func TestRecoveryDialsCircuitWithoutOwnReservation(t *testing.T) {
 	const measuredCycles = 50
 	baseGoroutines := 0
 	baseProfile := ""
+	stressStarted := time.Now()
 	for cycle := 1; cycle <= warmupCycles+measuredCycles; cycle++ {
 		if err := waitFor(7*time.Second, func() bool { return b.connectionCounts(a.host.ID()).relayed > 0 }); err != nil {
 			t.Fatalf("cycle %d: Recovery failed to restore relay circuit: status=%+v events=%v", cycle, b.Snapshot().Recovery, drainNodeEvents(b))
@@ -103,9 +106,9 @@ func TestRecoveryDialsCircuitWithoutOwnReservation(t *testing.T) {
 		if cycle == warmupCycles {
 			baseGoroutines = runtime.NumGoroutine()
 			baseProfile = captureGoroutineProfile()
-			t.Logf("warm-up complete after %d cycles; goroutines=%d", warmupCycles, baseGoroutines)
+			t.Logf("warm-up complete after %d cycles: %s", warmupCycles, relayRecoveryResourceSample(0, time.Since(stressStarted), r, a, b))
 		} else if cycle > warmupCycles && (cycle-warmupCycles)%10 == 0 {
-			t.Logf("completed %d/%d measured cycles; goroutines=%d", cycle-warmupCycles, measuredCycles, runtime.NumGoroutine())
+			t.Logf("completed %d/%d measured cycles: %s", cycle-warmupCycles, measuredCycles, relayRecoveryResourceSample(cycle-warmupCycles, time.Since(stressStarted), r, a, b))
 		}
 	}
 	if delta := runtime.NumGoroutine() - baseGoroutines; delta > 20 {
@@ -115,6 +118,91 @@ func TestRecoveryDialsCircuitWithoutOwnReservation(t *testing.T) {
 	if slices.Contains(b.ActiveRoles(), "relay") {
 		t.Fatal("outgoing circuit activated Relay Service")
 	}
+	for _, node := range []*Node{b, a, r} {
+		if err := node.Close(); err != nil {
+			t.Errorf("close stress node: %v", err)
+		}
+	}
+	runtime.GC()
+	runtime.Gosched()
+	time.Sleep(100 * time.Millisecond)
+	afterClose := relayRecoveryResourceSample(warmupCycles+measuredCycles, time.Since(stressStarted), nil)
+	t.Logf("after explicit shutdown: %s; goroutine_delta_from_before_nodes=%d", afterClose, afterClose.goroutines-processGoroutinesBefore)
+}
+
+type relayRecoveryResources struct {
+	cycle              int
+	elapsed            time.Duration
+	goroutines         int
+	heapAlloc          uint64
+	heapInUse          uint64
+	heapSys            uint64
+	fileDescriptors    int
+	socketDescriptors  int
+	connections        int
+	streams            int
+	registryPeers      int
+	neighbors          int
+	routes             int
+	recoveryCandidates int
+	relayReservations  int
+	relayCircuits      int
+}
+
+func relayRecoveryResourceSample(cycle int, elapsed time.Duration, nodes ...*Node) relayRecoveryResources {
+	var memory runtime.MemStats
+	runtime.ReadMemStats(&memory)
+	fileDescriptors, socketDescriptors := processDescriptorCounts()
+	sample := relayRecoveryResources{
+		cycle:             cycle,
+		elapsed:           elapsed.Round(time.Second),
+		goroutines:        runtime.NumGoroutine(),
+		heapAlloc:         memory.HeapAlloc,
+		heapInUse:         memory.HeapInuse,
+		heapSys:           memory.HeapSys,
+		fileDescriptors:   fileDescriptors,
+		socketDescriptors: socketDescriptors,
+	}
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		for _, connection := range node.host.Network().Conns() {
+			sample.connections++
+			sample.streams += len(connection.GetStreams())
+		}
+		sample.registryPeers += len(node.registry.peerSnapshot())
+		sample.neighbors += len(node.registry.neighborSnapshot())
+		sample.routes += len(node.registry.routeSnapshot(time.Now()))
+		sample.recoveryCandidates += node.Snapshot().Recovery.Candidates
+	}
+	if len(nodes) > 0 && nodes[0] != nil {
+		relay := nodes[0].Snapshot().Relay
+		sample.relayReservations = relay.Reservations
+		sample.relayCircuits = relay.Circuits
+	}
+	return sample
+}
+
+func (s relayRecoveryResources) String() string {
+	return fmt.Sprintf("cycle=%d elapsed=%s goroutines=%d heap_alloc=%d heap_inuse=%d heap_sys=%d fd=%d socket_fd=%d conns=%d streams=%d registry_peers=%d neighbors=%d routes=%d recovery_candidates=%d relay_reservations=%d relay_circuits=%d",
+		s.cycle, s.elapsed, s.goroutines, s.heapAlloc, s.heapInUse, s.heapSys, s.fileDescriptors, s.socketDescriptors,
+		s.connections, s.streams, s.registryPeers, s.neighbors, s.routes, s.recoveryCandidates, s.relayReservations, s.relayCircuits)
+}
+
+func processDescriptorCounts() (fileDescriptors, socketDescriptors int) {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return -1, -1
+	}
+	fileDescriptors = len(entries)
+	for _, entry := range entries {
+		target, err := os.Readlink("/proc/self/fd/" + entry.Name())
+		if err == nil && strings.HasPrefix(target, "socket:[") {
+			socketDescriptors++
+		}
+	}
+	return fileDescriptors, socketDescriptors
 }
 
 func captureGoroutineProfile() string {
