@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,17 +14,123 @@ import (
 )
 
 func TestExternalSTUNProviderOrderAndRussianHardDeny(t *testing.T) {
-	base := externalSTUNProviders(ExternalSTUNPolicy{CustomServers: []string{"custom.example:3478", "ru@custom.ru:3478"}})
-	if len(base) != 2 || base[0].address != "stun.cloudflare.com:3478" || base[1].address != "custom.example:3478" {
+	base := externalSTUNProviders(ExternalSTUNPolicy{AllowRussian: true, CustomServers: []string{
+		"custom.example:3478", "stun1.l.google.com:19302", "stun.nextcloud.com:443",
+		"stun.rtc.yandex.net:3478", "ru@custom.ru:3478",
+	}})
+	want := []string{"stun.cloudflare.com:3478", "stun.l.google.com:19302", "stunserver2025.stunprotocol.org:3478", "custom.example:3478", "stun.nextcloud.com:443", "stun.rtc.yandex.net:3478", "custom.ru:3478"}
+	if len(base) != len(want) {
 		t.Fatalf("unexpected default/custom provider order: %+v", base)
 	}
-	allowed := externalSTUNProviders(ExternalSTUNPolicy{AllowRussian: true, CustomServers: []string{"ru@custom.ru:3478"}})
-	if len(allowed) != 2 || !allowed[1].russian || allowed[1].address != "custom.ru:3478" {
+	for i, provider := range base {
+		if provider.address != want[i] {
+			t.Fatalf("provider[%d] = %+v, want %q: %+v", i, provider, want[i], base)
+		}
+		if i >= 5 && !provider.russian {
+			t.Fatalf("Russian provider was not classified/placed last: %+v", provider)
+		}
+	}
+	disabledByDefault := externalSTUNProviders(ExternalSTUNPolicy{CustomServers: []string{"stun.sipnet.net:3478", "stun.rtc.yandex.net:3478"}})
+	if len(disabledByDefault) != 3 {
+		t.Fatalf("known Russian providers were not excluded by default: %+v", disabledByDefault)
+	}
+	allowed := externalSTUNProviders(ExternalSTUNPolicy{AllowRussian: true, CustomServers: []string{"ru@custom.ru:3478", "stun.sipnet.net:3478"}})
+	if len(allowed) != 5 || !allowed[len(allowed)-1].russian || allowed[len(allowed)-1].address != "stun.sipnet.net:3478" {
 		t.Fatalf("Russian providers were not placed last: %+v", allowed)
 	}
-	denied := externalSTUNProviders(ExternalSTUNPolicy{AllowRussian: true, DenyRussian: true, CustomServers: []string{"ru@custom.ru:3478"}})
-	if len(denied) != 1 {
+	denied := externalSTUNProviders(ExternalSTUNPolicy{AllowRussian: true, DenyRussian: true, CustomServers: []string{"ru@custom.ru:3478", "mangosip.ru:3478"}})
+	if len(denied) != 3 {
 		t.Fatalf("deny-Russian did not override allow: %+v", denied)
+	}
+}
+
+func TestExternalSTUNRecentSuccessOnlyReordersWithinProviderGroup(t *testing.T) {
+	state, err := newExternalSTUNState(ExternalSTUNPolicy{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	state.providerOK["stunserver2025.stunprotocol.org:3478"] = now.Add(-time.Minute)
+	state.providerOK["stun.l.google.com:19302"] = now.Add(-time.Second)
+	state.providerOK["custom.ru:3478"] = now
+	providers := state.preferRecentSuccess(externalSTUNProviders(ExternalSTUNPolicy{
+		AllowRussian:  true,
+		CustomServers: []string{"ru@custom.ru:3478", "custom.example:3478"},
+	}), now)
+	if providers[0].address != "stun.l.google.com:19302" || providers[1].address != "stunserver2025.stunprotocol.org:3478" {
+		t.Fatalf("recent international successes were not preferred: %+v", providers)
+	}
+	if !providers[len(providers)-1].russian || providers[len(providers)-1].address != "custom.ru:3478" {
+		t.Fatalf("Russian provider escaped last-priority group: %+v", providers)
+	}
+	state.providerOK["stun.l.google.com:19302"] = now.Add(-externalSTUNSuccessWindow - time.Second)
+	state.providerOK["stunserver2025.stunprotocol.org:3478"] = now.Add(-externalSTUNSuccessWindow - time.Second)
+	providers = state.preferRecentSuccess(externalSTUNProviders(ExternalSTUNPolicy{}), now)
+	if providers[0].address != "stun.cloudflare.com:3478" {
+		t.Fatalf("expired success still changed default provider order: %+v", providers)
+	}
+}
+
+func TestExternalSTUNFallbackContinuesAfterRejectedProvider(t *testing.T) {
+	first := newLocalExternalSTUNResponder(t, net.IPv4(192, 168, 1, 8))
+	second := newLocalExternalSTUNResponder(t, net.IPv4(8, 8, 8, 8))
+	n := startExternalSTUNTestNode(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	err := n.performExternalSTUNWithProviders(ctx, ExternalSTUNPolicy{Mode: "manual"}, []externalSTUNProvider{
+		{address: first.endpoint}, {address: second.endpoint},
+	})
+	if err != nil {
+		t.Fatalf("fallback to second provider: %v", err)
+	}
+	first.wait(t)
+	second.wait(t)
+	if first.requests.Load() != 1 || second.requests.Load() != 1 {
+		t.Fatalf("provider attempts = first:%d second:%d; want one each", first.requests.Load(), second.requests.Load())
+	}
+	n.externalSTUN.mu.Lock()
+	requestCount := n.externalSTUN.requests
+	var stored []ExternalSTUNObservation
+	for _, observation := range n.externalSTUN.observations {
+		stored = append(stored, observation)
+	}
+	n.externalSTUN.mu.Unlock()
+	if requestCount != 2 || len(stored) != 1 || stored[0].Provider != second.endpoint {
+		t.Fatalf("fallback did not retain the valid second response: requests=%d observations=%+v", requestCount, stored)
+	}
+	if !n.providerCoolingDown(first.endpoint, time.Now()) || n.providerCoolingDown(second.endpoint, time.Now()) {
+		t.Fatal("provider failure backoff was not isolated to the failed provider")
+	}
+	n.externalSTUN.mu.Lock()
+	_, firstStillPreferred := n.externalSTUN.providerOK[first.endpoint]
+	_, secondPreferred := n.externalSTUN.providerOK[second.endpoint]
+	n.externalSTUN.mu.Unlock()
+	if firstStillPreferred || !secondPreferred {
+		t.Fatal("provider timeout/rejection did not clear only that provider's success preference")
+	}
+}
+
+func TestExternalSTUNTotalProbeBudgetIsBounded(t *testing.T) {
+	const providersCount = externalSTUNMaxProbes + 1
+	providers := make([]externalSTUNProvider, 0, providersCount)
+	responders := make([]*localExternalSTUNResponder, 0, providersCount)
+	for range providersCount {
+		responder := newLocalExternalSTUNResponder(t, net.IPv4(192, 168, 1, 9))
+		responders = append(responders, responder)
+		providers = append(providers, externalSTUNProvider{address: responder.endpoint})
+	}
+	n := startExternalSTUNTestNode(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if err := n.performExternalSTUNWithProviders(ctx, ExternalSTUNPolicy{Mode: "manual"}, providers); err == nil {
+		t.Fatal("private mapped endpoints unexpectedly produced a usable observation")
+	}
+	total := 0
+	for _, responder := range responders {
+		total += int(responder.requests.Load())
+	}
+	if got := n.Snapshot().ExternalSTUN.Requests; got != externalSTUNMaxProbes || total != externalSTUNMaxProbes {
+		t.Fatalf("requests=%d observed by providers=%d; want bounded budget %d", got, total, externalSTUNMaxProbes)
 	}
 }
 
@@ -124,6 +231,79 @@ func TestExternalSTUNDisabledDoesNotSendRequests(t *testing.T) {
 	if got := n.Snapshot().ExternalSTUN.Requests; got != 0 {
 		t.Fatalf("disabled policy sent %d external requests", got)
 	}
+}
+
+type localExternalSTUNResponder struct {
+	server   *net.UDPConn
+	endpoint string
+	requests atomic.Int32
+	done     chan struct{}
+	err      error
+}
+
+func newLocalExternalSTUNResponder(t *testing.T, mappedIP net.IP) *localExternalSTUNResponder {
+	t.Helper()
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	responder := &localExternalSTUNResponder{server: server, endpoint: server.LocalAddr().String(), done: make(chan struct{})}
+	go func() {
+		defer close(responder.done)
+		_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
+		buffer := make([]byte, 2048)
+		n, source, err := server.ReadFromUDP(buffer)
+		if err != nil {
+			responder.err = err
+			return
+		}
+		responder.requests.Add(1)
+		request := stun.New()
+		if err := stun.Decode(buffer[:n], request); err != nil {
+			responder.err = err
+			return
+		}
+		response := stun.New()
+		if err := response.Build(request, stun.BindingSuccess, &stun.XORMappedAddress{IP: mappedIP, Port: source.Port}); err != nil {
+			responder.err = err
+			return
+		}
+		_, responder.err = server.WriteToUDP(response.Raw, source)
+	}()
+	t.Cleanup(func() {
+		_ = server.Close()
+		<-responder.done
+	})
+	return responder
+}
+
+func (r *localExternalSTUNResponder) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.done:
+		if r.err != nil {
+			t.Fatalf("local STUN responder %s: %v", r.endpoint, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("local STUN responder %s did not finish", r.endpoint)
+	}
+}
+
+func startExternalSTUNTestNode(t *testing.T) *Node {
+	t.Helper()
+	key, _, err := libp2pcrypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := StartWithOptions(context.Background(), key, Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		STUNMode:        "disabled", RelayMode: "disabled", DisableHolePunching: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	return n
 }
 
 func TestExternalSTUNRejectsPrivateMappedEndpoint(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ const (
 	externalSTUNRequestTimeout  = 8 * time.Second
 	externalSTUNBackoff         = 45 * time.Second
 	externalSTUNProviderBackoff = 2 * time.Minute
+	externalSTUNSuccessWindow   = 15 * time.Minute
 	externalSTUNMaxProbes       = 8
 )
 
@@ -69,6 +71,7 @@ type externalSTUNState struct {
 	policy        ExternalSTUNPolicy
 	observations  map[string]ExternalSTUNObservation
 	providerNext  map[string]time.Time
+	providerOK    map[string]time.Time
 	nextAttempt   time.Time
 	lastResult    string
 	lastError     string
@@ -87,7 +90,10 @@ func newExternalSTUNState(policy ExternalSTUNPolicy) (*externalSTUNState, error)
 		return nil, err
 	}
 	policy.CustomServers = slices.Clone(policy.CustomServers)
-	return &externalSTUNState{policy: policy, observations: make(map[string]ExternalSTUNObservation), providerNext: make(map[string]time.Time)}, nil
+	return &externalSTUNState{
+		policy: policy, observations: make(map[string]ExternalSTUNObservation),
+		providerNext: make(map[string]time.Time), providerOK: make(map[string]time.Time),
+	}, nil
 }
 
 func validateExternalSTUNPolicy(policy ExternalSTUNPolicy) error {
@@ -177,6 +183,7 @@ func (s *externalSTUNState) invalidateNetwork() {
 	s.mu.Lock()
 	s.nextAttempt = time.Time{}
 	s.providerNext = make(map[string]time.Time)
+	s.providerOK = make(map[string]time.Time)
 	cancel := s.cancel
 	s.mu.Unlock()
 	if cancel != nil {
@@ -305,7 +312,11 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 }
 
 func (n *Node) performExternalSTUN(ctx context.Context, policy ExternalSTUNPolicy) error {
-	return n.performExternalSTUNWithProviders(ctx, policy, externalSTUNProviders(policy))
+	providers := externalSTUNProviders(policy)
+	if n != nil && n.externalSTUN != nil {
+		providers = n.externalSTUN.preferRecentSuccess(providers, time.Now())
+	}
+	return n.performExternalSTUNWithProviders(ctx, policy, providers)
 }
 
 func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy ExternalSTUNPolicy, providers []externalSTUNProvider) error {
@@ -405,6 +416,7 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 			n.externalSTUN.mu.Lock()
 			n.externalSTUN.observations[noteExternalObservation.SocketID] = noteExternalObservation
 			delete(n.externalSTUN.providerNext, provider.address)
+			n.externalSTUN.providerOK[provider.address] = time.Now()
 			n.externalSTUN.mu.Unlock()
 			socketDone[socketIndex] = true
 		}
@@ -450,16 +462,28 @@ func (n *Node) makeExternalObservation(provider string, mapped *net.UDPAddr, rtt
 }
 
 func externalSTUNProviders(policy ExternalSTUNPolicy) []externalSTUNProvider {
-	// Cloudflare documents a public STUN endpoint and states that STUN is
-	// free/unlimited. Google is a WebRTC example endpoint, but not documented
-	// as a general-purpose service, so callers must add it explicitly.
-	providers := []externalSTUNProvider{{address: "stun.cloudflare.com:3478"}}
+	// These providers document publicly usable STUN endpoints. Probing remains
+	// opt-in, sequential, and bounded; this list is only the final fallback.
+	providers := []externalSTUNProvider{
+		{address: "stun.cloudflare.com:3478"},
+		{address: "stun.l.google.com:19302"},
+		{address: "stunserver2025.stunprotocol.org:3478"},
+	}
+	seen := make(map[string]struct{}, len(providers)+len(policy.CustomServers))
+	for _, provider := range providers {
+		seen[externalSTUNProviderKey(provider.address)] = struct{}{}
+	}
 	var international, russian []externalSTUNProvider
 	for _, raw := range policy.CustomServers {
-		isRussian := strings.HasPrefix(raw, "ru@")
+		declaredRussian := strings.HasPrefix(raw, "ru@")
 		address := strings.TrimPrefix(raw, "ru@")
-		p := externalSTUNProvider{address: address, russian: isRussian}
-		if isRussian {
+		key := externalSTUNProviderKey(address)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		p := externalSTUNProvider{address: address, russian: declaredRussian || knownRussianSTUNProvider(address)}
+		if p.russian {
 			russian = append(russian, p)
 		} else {
 			international = append(international, p)
@@ -470,6 +494,69 @@ func externalSTUNProviders(policy ExternalSTUNPolicy) []externalSTUNProvider {
 		providers = append(providers, russian...)
 	}
 	return providers
+}
+
+func knownRussianSTUNProvider(endpoint string) bool {
+	host, _, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+	case "stun.sipnet.net", "stun.sipnet.ru", "mangosip.ru", "stun.rtc.yandex.net":
+		return true
+	default:
+		return false
+	}
+}
+
+func externalSTUNProviderKey(endpoint string) string {
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(endpoint, "ru@"))
+	if err != nil {
+		return strings.ToLower(endpoint)
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	// Multiple public names for one operator are not independent providers.
+	switch host {
+	case "stun.l.google.com", "stun1.l.google.com":
+		return "operator:google"
+	case "stun.cloudflare.com":
+		return "operator:cloudflare"
+	case "stunserver2025.stunprotocol.org":
+		return "operator:stunprotocol"
+	case "stun.sipnet.net", "stun.sipnet.ru":
+		return "operator:sipnet"
+	case "mangosip.ru":
+		return "operator:mango"
+	case "stun.rtc.yandex.net":
+		return "operator:yandex"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func (s *externalSTUNState) preferRecentSuccess(providers []externalSTUNProvider, now time.Time) []externalSTUNProvider {
+	ordered := slices.Clone(providers)
+	s.mu.Lock()
+	successes := make(map[string]time.Time, len(s.providerOK))
+	for address, at := range s.providerOK {
+		if !at.IsZero() && !now.Before(at) && now.Sub(at) <= externalSTUNSuccessWindow {
+			successes[address] = at
+		}
+	}
+	s.mu.Unlock()
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].russian != ordered[j].russian {
+			return !ordered[i].russian
+		}
+		iTime, jTime := successes[ordered[i].address], successes[ordered[j].address]
+		if iTime.IsZero() != jTime.IsZero() {
+			return !iTime.IsZero()
+		}
+		if !iTime.Equal(jTime) {
+			return iTime.After(jTime)
+		}
+		return false
+	})
+	return ordered
 }
 
 func resolveSTUNProvider(ctx context.Context, endpoint string) ([]netip.Addr, error) {
@@ -518,5 +605,6 @@ func (n *Node) providerCoolingDown(provider string, now time.Time) bool {
 func (n *Node) noteProviderFailure(provider string, now time.Time) {
 	n.externalSTUN.mu.Lock()
 	n.externalSTUN.providerNext[provider] = now.Add(externalSTUNProviderBackoff)
+	delete(n.externalSTUN.providerOK, provider)
 	n.externalSTUN.mu.Unlock()
 }

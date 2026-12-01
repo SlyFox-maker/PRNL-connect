@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.13.4.2 — External STUN Provider Diversity (research candidate)
+
+- Add Cloudflare, Google, and STUNProtocol as sequential, built-in candidates for the existing opt-in external STUN fallback. Retain explicit custom providers; known Russian providers are classified into a separate last-priority group and require the existing explicit permission. Google aliases are deduplicated by operator.
+- Prefer recently successful providers only within their international or Russian group. Reset that preference on a network-generation change. Keep per-provider failure cooldowns, the existing 8-probe/8-second operation bounds, shared QUIC sockets, minimal Binding requests, cancellation, and early stop after sufficient observations.
+- Keep External STUN disabled by default and preserve old profile behavior. Internal PRNL/Identify/peer-assisted candidates still suppress external requests. Do not treat returned endpoints as reachability confirmation.
+- Add provider selection, Russian hard-deny, alias deduplication, fallback, budget, cooldown, early-stop, and legacy-profile regression coverage. No dependency was added.
+- Limited endpoint probes succeeded from Arch for Cloudflare, Google, and STUNProtocol over IPv4 and IPv6. The Pornaul VM timed out on the single IPv4 probe to each and returned a local socket error for IPv6; this does not establish provider blocking or general reachability. No Russian endpoint was probed. See [External STUN Provider Diversity](docs/external-stun-providers-v0.5.13.4.2.md).
+- This remains a research candidate, not a production release. Real NAT/CGNAT behavior is not generalized; DCUtR instability remains a release blocker.
+
 ## v0.5.13.4.1 — Genesis Connectivity & External STUN Fallback (research candidate)
 
 - Add explicit `disabled`, `auto`, and `manual` external STUN policies, defaulting to disabled for new and existing profiles. Auto fallback runs only when local/AutoNAT/mapping/Identify/Distributed STUN/Relay candidates and a fresh query to connected Direct peers produce no eligible candidate.

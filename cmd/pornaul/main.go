@@ -22,7 +22,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.13.4.1"
+const version = "0.5.13.4.2"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -342,7 +342,7 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 		fmt.Println("LOCAL DCUtR TEST MODE: loopback addresses used only for this test")
 	}
 	external := peer.Snapshot().ExternalSTUN
-	externalProviders := append([]string{"stun.cloudflare.com:3478"}, external.Policy.CustomServers...)
+	externalProviders := append([]string{"stun.cloudflare.com:3478", "stun.l.google.com:19302", "stunserver2025.stunprotocol.org:3478"}, external.Policy.CustomServers...)
 	fmt.Printf("External STUN: mode=%s; providers=%s; Russian allowed=%t; Russian denied=%t; fresh observations=%d; last=%s\n", external.Policy.Mode, strings.Join(externalProviders, ", "), external.Policy.AllowRussian, external.Policy.DenyRussian, len(external.Observations), external.LastResult)
 	fmt.Println("Headless commands: stun external · invite v2 · invite interactive · accept <URI> · confirm <URI> · connect-session <URI> · session status/start/cancel/refresh")
 	headlessCtx, cancel := context.WithCancel(ctx)

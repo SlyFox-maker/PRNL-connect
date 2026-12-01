@@ -45,6 +45,30 @@ func TestParseExternalSTUNPolicyAndProviders(t *testing.T) {
 	}
 }
 
+func TestLegacyProfileWithoutExternalSTUNFieldsRemainsCompatible(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := SaveLastRun(Config{
+		Profile: "legacy", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
+		IdentityPath: "/profiles/legacy/identity.key", NetworkID: NetworkID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, found, err := LoadProfile("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || loaded.Profile != "legacy" || loaded.IdentityPath != "/profiles/legacy/identity.key" {
+		t.Fatalf("legacy profile did not load: found=%t config=%+v", found, loaded)
+	}
+	cfg, err := Parse([]string{"-profile", "legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian || len(cfg.ExternalSTUNProviders) != 0 {
+		t.Fatalf("missing legacy STUN fields did not receive safe defaults: %+v", cfg)
+	}
+}
+
 func TestParseBootstrapDefaultsToPort4001(t *testing.T) {
 	cfg, err := Parse([]string{"-bootstrap"})
 	if err != nil {

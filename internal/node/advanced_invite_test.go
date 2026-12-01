@@ -90,6 +90,9 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 	if err != nil {
 		t.Fatalf("fresh own Identify observation did not produce an invite: %v", err)
 	}
+	if got := n.Snapshot().ExternalSTUN.Requests; got != 0 {
+		t.Fatalf("internal Identify/peer-assisted candidates triggered external STUN: %d requests", got)
+	}
 	if err := invite.VerifyAdvancedInvite(value, time.Now()); err != nil {
 		t.Fatalf("collector produced an invalid signed envelope: %v", err)
 	}

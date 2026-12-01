@@ -2365,10 +2365,10 @@ func enabledLabel(enabled bool) string {
 }
 
 func externalProviderSummary(policy node.ExternalSTUNPolicy) string {
-	providers := []string{"Cloudflare (built-in)"}
+	providers := []string{"Cloudflare", "Google", "STUNProtocol (built-in)"}
 	for _, raw := range policy.CustomServers {
 		label := strings.TrimPrefix(raw, "ru@")
-		if strings.HasPrefix(raw, "ru@") {
+		if isRussianExternalProvider(raw) {
 			label += " (RU)"
 		}
 		providers = append(providers, label)
@@ -2380,6 +2380,22 @@ func externalProviderSummary(policy node.ExternalSTUNPolicy) string {
 		return strings.Join(providers, ", ") + " · Russian off"
 	}
 	return strings.Join(providers, ", ")
+}
+
+func isRussianExternalProvider(raw string) bool {
+	if strings.HasPrefix(raw, "ru@") {
+		return true
+	}
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
+	case "stun.sipnet.net", "stun.sipnet.ru", "mangosip.ru", "stun.rtc.yandex.net":
+		return true
+	default:
+		return false
+	}
 }
 
 func reachabilityStyle(status string) string {
