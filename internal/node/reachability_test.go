@@ -169,6 +169,51 @@ func TestReachabilityManagerConcurrentSnapshots(t *testing.T) {
 	workers.Wait()
 }
 
+func TestPeerAssistedObservationProvenanceConflictsAndGeneration(t *testing.T) {
+	newID := func() peer.ID {
+		t.Helper()
+		key, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := peer.IDFromPrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	one, two := newID(), newID()
+	first := multiaddr.StringCast("/ip4/8.8.8.8/udp/41001/quic-v1")
+	second := multiaddr.StringCast("/ip4/1.1.1.1/udp/41002/quic-v1")
+	now := time.Now()
+	manager := newReachabilityManager()
+	if !manager.observePeerAssisted(first, one, "libp2p-quic-v1", "shared-udp-0", 1, now) ||
+		!manager.observePeerAssisted(second, two, "libp2p-quic-v1", "shared-udp-0", 1, now.Add(time.Millisecond)) {
+		t.Fatal("new independent observations were not recorded")
+	}
+	snapshot := manager.snapshot(now.Add(time.Millisecond))
+	if len(snapshot.Observed) != 2 {
+		t.Fatalf("conflicting observers were collapsed: %+v", snapshot.Observed)
+	}
+	for _, item := range snapshot.Observed {
+		if item.Provenance != "peer-assisted" || item.Status != "observed · unconfirmed" || item.Scope != "global-looking" {
+			t.Fatalf("peer-assisted evidence was misclassified: %+v", item)
+		}
+	}
+	if snapshot.Global != "unknown" || len(snapshot.PublicAddresses) != 0 {
+		t.Fatalf("observations were promoted to reachability proof: %+v", snapshot)
+	}
+	manager.setNetworkGeneration(2)
+	for _, item := range manager.snapshot(now.Add(time.Second)).Observed {
+		if item.Status != "stale · unconfirmed" {
+			t.Fatalf("network generation did not invalidate the observation: %+v", item)
+		}
+	}
+	if got := manager.snapshot(now.Add(peerAssistedCandidateTTL + time.Second)).Observed; len(got) != 0 {
+		t.Fatalf("expired observations remained available: %+v", got)
+	}
+}
+
 func TestNetworkGenerationMakesPreviousReachabilityAndIdentifyObservationsStale(t *testing.T) {
 	m := newReachabilityManager()
 	key, _, err := crypto.GenerateEd25519Key(nil)

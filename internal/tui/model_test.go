@@ -508,6 +508,23 @@ func TestDisconnectedEventShowsConnectionContextAndUnreportedCause(t *testing.T)
 	}
 }
 
+func TestRecoveryDiagnosticsAndSuccessfulPathAreVisible(t *testing.T) {
+	core := testCore(testPeerID(t))
+	core.snapshot.Recovery = node.RecoveryStatus{
+		State: "retrying", Candidates: 3, LastFailureClass: "libp2p UDP black-hole suppression",
+		LastError: "libp2p UDP black-hole suppression: dial refused",
+	}
+	m := newModel(context.Background(), core, "0.5.13.4")
+	view := strings.Join(m.renderOverview(100), "\n")
+	if !strings.Contains(view, "Recovery reason") || !strings.Contains(view, "libp2p UDP black-hole suppression") {
+		t.Fatalf("overview omitted classified Recovery reason: %s", view)
+	}
+	formatted := formatEvent(time.Now(), node.Event{Kind: "recovery-connected", PeerID: testPeerID(t), ConnectionDetail: "coordinated-quic · quic-v1"})
+	if !strings.Contains(formatted, "Recovery restored connection") || !strings.Contains(formatted, "coordinated-quic") {
+		t.Fatalf("Recovery event omitted the successful mechanism: %q", formatted)
+	}
+}
+
 func TestRecoveryOverviewAndManualEntryPoint(t *testing.T) {
 	core := testCore(testPeerID(t))
 	core.snapshot.Recovery = node.RecoveryStatus{State: "retrying", Candidates: 2, LastError: "dial failed", NextAttempt: time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)}

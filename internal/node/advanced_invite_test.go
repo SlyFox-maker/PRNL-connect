@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -59,6 +60,16 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 		t.Fatal(err)
 	}
 	n.reachability.observeOnSocket(observed, observerID, tcpTransport, "", 0, now)
+	peerAssistedObserverKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerAssistedObserver, err := peer.IDFromPrivateKey(peerAssistedObserverKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerAssistedAddress := multiaddr.StringCast("/ip4/9.9.9.9/tcp/4102")
+	n.reachability.observePeerAssisted(peerAssistedAddress, peerAssistedObserver, tcpTransport, "", 0, now)
 	value, err := n.CreateAdvancedInvite()
 	if err != nil {
 		t.Fatalf("fresh own Identify observation did not produce an invite: %v", err)
@@ -66,7 +77,24 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 	if err := invite.VerifyAdvancedInvite(value, time.Now()); err != nil {
 		t.Fatalf("collector produced an invalid signed envelope: %v", err)
 	}
-	if len(value.Candidates) != 1 || value.Candidates[0].Source != "identify" || value.Candidates[0].Claim != "observed-unverified" || value.Candidates[0].NetworkEpoch != 0 {
+	if len(value.Candidates) != 2 {
+		t.Fatalf("collector did not include both fresh Identify and peer-assisted observations: %+v", value.Candidates)
+	}
+	for _, candidate := range value.Candidates {
+		if candidate.Source != "identify" || candidate.Claim != "observed-unverified" || candidate.NetworkEpoch != 0 {
+			t.Fatalf("collector changed unverified observation provenance: %+v", candidate)
+		}
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), observerID.String()) || strings.Contains(string(encoded), peerAssistedObserver.String()) {
+		t.Fatal("observer identities leaked into Advanced Invite")
+	}
+	if !slices.ContainsFunc(value.Candidates, func(candidate invite.InviteCandidate) bool {
+		return candidate.Multiaddr == "/ip4/9.9.9.9/tcp/4102/p2p/"+n.PeerID()
+	}) {
 		t.Fatalf("collector altered Identify provenance: %+v", value.Candidates)
 	}
 	n.reachability.setNetworkGeneration(1)

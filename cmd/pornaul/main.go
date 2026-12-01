@@ -21,7 +21,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.13.3"
+const version = "0.5.13.4"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

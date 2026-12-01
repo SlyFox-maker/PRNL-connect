@@ -4,11 +4,13 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,6 +26,15 @@ const ProtocolID protocol.ID = "/pornaul/control/1.0.0"
 const MaxMessageSize = 16 * 1024
 const MaxStateEntries = 64
 const streamTimeout = 5 * time.Second
+
+const (
+	maxObservationPeers        = 256
+	maxObservationIDsPerPeer   = 4
+	maxConcurrentObservations  = 2
+	observationRequestCooldown = 15 * time.Second
+	observationReplayLifetime  = time.Minute
+	endpointObservationTTL     = 30 * time.Second
+)
 
 // State is a peer's untrusted declaration of its current control capabilities.
 type State struct {
@@ -59,36 +70,62 @@ type ReachabilityState struct {
 	PublicAddresses []string  `json:"public_addresses,omitempty"`
 }
 
+// EndpointObservation is an unverified view of the authenticated requester's
+// active direct endpoint as seen by one connected peer. It is never proof of
+// public reachability and is not a third-party address lookup.
+type EndpointObservation struct {
+	RequestID           string    `json:"request_id"`
+	ObserverPeerID      string    `json:"observer_peer_id"`
+	SubjectPeerID       string    `json:"subject_peer_id"`
+	ObservedMultiaddr   string    `json:"observed_multiaddr"`
+	Transport           string    `json:"transport"`
+	AddressFamily       string    `json:"address_family"`
+	ConnectionDirection string    `json:"connection_direction"`
+	ConnectionType      string    `json:"connection_type"`
+	ObservedAt          time.Time `json:"observed_at"`
+}
+
 type message struct {
-	Type   string               `json:"type"`
-	PeerID string               `json:"peer_id,omitempty"`
-	State  *State               `json:"state,omitempty"`
-	Peers  []PeerHint           `json:"peers,omitempty"`
-	Routes []RouteAdvertisement `json:"routes,omitempty"`
+	Type             string               `json:"type"`
+	PeerID           string               `json:"peer_id,omitempty"`
+	RequestID        string               `json:"request_id,omitempty"`
+	Observation      *EndpointObservation `json:"observation,omitempty"`
+	ObservationError string               `json:"observation_error,omitempty"`
+	State            *State               `json:"state,omitempty"`
+	Peers            []PeerHint           `json:"peers,omitempty"`
+	Routes           []RouteAdvertisement `json:"routes,omitempty"`
 }
 
 // Service manages control streams and a cache of validated remote declarations.
 type Service struct {
-	host              host.Host
-	version           string
-	roles             []string
-	extraCapabilities []string
-	extraProtocols    []string
-	revision          uint64
-	incarnation       string
-	reachability      ReachabilityState
-	relayReady        bool
-	stun              *STUNState
-	mu                sync.RWMutex
-	remote            map[peer.ID]State
-	onState           func(peer.ID, State)
-	provide           func() ([]PeerHint, []RouteAdvertisement)
-	onExchange        func(peer.ID, []PeerHint, []RouteAdvertisement)
-	limits            map[peer.ID]requestWindow
+	host                  host.Host
+	version               string
+	roles                 []string
+	extraCapabilities     []string
+	extraProtocols        []string
+	revision              uint64
+	incarnation           string
+	reachability          ReachabilityState
+	relayReady            bool
+	stun                  *STUNState
+	mu                    sync.RWMutex
+	remote                map[peer.ID]State
+	onState               func(peer.ID, State)
+	provide               func() ([]PeerHint, []RouteAdvertisement)
+	onExchange            func(peer.ID, []PeerHint, []RouteAdvertisement)
+	limits                map[peer.ID]requestWindow
+	observationLimits     map[peer.ID]observationWindow
+	observationClientLast map[peer.ID]time.Time
+	observeSem            chan struct{}
+}
+
+type observationWindow struct {
+	lastAt time.Time
+	seen   map[string]time.Time
 }
 
 func New(h host.Host, version string, roles []string) *Service {
-	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), reachability: ReachabilityState{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}, remote: make(map[peer.ID]State), limits: make(map[peer.ID]requestWindow)}
+	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), reachability: ReachabilityState{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}, remote: make(map[peer.ID]State), limits: make(map[peer.ID]requestWindow), observationLimits: make(map[peer.ID]observationWindow), observationClientLast: make(map[peer.ID]time.Time), observeSem: make(chan struct{}, maxConcurrentObservations)}
 	h.SetStreamHandler(ProtocolID, s.handle)
 	return s
 }
@@ -296,6 +333,280 @@ func (s *Service) Fetch(ctx context.Context, id peer.ID) (State, error) {
 	return *msg.State, nil
 }
 
+// ObserveEndpoint asks one already-connected peer to report the direct
+// endpoint it currently sees for this node. The result is an unverified hint.
+func (s *Service) ObserveEndpoint(ctx context.Context, id peer.ID) (EndpointObservation, network.Conn, error) {
+	if ctx == nil || id == "" || id == s.host.ID() {
+		return EndpointObservation{}, nil, errors.New("a connected remote peer and context are required")
+	}
+	var directConn network.Conn
+	for _, conn := range s.host.Network().ConnsToPeer(id) {
+		if conn != nil && !conn.IsClosed() && conn.RemotePeer() == id && !containsCircuit(conn.RemoteMultiaddr()) {
+			directConn = conn
+			break
+		}
+	}
+	if directConn == nil {
+		return EndpointObservation{}, nil, errors.New("peer-assisted observation requires an existing direct connection")
+	}
+	select {
+	case s.observeSem <- struct{}{}:
+		defer func() { <-s.observeSem }()
+	case <-ctx.Done():
+		return EndpointObservation{}, nil, ctx.Err()
+	default:
+		return EndpointObservation{}, nil, errors.New("peer-assisted observation concurrency limit reached")
+	}
+	if !s.allowObservationClientRequest(id, time.Now()) {
+		return EndpointObservation{}, nil, errors.New("peer-assisted observation request is rate limited")
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return EndpointObservation{}, nil, fmt.Errorf("create observation request ID: %w", err)
+	}
+	requestID := hex.EncodeToString(nonce[:])
+	requestCtx, cancel := context.WithTimeout(ctx, streamTimeout)
+	defer cancel()
+	streamCtx := network.WithAllowLimitedConn(requestCtx, "control endpoint observation")
+	streamCtx = network.WithNoDial(streamCtx, "peer-assisted endpoint observation requires an existing connection")
+	stream, err := s.host.NewStream(streamCtx, id, ProtocolID)
+	if err != nil {
+		return EndpointObservation{}, nil, err
+	}
+	defer stream.Close()
+	if stream.Conn().RemotePeer() != id || containsCircuit(stream.Conn().RemoteMultiaddr()) {
+		_ = stream.Reset()
+		return EndpointObservation{}, nil, errors.New("observation request did not use the authenticated direct peer connection")
+	}
+	deadline := time.Now().Add(streamTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := stream.SetDeadline(deadline); err != nil {
+		return EndpointObservation{}, nil, err
+	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = stream.Reset() })
+	defer stopCancel()
+	if err := writeMessage(stream, message{Type: "observe_endpoint", PeerID: s.host.ID().String(), RequestID: requestID}); err != nil {
+		return EndpointObservation{}, nil, err
+	}
+	if err := stream.CloseWrite(); err != nil {
+		return EndpointObservation{}, nil, err
+	}
+	response, err := readMessage(stream)
+	if err != nil {
+		return EndpointObservation{}, nil, err
+	}
+	if response.Type != "observation_result" || response.RequestID != requestID {
+		return EndpointObservation{}, nil, errors.New("unexpected or mismatched endpoint observation response")
+	}
+	if response.ObservationError != "" {
+		if response.Observation != nil || response.State != nil || response.PeerID != "" || len(response.Peers) != 0 || len(response.Routes) != 0 {
+			return EndpointObservation{}, nil, errors.New("invalid endpoint observation error response")
+		}
+		if !validObservationError(response.ObservationError) {
+			return EndpointObservation{}, nil, errors.New("peer returned an invalid endpoint observation error")
+		}
+		return EndpointObservation{}, nil, fmt.Errorf("peer observation unavailable: %s", response.ObservationError)
+	}
+	if response.Observation == nil || response.State != nil || response.PeerID != "" || len(response.Peers) != 0 || len(response.Routes) != 0 {
+		return EndpointObservation{}, nil, errors.New("endpoint observation response is empty")
+	}
+	if err := validateEndpointObservation(*response.Observation, requestID, id, s.host.ID(), time.Now()); err != nil {
+		return EndpointObservation{}, nil, err
+	}
+	return *response.Observation, stream.Conn(), nil
+}
+
+func validObservationError(reason string) bool {
+	switch reason {
+	case "not-direct", "unsupported-transport", "non-literal-endpoint", "unknown-connection-direction", "invalid-endpoint", "busy":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateEndpointObservation(observation EndpointObservation, requestID string, observer, subject peer.ID, now time.Time) error {
+	if observation.RequestID != requestID || observation.ObserverPeerID != observer.String() || observation.SubjectPeerID != subject.String() {
+		return errors.New("endpoint observation identity or request ID mismatch")
+	}
+	if observation.ConnectionType != "direct" || observation.ConnectionDirection != "inbound" && observation.ConnectionDirection != "outbound" {
+		return errors.New("endpoint observation connection metadata is invalid")
+	}
+	if observation.Transport != "tcp" && observation.Transport != "quic-v1" {
+		return errors.New("endpoint observation transport is unsupported")
+	}
+	address, err := multiaddr.NewMultiaddr(observation.ObservedMultiaddr)
+	if err != nil || containsCircuit(address) {
+		return errors.New("endpoint observation multiaddress is invalid or relayed")
+	}
+	var family, ip string
+	if ip, err = address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		family = "ipv4"
+	} else if ip, err = address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		family = "ipv6"
+	} else {
+		return errors.New("endpoint observation must use a literal IP address")
+	}
+	if family != observation.AddressFamily {
+		return errors.New("endpoint observation address family does not match its multiaddress")
+	}
+	want := ""
+	if observation.Transport == "tcp" {
+		port, portErr := address.ValueForProtocol(multiaddr.P_TCP)
+		if validEndpointPort(port, portErr) {
+			want = fmt.Sprintf("/%s/%s/tcp/%s", map[string]string{"ipv4": "ip4", "ipv6": "ip6"}[family], ip, port)
+		}
+	} else {
+		port, portErr := address.ValueForProtocol(multiaddr.P_UDP)
+		if validEndpointPort(port, portErr) {
+			want = fmt.Sprintf("/%s/%s/udp/%s/quic-v1", map[string]string{"ipv4": "ip4", "ipv6": "ip6"}[family], ip, port)
+		}
+	}
+	if want == "" || address.String() != want {
+		return errors.New("endpoint observation address does not match its declared transport")
+	}
+	if observation.ObservedAt.IsZero() || observation.ObservedAt.After(now.Add(2*time.Minute)) || now.Sub(observation.ObservedAt) > endpointObservationTTL {
+		return errors.New("endpoint observation is stale or has an invalid timestamp")
+	}
+	return nil
+}
+
+func validEndpointPort(port string, err error) bool {
+	if err != nil {
+		return false
+	}
+	value, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && value > 0
+}
+
+func containsCircuit(address multiaddr.Multiaddr) bool {
+	if address == nil {
+		return false
+	}
+	_, err := address.ValueForProtocol(multiaddr.P_CIRCUIT)
+	return err == nil
+}
+
+func observedEndpoint(conn network.Conn, requestID string, now time.Time) (EndpointObservation, string) {
+	if conn == nil || conn.RemotePeer() == "" || containsCircuit(conn.RemoteMultiaddr()) {
+		return EndpointObservation{}, "not-direct"
+	}
+	address := conn.RemoteMultiaddr()
+	base, _ := peer.SplitAddr(address)
+	if base != nil {
+		address = base
+	}
+	transport := ""
+	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+		transport = "tcp"
+	} else if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+		transport = "quic-v1"
+	} else {
+		return EndpointObservation{}, "unsupported-transport"
+	}
+	family := ""
+	if _, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		family = "ipv4"
+	} else if _, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		family = "ipv6"
+	} else {
+		return EndpointObservation{}, "non-literal-endpoint"
+	}
+	direction := ""
+	switch conn.Stat().Direction {
+	case network.DirInbound:
+		direction = "inbound"
+	case network.DirOutbound:
+		direction = "outbound"
+	default:
+		return EndpointObservation{}, "unknown-connection-direction"
+	}
+	observation := EndpointObservation{
+		RequestID: requestID, ObserverPeerID: conn.LocalPeer().String(), SubjectPeerID: conn.RemotePeer().String(),
+		ObservedMultiaddr: address.String(), Transport: transport, AddressFamily: family,
+		ConnectionDirection: direction, ConnectionType: "direct", ObservedAt: now,
+	}
+	if err := validateEndpointObservation(observation, requestID, conn.LocalPeer(), conn.RemotePeer(), now); err != nil {
+		return EndpointObservation{}, "invalid-endpoint"
+	}
+	return observation, ""
+}
+
+func (s *Service) allowObservationRequest(id peer.ID, requestID string) bool {
+	return s.allowObservationRequestAt(id, requestID, time.Now())
+}
+
+func (s *Service) allowObservationRequestAt(id peer.ID, requestID string, now time.Time) bool {
+	if len(requestID) != 32 {
+		return false
+	}
+	if _, err := hex.DecodeString(requestID); err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for peerID, state := range s.observationLimits {
+		for request, expires := range state.seen {
+			if !now.Before(expires) {
+				delete(state.seen, request)
+			}
+		}
+		if len(state.seen) == 0 && now.Sub(state.lastAt) >= observationReplayLifetime {
+			delete(s.observationLimits, peerID)
+		} else {
+			s.observationLimits[peerID] = state
+		}
+	}
+	state, exists := s.observationLimits[id]
+	if !exists && len(s.observationLimits) >= maxObservationPeers {
+		return false
+	}
+	if !exists {
+		state = observationWindow{seen: make(map[string]time.Time)}
+	}
+	if !state.lastAt.IsZero() && now.Sub(state.lastAt) < observationRequestCooldown {
+		return false
+	}
+	if _, replay := state.seen[requestID]; replay {
+		return false
+	}
+	state.seen[requestID] = now.Add(observationReplayLifetime)
+	state.lastAt = now
+	if len(state.seen) > maxObservationIDsPerPeer {
+		var oldestID string
+		var oldest time.Time
+		for candidate, expires := range state.seen {
+			if oldestID == "" || expires.Before(oldest) {
+				oldestID, oldest = candidate, expires
+			}
+		}
+		delete(state.seen, oldestID)
+	}
+	s.observationLimits[id] = state
+	return true
+}
+
+func (s *Service) allowObservationClientRequest(id peer.ID, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for peerID, at := range s.observationClientLast {
+		if now.Sub(at) >= observationReplayLifetime {
+			delete(s.observationClientLast, peerID)
+		}
+	}
+	last, exists := s.observationClientLast[id]
+	if exists && now.Sub(last) < observationRequestCooldown {
+		return false
+	}
+	if !exists && len(s.observationClientLast) >= maxObservationPeers {
+		return false
+	}
+	s.observationClientLast[id] = now
+	return true
+}
+
 func (s *Service) handle(stream network.Stream) {
 	defer stream.Close()
 	if err := stream.SetDeadline(time.Now().Add(streamTimeout)); err != nil {
@@ -310,13 +621,35 @@ func (s *Service) handle(stream network.Stream) {
 	var response message
 	switch msg.Type {
 	case "get_state":
-		if msg.State != nil || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
+		if msg.State != nil || msg.Observation != nil || msg.RequestID != "" || msg.ObservationError != "" || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
 			_ = stream.Reset()
 			return
 		}
 		response = message{Type: "state", State: ptr(s.LocalState())}
+	case "observe_endpoint":
+		if msg.State != nil || msg.Observation != nil || msg.ObservationError != "" || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
+			_ = stream.Reset()
+			return
+		}
+		response = message{Type: "observation_result", RequestID: msg.RequestID}
+		select {
+		case s.observeSem <- struct{}{}:
+			if !s.allowObservationRequest(remote, msg.RequestID) {
+				<-s.observeSem
+				_ = stream.Reset()
+				return
+			}
+			observation, reason := observedEndpoint(stream.Conn(), msg.RequestID, time.Now())
+			<-s.observeSem
+			response.ObservationError = reason
+			if reason == "" {
+				response.Observation = &observation
+			}
+		default:
+			response.ObservationError = "busy"
+		}
 	case "state_changed", "sync":
-		if msg.State == nil || validateState(*msg.State, remote) != nil || !validExchange(msg.Peers, msg.Routes) {
+		if msg.RequestID != "" || msg.Observation != nil || msg.ObservationError != "" || msg.State == nil || validateState(*msg.State, remote) != nil || !validExchange(msg.Peers, msg.Routes) {
 			_ = stream.Reset()
 			return
 		}

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -10,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/netpolicy"
 )
@@ -21,6 +24,10 @@ const (
 	inviteObservedCandidateTTL = 2 * time.Minute
 	inviteRelayCandidateTTL    = 2 * time.Minute
 	inviteClockSkew            = 2 * time.Minute
+	maxPeerAssistedObservers   = 3
+	peerObservationTimeout     = 1200 * time.Millisecond
+	peerObservationTotalLimit  = 4 * time.Second
+	peerAssistedCandidateTTL   = peerAssistedObservationLifetime
 )
 
 // CreateAdvancedInvite collects only this node's bounded address evidence and
@@ -29,11 +36,14 @@ func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
 	if n == nil || n.ctx.Err() != nil || n.control == nil {
 		return invite.AdvancedInvite{}, errors.New("node is not running")
 	}
+	ctx, cancel := context.WithTimeout(n.ctx, peerObservationTotalLimit)
+	n.refreshPeerAssistedObservations(ctx)
+	cancel()
 	now := time.Now()
 	reachability := n.reachability.snapshot(now)
 	networkGeneration := reachability.NetworkGeneration
 	candidates := make([]invite.InviteCandidate, 0, invite.AdvancedInviteMaxCandidates)
-	seen := make(map[string]struct{})
+	seen := make(map[string]int)
 	add := func(base multiaddr.Multiaddr, source, claim string, observed, expires time.Time, epoch, socketGeneration uint64) {
 		if base == nil || observed.IsZero() || expires.IsZero() || !expires.After(now) || observed.After(now.Add(inviteClockSkew)) {
 			return
@@ -53,15 +63,20 @@ func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
 		if transport == "" || family == "" {
 			return
 		}
-		if _, ok := seen[full.String()]; ok {
-			return
-		}
-		seen[full.String()] = struct{}{}
-		candidates = append(candidates, invite.InviteCandidate{
+		candidate := invite.InviteCandidate{
 			Multiaddr: full.String(), Transport: transport, Family: family,
 			Source: source, Claim: claim, ObservedAt: observed.UnixMilli(),
 			ExpiresAt: expires.UnixMilli(), NetworkEpoch: epoch, SocketGeneration: socketGeneration,
-		})
+		}
+		if index, ok := seen[full.String()]; ok {
+			previous := candidates[index]
+			if inviteCandidateRank(candidate) < inviteCandidateRank(previous) || inviteCandidateRank(candidate) == inviteCandidateRank(previous) && candidate.ObservedAt > previous.ObservedAt {
+				candidates[index] = candidate
+			}
+			return
+		}
+		seen[full.String()] = len(candidates)
+		candidates = append(candidates, candidate)
 	}
 	inviteExpiry := now.Add(invite.AdvancedInviteLifetime)
 
@@ -116,6 +131,9 @@ func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
 		} else if base != nil {
 			address = base
 		}
+		// Peer-assisted observations reuse the Identify candidate provenance in
+		// the v2 envelope. They are fresh, signed by this issuer, and remain
+		// explicitly unverified; observer identities stay local.
 		add(address, "identify", "observed-unverified", observation.LastObserved, minTime(inviteExpiry, observation.LastObserved.Add(inviteObservedCandidateTTL)), networkGeneration, observation.SocketGeneration)
 	}
 	for _, observation := range n.stunSnapshot().Observations {
@@ -200,6 +218,121 @@ func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
 		}
 	}
 	return invite.AdvancedInvite{}, errors.New("eligible candidates do not fit within the 8 KiB invite size limit")
+}
+
+// refreshPeerAssistedObservations asks only a small deterministic set of
+// already-connected direct peers. The request is authenticated by the
+// existing Control stream; it cannot name or query a third-party subject.
+func (n *Node) refreshPeerAssistedObservations(parent context.Context) {
+	if parent == nil || n == nil || n.control == nil || parent.Err() != nil {
+		return
+	}
+	peers := n.host.Network().Peers()
+	slices.SortFunc(peers, func(a, b peer.ID) int { return strings.Compare(a.String(), b.String()) })
+	queried := 0
+	for _, id := range peers {
+		if queried >= maxPeerAssistedObservers || parent.Err() != nil {
+			return
+		}
+		hasDirect := false
+		for _, conn := range n.host.Network().ConnsToPeer(id) {
+			if conn != nil && transportFor(conn.RemoteMultiaddr()) != "libp2p-relay-v2" {
+				hasDirect = true
+				break
+			}
+		}
+		if !hasDirect {
+			continue
+		}
+		queried++
+		ctx, cancel := context.WithTimeout(parent, peerObservationTimeout)
+		observation, conn, err := n.control.ObserveEndpoint(ctx, id)
+		cancel()
+		if err != nil || !n.acceptPeerAssistedObservation(observation, conn) {
+			continue
+		}
+		n.emit(Event{Kind: "peer-assisted-endpoint-observed", PeerID: id, Connections: n.ConnectionCount()})
+	}
+}
+
+func (n *Node) acceptPeerAssistedObservation(observation control.EndpointObservation, conn network.Conn) bool {
+	if n == nil || conn == nil || conn.IsClosed() || conn.RemotePeer().String() != observation.ObserverPeerID || observation.SubjectPeerID != n.host.ID().String() || observation.ConnectionType != "direct" || transportFor(conn.RemoteMultiaddr()) == "libp2p-relay-v2" {
+		return false
+	}
+	now := time.Now()
+	if observation.ObservedAt.IsZero() || observation.ObservedAt.After(now.Add(inviteClockSkew)) || now.Sub(observation.ObservedAt) > peerAssistedCandidateTTL {
+		return false
+	}
+	address, err := multiaddr.NewMultiaddr(observation.ObservedMultiaddr)
+	if err != nil || transportFor(address) != "libp2p-"+observation.Transport || inviteFamily(address) != observation.AddressFamily {
+		return false
+	}
+	localDirection := conn.Stat().Direction
+	observerDirection := observation.ConnectionDirection
+	if localDirection == network.DirInbound && observerDirection != "outbound" || localDirection == network.DirOutbound && observerDirection != "inbound" {
+		return false
+	}
+	localAddress := conn.LocalMultiaddr()
+	if inviteFamily(localAddress) != observation.AddressFamily {
+		return false
+	}
+	socketID := ""
+	var socketGeneration uint64
+	switch observation.Transport {
+	case "tcp":
+		if localDirection != network.DirInbound || !n.matchesTCPListener(localAddress) {
+			return false
+		}
+	case "quic-v1":
+		socketID, socketGeneration = n.identifySocket(localAddress)
+		if socketID == "" || socketGeneration == 0 {
+			return false
+		}
+	default:
+		return false
+	}
+	changed := n.reachability.observePeerAssisted(address, conn.RemotePeer(), "libp2p-"+observation.Transport, socketID, socketGeneration, observation.ObservedAt)
+	if changed {
+		n.publishReachability()
+	} else {
+		n.refreshCoordinationCandidates()
+	}
+	return true
+}
+
+func (n *Node) matchesTCPListener(local multiaddr.Multiaddr) bool {
+	if local == nil {
+		return false
+	}
+	localPort, err := local.ValueForProtocol(multiaddr.P_TCP)
+	if err != nil {
+		return false
+	}
+	for _, listener := range n.host.Network().ListenAddresses() {
+		listenerPort, err := listener.ValueForProtocol(multiaddr.P_TCP)
+		if err != nil || listenerPort != localPort || inviteFamily(listener) != inviteFamily(local) {
+			continue
+		}
+		listenerIP, listenerOK := addressIP(listener)
+		localIP, localOK := addressIP(local)
+		if listenerOK && localOK && (listenerIP.IsUnspecified() || listenerIP == localIP) {
+			return true
+		}
+	}
+	return false
+}
+
+func addressIP(address multiaddr.Multiaddr) (netip.Addr, bool) {
+	if address == nil {
+		return netip.Addr{}, false
+	}
+	for _, code := range []int{multiaddr.P_IP4, multiaddr.P_IP6} {
+		if raw, err := address.ValueForProtocol(code); err == nil {
+			ip, err := netip.ParseAddr(raw)
+			return ip, err == nil
+		}
+	}
+	return netip.Addr{}, false
 }
 
 // AddAdvancedInvite adds only fresh, signed, public candidates to this node's

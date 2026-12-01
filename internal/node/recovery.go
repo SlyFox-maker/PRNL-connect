@@ -36,16 +36,18 @@ const (
 
 // RecoveryStatus describes bounded background dialing, not a live connection.
 type RecoveryStatus struct {
-	State       string
-	Candidates  int
-	LastError   string
-	NextAttempt time.Time
+	State            string
+	Candidates       int
+	LastError        string
+	LastFailureClass string
+	NextAttempt      time.Time
 }
 
 type retryState struct {
 	failures               int
 	next                   time.Time
 	lastErr                string
+	lastFailureClass       string
 	currentStrategy        string
 	selectedTransport      string
 	lastSuccessfulStrategy string
@@ -73,6 +75,7 @@ type PeerRecoveryStatus struct {
 	SelectedTransport      string
 	LastSuccessfulStrategy string
 	LastError              string
+	LastFailureClass       string
 	NextAttempt            time.Time
 	CoordinationSession    string
 	AddressLookupStatus    string
@@ -83,6 +86,10 @@ type PeerRecoveryStatus struct {
 type recoveryCandidate struct {
 	id            peer.ID
 	info          peer.AddrInfo
+	priority      uint8
+	lastAttempt   time.Time
+	lastSuccess   time.Time
+	observedAt    time.Time
 	lastConnected time.Time
 	lastSeen      time.Time
 	source        string
@@ -226,6 +233,12 @@ func hasSupportedDialTransport(address multiaddr.Multiaddr) bool {
 func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 	var candidates []recoveryCandidate
 	var cold []PeerRecord
+	n.recoveryMu.Lock()
+	retryStates := make(map[peer.ID]retryState, len(n.retries))
+	for id, state := range n.retries {
+		retryStates[id] = state
+	}
+	n.recoveryMu.Unlock()
 	for _, record := range n.registry.peerSnapshot() {
 		id, err := peer.Decode(record.PeerID)
 		if err != nil || id == n.host.ID() {
@@ -253,22 +266,24 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 				break
 			}
 		}
-		candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id, Addrs: addrs}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source, confidence: record.Confidence, relayPath: relayPath})
+		candidates = append(candidates, makeRecoveryCandidate(record, id, addrs, relayPath, retryStates[id], now))
 	}
 	if n.dhtRoutingReady() {
 		lookupTimes := make(map[string]time.Time, len(cold))
-		n.recoveryMu.Lock()
 		for _, record := range cold {
 			if id, err := peer.Decode(record.PeerID); err == nil {
-				lookupTimes[record.PeerID] = n.retries[id].lastAddressLookupAt
+				lookupTimes[record.PeerID] = retryStates[id].lastAddressLookupAt
 			}
 		}
-		n.recoveryMu.Unlock()
 		orderColdLookupCandidates(cold, lookupTimes)
 		for _, record := range cold[:min(len(cold), maxColdLookupCandidates)] {
 			id, err := peer.Decode(record.PeerID)
 			if err == nil && !n.Connected(id) {
-				candidates = append(candidates, recoveryCandidate{id: id, info: peer.AddrInfo{ID: id}, lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: "dht-peer-routing", confidence: "historical"})
+				candidate := makeRecoveryCandidate(record, id, nil, false, retryStates[id], now)
+				candidate.source = "dht-peer-routing"
+				candidate.confidence = "historical"
+				candidate.priority = 4
+				candidates = append(candidates, candidate)
 			}
 		}
 	}
@@ -280,22 +295,86 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 		}
 	}
 	n.discoveredMu.Unlock()
+	sortRecoveryCandidates(candidates)
+	return candidates
+}
+
+func makeRecoveryCandidate(record PeerRecord, id peer.ID, addresses []multiaddr.Multiaddr, relayPath bool, retry retryState, now time.Time) recoveryCandidate {
+	candidate := recoveryCandidate{
+		id: id, info: peer.AddrInfo{ID: id, Addrs: addresses}, lastAttempt: retry.lastAttemptAt,
+		lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source,
+		confidence: record.Confidence, relayPath: relayPath,
+	}
+	for _, entry := range record.LastSuccessfulAddresses {
+		age := now.Sub(entry.LastSuccessful)
+		if entry.LastSuccessful.IsZero() || age < 0 || age > successfulAddressLifetime {
+			continue
+		}
+		if entry.LastSuccessful.After(candidate.lastSuccess) {
+			candidate.lastSuccess = entry.LastSuccessful
+		}
+	}
+	candidate.observedAt = addressObservationTime(record)
+	for _, hint := range record.RoutingAddressHints {
+		if validRoutingAddressHint(hint, record.PeerID, now) && hint.Received.After(candidate.observedAt) {
+			candidate.observedAt = hint.Received
+		}
+	}
+	switch {
+	case record.Source == "manual" || record.Source == "configuration":
+		candidate.priority = 0
+	case record.Confidence == "direct" && record.Source == record.PeerID && freshRecoveryEvidence(candidate.observedAt, now, coordinatorStateFreshness):
+		candidate.priority = 1
+	case !candidate.lastSuccess.IsZero():
+		candidate.priority = 2
+	case freshRecoveryEvidence(candidate.observedAt, now, routingAddressHintTTL) || relayPath:
+		candidate.priority = 3
+	default:
+		candidate.priority = 4
+	}
+	return candidate
+}
+
+func freshRecoveryEvidence(at, now time.Time, lifetime time.Duration) bool {
+	if at.IsZero() || at.After(now) {
+		return false
+	}
+	return now.Sub(at) <= lifetime
+}
+
+// sortRecoveryCandidates favors explicit entry points and fresh authenticated
+// evidence, while rotating peers within each evidence class by their oldest
+// attempt. The latter prevents one fast-failing historical peer from taking
+// every retry turn; old identities remain eligible and are not discarded.
+func sortRecoveryCandidates(candidates []recoveryCandidate) {
 	sort.Slice(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
-		if !a.lastConnected.Equal(b.lastConnected) {
-			return a.lastConnected.After(b.lastConnected)
+		if a.priority != b.priority {
+			return a.priority < b.priority
 		}
-		if a.source == "manual" || a.source == "configuration" {
-			if b.source != "manual" && b.source != "configuration" {
+		if !a.lastAttempt.Equal(b.lastAttempt) {
+			if a.lastAttempt.IsZero() {
 				return true
 			}
+			if b.lastAttempt.IsZero() {
+				return false
+			}
+			return a.lastAttempt.Before(b.lastAttempt)
+		}
+		if !a.lastSuccess.Equal(b.lastSuccess) {
+			return a.lastSuccess.After(b.lastSuccess)
+		}
+		if !a.observedAt.Equal(b.observedAt) {
+			return a.observedAt.After(b.observedAt)
+		}
+		if !a.lastConnected.Equal(b.lastConnected) {
+			return a.lastConnected.After(b.lastConnected)
 		}
 		if !a.lastSeen.Equal(b.lastSeen) {
 			return a.lastSeen.After(b.lastSeen)
 		}
 		return a.id.String() < b.id.String()
 	})
-	return candidates
 }
 
 // orderColdLookupCandidates gives never-looked-up peers and the longest-waiting
@@ -497,12 +576,70 @@ func (n *Node) peerRecoverySnapshot(id peer.ID) PeerRecoveryStatus {
 		SelectedTransport:      state.selectedTransport,
 		LastSuccessfulStrategy: state.lastSuccessfulStrategy,
 		LastError:              state.lastErr,
+		LastFailureClass:       state.lastFailureClass,
 		NextAttempt:            state.next,
 		CoordinationSession:    state.coordinationSession,
 		AddressLookupStatus:    state.addressLookupStatus,
 		LastAddressLookup:      state.lastAddressLookupAt,
 		NextAddressLookup:      state.nextAddressLookupAt,
 	}
+}
+
+func recoveryFailureClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, swarm.ErrDialBackoff):
+		return "libp2p dial backoff"
+	case errors.Is(err, swarm.ErrDialRefusedBlackHole):
+		return "libp2p UDP black-hole suppression"
+	case errors.Is(err, swarm.ErrNoAddresses), errors.Is(err, swarm.ErrNoGoodAddresses):
+		return "no usable endpoint"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "connection attempt timed out"
+	case errors.Is(err, context.Canceled):
+		return "connection attempt cancelled"
+	case strings.Contains(message, "coordinator is not connected to target"), strings.Contains(message, "no connected compatible coordinator"):
+		return "coordinator unavailable for target"
+	case strings.Contains(message, "no dht routing peers"), strings.Contains(message, "dht address refresh failed"):
+		return "DHT refresh unavailable"
+	default:
+		return "connection attempt failed"
+	}
+}
+
+func (n *Node) recoveryUnavailableReason(now time.Time) (string, string) {
+	records := n.registry.peerSnapshot()
+	if len(records) == 0 {
+		return "no known peers", "No known peers. Add an entry point or wait for discovery."
+	}
+	hadStoredAddress, hadUsableAddress, hadEligibleAddress := false, false, false
+	for _, record := range records {
+		if len(record.Addresses) > 0 || len(record.LastSuccessfulAddresses) > 0 || len(record.RoutingAddressHints) > 0 {
+			hadStoredAddress = true
+		}
+		if len(usableRecordAddresses(record, now)) > 0 {
+			hadUsableAddress = true
+		}
+		if len(n.recoveryAddresses(record, now)) > 0 {
+			hadEligibleAddress = true
+		}
+	}
+	if hadUsableAddress && !hadEligibleAddress {
+		return "address rejected by recovery policy", "Known endpoints are not eligible under the local recovery address policy."
+	}
+	if hadStoredAddress && !hadUsableAddress {
+		return "stale endpoint", "Known endpoints are stale or invalid; waiting for fresh network data or a new entry point."
+	}
+	if n.dhtRoutingReady() {
+		return "waiting for DHT address refresh", "Known Peer IDs have no usable endpoint; waiting for a bounded DHT address refresh."
+	}
+	if hadEligibleAddress {
+		return "peer not eligible for automatic recovery", "Saved endpoints exist, but no peer is currently eligible for automatic recovery."
+	}
+	return "no usable endpoint", "Known Peer IDs have no usable endpoint or connected DHT route; add a new entry point."
 }
 
 func (n *Node) runRecovery() {
@@ -549,14 +686,19 @@ func (n *Node) runRecovery() {
 		status.NextAttempt = next
 		if connected > 0 {
 			status.LastError = ""
+			status.LastFailureClass = ""
 		}
 		if len(candidates) == 0 {
-			if slices.Contains(n.ActiveRoles(), "bootstrap") {
+			if connected > 0 {
+				status.State = "connected"
+				status.NextAttempt = time.Time{}
+			} else if slices.Contains(n.ActiveRoles(), "bootstrap") {
 				status.State = "awaiting peers"
 				status.LastError = ""
+				status.LastFailureClass = ""
 			} else {
 				status.State = "no usable candidates"
-				status.LastError = "No usable saved addresses; add a new entry point manually."
+				status.LastFailureClass, status.LastError = n.recoveryUnavailableReason(now)
 			}
 		} else if connected >= recoveryMaxConnections {
 			status.State = "connected"
@@ -596,22 +738,27 @@ func (n *Node) runRecovery() {
 				peerState.failures = 0
 				peerState.next = time.Time{}
 				peerState.lastErr = ""
+				peerState.lastFailureClass = ""
 				peerState.selectedTransport = transport
 				peerState.lastSuccessfulStrategy = strategy
 				n.retries[chosen.id] = peerState
 				n.recoveryStatus.LastError = ""
+				n.recoveryStatus.LastFailureClass = ""
 				n.recoveryStatus.NextAttempt = time.Time{}
 				n.recoveryStatus.State = "connected"
 			} else if n.ctx.Err() == nil {
 				state := peerState
 				state.failures++
 				displayedErr := displayError(err)
-				message := displayedErr.Error()
+				failureClass := recoveryFailureClass(err)
+				message := fmt.Sprintf("%s: %s", failureClass, displayedErr)
 				changed := message != state.lastErr
 				state.lastErr = message
+				state.lastFailureClass = failureClass
 				state.next = time.Now().Add(retryDelay(state.failures))
 				n.retries[chosen.id] = state
 				n.recoveryStatus.LastError = fmt.Sprintf("%s: %s", chosen.id, message)
+				n.recoveryStatus.LastFailureClass = failureClass
 				n.recoveryStatus.NextAttempt = state.next
 				n.recoveryStatus.State = "retrying"
 				if chosen.id == n.bootstrap {
@@ -624,7 +771,7 @@ func (n *Node) runRecovery() {
 					if chosen.id == n.bootstrap {
 						kind = "bootstrap-connect-failed"
 					}
-					n.emit(Event{Kind: kind, PeerID: chosen.id, Connections: n.ConnectionCount(), Err: displayedErr})
+					n.emit(Event{Kind: kind, PeerID: chosen.id, Connections: n.ConnectionCount(), Err: errors.New(message)})
 				}
 			}
 			n.recoveryMu.Unlock()
@@ -634,6 +781,11 @@ func (n *Node) runRecovery() {
 				_ = n.dht.Bootstrap(bootstrapCtx)
 				n.dhtMu.RUnlock()
 				bootstrapCancel()
+				detail := strategy
+				if transport != "" {
+					detail += " · " + transport
+				}
+				n.emit(Event{Kind: "recovery-connected", PeerID: chosen.id, Connections: n.ConnectionCount(), ConnectionDetail: detail})
 			}
 			continue
 		}
@@ -700,6 +852,17 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	}
 	n.refreshCoordinationCandidates()
 	diagnostics := n.coordCandidates.Diagnostics(n.host.ID())
+	if diagnostics.Accepted == 0 && len(n.host.Network().Peers()) > 0 && ctx.Err() == nil {
+		// A live direct neighbor can refresh this node's own QUIC endpoint hint
+		// without being public or holding a special role. This is attempted only
+		// when coordination has no usable local candidates and remains bounded by
+		// the current recovery attempt and per-peer observation cooldowns.
+		observationCtx, cancel := context.WithTimeout(ctx, peerObservationTotalLimit)
+		n.refreshPeerAssistedObservations(observationCtx)
+		cancel()
+		n.refreshCoordinationCandidates()
+		diagnostics = n.coordCandidates.Diagnostics(n.host.ID())
+	}
 	if diagnostics.Accepted == 0 {
 		detail := "no current local candidates"
 		if len(diagnostics.Reasons) > 0 {

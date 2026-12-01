@@ -595,7 +595,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.13.3"
+		version = "0.5.13.4"
 	}
 	n.control = control.New(h, version, roles)
 	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
@@ -1230,11 +1230,13 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		}
 		n.recoveryMu.Lock()
 		n.recoveryStatus.LastError = ""
+		n.recoveryStatus.LastFailureClass = ""
 		n.recoveryStatus.NextAttempt = time.Time{}
 		n.recoveryStatus.State = "connected"
 		recoveryState := n.retries[id]
 		recoveryState.currentStrategy = ""
 		recoveryState.lastErr = ""
+		recoveryState.lastFailureClass = ""
 		recoveryState.next = time.Time{}
 		recoveryState.failures = 0
 		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {

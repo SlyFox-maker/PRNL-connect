@@ -149,3 +149,91 @@ func TestReachabilityDeclarationValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointObservationValidationBindsIdentityTransportAndFreshness(t *testing.T) {
+	observerKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer, err := peer.IDFromPrivateKey(observerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjectKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := peer.IDFromPrivateKey(subjectKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	requestID := "00000000000000000000000000000001"
+	base := EndpointObservation{
+		RequestID: requestID, ObserverPeerID: observer.String(), SubjectPeerID: subject.String(),
+		ObservedMultiaddr: "/ip4/127.0.0.1/tcp/4001", Transport: "tcp", AddressFamily: "ipv4",
+		ConnectionDirection: "outbound", ConnectionType: "direct", ObservedAt: now,
+	}
+	if err := validateEndpointObservation(base, requestID, observer, subject, now); err != nil {
+		t.Fatalf("valid local direct observation rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*EndpointObservation){
+		"observer mismatch":   func(v *EndpointObservation) { v.ObserverPeerID = subject.String() },
+		"subject mismatch":    func(v *EndpointObservation) { v.SubjectPeerID = observer.String() },
+		"relay path":          func(v *EndpointObservation) { v.ObservedMultiaddr = "/ip4/127.0.0.1/tcp/4001/p2p-circuit" },
+		"wrong family":        func(v *EndpointObservation) { v.AddressFamily = "ipv6" },
+		"wrong transport":     func(v *EndpointObservation) { v.Transport = "quic-v1" },
+		"zero listening port": func(v *EndpointObservation) { v.ObservedMultiaddr = "/ip4/127.0.0.1/tcp/0" },
+		"stale":               func(v *EndpointObservation) { v.ObservedAt = now.Add(-endpointObservationTTL - time.Second) },
+		"unknown direction":   func(v *EndpointObservation) { v.ConnectionDirection = "unknown" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			value := base
+			mutate(&value)
+			if err := validateEndpointObservation(value, requestID, observer, subject, now); err == nil {
+				t.Fatal("invalid endpoint observation was accepted")
+			}
+		})
+	}
+}
+
+func TestEndpointObservationErrorCodesAreBounded(t *testing.T) {
+	for _, reason := range []string{"not-direct", "unsupported-transport", "non-literal-endpoint", "unknown-connection-direction", "invalid-endpoint", "busy"} {
+		if !validObservationError(reason) {
+			t.Errorf("known observation error %q rejected", reason)
+		}
+	}
+	for _, reason := range []string{"", "anything", strings.Repeat("x", MaxMessageSize)} {
+		if validObservationError(reason) {
+			t.Errorf("unbounded observation error %q accepted", reason)
+		}
+	}
+}
+
+func TestEndpointObservationRequestRateLimitAndReplay(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{observationLimits: make(map[peer.ID]observationWindow)}
+	now := time.Now()
+	first := "00000000000000000000000000000001"
+	second := "00000000000000000000000000000002"
+	if !service.allowObservationRequestAt(id, first, now) {
+		t.Fatal("initial request was rejected")
+	}
+	if service.allowObservationRequestAt(id, first, now.Add(observationRequestCooldown+time.Second)) {
+		t.Fatal("replayed request ID was accepted")
+	}
+	if !service.allowObservationRequestAt(id, second, now.Add(observationRequestCooldown+time.Second)) {
+		t.Fatal("fresh request after cooldown was rejected")
+	}
+	third := "00000000000000000000000000000003"
+	if service.allowObservationRequestAt(id, third, now.Add(observationRequestCooldown+2*time.Second)) {
+		t.Fatal("per-peer observation cooldown was not enforced")
+	}
+}

@@ -15,6 +15,7 @@ import (
 
 const reachabilityLifetime = 30 * time.Minute
 const maxReachabilityAddresses = 50
+const peerAssistedObservationLifetime = 30 * time.Second
 
 // AddressReachability records a local check result, not a live connection.
 type AddressReachability struct {
@@ -25,12 +26,14 @@ type AddressReachability struct {
 	Current     bool
 }
 
-// ObservedExternalAddress is an unverified address reported by a connected
-// Identify peer. It remains unverified and may only be used as a bounded
-// coordination hint after transport, socket, and freshness checks.
+// ObservedExternalAddress is an unverified endpoint reported by a connected
+// peer through Identify or an authenticated peer-assisted observation. It
+// remains unverified and may only be used as a bounded coordination hint
+// after transport, socket, and freshness checks.
 type ObservedExternalAddress struct {
 	Address           string
 	SourcePeerID      string
+	Provenance        string
 	Scope             string
 	Status            string
 	LastObserved      time.Time
@@ -112,6 +115,14 @@ func (m *reachabilityManager) observe(address multiaddr.Multiaddr, source peer.I
 }
 
 func (m *reachabilityManager) observeOnSocket(address multiaddr.Multiaddr, source peer.ID, transport, socketID string, generation uint64, at time.Time) bool {
+	return m.observeOnSocketWithProvenance(address, source, transport, socketID, generation, "identify", at)
+}
+
+func (m *reachabilityManager) observePeerAssisted(address multiaddr.Multiaddr, source peer.ID, transport, socketID string, generation uint64, at time.Time) bool {
+	return m.observeOnSocketWithProvenance(address, source, transport, socketID, generation, "peer-assisted", at)
+}
+
+func (m *reachabilityManager) observeOnSocketWithProvenance(address multiaddr.Multiaddr, source peer.ID, transport, socketID string, generation uint64, provenance string, at time.Time) bool {
 	if address == nil || source == "" {
 		return false
 	}
@@ -120,8 +131,9 @@ func (m *reachabilityManager) observeOnSocket(address multiaddr.Multiaddr, sourc
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if existing, ok := m.observed[key]; ok {
-		changed := existing.NetworkGeneration != m.networkGeneration
+		changed := existing.NetworkGeneration != m.networkGeneration || existing.Provenance != provenance || existing.Transport != transport || existing.SocketID != socketID || existing.SocketGeneration != generation
 		existing.LastObserved = at
+		existing.Provenance = provenance
 		existing.Transport = transport
 		existing.SocketID = socketID
 		existing.SocketGeneration = generation
@@ -140,7 +152,7 @@ func (m *reachabilityManager) observeOnSocket(address multiaddr.Multiaddr, sourc
 		delete(m.observed, oldestKey)
 	}
 	m.observed[key] = ObservedExternalAddress{
-		Address: raw, SourcePeerID: source.String(), Scope: observedScope(address),
+		Address: raw, SourcePeerID: source.String(), Provenance: provenance, Scope: observedScope(address),
 		Status: "observed · unconfirmed", LastObserved: at, Transport: transport,
 		SocketID: socketID, SocketGeneration: generation, NetworkGeneration: m.networkGeneration,
 	}
@@ -323,6 +335,9 @@ func (m *reachabilityManager) snapshot(now time.Time) ReachabilitySnapshot {
 	}
 	for _, item := range m.observed {
 		if now.Sub(item.LastObserved) > reachabilityLifetime || item.LastObserved.After(now.Add(time.Minute)) {
+			continue
+		}
+		if item.Provenance == "peer-assisted" && now.Sub(item.LastObserved) > peerAssistedObservationLifetime {
 			continue
 		}
 		if item.NetworkGeneration != m.networkGeneration {

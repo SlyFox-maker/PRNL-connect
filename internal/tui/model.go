@@ -832,6 +832,9 @@ func (m *model) submit() tea.Cmd {
 		m.addOutput("Mode: " + m.status.Mode + " · Bootstrap: " + m.bootstrapStatus())
 		m.addOutput(fmt.Sprintf("Participants: %d known · %d connected · %d DHT routes", m.participantCount(), m.connectedParticipantCount(), len(m.status.RoutingPeers)))
 		m.addOutput(fmt.Sprintf("Recovery: %s · %d candidates", m.status.Recovery.State, m.status.Recovery.Candidates))
+		if m.status.Recovery.LastFailureClass != "" {
+			m.addOutput("Recovery reason: " + m.status.Recovery.LastFailureClass)
+		}
 		if m.status.Recovery.LastError != "" {
 			m.addOutput("Last recovery error: " + m.status.Recovery.LastError)
 		}
@@ -1979,6 +1982,9 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("STUN public UDP paths %d confirmed", m.status.STUN.PublicQUICCandidates),
 		fmt.Sprintf("STUN traffic          %d requests · %d responses · %d probes · %d failed · %d limited", m.status.STUN.Requests, m.status.STUN.Responses, m.status.STUN.Probes, m.status.STUN.Failures, m.status.STUN.RateLimited),
 	}
+	if m.status.Recovery.LastFailureClass != "" {
+		lines = append(lines, "Recovery reason  "+m.status.Recovery.LastFailureClass)
+	}
 	if m.status.PortMapping.Protocol != "" {
 		lines = append(lines, "Port mapping protocol  "+m.status.PortMapping.Protocol)
 	}
@@ -2323,6 +2329,9 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 	}
 	if info.Recovery.LastError != "" {
 		lines = append(lines, wrapText("Last failure   "+info.Recovery.LastError, width-2)...)
+	}
+	if info.Recovery.LastFailureClass != "" {
+		lines = append(lines, "Failure class  "+info.Recovery.LastFailureClass)
 	}
 	if !info.Recovery.NextAttempt.IsZero() {
 		lines = append(lines, "Next attempt   "+updatedString(info.Recovery.NextAttempt))
@@ -3024,6 +3033,10 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Connection failed"
 	case "recovery-connect-failed":
 		label = "Recovery connection failed"
+	case "recovery-connected":
+		label = "Recovery restored connection"
+	case "peer-assisted-endpoint-observed":
+		label = "Peer-assisted endpoint observed · unverified"
 	case "recovery-address-refreshed":
 		label = "Unverified address hint added"
 	case "reachability-changed":
@@ -3116,6 +3129,9 @@ func formatEvent(at time.Time, event node.Event) string {
 	if event.Kind == "disconnected" && event.ConnectionDetail != "" {
 		label += " · " + event.ConnectionDetail
 	}
+	if event.Kind == "recovery-connected" && event.ConnectionDetail != "" {
+		label += " via " + event.ConnectionDetail
+	}
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)
 	}
@@ -3123,7 +3139,7 @@ func formatEvent(at time.Time, event node.Event) string {
 		label += " · " + event.Err.Error()
 	}
 	style := mutedStyle
-	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" || event.Kind == "recovery-address-refreshed" || event.Kind == "interactive-connectivity-succeeded" || event.Kind == "interactive-invite-accepted" {
+	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" || event.Kind == "recovery-address-refreshed" || event.Kind == "recovery-connected" || event.Kind == "peer-assisted-endpoint-observed" || event.Kind == "interactive-connectivity-succeeded" || event.Kind == "interactive-invite-accepted" {
 		style = connectedStyle
 	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "unavailable") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
 		style = warningStyle

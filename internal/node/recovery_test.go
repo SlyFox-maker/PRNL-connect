@@ -188,6 +188,119 @@ func TestColdLookupSelectionRotatesAcrossHistoricalPeers(t *testing.T) {
 	}
 }
 
+func TestRecoveryCandidateRankingPrioritizesFreshEvidenceAndRotatesHistory(t *testing.T) {
+	now := time.Now()
+	newCandidate := func(record PeerRecord, relay bool, retry retryState) recoveryCandidate {
+		t.Helper()
+		id, err := peer.Decode(record.PeerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return makeRecoveryCandidate(record, id, []multiaddr.Multiaddr{multiaddr.StringCast("/ip4/8.8.8.8/tcp/4001")}, relay, retry, now)
+	}
+
+	manualID, freshID, previousID, relayID := registryTestID(t), registryTestID(t), registryTestID(t), registryTestID(t)
+	manual := newCandidate(PeerRecord{PeerID: manualID, Source: "manual", Confidence: "historical", LastSeen: now.Add(-time.Hour)}, false, retryState{})
+	fresh := newCandidate(PeerRecord{PeerID: freshID, Source: freshID, Confidence: "direct", AddressesObservedAt: now, LastSeen: now}, false, retryState{})
+	previous := newCandidate(PeerRecord{PeerID: previousID, Source: "connection", Confidence: "historical", LastSeen: now.Add(-time.Hour), LastSuccessfulAddresses: []SuccessfulPeerAddress{{Address: "/ip4/8.8.8.8/tcp/4001", LastSuccessful: now.Add(-time.Hour)}}}, false, retryState{})
+	relay := newCandidate(PeerRecord{PeerID: relayID, Source: "connection", Confidence: "historical", LastSeen: now, RoutingAddressHints: []PeerAddressHint{{Address: "/ip4/8.8.8.8/tcp/4001", Source: "control-relay", Received: now, Expires: now.Add(time.Minute)}}}, true, retryState{})
+
+	// A full historical profile set must not crowd out a peer with current
+	// authenticated state. Old entries remain ordered and therefore reachable
+	// by subsequent attempts instead of being permanently discarded.
+	candidates := []recoveryCandidate{previous, relay, manual, fresh}
+	for i := 0; i < 64; i++ {
+		id := registryTestID(t)
+		stale := newCandidate(PeerRecord{PeerID: id, Source: "connection", Confidence: "historical", LastSeen: now.Add(-time.Duration(i+1) * time.Hour), LastConnected: now.Add(-time.Duration(i+1) * time.Hour), AddressesObservedAt: now.Add(-6 * 24 * time.Hour)}, false, retryState{})
+		candidates = append(candidates, stale)
+	}
+	sortRecoveryCandidates(candidates)
+	if candidates[0].id.String() != manualID || candidates[1].id.String() != freshID || candidates[2].id.String() != previousID || candidates[3].id.String() != relayID {
+		t.Fatalf("recovery evidence order = [%s %s %s %s], want explicit, fresh authenticated, recent success, fresh relay", candidates[0].id, candidates[1].id, candidates[2].id, candidates[3].id)
+	}
+
+	oldestID, recentID, unseenID := registryTestID(t), registryTestID(t), registryTestID(t)
+	fair := []recoveryCandidate{
+		newCandidate(PeerRecord{PeerID: recentID, Source: "connection", Confidence: "historical", LastSeen: now.Add(-time.Hour)}, false, retryState{lastAttemptAt: now.Add(-time.Minute)}),
+		newCandidate(PeerRecord{PeerID: oldestID, Source: "connection", Confidence: "historical", LastSeen: now.Add(-time.Hour)}, false, retryState{lastAttemptAt: now.Add(-20 * time.Minute)}),
+		newCandidate(PeerRecord{PeerID: unseenID, Source: "connection", Confidence: "historical", LastSeen: now.Add(-time.Hour)}, false, retryState{}),
+	}
+	sortRecoveryCandidates(fair)
+	if fair[0].id.String() != unseenID || fair[1].id.String() != oldestID || fair[2].id.String() != recentID {
+		t.Fatalf("retry fairness order = [%s %s %s], want unattempted then oldest attempt", fair[0].id, fair[1].id, fair[2].id)
+	}
+}
+
+func TestRecoverySuccessfulEndpointHistoryUsesBoundedAge(t *testing.T) {
+	now := time.Now()
+	id, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		age  time.Duration
+		want uint8
+	}{
+		{name: "five minutes", age: 5 * time.Minute, want: 2},
+		{name: "one hour", age: time.Hour, want: 2},
+		{name: "twenty four hours", age: 24 * time.Hour, want: 2},
+		{name: "past lifetime", age: 24*time.Hour + time.Second, want: 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			record := PeerRecord{PeerID: id.String(), Source: "connection", Confidence: "historical", LastSuccessfulAddresses: []SuccessfulPeerAddress{{Address: "/ip4/8.8.8.8/tcp/4001", LastSuccessful: now.Add(-test.age)}}}
+			candidate := makeRecoveryCandidate(record, id, []multiaddr.Multiaddr{multiaddr.StringCast("/ip4/8.8.8.8/tcp/4001")}, false, retryState{}, now)
+			if candidate.priority != test.want {
+				t.Fatalf("priority for successful endpoint age %s = %d, want %d", test.age, candidate.priority, test.want)
+			}
+		})
+	}
+}
+
+func TestRecoveryFailureClassificationUsesNativeLibp2pCauses(t *testing.T) {
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{swarm.ErrDialBackoff, "libp2p dial backoff"},
+		{swarm.ErrDialRefusedBlackHole, "libp2p UDP black-hole suppression"},
+		{swarm.ErrNoAddresses, "no usable endpoint"},
+		{context.DeadlineExceeded, "connection attempt timed out"},
+		{errors.New("coordinator is not connected to target"), "coordinator unavailable for target"},
+		{errors.New("connection refused"), "connection attempt failed"},
+	}
+	for _, test := range tests {
+		if got := recoveryFailureClass(test.err); got != test.want {
+			t.Errorf("recoveryFailureClass(%v) = %q, want %q", test.err, got, test.want)
+		}
+	}
+}
+
+func TestRecoveryUnavailableReasonSeparatesUnknownStaleAndPolicyRejected(t *testing.T) {
+	now := time.Now()
+	local := registryTestID(t)
+	registry := newRegistry(local)
+	n := &Node{registry: registry, recoveryPolicy: &recoveryAddressPolicy{}}
+	if class, _ := n.recoveryUnavailableReason(now); class != "no known peers" {
+		t.Fatalf("empty registry class = %q, want no known peers", class)
+	}
+	staleID := registryTestID(t)
+	registry.mu.Lock()
+	registry.peers[staleID] = PeerRecord{PeerID: staleID, Source: "connection", Confidence: "historical", LastSeen: now, AddressesObservedAt: now.Add(-peerLifetime - time.Hour), Addresses: []string{"/ip4/8.8.8.8/tcp/4001"}}
+	registry.mu.Unlock()
+	if class, _ := n.recoveryUnavailableReason(now); class != "stale endpoint" {
+		t.Fatalf("stale registry class = %q, want stale endpoint", class)
+	}
+
+	privateID := registryTestID(t)
+	registry.mu.Lock()
+	registry.peers[privateID] = PeerRecord{PeerID: privateID, Source: "gossip", Confidence: "indirect", LastSeen: now, AddressesObservedAt: now, Addresses: []string{"/ip4/10.249.248.247/tcp/4001"}}
+	registry.mu.Unlock()
+	if class, _ := n.recoveryUnavailableReason(now); class != "address rejected by recovery policy" {
+		t.Fatalf("policy-rejected registry class = %q, want address rejected by recovery policy", class)
+	}
+}
+
 func TestHistoricalPeerHintFromAuthenticatedNeighborRemainsEntryPointCandidate(t *testing.T) {
 	now := time.Now()
 	target, source := registryTestID(t), registryTestID(t)
