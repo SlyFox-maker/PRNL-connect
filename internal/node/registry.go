@@ -431,7 +431,7 @@ func validRoutingHintSource(source string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(source, "invite-v2/") {
-	case "listener", "autonat", "identify", "distributed-stun", "port-mapping", "relay-reservation", "authenticated-history":
+	case "listener", "autonat", "identify", "peer-assisted", "distributed-stun", "external-stun", "port-mapping", "relay-reservation", "authenticated-history":
 		return true
 	default:
 		return false

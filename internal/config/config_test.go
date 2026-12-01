@@ -21,6 +21,28 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.PortMappingMode != "enabled" {
 		t.Fatalf("research default port mapping mode = %q, want enabled", cfg.PortMappingMode)
 	}
+	if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian {
+		t.Fatalf("external STUN must be disabled by default: %+v", cfg)
+	}
+}
+
+func TestParseExternalSTUNPolicyAndProviders(t *testing.T) {
+	cfg, err := Parse([]string{"-external-stun-mode", "auto", "-external-stun-provider", "stun.example.net:3478", "-external-stun-provider", "ru@stun.example.ru:3478", "-external-stun-allow-russian"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ExternalSTUNMode != "auto" || !cfg.ExternalSTUNAllowRussian || len(cfg.ExternalSTUNProviders) != 2 {
+		t.Fatalf("external STUN flags not applied: %+v", cfg)
+	}
+	if _, err := Parse([]string{"-external-stun-mode", "always"}); err == nil {
+		t.Fatal("unknown external STUN mode accepted")
+	}
+	if _, err := Parse([]string{"-external-stun-provider", "stun.example.net:3478", "-external-stun-provider", "bad@stun.example.net:3478"}); err == nil {
+		t.Fatal("unknown provider classification accepted")
+	}
+	if _, err := Parse([]string{"-external-stun-provider", "stun.example.net:3478x"}); err == nil {
+		t.Fatal("nonnumeric STUN port accepted")
+	}
 }
 
 func TestParseBootstrapDefaultsToPort4001(t *testing.T) {

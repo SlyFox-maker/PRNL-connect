@@ -65,7 +65,7 @@ func (n *Node) runReachability(sub event.Subscription) {
 					}
 				}
 				if changed {
-					n.emit(Event{Kind: "external-address-observed", PeerID: value.Peer, Connections: n.ConnectionCount()})
+					n.emit(Event{Kind: "external-address-observed", PeerID: value.Peer, Connections: n.ConnectionCount(), ConnectionDetail: "Identify observation · unverified"})
 				}
 			}
 			if autoNATResult {
@@ -102,6 +102,9 @@ func (n *Node) pollNetworkChange() {
 		return
 	}
 	n.reachability.setNetworkGeneration(change.status.Generation)
+	if n.externalSTUN != nil {
+		n.externalSTUN.invalidateNetwork()
+	}
 	if change.initial {
 		n.refreshCoordinationCandidates()
 		return

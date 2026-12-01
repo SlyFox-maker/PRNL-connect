@@ -15,6 +15,8 @@ func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
 		RelayMode:   "auto", RelayMaxReservations: 9, RelayMaxCircuits: 5,
 		RelayCircuitsPerPeer: 2, RelayReservationTTL: time.Hour,
 		RelayCircuitDuration: time.Minute, RelayCircuitBytes: 8192,
+		ExternalSTUNMode: "auto", ExternalSTUNAllowRussian: true, ExternalSTUNDenyRussian: false,
+		ExternalSTUNProviders: []string{"stun.example.net:3478", "ru@stun.example.ru:3478"},
 	}
 	if err := SaveLastRun(first); err != nil {
 		t.Fatal(err)
@@ -30,7 +32,7 @@ func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("load startup config: found=%t err=%v", found, err)
 	}
-	if got.Profile != "peer-b" || got.IdentityPath != second.IdentityPath || got.RelayMode != "disabled" || !reflect.DeepEqual(got.EntryPoints, second.EntryPoints) || got.NetworkID != NetworkID {
+	if got.Profile != "peer-b" || got.IdentityPath != second.IdentityPath || got.RelayMode != "disabled" || !reflect.DeepEqual(got.EntryPoints, second.EntryPoints) || got.NetworkID != NetworkID || got.ExternalSTUNMode != "auto" || !got.ExternalSTUNAllowRussian || !reflect.DeepEqual(got.ExternalSTUNProviders, first.ExternalSTUNProviders) {
 		t.Fatalf("startup config did not restore selected profile: %#v", got)
 	}
 }

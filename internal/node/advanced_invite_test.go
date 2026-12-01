@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 		t.Fatal(err)
 	}
 	n, err := StartWithOptions(context.Background(), key, Options{
-		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"}, STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +71,21 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 	}
 	peerAssistedAddress := multiaddr.StringCast("/ip4/9.9.9.9/tcp/4102")
 	n.reachability.observePeerAssisted(peerAssistedAddress, peerAssistedObserver, tcpTransport, "", 0, now)
+	// Internal observations must suppress cached external endpoints entirely.
+	quicSocket := -1
+	for index := range n.stunLocalSockets {
+		if strings.Contains(n.stunLocalSockets[index], "/udp/") {
+			quicSocket = index
+			break
+		}
+	}
+	if quicSocket < 0 {
+		t.Fatal("node did not retain a shared QUIC UDP socket")
+	}
+	external := n.makeExternalObservation("fake-provider:3478", &net.UDPAddr{IP: net.IPv4(8, 8, 4, 4), Port: 4103}, time.Millisecond, quicSocket, 0)
+	n.externalSTUN.mu.Lock()
+	n.externalSTUN.observations[external.SocketID] = external
+	n.externalSTUN.mu.Unlock()
 	value, err := n.CreateAdvancedInvite()
 	if err != nil {
 		t.Fatalf("fresh own Identify observation did not produce an invite: %v", err)
@@ -81,7 +97,7 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 		t.Fatalf("collector did not include both fresh Identify and peer-assisted observations: %+v", value.Candidates)
 	}
 	for _, candidate := range value.Candidates {
-		if candidate.Source != "identify" || candidate.Claim != "observed-unverified" || candidate.NetworkEpoch != 0 {
+		if candidate.Source != "identify" && candidate.Source != "peer-assisted" || candidate.Claim != "observed-unverified" || candidate.NetworkEpoch != 0 {
 			t.Fatalf("collector changed unverified observation provenance: %+v", candidate)
 		}
 	}

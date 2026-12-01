@@ -2,9 +2,13 @@ package stunservice
 
 import (
 	"context"
+	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/pion/stun/v3"
 )
 
 func TestBindingProbeUsesSharedPacketSocket(t *testing.T) {
@@ -82,6 +86,91 @@ func TestMalformedAndOversizeDatagramsReceiveNoReply(t *testing.T) {
 		if _, err := client.Read(response[:]); err == nil {
 			t.Fatal("malformed or oversized datagram received a response")
 		}
+	}
+}
+
+func TestProbeRejectsWrongTransactionIDAndWrongResponseSource(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		wrongTxID bool
+		wrongFrom bool
+	}{
+		{name: "transaction id", wrongTxID: true},
+		{name: "response source", wrongFrom: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			shared, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				_ = shared.Close()
+				t.Fatal(err)
+			}
+			spoof, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				_ = shared.Close()
+				_ = provider.Close()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = shared.Close()
+				_ = provider.Close()
+				_ = spoof.Close()
+			})
+			svc, err := New(context.Background(), []net.PacketConn{shared}, ModeDisabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+
+			responseDone := make(chan error, 1)
+			go func() {
+				buffer := make([]byte, 2048)
+				_ = provider.SetReadDeadline(time.Now().Add(time.Second))
+				n, source, err := provider.ReadFromUDP(buffer)
+				if err != nil {
+					responseDone <- err
+					return
+				}
+				request := stun.New()
+				if err := stun.Decode(buffer[:n], request); err != nil {
+					responseDone <- err
+					return
+				}
+				response := stun.New()
+				if err := response.Build(request, stun.BindingSuccess, &stun.XORMappedAddress{IP: net.IPv4(8, 8, 8, 8), Port: source.Port}); err != nil {
+					responseDone <- err
+					return
+				}
+				sender := provider
+				if test.wrongTxID {
+					response.Raw[8] ^= 0xff
+				}
+				if test.wrongFrom {
+					sender = spoof
+				}
+				_, err = sender.WriteToUDP(response.Raw, source)
+				responseDone <- err
+			}()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+			defer cancel()
+			_, _, err = svc.Probe(ctx, 0, provider.LocalAddr().(*net.UDPAddr))
+			if err == nil {
+				t.Fatal("invalid response was accepted")
+			}
+			if test.wrongFrom && !strings.Contains(err.Error(), "source did not match") {
+				t.Fatalf("wrong source was not classified: %v", err)
+			}
+			if test.wrongTxID && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("wrong transaction response should be ignored until timeout: %v", err)
+			}
+			if err := <-responseDone; err != nil {
+				t.Fatalf("fake provider response: %v", err)
+			}
+		})
 	}
 }
 

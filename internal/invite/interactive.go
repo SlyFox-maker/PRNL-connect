@@ -643,8 +643,9 @@ func validateInteractiveCandidate(candidate InviteCandidate, expected peer.ID, i
 	} else {
 		wantClaim := map[string]string{
 			"listener": "observed-unverified", "autonat": "confirmed-for-address",
-			"identify": "observed-unverified", "distributed-stun": "observed-unverified",
-			"port-mapping": "mapped-unverified", "relay-reservation": "active-relay-unverified",
+			"identify": "observed-unverified", "peer-assisted": "observed-unverified", "distributed-stun": "observed-unverified",
+			"external-stun": "observed-unverified",
+			"port-mapping":  "mapped-unverified", "relay-reservation": "active-relay-unverified",
 			"authenticated-history": "historical-authenticated",
 		}[candidate.Source]
 		if wantClaim == "" || candidate.Claim != wantClaim {

@@ -75,6 +75,36 @@ func TestAdvancedInviteCanonicalSignedRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAdvancedInvitePeerAssistedAndExternalSTUNSourcesRoundTrip(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	peerAssisted := candidateForTest(t, id, "/ip4/8.8.8.8/udp/4101/quic-v1/p2p/", "quic-v1", "ipv4", "peer-assisted", "observed-unverified", now)
+	external := candidateForTest(t, id, "/ip4/9.9.9.9/udp/4102/quic-v1/p2p/", "quic-v1", "ipv4", "external-stun", "observed-unverified", now)
+	value, err := NewAdvancedInvite(key, "test", []string{"/pornaul/control/1.0.0"}, []string{"quic-v1"}, nil, nil, 1, []InviteCandidate{peerAssisted, external}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := FormatAdvancedInviteURI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseAdvancedInviteURI(uri, now.Add(time.Second))
+	if err != nil || parsed.Candidates[0].Source != "peer-assisted" || parsed.Candidates[1].Source != "external-stun" {
+		t.Fatalf("candidate sources did not round-trip: %+v, %v", parsed.Candidates, err)
+	}
+	parsed.Candidates[1].Source = "identify"
+	if err := VerifyAdvancedInvite(parsed, now); err == nil {
+		t.Fatal("tampered external candidate source was accepted")
+	}
+}
+
 func TestAdvancedInviteRejectsTamperingKeyMismatchAndNonCanonicalJSON(t *testing.T) {
 	key, _, err := crypto.GenerateEd25519Key(nil)
 	if err != nil {

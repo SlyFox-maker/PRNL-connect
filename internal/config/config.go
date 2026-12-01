@@ -5,8 +5,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,6 +46,10 @@ type Config struct {
 	HolePunchLocalTest          bool
 	STUNMode                    string
 	STUNDiagnostic              bool
+	ExternalSTUNMode            string
+	ExternalSTUNAllowRussian    bool
+	ExternalSTUNDenyRussian     bool
+	ExternalSTUNProviders       []string
 }
 
 type listenFlag []string
@@ -58,6 +64,19 @@ func (l *listenFlag) Set(value string) error {
 		}
 		*l = append(*l, address)
 	}
+	return nil
+}
+
+type stringListFlag []string
+
+func (l *stringListFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *stringListFlag) Set(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return errors.New("provider endpoint must not be empty")
+	}
+	*l = append(*l, value)
 	return nil
 }
 
@@ -89,6 +108,11 @@ func Parse(args []string) (Config, error) {
 	holePunchLocalTest := flags.Bool("hole-punch-local-test", false, "diagnostic: exercise DCUtR on loopback after a relay connection")
 	stunMode := flags.String("stun-mode", "auto", "Distributed STUN service policy: auto, enabled, or disabled")
 	stunDiagnostic := flags.Bool("stun-diagnostic", false, "allow one-shot STUN probes of explicitly selected connected peers for local testing")
+	externalSTUNMode := flags.String("external-stun-mode", "disabled", "External STUN fallback: disabled, auto, or manual")
+	externalSTUNAllowRussian := flags.Bool("external-stun-allow-russian", false, "explicitly allow Russian external STUN providers (off by default)")
+	externalSTUNDenyRussian := flags.Bool("external-stun-deny-russian", false, "prohibit Russian external STUN providers regardless of other settings")
+	var externalSTUNProviders stringListFlag
+	flags.Var(&externalSTUNProviders, "external-stun-provider", "custom STUN endpoint host:port; prefix with ru@ to classify as Russian; may be repeated")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
 	}
@@ -152,7 +176,53 @@ func Parse(args []string) (Config, error) {
 	if *stunMode != "auto" && *stunMode != "enabled" && *stunMode != "disabled" {
 		return Config{}, errors.New("-stun-mode must be auto, enabled, or disabled")
 	}
-	cfg := Config{ListenAddresses: addresses, PortMappingMode: DefaultPortMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
+	if *externalSTUNMode != "disabled" && *externalSTUNMode != "auto" && *externalSTUNMode != "manual" {
+		return Config{}, errors.New("-external-stun-mode must be disabled, auto, or manual")
+	}
+	if len(externalSTUNProviders) > 8 {
+		return Config{}, errors.New("at most 8 custom external STUN providers are supported")
+	}
+	for _, provider := range externalSTUNProviders {
+		endpoint := strings.TrimPrefix(provider, "ru@")
+		if strings.Contains(provider, "@") && !strings.HasPrefix(provider, "ru@") {
+			return Config{}, fmt.Errorf("invalid external STUN provider classification %q", provider)
+		}
+		if err := validateExternalSTUNEndpoint(endpoint); err != nil {
+			return Config{}, fmt.Errorf("invalid external STUN provider %q: %w", provider, err)
+		}
+	}
+	cfg := Config{ListenAddresses: addresses, PortMappingMode: DefaultPortMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders)}
+	if *profile != "" {
+		var explicitExternalMode, explicitRussianAllow, explicitRussianDeny, explicitExternalProviders bool
+		flags.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "external-stun-mode":
+				explicitExternalMode = true
+			case "external-stun-allow-russian":
+				explicitRussianAllow = true
+			case "external-stun-deny-russian":
+				explicitRussianDeny = true
+			case "external-stun-provider":
+				explicitExternalProviders = true
+			}
+		})
+		if saved, found, err := LoadProfile(*profile); err != nil {
+			return Config{}, fmt.Errorf("load profile %q: %w", *profile, err)
+		} else if found {
+			if !explicitExternalMode && saved.ExternalSTUNMode != "" {
+				cfg.ExternalSTUNMode = saved.ExternalSTUNMode
+			}
+			if !explicitRussianAllow {
+				cfg.ExternalSTUNAllowRussian = saved.ExternalSTUNAllowRussian
+			}
+			if !explicitRussianDeny {
+				cfg.ExternalSTUNDenyRussian = saved.ExternalSTUNDenyRussian
+			}
+			if !explicitExternalProviders {
+				cfg.ExternalSTUNProviders = slices.Clone(saved.ExternalSTUNProviders)
+			}
+		}
+	}
 	if strings.HasPrefix(strings.ToLower(cfg.BootstrapPeer), ConnectURIScheme+":") {
 		target, err := ParseConnectTarget(cfg.BootstrapPeer)
 		if err != nil {
@@ -209,9 +279,25 @@ func DefaultPeerConfig() (Config, error) {
 		Profile:         "default",
 		NetworkID:       NetworkID, RelayMode: "auto",
 		STUNMode:             "auto",
+		ExternalSTUNMode:     "disabled",
 		RelayMaxReservations: 128, RelayMaxCircuits: 16, RelayCircuitsPerPeer: 4,
 		RelayReservationTTL: time.Hour, RelayCircuitDuration: 2 * time.Minute, RelayCircuitBytes: 128 * 1024,
 	}, nil
+}
+
+func validateExternalSTUNEndpoint(endpoint string) error {
+	host, portText, err := net.SplitHostPort(endpoint)
+	if err != nil || host == "" || portText == "" {
+		return errors.New("expected host:port")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("invalid UDP port")
+	}
+	if strings.ContainsAny(host, "/\\ \t\r\n") {
+		return errors.New("invalid host")
+	}
+	return nil
 }
 
 func MergeEntryPoints(config Config, points []string) Config {

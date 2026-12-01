@@ -28,6 +28,10 @@ type recentConfig struct {
 	RelayCircuitDuration        string   `json:"relay_circuit_duration,omitempty"`
 	RelayCircuitBytes           int64    `json:"relay_circuit_bytes,omitempty"`
 	STUNMode                    string   `json:"stun_mode,omitempty"`
+	ExternalSTUNMode            string   `json:"external_stun_mode,omitempty"`
+	ExternalSTUNAllowRussian    bool     `json:"external_stun_allow_russian,omitempty"`
+	ExternalSTUNDenyRussian     bool     `json:"external_stun_deny_russian,omitempty"`
+	ExternalSTUNProviders       []string `json:"external_stun_providers,omitempty"`
 }
 
 type activeProfileConfig struct {
@@ -186,6 +190,10 @@ func loadRecentRun(path string) (*Config, error) {
 		RelayCircuitsPerPeer:        saved.RelayCircuitsPerPeer,
 		RelayCircuitBytes:           saved.RelayCircuitBytes,
 		STUNMode:                    saved.STUNMode,
+		ExternalSTUNMode:            saved.ExternalSTUNMode,
+		ExternalSTUNAllowRussian:    saved.ExternalSTUNAllowRussian,
+		ExternalSTUNDenyRussian:     saved.ExternalSTUNDenyRussian,
+		ExternalSTUNProviders:       append([]string(nil), saved.ExternalSTUNProviders...),
 	}
 	if saved.RelayCircuitDuration != "" {
 		cfg.RelayCircuitDuration, err = time.ParseDuration(saved.RelayCircuitDuration)
@@ -293,6 +301,10 @@ func saveRecentRun(path string, cfg Config) error {
 		RelayCircuitDuration:        cfg.RelayCircuitDuration.String(),
 		RelayCircuitBytes:           cfg.RelayCircuitBytes,
 		STUNMode:                    cfg.STUNMode,
+		ExternalSTUNMode:            cfg.ExternalSTUNMode,
+		ExternalSTUNAllowRussian:    cfg.ExternalSTUNAllowRussian,
+		ExternalSTUNDenyRussian:     cfg.ExternalSTUNDenyRussian,
+		ExternalSTUNProviders:       append([]string(nil), cfg.ExternalSTUNProviders...),
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode recent settings: %w", err)

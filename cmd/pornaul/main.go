@@ -21,7 +21,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.13.4"
+const version = "0.5.13.4.1"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -144,6 +144,9 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 	if cfg.STUNMode == "" {
 		cfg.STUNMode = "auto"
 	}
+	if cfg.ExternalSTUNMode == "" {
+		cfg.ExternalSTUNMode = "disabled"
+	}
 	if cfg.PortMappingMode == "" {
 		cfg.PortMappingMode = config.DefaultPortMappingMode
 	}
@@ -191,6 +194,7 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 			EntryPoints:         cfg.EntryPoints,
 			Version:             version,
 			STUNMode:            cfg.STUNMode,
+			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders},
 			STUNDiagnostic:      cfg.STUNDiagnostic,
 			RegistryPath:        registryPath,
 			Relay:               cfg.Relay,
@@ -336,7 +340,10 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 	if hp.LocalTest {
 		fmt.Println("LOCAL DCUtR TEST MODE: loopback addresses used only for this test")
 	}
-	fmt.Println("Headless session commands: invite interactive · accept <URI> · confirm <URI> · connect-session <URI> · session status/start/cancel/refresh")
+	external := peer.Snapshot().ExternalSTUN
+	externalProviders := append([]string{"stun.cloudflare.com:3478"}, external.Policy.CustomServers...)
+	fmt.Printf("External STUN: mode=%s; providers=%s; Russian allowed=%t; Russian denied=%t; fresh observations=%d; last=%s\n", external.Policy.Mode, strings.Join(externalProviders, ", "), external.Policy.AllowRussian, external.Policy.DenyRussian, len(external.Observations), external.LastResult)
+	fmt.Println("Headless commands: stun external · invite v2 · invite interactive · accept <URI> · confirm <URI> · connect-session <URI> · session status/start/cancel/refresh")
 	headlessCtx, cancel := context.WithCancel(ctx)
 	commandsDone := make(chan struct{})
 	go logEvents(headlessCtx, peer, peer.Events())
@@ -437,14 +444,50 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 			}
 			switch strings.ToLower(args[0]) {
 			case "help":
-				fmt.Fprintln(output, "invite interactive | accept <Invite-URI> | confirm <Accept-URI> | connect-session <Confirm-URI>")
-				fmt.Fprintln(output, "session status | session start <id> | session cancel <id> | session refresh | exit")
-			case "invite":
-				if len(args) != 2 || !strings.EqualFold(args[1], "interactive") {
-					fmt.Fprintln(output, "Usage: invite interactive")
+				fmt.Fprintln(output, "invite v2 | invite interactive | accept <Invite-URI> | confirm <Accept-URI> | connect-session <Confirm-URI>")
+				fmt.Fprintln(output, "stun external (one-shot user-enabled request) | session status | session start <id> | session cancel <id> | session refresh | exit")
+			case "stun":
+				if len(args) != 2 || !strings.EqualFold(args[1], "external") {
+					fmt.Fprintln(output, "Usage: stun external")
 					continue
 				}
-				token, session, err := core.CreateInteractiveInvite()
+				if err := core.RequestExternalSTUN(ctx); err != nil {
+					fmt.Fprintln(output, "External STUN failed:", err)
+					continue
+				}
+				state := core.Snapshot().ExternalSTUN
+				for _, observation := range state.Observations {
+					fmt.Fprintf(output, "Observed-unverified endpoint: %s · %s · RTT=%s · expires=%s\n", observation.Provider, observation.Endpoint, observation.RTT, observation.ExpiresAt.Format(time.RFC3339))
+				}
+			case "invite":
+				if len(args) == 2 && strings.EqualFold(args[1], "v2") {
+					value, err := core.CreateAdvancedInviteContext(ctx)
+					if err != nil {
+						fmt.Fprintln(output, "Advanced Invite failed:", err)
+						continue
+					}
+					token, err := config.FormatAdvancedInviteURI(value)
+					if err != nil {
+						fmt.Fprintln(output, "Advanced Invite encoding failed:", err)
+						continue
+					}
+					fmt.Fprintf(output, "Advanced Invite · %d candidate(s) · claims are not reachability proof\nPRNLCONNECT_URI=%s\n", len(value.Candidates), token)
+					continue
+				}
+				if len(args) != 2 || !strings.EqualFold(args[1], "interactive") {
+					fmt.Fprintln(output, "Usage: invite v2 | invite interactive")
+					continue
+				}
+				var token string
+				var session invite.InteractiveSession
+				var err error
+				if ctxCore, ok := any(core).(interface {
+					CreateInteractiveInviteContext(context.Context) (string, invite.InteractiveSession, error)
+				}); ok {
+					token, session, err = ctxCore.CreateInteractiveInviteContext(ctx)
+				} else {
+					token, session, err = core.CreateInteractiveInvite()
+				}
 				if err != nil {
 					fmt.Fprintln(output, "Interactive Invite failed:", err)
 					continue
@@ -455,7 +498,16 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 					fmt.Fprintln(output, "Usage: accept <interactive-Invite-URI>")
 					continue
 				}
-				token, session, err := core.AcceptInteractiveInvite(args[1])
+				var token string
+				var session invite.InteractiveSession
+				var err error
+				if ctxCore, ok := any(core).(interface {
+					AcceptInteractiveInviteContext(context.Context, string) (string, invite.InteractiveSession, error)
+				}); ok {
+					token, session, err = ctxCore.AcceptInteractiveInviteContext(ctx, args[1])
+				} else {
+					token, session, err = core.AcceptInteractiveInvite(args[1])
+				}
 				if err != nil {
 					fmt.Fprintln(output, "Interactive Invite rejected:", err)
 					continue
@@ -619,6 +671,22 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 				fmt.Printf("STUN observation received from %s RTT=%s (unverified)\n", event.PeerID, event.RTT)
 			case "stun-probe-failed":
 				fmt.Printf("STUN probe failed for %s: %v\n", event.PeerID, event.Err)
+			case "external-stun-started":
+				fmt.Printf("External STUN one-shot started: %s\n", event.ConnectionDetail)
+			case "external-stun-succeeded":
+				fmt.Println("External STUN returned observed-unverified endpoint(s)")
+			case "external-stun-failed", "external-stun-cancelled":
+				fmt.Printf("External STUN %s: %v\n", strings.TrimPrefix(event.Kind, "external-stun-"), event.Err)
+			case "peer-assisted-request", "peer-assisted-response", "peer-assisted-request-failed":
+				fmt.Printf("Peer-assisted observation %s: %s", strings.TrimPrefix(event.Kind, "peer-assisted-"), event.PeerID)
+				if event.Err != nil {
+					fmt.Printf(" (%v)", event.Err)
+				}
+				fmt.Println()
+			case "external-address-observed":
+				fmt.Printf("Identify observation received from %s (unverified)\n", event.PeerID)
+			case "invite-candidates-selected":
+				fmt.Printf("Invite candidate provenance: %s\n", strings.Join(event.CandidateSources, ", "))
 			case "relay-reservation-established":
 				fmt.Printf("Relay reservation established: %s\n", event.PeerID)
 				if path := peer.Snapshot().Relay.ForcedAddress; path != "" {

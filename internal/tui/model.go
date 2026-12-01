@@ -88,6 +88,18 @@ type interactiveInviteCore interface {
 	StartInteractiveSession(context.Context, string) (invite.InteractiveSession, error)
 	CancelInteractiveSession(string) bool
 }
+type interactiveInviteContextCore interface {
+	CreateInteractiveInviteContext(context.Context) (string, invite.InteractiveSession, error)
+	AcceptInteractiveInviteContext(context.Context, string) (string, invite.InteractiveSession, error)
+}
+type advancedInviteContextCreator interface {
+	CreateAdvancedInviteContext(context.Context) (config.AdvancedInvite, error)
+}
+
+type externalSTUNController interface {
+	SetExternalSTUNPolicy(context.Context, node.ExternalSTUNPolicy) error
+	RequestExternalSTUN(context.Context) error
+}
 
 type networkEventMsg struct{ event node.Event }
 type tickMsg struct{}
@@ -121,6 +133,14 @@ type interactiveSessionResultMsg struct {
 	session invite.InteractiveSession
 	err     error
 }
+type inviteCreateResultMsg struct {
+	operation string
+	advanced  config.AdvancedInvite
+	token     string
+	session   invite.InteractiveSession
+	err       error
+}
+type externalSTUNResultMsg struct{ err error }
 
 type interactiveConfirmReview struct {
 	raw     string
@@ -128,10 +148,11 @@ type interactiveConfirmReview struct {
 	session invite.InteractiveSession
 }
 type roleResultMsg struct {
-	role    string
-	enabled bool
-	mode    string
-	err     error
+	role           string
+	enabled        bool
+	mode           string
+	err            error
+	externalPolicy *node.ExternalSTUNPolicy
 }
 type networkResultMsg struct {
 	operation string
@@ -374,6 +395,43 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refresh()
 		return m, nil
+	case inviteCreateResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Invite " + msg.operation + " failed: " + msg.err.Error()))
+			return m, nil
+		}
+		if msg.operation == "v2" {
+			link, err := config.FormatAdvancedInviteURI(msg.advanced)
+			if err != nil {
+				m.addOutput(errorStyle.Render("Cannot encode Advanced Invite: " + err.Error()))
+				return m, nil
+			}
+			m.addOutput(strings.Join(advancedInviteSummary(msg.advanced), " · "))
+			m.addOutput(fmt.Sprintf("Advanced Invite size: %d bytes", len(link)))
+			m.addOutput(warningStyle.Render("Signed candidate claims do not prove reachability; sharing discloses the listed public endpoints."))
+			return m, copyClipboardCmd(m.ctx, m.clipboard, link)
+		}
+		if msg.operation == "interactive" {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite created · %d fresh candidate(s) · session %s · earliest candidate %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil))))
+			m.addOutput(warningStyle.Render("The recipient receives signed candidate hints only; both sides must confirm before network activity."))
+			return m, copyClipboardCmd(m.ctx, m.clipboard, msg.token)
+		}
+		if msg.operation == "accept" {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Invite accepted · %s · %d signed candidates · session %s · earliest candidate %s", shortID(peer.ID(msg.session.PeerID)), msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil))))
+			m.addOutput(warningStyle.Render("No network request was made. Send this Accept to the Invite initiator."))
+		} else {
+			m.addOutput(fmt.Sprintf("Fresh Invite created · %d current candidate(s) · session %s · earliest candidate %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil)))
+		}
+		return m, copyClipboardCmd(m.ctx, m.clipboard, msg.token)
+	case externalSTUNResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("External STUN failed: " + msg.err.Error()))
+		} else {
+			m.refresh()
+			count := len(m.status.ExternalSTUN.Observations)
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("External STUN completed · %d observed-unverified QUIC endpoint(s)", count)))
+		}
+		return m, nil
 	case roleResultMsg:
 		m.rolePending = false
 		if msg.err != nil {
@@ -385,6 +443,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.settings.STUNMode = msg.mode
 			} else if msg.role == "bootstrap" {
 				m.settings.Bootstrap = msg.enabled
+			} else if msg.role == "external-stun" && msg.externalPolicy != nil {
+				m.settings.ExternalSTUNMode = msg.externalPolicy.Mode
+				m.settings.ExternalSTUNAllowRussian = msg.externalPolicy.AllowRussian
+				m.settings.ExternalSTUNDenyRussian = msg.externalPolicy.DenyRussian
+				m.settings.ExternalSTUNProviders = slices.Clone(msg.externalPolicy.CustomServers)
 			}
 			if m.settings.Profile != "" {
 				if err := config.SaveLastRun(m.settings); err != nil {
@@ -790,7 +853,7 @@ func (m *model) moveSelection(delta int) {
 			m.selectedEvent = clamp(m.selectedEvent+delta, 0, len(m.events)-1)
 		}
 	case tabSettings:
-		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 3)
+		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 6)
 	case tabTopology:
 		m.moveTopologySelection(delta)
 	}
@@ -820,7 +883,7 @@ func (m *model) submit() tea.Cmd {
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all> · Peer numbers stay stable for this session.")
 		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive] · accept <interactive-invite> · confirm <interactive-accept> · connect-session <confirm-token>")
-		m.addOutput("session status · session cancel <id> · session refresh · coordinate <number|peer-id> · stun <peer> · network import/export · dht · clear · exit")
+		m.addOutput("session status · session cancel <id> · session refresh · coordinate <number|peer-id> · stun <peer|external> · network import/export · dht · clear · exit")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -958,14 +1021,20 @@ func (m *model) submit() tea.Cmd {
 			m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
 			return nil
 		}
-		acceptURI, session, err := api.AcceptInteractiveInvite(args[0])
-		if err != nil {
-			m.addOutput(errorStyle.Render("Interactive Invite rejected: " + err.Error()))
-			return nil
+		m.addOutput("Refreshing local candidates and preparing Interactive Accept…")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+			defer cancel()
+			var token string
+			var session invite.InteractiveSession
+			var err error
+			if contextual, ok := m.core.(interactiveInviteContextCore); ok {
+				token, session, err = contextual.AcceptInteractiveInviteContext(ctx, args[0])
+			} else {
+				token, session, err = api.AcceptInteractiveInvite(args[0])
+			}
+			return inviteCreateResultMsg{operation: "accept", token: token, session: session, err: err}
 		}
-		m.addOutput(connectedStyle.Render(fmt.Sprintf("Invite accepted · %s · %d signed candidates · session %s · earliest candidate %s", shortID(peer.ID(session.PeerID)), session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil))))
-		m.addOutput(warningStyle.Render("No network request was made. Send this Accept to the Invite initiator."))
-		return copyClipboardCmd(m.ctx, m.clipboard, acceptURI)
 	case "confirm":
 		if len(args) != 1 {
 			m.addOutput(errorStyle.Render("Usage: confirm <interactive-Accept-URI>"))
@@ -1038,19 +1107,43 @@ func (m *model) submit() tea.Cmd {
 				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
 				return nil
 			}
-			uri, session, err := api.CreateInteractiveInvite()
-			if err != nil {
-				m.addOutput(errorStyle.Render("Candidate refresh failed: " + err.Error()))
-				return nil
+			m.addOutput("Refreshing Interactive Invite candidates…")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+				defer cancel()
+				var uri string
+				var session invite.InteractiveSession
+				var err error
+				if contextual, ok := m.core.(interactiveInviteContextCore); ok {
+					uri, session, err = contextual.CreateInteractiveInviteContext(ctx)
+				} else {
+					uri, session, err = api.CreateInteractiveInvite()
+				}
+				return inviteCreateResultMsg{operation: "refresh", token: uri, session: session, err: err}
 			}
-			m.addOutput(fmt.Sprintf("Fresh Invite created · %d current candidate(s) · session %s · earliest candidate %s", session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil)))
-			return copyClipboardCmd(m.ctx, m.clipboard, uri)
 		}
 		m.addOutput(errorStyle.Render("Usage: session status | session start <id> | session cancel <id> | session refresh"))
 		return nil
 	case "stun":
+		if len(args) == 1 && strings.EqualFold(args[0], "external") {
+			controller, ok := m.core.(externalSTUNController)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support external STUN."))
+				return nil
+			}
+			if m.status.ExternalSTUN.Policy.Mode == "disabled" {
+				m.addOutput(errorStyle.Render("External STUN is disabled. Enable it in Settings first."))
+				return nil
+			}
+			m.addOutput("Sending a one-shot minimal Binding request from the shared QUIC UDP socket…")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
+				defer cancel()
+				return externalSTUNResultMsg{err: controller.RequestExternalSTUN(ctx)}
+			}
+		}
 		if len(args) != 1 {
-			m.addOutput(errorStyle.Render("Usage: stun <number|peer-id> (requires -stun-diagnostic)"))
+			m.addOutput(errorStyle.Render("Usage: stun <number|peer-id> (diagnostic) | stun external"))
 			return nil
 		}
 		id, err := m.resolvePeer(args[0])
@@ -1123,14 +1216,20 @@ func (m *model) submit() tea.Cmd {
 					m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
 					return nil
 				}
-				uri, session, err := api.CreateInteractiveInvite()
-				if err != nil {
-					m.addOutput(errorStyle.Render("Cannot create Interactive Invite: " + err.Error()))
-					return nil
+				m.addOutput("Preparing Interactive Invite candidates…")
+				return func() tea.Msg {
+					ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+					defer cancel()
+					var uri string
+					var session invite.InteractiveSession
+					var err error
+					if contextual, ok := m.core.(interactiveInviteContextCore); ok {
+						uri, session, err = contextual.CreateInteractiveInviteContext(ctx)
+					} else {
+						uri, session, err = api.CreateInteractiveInvite()
+					}
+					return inviteCreateResultMsg{operation: "interactive", token: uri, session: session, err: err}
 				}
-				m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite created · %d fresh candidate(s) · session %s · earliest candidate %s", session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil))))
-				m.addOutput(warningStyle.Render("The recipient will receive only signed candidate hints. No network activity begins until both sides confirm."))
-				return copyClipboardCmd(m.ctx, m.clipboard, uri)
 			}
 			format := "v1"
 			if len(args) == 1 {
@@ -1146,20 +1245,19 @@ func (m *model) submit() tea.Cmd {
 					m.addOutput(errorStyle.Render("The active network core cannot create Advanced Invite v2 links."))
 					return nil
 				}
-				value, err := creator.CreateAdvancedInvite()
-				if err != nil {
-					m.addOutput(errorStyle.Render("Cannot create Advanced Invite: " + err.Error()))
-					return nil
+				m.addOutput("Preparing Advanced Invite candidates…")
+				return func() tea.Msg {
+					ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+					defer cancel()
+					var value config.AdvancedInvite
+					var err error
+					if contextual, ok := m.core.(advancedInviteContextCreator); ok {
+						value, err = contextual.CreateAdvancedInviteContext(ctx)
+					} else {
+						value, err = creator.CreateAdvancedInvite()
+					}
+					return inviteCreateResultMsg{operation: "v2", advanced: value, err: err}
 				}
-				link, err := config.FormatAdvancedInviteURI(value)
-				if err != nil {
-					m.addOutput(errorStyle.Render("Cannot encode Advanced Invite: " + err.Error()))
-					return nil
-				}
-				m.addOutput(strings.Join(advancedInviteSummary(value), " · "))
-				m.addOutput(fmt.Sprintf("Advanced Invite size: %d bytes", len(link)))
-				m.addOutput(warningStyle.Render("Signed candidate claims do not prove reachability; sharing discloses the listed public endpoints."))
-				return copyClipboardCmd(m.ctx, m.clipboard, link)
 			}
 			var points []string
 			for _, address := range m.status.AdvertisedAddresses {
@@ -1349,7 +1447,7 @@ func advancedInviteSummary(value config.AdvancedInvite) []string {
 		sources[candidate.Source] = true
 		claims[candidate.Claim] = true
 		switch candidate.Source {
-		case "identify", "distributed-stun":
+		case "identify", "peer-assisted", "distributed-stun", "external-stun":
 			observed++
 		case "port-mapping":
 			mapped++
@@ -1541,6 +1639,40 @@ func (m *model) toggleSelectedRole() tea.Cmd {
 			ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
 			defer cancel()
 			return roleResultMsg{role: "stun", mode: next, err: m.core.SetSTUNMode(ctx, next)}
+		}
+	}
+	if m.selectedSetting >= 4 {
+		controller, ok := m.core.(externalSTUNController)
+		if !ok {
+			m.addOutput(errorStyle.Render("External STUN settings are unavailable in this network core."))
+			return nil
+		}
+		if m.rolePending {
+			return nil
+		}
+		policy := m.status.ExternalSTUN.Policy
+		if m.selectedSetting == 4 {
+			switch policy.Mode {
+			case "disabled":
+				policy.Mode = "auto"
+			case "auto":
+				policy.Mode = "manual"
+			default:
+				policy.Mode = "disabled"
+			}
+		} else if m.selectedSetting == 5 {
+			policy.AllowRussian = !policy.AllowRussian
+		} else {
+			policy.DenyRussian = !policy.DenyRussian
+		}
+		policy.CustomServers = slices.Clone(m.settings.ExternalSTUNProviders)
+		m.rolePending = true
+		m.addOutput("Updating External STUN policy…")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
+			defer cancel()
+			err := controller.SetExternalSTUNPolicy(ctx, policy)
+			return roleResultMsg{role: "external-stun", mode: policy.Mode, externalPolicy: &policy, err: err}
 		}
 	}
 	if m.selectedSetting == 0 {
@@ -1976,6 +2108,7 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("Coordination   %d coordinators · %s", m.status.CoordinationCoordinators, coordinationSummary(m.status.Coordination, m.status.CoordinationStats)),
 		fmt.Sprintf("Auto-connect   direct first · %d active coordination sessions", activeCoordinationCount(m.status.Coordination)),
 		fmt.Sprintf("Interactive Invite %d local session(s) · use session status", len(m.status.InteractiveSessions)),
+		fmt.Sprintf("External STUN         %s · %d fresh observed-unverified endpoint(s)", nonempty(m.status.ExternalSTUN.Policy.Mode), len(m.status.ExternalSTUN.Observations)),
 		fmt.Sprintf("Recovery       %s · %d candidates%s", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates, recoveryErrorSuffix(m.status.Recovery.LastError)),
 		"Distributed STUN      " + nonempty(m.status.STUN.ServiceStatus),
 		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
@@ -1984,6 +2117,18 @@ func (m model) renderOverview(width int) []string {
 	}
 	if m.status.Recovery.LastFailureClass != "" {
 		lines = append(lines, "Recovery reason  "+m.status.Recovery.LastFailureClass)
+	}
+	if m.status.ExternalSTUN.LastResult != "" {
+		lines = append(lines, "External STUN result  "+m.status.ExternalSTUN.LastResult+" · "+checkedTime(m.status.ExternalSTUN.LastAt))
+	}
+	if m.status.ExternalSTUN.LastError != "" {
+		lines = append(lines, wrapText("External STUN detail  "+m.status.ExternalSTUN.LastError, width-2)...)
+	}
+	if m.status.ExternalSTUN.FallbackCause != "" {
+		lines = append(lines, wrapText("External STUN reason  "+m.status.ExternalSTUN.FallbackCause, width-2)...)
+	}
+	for _, observation := range m.status.ExternalSTUN.Observations[:min(2, len(m.status.ExternalSTUN.Observations))] {
+		lines = append(lines, wrapText(fmt.Sprintf("External endpoint  %s · %s · %s · RTT %s · expires %s", observation.Provider, observation.Endpoint, observation.Status, durationString(observation.RTT), checkedTime(observation.ExpiresAt)), width-2)...)
 	}
 	if m.status.PortMapping.Protocol != "" {
 		lines = append(lines, "Port mapping protocol  "+m.status.PortMapping.Protocol)
@@ -2217,6 +2362,24 @@ func enabledLabel(enabled bool) string {
 		return "enabled"
 	}
 	return "disabled"
+}
+
+func externalProviderSummary(policy node.ExternalSTUNPolicy) string {
+	providers := []string{"Cloudflare (built-in)"}
+	for _, raw := range policy.CustomServers {
+		label := strings.TrimPrefix(raw, "ru@")
+		if strings.HasPrefix(raw, "ru@") {
+			label += " (RU)"
+		}
+		providers = append(providers, label)
+	}
+	if policy.DenyRussian {
+		return strings.Join(providers, ", ") + " · Russian blocked"
+	}
+	if !policy.AllowRussian {
+		return strings.Join(providers, ", ") + " · Russian off"
+	}
+	return strings.Join(providers, ", ")
 }
 
 func reachabilityStyle(status string) string {
@@ -2578,7 +2741,37 @@ func (m model) renderSettings(width int) []string {
 	if m.selectedSetting == 3 {
 		stunLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Distributed STUN  " + nonempty(m.status.STUN.Mode) + " · Enter to cycle")
 	}
-	lines = append(lines[:4], append([]string{stunLine, "  Status             " + nonempty(m.status.STUN.ServiceStatus), mutedStyle.Render("STUN observations are hints, not proof of reachability.")}, lines[4:]...)...)
+	external := m.status.ExternalSTUN.Policy
+	if external.Mode == "" {
+		external.Mode = m.settings.ExternalSTUNMode
+	}
+	if external.Mode == "" {
+		external.Mode = "disabled"
+	}
+	externalModeLine := "  External STUN      " + external.Mode + " · Enter to cycle"
+	russianAllowLine := fmt.Sprintf("  Russian providers %s · Enter to toggle", enabledLabel(external.AllowRussian))
+	russianDenyLine := fmt.Sprintf("  Deny Russian      %s · Enter to toggle", enabledLabel(external.DenyRussian))
+	if m.rolePending {
+		if m.selectedSetting == 4 {
+			externalModeLine += " · updating…"
+		}
+		if m.selectedSetting == 5 {
+			russianAllowLine += " · updating…"
+		}
+		if m.selectedSetting == 6 {
+			russianDenyLine += " · updating…"
+		}
+	}
+	styleSelected := func(index int, line string) string {
+		if m.selectedSetting == index {
+			return lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("›" + strings.TrimPrefix(line, " "))
+		}
+		return line
+	}
+	externalModeLine = styleSelected(4, externalModeLine)
+	russianAllowLine = styleSelected(5, russianAllowLine)
+	russianDenyLine = styleSelected(6, russianDenyLine)
+	lines = append(lines[:4], append([]string{stunLine, "  Status             " + nonempty(m.status.STUN.ServiceStatus), mutedStyle.Render("STUN observations are hints, not proof of reachability."), externalModeLine, russianAllowLine, russianDenyLine, "  Providers          " + externalProviderSummary(external), mutedStyle.Render("External STUN is a last-resort endpoint hint; the provider sees your IP, UDP port and request time."), mutedStyle.Render("Use `stun external` for a one-shot request in Auto or Manual mode.")}, lines[4:]...)...)
 	lines = append(lines, wrapText(m.settings.IdentityPath, width-2)...)
 	lines = append(lines, headingStyle.Render("Bootstrap peer ID"))
 	lines = append(lines, wrapText(peerIDOrNone(m.status.BootstrapPeer), width-2)...)
@@ -3037,6 +3230,28 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Recovery restored connection"
 	case "peer-assisted-endpoint-observed":
 		label = "Peer-assisted endpoint observed · unverified"
+	case "external-address-observed":
+		label = "Identify observation received · unverified"
+	case "peer-assisted-request":
+		label = "Peer-assisted observation requested"
+	case "peer-assisted-response":
+		label = "Peer-assisted observation response received · unverified"
+	case "peer-assisted-request-failed":
+		label = "Peer-assisted observation request failed"
+	case "peer-assisted-response-rejected":
+		label = "Peer-assisted observation response rejected"
+	case "external-stun-policy-changed":
+		label = "External STUN policy changed · " + event.ConnectionDetail
+	case "external-stun-started":
+		label = "External STUN one-shot fallback started · " + event.ConnectionDetail
+	case "external-stun-succeeded":
+		label = "External STUN observation received · unverified"
+	case "external-stun-failed":
+		label = "External STUN fallback failed"
+	case "external-stun-cancelled":
+		label = "External STUN fallback cancelled"
+	case "invite-candidates-selected":
+		label = "Invite candidates selected · " + strings.Join(event.CandidateSources, ", ")
 	case "recovery-address-refreshed":
 		label = "Unverified address hint added"
 	case "reachability-changed":
@@ -3131,6 +3346,9 @@ func formatEvent(at time.Time, event node.Event) string {
 	}
 	if event.Kind == "recovery-connected" && event.ConnectionDetail != "" {
 		label += " via " + event.ConnectionDetail
+	}
+	if strings.HasPrefix(event.Kind, "external-stun-") && event.Err != nil {
+		label += " · " + event.Err.Error()
 	}
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)

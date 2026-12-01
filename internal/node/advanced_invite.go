@@ -33,12 +33,31 @@ const (
 // CreateAdvancedInvite collects only this node's bounded address evidence and
 // signs it with the identity already held by the libp2p host.
 func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
+	if n == nil {
+		return invite.AdvancedInvite{}, errors.New("node is not running")
+	}
+	return n.CreateAdvancedInviteContext(n.ctx)
+}
+
+// CreateAdvancedInviteContext creates a signed invite while allowing callers
+// such as the TUI to cancel bounded discovery and external fallback work.
+func (n *Node) CreateAdvancedInviteContext(ctx context.Context) (invite.AdvancedInvite, error) {
+	if n == nil {
+		return invite.AdvancedInvite{}, errors.New("node is not running")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	return n.createAdvancedInvite(ctx, true, true)
+}
+
+func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, allowExternal bool) (invite.AdvancedInvite, error) {
 	if n == nil || n.ctx.Err() != nil || n.control == nil {
 		return invite.AdvancedInvite{}, errors.New("node is not running")
 	}
-	ctx, cancel := context.WithTimeout(n.ctx, peerObservationTotalLimit)
-	n.refreshPeerAssistedObservations(ctx)
-	cancel()
+	if err := parent.Err(); err != nil {
+		return invite.AdvancedInvite{}, err
+	}
 	now := time.Now()
 	reachability := n.reachability.snapshot(now)
 	networkGeneration := reachability.NetworkGeneration
@@ -131,10 +150,11 @@ func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
 		} else if base != nil {
 			address = base
 		}
-		// Peer-assisted observations reuse the Identify candidate provenance in
-		// the v2 envelope. They are fresh, signed by this issuer, and remain
-		// explicitly unverified; observer identities stay local.
-		add(address, "identify", "observed-unverified", observation.LastObserved, minTime(inviteExpiry, observation.LastObserved.Add(inviteObservedCandidateTTL)), networkGeneration, observation.SocketGeneration)
+		source := "identify"
+		if observation.Provenance == "peer-assisted" {
+			source = "peer-assisted"
+		}
+		add(address, source, "observed-unverified", observation.LastObserved, minTime(inviteExpiry, observation.LastObserved.Add(inviteObservedCandidateTTL)), networkGeneration, observation.SocketGeneration)
 	}
 	for _, observation := range n.stunSnapshot().Observations {
 		age := now.Sub(observation.Checked)
@@ -198,6 +218,45 @@ func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
 		}
 	}
 	if len(candidates) == 0 {
+		if allowPeerAssisted && len(n.host.Network().Peers()) > 0 {
+			ctx, cancel := context.WithTimeout(parent, peerObservationTotalLimit)
+			n.refreshPeerAssistedObservations(ctx)
+			cancel()
+			return n.createAdvancedInvite(parent, false, allowExternal)
+		}
+	}
+	var external ExternalSTUNSnapshot
+	if n.externalSTUN != nil {
+		external = n.externalSTUN.snapshot(now, networkGeneration)
+	}
+	// External observations remain a last resort: refresh candidates from an
+	// already-connected Direct peer first, and use cached external data only if
+	// the local and peer-assisted mechanisms still have no eligible candidate.
+	if len(candidates) == 0 {
+		for _, observation := range external.Observations {
+			if observation.Status != "observed · unverified" || now.Sub(observation.Checked) < 0 || now.Sub(observation.Checked) > externalSTUNCandidateTTL || observation.SocketGeneration != 1 {
+				continue
+			}
+			address, err := multiaddr.NewMultiaddr(observation.Endpoint)
+			if err == nil {
+				add(address, "external-stun", "observed-unverified", observation.Checked, minTime(inviteExpiry, observation.ExpiresAt), networkGeneration, observation.SocketGeneration)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		if allowExternal && n.externalSTUN != nil {
+			policy := n.externalSTUN.snapshot(now, networkGeneration).Policy
+			if policy.Mode == "auto" {
+				if err := n.runExternalSTUN(parent, false, "no eligible internal candidates for invitation"); err == nil {
+					return n.createAdvancedInvite(parent, false, false)
+				} else {
+					return invite.AdvancedInvite{}, fmt.Errorf("no eligible public candidate; external STUN fallback failed: %w", err)
+				}
+			}
+		}
+		if external.Policy.Mode == "manual" {
+			return invite.AdvancedInvite{}, errors.New("no eligible public candidate; external STUN is in manual mode, run `stun external` and retry")
+		}
 		return invite.AdvancedInvite{}, errors.New("no eligible public candidate: no fresh public AutoNAT confirmation, public Identify/STUN observation, active finite mapping, literal public listener, or confirmed relay reservation is available")
 	}
 	candidates = rankInviteCandidates(candidates)
@@ -212,6 +271,11 @@ func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
 			return invite.AdvancedInvite{}, err
 		}
 		if _, err := invite.FormatAdvancedInviteURI(created); err == nil {
+			sources := make([]string, 0, len(created.Candidates))
+			for _, candidate := range created.Candidates {
+				sources = append(sources, candidate.Source)
+			}
+			n.emit(Event{Kind: "invite-candidates-selected", CandidateSources: sources, ConnectionDetail: created.SessionID})
 			return created, nil
 		} else if !strings.Contains(err.Error(), "exceeds") {
 			return invite.AdvancedInvite{}, err
@@ -245,12 +309,19 @@ func (n *Node) refreshPeerAssistedObservations(parent context.Context) {
 			continue
 		}
 		queried++
+		n.emit(Event{Kind: "peer-assisted-request", PeerID: id, Connections: n.ConnectionCount()})
 		ctx, cancel := context.WithTimeout(parent, peerObservationTimeout)
 		observation, conn, err := n.control.ObserveEndpoint(ctx, id)
 		cancel()
-		if err != nil || !n.acceptPeerAssistedObservation(observation, conn) {
+		if err != nil {
+			n.emit(Event{Kind: "peer-assisted-request-failed", PeerID: id, Err: err})
 			continue
 		}
+		if !n.acceptPeerAssistedObservation(observation, conn) {
+			n.emit(Event{Kind: "peer-assisted-response-rejected", PeerID: id, Err: errors.New("peer-assisted response failed validation")})
+			continue
+		}
+		n.emit(Event{Kind: "peer-assisted-response", PeerID: id, Connections: n.ConnectionCount()})
 		n.emit(Event{Kind: "peer-assisted-endpoint-observed", PeerID: id, Connections: n.ConnectionCount()})
 	}
 }
@@ -513,19 +584,28 @@ func multiaddrEndpoint(address multiaddr.Multiaddr) (netip.Addr, uint16, bool) {
 }
 
 func inviteCandidateRank(candidate invite.InviteCandidate) int {
-	switch candidate.Claim {
-	case "confirmed-for-address":
+	if candidate.Claim == "confirmed-for-address" {
 		return 0
-	case "mapped-unverified":
+	}
+	switch candidate.Source {
+	case "port-mapping":
 		return 1
-	case "active-relay-unverified":
+	case "relay-reservation":
 		return 2
-	case "observed-unverified":
+	case "listener":
 		return 3
-	case "historical-authenticated":
+	case "identify":
 		return 4
-	default:
+	case "peer-assisted":
 		return 5
+	case "distributed-stun":
+		return 6
+	case "external-stun":
+		return 7
+	case "authenticated-history":
+		return 8
+	default:
+		return 9
 	}
 }
 

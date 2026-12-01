@@ -303,7 +303,7 @@ func validateInviteCandidate(c InviteCandidate, target peer.ID, issued, inviteEx
 	if c.Transport != "tcp" && c.Transport != "quic-v1" && c.Transport != "relay-v2" {
 		return fmt.Errorf("unsupported advanced invite transport %q", c.Transport)
 	}
-	if c.Source != "listener" && c.Source != "autonat" && c.Source != "identify" && c.Source != "distributed-stun" && c.Source != "port-mapping" && c.Source != "relay-reservation" && c.Source != "authenticated-history" {
+	if c.Source != "listener" && c.Source != "autonat" && c.Source != "identify" && c.Source != "peer-assisted" && c.Source != "distributed-stun" && c.Source != "external-stun" && c.Source != "port-mapping" && c.Source != "relay-reservation" && c.Source != "authenticated-history" {
 		return fmt.Errorf("unsupported advanced invite candidate source %q", c.Source)
 	}
 	if c.Claim != "confirmed-for-address" && c.Claim != "observed-unverified" && c.Claim != "mapped-unverified" && c.Claim != "active-relay-unverified" && c.Claim != "historical-authenticated" {
@@ -311,8 +311,9 @@ func validateInviteCandidate(c InviteCandidate, target peer.ID, issued, inviteEx
 	}
 	wantClaim := map[string]string{
 		"listener": "observed-unverified", "autonat": "confirmed-for-address",
-		"identify": "observed-unverified", "distributed-stun": "observed-unverified",
-		"port-mapping": "mapped-unverified", "relay-reservation": "active-relay-unverified",
+		"identify": "observed-unverified", "peer-assisted": "observed-unverified", "distributed-stun": "observed-unverified",
+		"external-stun": "observed-unverified",
+		"port-mapping":  "mapped-unverified", "relay-reservation": "active-relay-unverified",
 		"authenticated-history": "historical-authenticated",
 	}[c.Source]
 	if wantClaim != c.Claim {

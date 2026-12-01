@@ -40,10 +40,17 @@ type interactiveSessionEntry struct {
 // CreateInteractiveInvite creates a fresh signed candidate exchange using the
 // existing v2 candidate collector and the host's current libp2p identity.
 func (n *Node) CreateInteractiveInvite() (string, invite.InteractiveSession, error) {
+	if n == nil {
+		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	return n.CreateInteractiveInviteContext(n.ctx)
+}
+
+func (n *Node) CreateInteractiveInviteContext(ctx context.Context) (string, invite.InteractiveSession, error) {
 	if n == nil || n.ctx.Err() != nil || n.control == nil {
 		return "", invite.InteractiveSession{}, errors.New("node is not running")
 	}
-	advanced, err := n.CreateAdvancedInvite()
+	advanced, err := n.CreateAdvancedInviteContext(ctx)
 	now := time.Now()
 	var value invite.InteractiveInvite
 	if err == nil {
@@ -75,8 +82,21 @@ func (n *Node) CreateInteractiveInvite() (string, invite.InteractiveSession, err
 // AcceptInteractiveInvite validates an imported Invite, explicitly accepts it,
 // and returns a signed response. This method never starts a network dial.
 func (n *Node) AcceptInteractiveInvite(raw string) (string, invite.InteractiveSession, error) {
+	if n == nil {
+		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	return n.AcceptInteractiveInviteContext(n.ctx, raw)
+}
+
+func (n *Node) AcceptInteractiveInviteContext(ctx context.Context, raw string) (string, invite.InteractiveSession, error) {
 	if n == nil || n.ctx.Err() != nil {
 		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	if err := ctx.Err(); err != nil {
+		return "", invite.InteractiveSession{}, err
 	}
 	now := time.Now()
 	value, err := invite.ParseInteractiveInviteURI(raw, now)
@@ -109,7 +129,7 @@ func (n *Node) AcceptInteractiveInvite(raw string) (string, invite.InteractiveSe
 		return "", invite.InteractiveSession{}, err
 	}
 	n.interactiveMu.Unlock()
-	state, err := n.localInteractiveState(now)
+	state, err := n.localInteractiveStateContext(ctx, now)
 	if err != nil {
 		return "", invite.InteractiveSession{}, err
 	}
@@ -137,7 +157,7 @@ func (n *Node) AcceptInteractiveInvite(raw string) (string, invite.InteractiveSe
 	n.interactiveMu.Lock()
 	if existing := n.interactiveSessions[value.SessionID]; existing != nil {
 		n.interactiveMu.Unlock()
-		return n.AcceptInteractiveInvite(raw)
+		return n.AcceptInteractiveInviteContext(ctx, raw)
 	}
 	if err := n.checkInteractiveCapacityLocked(value.State.PeerID, now); err != nil {
 		n.interactiveMu.Unlock()
@@ -522,7 +542,14 @@ func (n *Node) newDiagnosticInteractiveInvite(now time.Time) (invite.Interactive
 }
 
 func (n *Node) localInteractiveState(now time.Time) (invite.InteractiveCandidateState, error) {
-	advanced, err := n.CreateAdvancedInvite()
+	if n == nil {
+		return invite.InteractiveCandidateState{}, errors.New("node is not running")
+	}
+	return n.localInteractiveStateContext(n.ctx, now)
+}
+
+func (n *Node) localInteractiveStateContext(ctx context.Context, now time.Time) (invite.InteractiveCandidateState, error) {
+	advanced, err := n.CreateAdvancedInviteContext(ctx)
 	if err != nil {
 		if n.relayDiagnostic {
 			diagnostic, diagErr := n.newDiagnosticInteractiveInvite(now)

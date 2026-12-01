@@ -638,11 +638,20 @@ func TestInviteV2CreatesAndCopiesSignedURIWithoutLoggingIt(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("invite v2 did not create a clipboard command")
 	}
-	result, ok := cmd().(clipboardCopyResultMsg)
-	if !ok || result.err != nil || clipboard.value != link {
-		t.Fatalf("Advanced Invite clipboard result=%#v linkMatch=%t", result, clipboard.value == link)
+	result, ok := cmd().(inviteCreateResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("Advanced Invite creation result=%#v", result)
 	}
-	updated, _ := m.Update(result)
+	updated, copyCmd := m.Update(result)
+	m = updated.(model)
+	if copyCmd == nil {
+		t.Fatal("Advanced Invite did not schedule clipboard copy after creation")
+	}
+	copyResult, ok := copyCmd().(clipboardCopyResultMsg)
+	if !ok || copyResult.err != nil || clipboard.value != link {
+		t.Fatalf("Advanced Invite clipboard result=%#v linkMatch=%t", copyResult, clipboard.value == link)
+	}
+	updated, _ = m.Update(copyResult)
 	m = updated.(model)
 	if strings.Contains(strings.Join(m.output, "\n"), link) {
 		t.Fatal("raw Advanced Invite was logged")
@@ -666,7 +675,13 @@ func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
 	if copyInvite == nil {
 		t.Fatal("interactive Invite did not schedule clipboard copy")
 	}
-	if result, ok := copyInvite().(clipboardCopyResultMsg); !ok || result.err != nil || clipboard.value != core.inviteURI {
+	created, ok := copyInvite().(inviteCreateResultMsg)
+	if !ok || created.err != nil {
+		t.Fatalf("interactive Invite create failed: %#v", created)
+	}
+	updated, copyCmd := m.Update(created)
+	m = updated.(model)
+	if result, ok := copyCmd().(clipboardCopyResultMsg); !ok || result.err != nil || clipboard.value != core.inviteURI {
 		t.Fatalf("interactive Invite copy failed: %#v", result)
 	}
 
@@ -675,7 +690,15 @@ func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
 	if copyAccept == nil {
 		t.Fatal("acceptance did not return a signed response token")
 	}
-	copyAccept()
+	accepted, ok := copyAccept().(inviteCreateResultMsg)
+	if !ok || accepted.err != nil {
+		t.Fatalf("interactive Invite acceptance failed: %#v", accepted)
+	}
+	updated, acceptCopyCmd := m.Update(accepted)
+	m = updated.(model)
+	if result, ok := acceptCopyCmd().(clipboardCopyResultMsg); !ok || result.err != nil || clipboard.value != core.acceptURI {
+		t.Fatalf("interactive Accept copy failed: %#v", result)
+	}
 	if len(core.accepted) != 1 || core.accepted[0] != core.inviteURI || len(core.started) != 0 {
 		t.Fatal("Invite acceptance initiated networking or lost its token")
 	}

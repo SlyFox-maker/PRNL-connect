@@ -75,6 +75,7 @@ type Options struct {
 	DisableHolePunching bool
 	HolePunchLocalTest  bool
 	STUNMode            string
+	ExternalSTUN        ExternalSTUNPolicy
 }
 
 // Event describes a connection or discovery event for the CLI or a future local API.
@@ -99,6 +100,7 @@ type Event struct {
 	InteractiveSession     *invite.InteractiveSession
 	PortMapping            *portmapping.Event
 	ConnectionDetail       string
+	CandidateSources       []string
 }
 
 // PeerSummary is a read-only view of one peer known to the routing or connection layers.
@@ -175,6 +177,7 @@ type Snapshot struct {
 	Relay                     RelaySnapshot
 	HolePunch                 HolePunchSnapshot
 	STUN                      STUNSnapshot
+	ExternalSTUN              ExternalSTUNSnapshot
 	PortMapping               portmapping.Snapshot
 	STUNDiagnostic            bool
 	Coordination              []coordination.Session
@@ -261,6 +264,7 @@ type Node struct {
 	interactiveSessions  map[string]*interactiveSessionEntry
 	interactiveStarted   map[string]time.Time
 	portMapping          *portmapping.Manager
+	externalSTUN         *externalSTUNState
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -421,6 +425,10 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	if stunMode != "auto" && stunMode != "enabled" && stunMode != "disabled" {
 		return nil, fmt.Errorf("STUN mode must be auto, enabled, or disabled")
 	}
+	externalSTUN, err := newExternalSTUNState(options.ExternalSTUN)
+	if err != nil {
+		return nil, err
+	}
 	source := &relayCandidateSource{}
 	quicSockets := &sharedQUICManager{}
 	recoveryPolicy := &recoveryAddressPolicy{diagnostic: options.RelayDiagnostic || options.STUNDiagnostic}
@@ -523,6 +531,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		stunObservations:     make(map[string]STUNObservation),
 		stunBackoffs:         make(map[string]stunProbeBackoff),
 		stunProbeQueue:       make(chan stunProbe, 32),
+		externalSTUN:         externalSTUN,
 		registryPath:         options.RegistryPath,
 		registrySave:         make(chan struct{}, 1),
 	}
@@ -595,7 +604,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.13.4"
+		version = "0.5.13.4.1"
 	}
 	n.control = control.New(h, version, roles)
 	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
@@ -913,6 +922,7 @@ func (n *Node) Snapshot() Snapshot {
 		Relay:                     n.relaySnapshot(),
 		HolePunch:                 n.holePunch.snapshot(),
 		STUN:                      n.stunSnapshot(),
+		ExternalSTUN:              n.externalSTUN.snapshot(time.Now(), reachability.NetworkGeneration),
 		PortMapping:               portMappingStatus,
 		STUNDiagnostic:            n.stunDiagnostic,
 		Coordination:              coordinationSessions,
@@ -1176,6 +1186,9 @@ func (n *Node) Close() error {
 	n.closeOnce.Do(func() {
 		n.cancel()
 		n.workers.Wait()
+		if n.externalSTUN != nil {
+			n.externalSTUN.wait()
+		}
 		n.roleMu.Lock()
 		defer n.roleMu.Unlock()
 		n.host.Network().StopNotify(n.notifier)
@@ -1225,6 +1238,11 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		connectionDetail = connectionCloseDetail(connection, time.Now())
 	}
 	if kind == "connected" {
+		// A libp2p connection is identity-authenticated; stop any external
+		// fallback work and let the internal observation mechanisms take over.
+		if n.externalSTUN != nil {
+			n.externalSTUN.cancelOnConnection()
+		}
 		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
 			n.emit(Event{Kind: "direct-connected", PeerID: id, Connections: n.ConnectionCount()})
 		}
