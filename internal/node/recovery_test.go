@@ -683,6 +683,98 @@ func TestAddEntryPointsValidatesWholeBatchAndStoresHints(t *testing.T) {
 	}
 }
 
+func TestConnectFallsBackAcrossTransportAddressesFromOneInvitation(t *testing.T) {
+	t.Run("failed TCP address falls back to QUIC", func(t *testing.T) {
+		localKey, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remoteKey, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		local, err := StartWithOptions(context.Background(), localKey, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer local.Close()
+		remote, err := StartWithOptions(context.Background(), remoteKey, Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer remote.Close()
+		remoteID := remote.host.ID()
+		quicAddress := ""
+		for _, address := range remote.ListenAddresses() {
+			if strings.Contains(address, "/quic-v1/") {
+				quicAddress = address
+				break
+			}
+		}
+		if quicAddress == "" {
+			t.Fatal("remote did not expose its active QUIC listener")
+		}
+		failedTCP := fmt.Sprintf("/ip4/127.0.0.1/tcp/1/p2p/%s", remoteID)
+		if err := local.AddEntryPoints([]string{failedTCP, quicAddress}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := local.Connect(ctx, remoteID); err != nil {
+			t.Fatalf("connect using alternate QUIC invitation endpoint: %v", err)
+		}
+		connections := local.host.Network().ConnsToPeer(remoteID)
+		if len(connections) == 0 || !strings.Contains(connections[0].RemoteMultiaddr().String(), "/quic-v1") {
+			t.Fatalf("connection did not use the working QUIC endpoint: %v", activeConnectionPaths(connections))
+		}
+	})
+
+	t.Run("failed QUIC address falls back to TCP", func(t *testing.T) {
+		localKey, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remoteKey, _, err := crypto.GenerateEd25519Key(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		local, err := StartWithOptions(context.Background(), localKey, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer local.Close()
+		remote, err := StartWithOptions(context.Background(), remoteKey, Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer remote.Close()
+		remoteID := remote.host.ID()
+		var tcpAddress string
+		for _, address := range remote.ListenAddresses() {
+			if strings.Contains(address, "/tcp/") {
+				tcpAddress = address
+				break
+			}
+		}
+		if tcpAddress == "" {
+			t.Fatal("remote did not expose its active TCP listener")
+		}
+		failedQUIC := fmt.Sprintf("/ip4/127.0.0.1/udp/1/quic-v1/p2p/%s", remoteID)
+		if err := local.AddEntryPoints([]string{failedQUIC, tcpAddress}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := local.Connect(ctx, remoteID); err != nil {
+			t.Fatalf("connect using alternate TCP invitation endpoint: %v", err)
+		}
+		connections := local.host.Network().ConnsToPeer(remoteID)
+		if len(connections) == 0 || !strings.Contains(connections[0].RemoteMultiaddr().String(), "/tcp/") {
+			t.Fatalf("connection did not use the working TCP endpoint: %v", activeConnectionPaths(connections))
+		}
+	})
+}
+
 func TestExportableEntryPointsOmitLocalAndDiagnosticPaths(t *testing.T) {
 	keyA, _, _ := crypto.GenerateEd25519Key(nil)
 	keyB, _, _ := crypto.GenerateEd25519Key(nil)

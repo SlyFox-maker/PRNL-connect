@@ -1,0 +1,39 @@
+# PRNL Connect Invitations
+
+## Purpose
+
+`prnlconnect://` is a versioned invitation format for supplying a peer identity and multiple libp2p dial-address hints in one copyable value. It is not a network transport, protocol ID, credential, or proof that any endpoint is reachable.
+
+The current form is:
+
+```text
+prnlconnect://invite/v1/<peer-id>?transport=auto&addr=<encoded-multiaddress>&addr=<encoded-multiaddress>
+```
+
+Each `addr` value is a complete libp2p multiaddress ending in the invited peer's `/p2p/<peer-id>`. It can represent IPv4 or IPv6, TCP or UDP/QUIC v1, and a supported Circuit Relay path. Every address is explicit, so TCP and QUIC can use different ports. A relay path names both the Relay peer and the final invited peer.
+
+`transport=auto` means PRNL passes the validated endpoint set to the existing libp2p host dial operation. Libp2p's configured dial ranker, transport support, and existing Recovery behavior select among usable paths. PRNL does not create a second transport manager or promise that a particular endpoint will work.
+
+## Validation and limits
+
+- The URI is limited to 8 KiB and 16 unique endpoints; each decoded address is limited to 1 KiB.
+- The peer ID in the path must match the peer ID on every address.
+- Only supported portable TCP, QUIC v1, and Circuit Relay addresses accepted by the current network address policy are allowed. Local-only, unspecified, multicast, link-local, and unsupported bare UDP endpoints are rejected.
+- Unknown query parameters, duplicate endpoints, malformed paths, unsupported versions, and a transport value other than `auto` are rejected.
+- The format contains no keys, passwords, tokens, local paths, profile state, or Registry history.
+- Addresses remain untrusted dial hints. A connection becomes live only after libp2p authenticates the remote identity against the expected peer ID.
+
+The URI and ordinary full libp2p multiaddresses remain supported. `network.json` is unchanged and can still contain multiple entry points.
+
+## Use
+
+- In the Startup Wizard's Peer Node field, paste either one full multiaddress or a `prnlconnect://` invitation.
+- In the running TUI, press `:` and enter `connect <multiaddress-or-link>`. For a link, PRNL validates and adds all of its endpoints to the current local peer registry, then invokes the existing `Node.Connect` path for the invited peer.
+- On the Topology tab, select `YOU` and press `C` to open the command field with `connect ` ready for an invitation. Press `Y` to copy a Connect Link for the local node when Snapshot contains confirmed public or confirmed relay endpoints. Select a peer and press `Y` to copy a link from its active authenticated endpoint and any retained successfully authenticated endpoint.
+- The existing `-bootstrap-peer` CLI flag accepts either a full multiaddress or a quoted Connect Link. A `network.json` file remains available through `-network-config`.
+
+Diagnostic-only local addresses are not exported as Connect Links. If Snapshot has no permitted endpoint, PRNL reports that it cannot create a link rather than copying an unverified address. No OS-level URI handler is installed; links are accepted inside PRNL only.
+
+## Current limits
+
+This format does not add an invitation server, peer-name exchange, global registry, custom transport negotiation, or a new network protocol. It cannot make an unreachable endpoint reachable. When no direct endpoint works, a valid relay path or another existing recovery path is still required.

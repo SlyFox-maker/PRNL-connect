@@ -394,8 +394,8 @@ func (m *wizardModel) accept() {
 			m.screen, m.choices = wizardPrevious, 0
 		}
 	case wizardBootstrapAddress:
-		if _, err := parseBootstrapAddress(m.address.String()); err != nil {
-			m.message = "Enter a valid libp2p multiaddress ending in /p2p/<peer-id>."
+		if _, err := config.ParseConnectTarget(strings.TrimSpace(m.address.String())); err != nil {
+			m.message = "Enter a valid libp2p multiaddress or PRNL Connect link."
 			return
 		}
 		m.port.Set("0")
@@ -423,7 +423,15 @@ func (m *wizardModel) accept() {
 				cfg.NetworkID = m.network.NetworkID
 				cfg.NetworkFile = m.networkPath.String()
 			} else {
-				cfg.BootstrapPeer = strings.TrimSpace(m.address.String())
+				target, err := config.ParseConnectTarget(strings.TrimSpace(m.address.String()))
+				if err != nil {
+					m.message = "Connection link is invalid: " + err.Error()
+					return
+				}
+				cfg.BootstrapPeer = target.Addresses[0]
+				if target.URI {
+					cfg.EntryPoints = append(cfg.EntryPoints, target.Addresses...)
+				}
 			}
 		}
 		m.result, m.selected = cfg, true
@@ -444,7 +452,7 @@ func (m *wizardModel) View() tea.View {
 	case wizardProfile:
 		body = append(body, "Enter a profile name for this node:", activeFieldStyle.Render(m.profile.View(width-4)), mutedStyle.Render("Each profile stores its own persistent identity and settings."))
 	case wizardBootstrapAddress:
-		body = append(body, wrapText("Enter the bootstrap node multiaddress, including /p2p/<peer-id>:", width)...)
+		body = append(body, wrapText("Enter a peer multiaddress or a prnlconnect:// invitation:", width)...)
 		body = append(body, activeFieldStyle.Render(m.address.View(width-4)))
 		body = append(body, mutedStyle.Render("Paste: Ctrl+Shift+V, Ctrl+V, or Shift+Insert · ←/→ move · Backspace/Delete edit"))
 		body = append(body, "")
@@ -505,15 +513,23 @@ func listenPort(addresses []string) string {
 }
 
 func parseBootstrapAddress(value string) (peer.AddrInfo, error) {
-	ma, err := multiaddr.NewMultiaddr(strings.TrimSpace(value))
+	target, err := config.ParseConnectTarget(strings.TrimSpace(value))
 	if err != nil {
 		return peer.AddrInfo{}, err
 	}
-	info, err := peer.AddrInfoFromP2pAddr(ma)
-	if err != nil {
-		return peer.AddrInfo{}, err
+	addresses := make([]multiaddr.Multiaddr, 0, len(target.Addresses))
+	for _, raw := range target.Addresses {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			return peer.AddrInfo{}, err
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil {
+			return peer.AddrInfo{}, err
+		}
+		addresses = append(addresses, info.Addrs...)
 	}
-	return *info, nil
+	return peer.AddrInfo{ID: target.PeerID, Addrs: addresses}, nil
 }
 
 func validateWizardConfig(cfg config.Config) error {

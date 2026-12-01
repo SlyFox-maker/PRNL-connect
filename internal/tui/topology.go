@@ -17,9 +17,8 @@ import (
 
 const (
 	topologyTickInterval = 85 * time.Millisecond
-	topologyMaxVisible   = 9
-	topologyBoxWidth     = 14
-	topologyBoxHeight    = 4
+	topologyMaxVisible   = 4
+	topologyMoveDuration = 350 * time.Millisecond
 	topologyAccentHex    = "#54D6C5"
 	topologyBlueHex      = "#82B7FF"
 	topologyMutedHex     = "#8796A8"
@@ -59,6 +58,7 @@ type topologyPoint struct {
 type topologyCell struct {
 	glyph rune
 	tone  string
+	dots  uint8
 }
 
 type topologyCanvas struct {
@@ -68,9 +68,10 @@ type topologyCanvas struct {
 	ascii  bool
 }
 
-var topologySlots = [...]struct{ x, y float64 }{
-	{-0.75, -1}, {-0.25, -1}, {0.25, -1}, {0.75, -1},
-	{-0.96, 0}, {0.96, 0}, {-0.75, 1}, {-0.25, 1}, {0.25, 1},
+type topologyPositionTransition struct {
+	from    topologyPoint
+	to      topologyPoint
+	started time.Time
 }
 
 func (m *model) topologyTickCmd() tea.Cmd {
@@ -89,6 +90,11 @@ func (m *model) topologyNeedsAnimation(now time.Time) bool {
 	}
 	for _, transition := range m.topologyTransitions {
 		if now.Sub(transition.started) < 900*time.Millisecond {
+			return true
+		}
+	}
+	for _, transition := range m.topologyPositionTransitions {
+		if now.Sub(transition.started) < topologyMoveDuration {
 			return true
 		}
 	}
@@ -210,6 +216,93 @@ func (m *model) moveTopologySelection(delta int) {
 	if m.topologyDetails {
 		m.topologyDetails = false
 	}
+	m.updateTopologyLayout(time.Now())
+}
+
+func topologyGraphNodes(m *model, visibleIDs []peer.ID) []topologyNode {
+	nodes := make([]topologyNode, 0, len(visibleIDs)+1)
+	nodes = append(nodes, topologyNode{id: m.status.PeerID, local: true, selected: m.selectedTopology == m.status.PeerID, state: "local"})
+	for _, id := range visibleIDs {
+		info, record := m.peers[id], m.peerRecords[id]
+		nodes = append(nodes, topologyNode{id: id, number: m.peerNums[id], info: info, record: record, state: topologyPeerState(info, record), selected: m.selectedTopology == id})
+	}
+	return nodes
+}
+
+func (m *model) topologyVisiblePeerPage(peerIDs []peer.ID) (int, []peer.ID) {
+	index := slices.Index(peerIDs, m.selectedTopology)
+	if index < 0 {
+		index = 0
+	}
+	start := (index / topologyMaxVisible) * topologyMaxVisible
+	end := min(len(peerIDs), start+topologyMaxVisible)
+	return start, peerIDs[start:end]
+}
+
+func (m *model) updateTopologyLayout(now time.Time) {
+	if m.width < 68 || m.height < 24 || m.status.PeerID == "" {
+		return
+	}
+	peerIDs := m.topologyPeerIDs()
+	_, visible := m.topologyVisiblePeerPage(peerIDs)
+	if m.selectedTopology == m.status.PeerID {
+		visible = peerIDs[:min(len(peerIDs), topologyMaxVisible)]
+	}
+	nodes := topologyGraphNodes(m, visible)
+	graphHeight := clamp(m.height-15, 9, 15)
+	targets := topologyLayout(m.width, graphHeight, nodes, m.topologyZoom)
+	current := m.topologyDisplayedPositions(now)
+	if len(m.topologyPositions) == 0 {
+		m.topologyPositions = targets
+		m.topologyPositionTransitions = make(map[peer.ID]topologyPositionTransition)
+		return
+	}
+	transitions := make(map[peer.ID]topologyPositionTransition, len(targets))
+	for id, target := range targets {
+		previous, exists := m.topologyPositions[id]
+		if !exists {
+			continue
+		}
+		if previous == target {
+			if transition, active := m.topologyPositionTransitions[id]; active && now.Sub(transition.started) < topologyMoveDuration {
+				transitions[id] = transition
+			}
+			continue
+		}
+		from := previous
+		if position, ok := current[id]; ok {
+			from = position
+		}
+		transitions[id] = topologyPositionTransition{from: from, to: target, started: now}
+	}
+	m.topologyPositions = targets
+	m.topologyPositionTransitions = transitions
+}
+
+func (m model) topologyDisplayedPositions(now time.Time) map[peer.ID]topologyPoint {
+	positions := make(map[peer.ID]topologyPoint, len(m.topologyPositions))
+	for id, target := range m.topologyPositions {
+		position := target
+		if transition, ok := m.topologyPositionTransitions[id]; ok {
+			progress := float64(now.Sub(transition.started)) / float64(topologyMoveDuration)
+			if progress < 1 {
+				position = topologyPoint{
+					x: int(math.Round(float64(transition.from.x) + float64(transition.to.x-transition.from.x)*progress)),
+					y: int(math.Round(float64(transition.from.y) + float64(transition.to.y-transition.from.y)*progress)),
+				}
+			}
+		}
+		positions[id] = position
+	}
+	return positions
+}
+
+func (m *model) pruneTopologyPositionTransitions(now time.Time) {
+	for id, transition := range m.topologyPositionTransitions {
+		if now.Sub(transition.started) >= topologyMoveDuration {
+			delete(m.topologyPositionTransitions, id)
+		}
+	}
 }
 
 func topologyKeyText(key tea.Key) string {
@@ -225,47 +318,48 @@ func topologyKeyText(key tea.Key) string {
 func (m model) renderTopology(width int) []string {
 	m.ensureTopologySelection()
 	peerIDs := m.topologyPeerIDs()
-	if width < 68 || m.height < 24 {
+	graphColumns := min(len(peerIDs), topologyMaxVisible) + 1
+	if width < 68 || m.height < 24 || width < max(68, graphColumns*20) {
 		return m.renderTopologyCompact(width, peerIDs)
 	}
 
-	selectionIndex := slices.Index(peerIDs, m.selectedTopology)
-	if selectionIndex < 0 {
-		selectionIndex = 0
-	}
-	page := 0
-	if selectionIndex > 0 {
-		page = selectionIndex / topologyMaxVisible
-	}
-	start := page * topologyMaxVisible
-	end := min(len(peerIDs), start+topologyMaxVisible)
-	visibleIDs := peerIDs[start:end]
-	graphHeight := clamp(m.height-12, 12, 16)
+	start, visibleIDs := m.topologyVisiblePeerPage(peerIDs)
+	end := start + len(visibleIDs)
+	graphHeight := clamp(m.height-15, 9, 15)
 	canvas := newTopologyCanvas(width, graphHeight, topologyASCII())
+	nodes := topologyGraphNodes(&m, visibleIDs)
 
-	nodes := make([]topologyNode, 0, len(visibleIDs)+1)
-	nodes = append(nodes, topologyNode{id: m.status.PeerID, local: true, selected: m.selectedTopology == m.status.PeerID, state: "local"})
-	for _, id := range visibleIDs {
-		info := m.peers[id]
-		record := m.peerRecords[id]
-		nodes = append(nodes, topologyNode{id: id, number: m.peerNums[id], info: info, record: record, state: topologyPeerState(info, record), selected: m.selectedTopology == id})
+	now := time.Now()
+	positions := m.topologyDisplayedPositions(now)
+	if len(positions) == 0 {
+		positions = topologyLayout(canvas.width, canvas.height, nodes, m.topologyZoom)
 	}
-
-	positions := topologyLayout(canvas.width, canvas.height, nodes, m.topologyZoom)
 	edges := m.topologyEdges(nodes)
 	for _, edge := range edges {
 		from, fromOK := positions[edge.from]
 		to, toOK := positions[edge.to]
 		if fromOK && toOK {
-			canvas.drawEdge(from, to, edge.kind, m.topologyFrame)
+			canvas.drawEdge(from, to, edge.kind, now, m.topologyEpoch)
 		}
+	}
+	suffixes := topologySuffixes(m.peerIDs)
+	for _, item := range nodes {
+		position, ok := positions[item.id]
+		if !ok {
+			continue
+		}
+		tone := m.topologyNodeTone(item, now)
+		canvas.drawNode(position, item, tone)
 	}
 	for _, item := range nodes {
 		position, ok := positions[item.id]
 		if !ok {
 			continue
 		}
-		canvas.drawNode(position, item, m.topologyNodeTone(item, time.Now()))
+		tone := m.topologyNodeTone(item, now)
+		labelWidth := topologyLabelWidth(position, positions, item.id, canvas.width)
+		label := m.topologyNodeLabel(item, suffixes[item.id], labelWidth)
+		canvas.drawLabel(position, label, labelWidth, tone)
 	}
 
 	lines := []string{
@@ -290,7 +384,8 @@ func (m model) renderTopology(width int) []string {
 
 func (m model) renderTopologyCompact(width int, peerIDs []peer.ID) []string {
 	lines := []string{headingStyle.Render("NETWORK TOPOLOGY") + mutedStyle.Render(fmt.Sprintf("  %d known · %d connected", len(peerIDs), m.connectedParticipantCount())), mutedStyle.Render("Compact terminal view · widen to 68 columns and 24 rows for the graph.")}
-	lines = append(lines, mutedStyle.Render("YOU  ")+brandStyle.Render(shortID(m.status.PeerID))+mutedStyle.Render("  local node"))
+	lines = append(lines, mutedStyle.Render("YOU  ")+brandStyle.Render("local node · "+topologyLocalAddress(m.status)))
+	suffixes := topologySuffixes(m.peerIDs)
 	if len(peerIDs) == 0 {
 		lines = append(lines, mutedStyle.Render("No other participants are known."))
 	} else {
@@ -308,7 +403,8 @@ func (m model) renderTopologyCompact(width int, peerIDs []peer.ID) []string {
 			if id == m.selectedTopology {
 				marker = "›"
 			}
-			lines = append(lines, style.Render(fmt.Sprintf("%s %02d  %-8s  %s  %s", marker, m.peerNums[id], shortID(id), state, topologyTransport(info))))
+			endpoint := topologyPeerEndpoint(info)
+			lines = append(lines, style.Render(fmt.Sprintf("%s #%02d · %s  %s  %s  %s", marker, m.peerNums[id], suffixes[id], state, endpoint.address, topologyConnectionMeta(info, endpoint))))
 		}
 		if end < len(peerIDs) {
 			lines = append(lines, mutedStyle.Render(fmt.Sprintf("↓ %d more known peers", len(peerIDs)-end)))
@@ -492,26 +588,80 @@ func topologyLayout(width, height int, nodes []topologyNode, zoom int) map[peer.
 	if len(nodes) == 0 {
 		return positions
 	}
-	center := topologyPoint{x: width / 2, y: height / 2}
-	positions[nodes[0].id] = center
-	scale := math.Max(0.55, math.Min(1.2, 1+float64(zoom)*0.09))
-	radiusX := math.Max(1, float64(width-topologyBoxWidth)/2-1) * scale
-	radiusY := math.Max(1, float64(height-topologyBoxHeight)/2) * scale
-	for i, item := range nodes[1:] {
-		slot := topologySlots[i%len(topologySlots)]
-		point := topologyPoint{x: center.x + int(math.Round(slot.x*radiusX)), y: center.y + int(math.Round(slot.y*radiusY))}
-		point.x = clamp(point.x, topologyBoxWidth/2, width-topologyBoxWidth/2-1)
-		point.y = clamp(point.y, topologyBoxHeight/2, height-topologyBoxHeight/2-1)
-		positions[item.id] = point
+	count := len(nodes)
+	spacing := math.Min(22, float64(width-4)/float64(max(1, count)))
+	spacing *= math.Max(0.8, math.Min(1.2, 1+float64(zoom)*0.07))
+	centerX := (width - 1) / 2
+	centerY := clamp(height/3, 2, max(2, height-6))
+	patterns := [][2]int{{1, -2}, {-1, -2}, {-2, 0}, {2, 0}}
+	if height >= 12 {
+		centerY = clamp(height/2, 2, max(2, height-8))
+		patterns = [][2]int{{1, -2}, {-1, -2}, {-2, 2}, {2, 2}}
+	}
+	positions[nodes[0].id] = topologyPoint{x: centerX, y: centerY}
+	for index, item := range nodes[1:] {
+		offset := patterns[index%len(patterns)]
+		x := clamp(int(math.Round(float64(centerX)+float64(offset[0])*spacing)), 2, max(2, width-3))
+		y := clamp(centerY+offset[1], 0, max(0, height-1))
+		positions[item.id] = topologyPoint{x: x, y: y}
 	}
 	return positions
 }
 
-func (c *topologyCanvas) drawEdge(from, to topologyPoint, kind string, frame int) {
-	points := topologyLine(from, to)
-	if len(points) == 0 {
+func (c *topologyCanvas) drawEdge(from, to topologyPoint, kind string, now, epoch time.Time) {
+	if c.ascii {
+		points := topologyLine(from, to)
+		for i, point := range points {
+			if i == 0 || i == len(points)-1 {
+				continue
+			}
+			if kind == "candidate" || kind == "stale" {
+				if i%2 == 0 {
+					continue
+				}
+				c.put(point.x, point.y, '.', topologyMutedHex)
+			} else if kind == "recovery" {
+				if (i+int(now.Sub(epoch)/(80*time.Millisecond)))%3 == 0 {
+					c.put(point.x, point.y, '-', topologyAmberHex)
+				}
+			} else {
+				glyph := c.lineGlyph(from, to)
+				if glyph == '/' {
+					if i%2 == 0 {
+						continue
+					}
+					glyph = '.'
+				}
+				c.put(point.x, point.y, glyph, c.edgeTone(kind))
+			}
+		}
+		c.drawMovingIndicators(points, kind, now, epoch, true)
 		return
 	}
+	pixels := topologyPixelLine(from, to)
+	if len(pixels) == 0 {
+		return
+	}
+	tone := c.edgeTone(kind)
+	for i, point := range pixels {
+		if i == 0 || i == len(pixels)-1 {
+			continue
+		}
+		if kind == "candidate" || kind == "stale" {
+			if i%3 != 0 {
+				continue
+			}
+		} else if kind == "recovery" {
+			if (i+int(now.Sub(epoch)/(90*time.Millisecond)))%4 > 1 {
+				continue
+			}
+		}
+		c.putPixel(point.x, point.y, tone)
+	}
+	c.drawMovingIndicators(pixels, kind, now, epoch, false)
+}
+
+func (c *topologyCanvas) edgeTone(kind string) string {
 	tone := topologyGreenHex
 	switch kind {
 	case "relay":
@@ -525,61 +675,58 @@ func (c *topologyCanvas) drawEdge(from, to topologyPoint, kind string, frame int
 	case "stale":
 		tone = "#586471"
 	}
-	for i, point := range points {
-		if i == 0 || i == len(points)-1 {
-			continue
-		}
-		glyph := c.lineGlyph(from, to)
-		if kind == "recovery" {
-			if (i+frame)%2 == 0 {
-				continue
-			}
-			glyph = '┄'
-			if c.ascii {
-				glyph = '-'
-			}
-		} else if kind == "candidate" || kind == "stale" {
-			if i%2 == 0 {
-				continue
-			}
-			glyph = '·'
-			if c.ascii {
-				glyph = '.'
-			}
-		}
-		c.put(point.x, point.y, glyph, tone)
+	return tone
+}
+
+func (c *topologyCanvas) drawMovingIndicators(points []topologyPoint, kind string, now, epoch time.Time, ascii bool) {
+	if kind != "direct" && kind != "relay" && kind != "mixed" || len(points) < 5 {
+		return
 	}
-	if (kind == "direct" || kind == "relay" || kind == "mixed") && len(points) > 4 {
-		point := points[1+(frame%max(1, len(points)-2))]
-		glyph := '•'
-		if c.ascii {
-			glyph = '*'
-		}
-		c.put(point.x, point.y, glyph, tone)
+	length := len(points) - 2
+	count := clamp(length/24, 1, 3)
+	if ascii {
+		count = clamp(length/8, 1, 3)
 	}
+	speed := 12.0 // Canvas pixels per second, independent of edge length.
+	if ascii {
+		speed = 5
+	}
+	phase := math.Mod(math.Max(0, now.Sub(epoch).Seconds()*speed), float64(length))
+	for index := 0; index < count; index++ {
+		at := int(math.Mod(phase+float64(index)*float64(length)/float64(count), float64(length))) + 1
+		at = clamp(at, 1, len(points)-2)
+		if ascii {
+			c.put(points[at].x, points[at].y, '*', c.edgeTone(kind))
+		} else {
+			c.putPixel(points[at].x, points[at].y, c.edgeTone(kind))
+		}
+	}
+}
+
+func topologyPixelLine(from, to topologyPoint) []topologyPoint {
+	fromX, fromY := from.x*2+1, from.y*4+2
+	toX, toY := to.x*2+1, to.y*4+2
+	dx, dy := float64(toX-fromX), float64(toY-fromY)
+	norm := math.Sqrt(dx*dx/(6.5*6.5) + dy*dy/(6.5*6.5))
+	if norm > 0 {
+		t := 1 / norm
+		from = topologyPoint{x: int(math.Round(float64(fromX) + dx*t)), y: int(math.Round(float64(fromY) + dy*t))}
+		to = topologyPoint{x: int(math.Round(float64(toX) - dx*t)), y: int(math.Round(float64(toY) - dy*t))}
+	} else {
+		return nil
+	}
+	return topologyLine(from, to)
 }
 
 func (c *topologyCanvas) lineGlyph(from, to topologyPoint) rune {
 	dx, dy := to.x-from.x, to.y-from.y
 	if dy == 0 {
-		if c.ascii {
-			return '-'
-		}
-		return '─'
+		return '-'
 	}
 	if dx == 0 {
-		if c.ascii {
-			return '|'
-		}
-		return '│'
+		return '|'
 	}
-	if c.ascii {
-		return '/'
-	}
-	if (dx < 0) == (dy < 0) {
-		return '╲'
-	}
-	return '╱'
+	return '/'
 }
 
 func topologyLine(from, to topologyPoint) []topologyPoint {
@@ -619,50 +766,124 @@ func absInt(value int) int {
 	return value
 }
 
+func topologyLabelWidth(position topologyPoint, positions map[peer.ID]topologyPoint, id peer.ID, width int) int {
+	gap := width
+	for otherID, other := range positions {
+		if otherID == id {
+			continue
+		}
+		if distance := absInt(other.x - position.x); distance > 0 && distance < gap {
+			gap = distance
+		}
+	}
+	if gap == width {
+		gap = min(22, width-4)
+	}
+	return clamp(gap-1, 10, min(22, width-2))
+}
+
 func (c *topologyCanvas) drawNode(center topologyPoint, item topologyNode, tone string) {
-	x0 := center.x - topologyBoxWidth/2
-	y0 := center.y - topologyBoxHeight/2
-	borderTone := tone
-	if item.selected {
-		borderTone = topologyAccentHex
-	}
 	if c.ascii {
-		c.putText(x0, y0, "+------------+", borderTone)
-		c.putText(x0, y0+1, "|            |", borderTone)
-		c.putText(x0, y0+2, "|            |", borderTone)
-		c.putText(x0, y0+3, "+------------+", borderTone)
-	} else {
-		c.putText(x0, y0, "╭────────────╮", borderTone)
-		c.putText(x0, y0+1, "│            │", borderTone)
-		c.putText(x0, y0+2, "│            │", borderTone)
-		c.putText(x0, y0+3, "╰────────────╯", borderTone)
+		c.clearRect(center.x-1, center.y-1, 3, 3)
+		marker := 'o'
+		if item.local {
+			marker = '@'
+		}
+		c.put(center.x, center.y, marker, tone)
+		return
 	}
-	identity, status := "", ""
+	// Mask line pixels inside the node before drawing its border and marker.
+	c.clearRect(center.x-3, center.y-2, 7, 5)
+	centerX, centerY := center.x*2+1, center.y*4+2
+	for step := 0; step < 48; step++ {
+		angle := float64(step) * math.Pi / 24
+		x := centerX + int(math.Round(6.5*math.Cos(angle)))
+		y := centerY + int(math.Round(6.5*math.Sin(angle)))
+		c.putPixel(x, y, tone)
+	}
+	marker := '●'
+	if item.state == "historical" || item.state == "known" || item.state == "indirect" {
+		marker = '○'
+	}
 	if item.local {
-		identity, status = "YOU · local", "active"
-	} else {
-		identity = fmt.Sprintf("%02d", item.number)
-		if slices.Contains(item.record.Roles, "bootstrap") {
-			identity += " B"
-		} else if item.info.Bootstrap {
-			identity += " E"
-		}
-		short := item.id.String()
-		if len(short) > 7 {
-			short = short[:7]
-		}
-		identity += " " + short
-		status = topologyCompactState(item.state)
-		transport := topologyTransport(item.info)
-		if transport != "unknown" {
-			status += " " + transport
-		}
-		if item.info.RTT > 0 {
-			status += " " + compactDuration(item.info.RTT)
+		marker = '◆'
+	}
+	c.put(center.x, center.y, marker, tone)
+}
+
+func (c *topologyCanvas) drawLabel(center topologyPoint, lines [3]string, width int, tone string) {
+	startX := center.x - width/2
+	startY := center.y + 3
+	// Clear the whole label area so connection lines cannot show through spaces.
+	c.clearRect(startX, startY, width, len(lines))
+	for row, line := range lines {
+		c.putText(startX, startY+row, padTopology(line, width), tone)
+	}
+}
+
+func (c *topologyCanvas) clearRect(x, y, width, height int) {
+	for row := max(0, y); row < min(c.height, y+height); row++ {
+		for column := max(0, x); column < min(c.width, x+width); column++ {
+			c.cells[row][column] = topologyCell{glyph: ' ', tone: topologyMutedHex}
 		}
 	}
-	c.putText(x0+1, y0+1, padTopology(identity, 12), borderTone)
-	c.putText(x0+1, y0+2, padTopology(status, 12), borderTone)
+}
+
+func (c *topologyCanvas) putPixel(x, y int, tone string) {
+	if x < 0 || y < 0 || x >= c.width*2 || y >= c.height*4 {
+		return
+	}
+	cellX, cellY := x/2, y/4
+	cell := &c.cells[cellY][cellX]
+	if cell.glyph != 0 && cell.glyph != ' ' {
+		return
+	}
+	dotMap := [2][4]uint8{{0, 1, 2, 6}, {3, 4, 5, 7}}
+	cell.dots |= 1 << dotMap[x%2][y%4]
+	cell.tone = tone
+}
+
+func (c *topologyCanvas) putText(x, y int, value, tone string) {
+	for _, r := range value {
+		c.put(x, y, r, tone)
+		x++
+	}
+}
+
+func (c *topologyCanvas) put(x, y int, glyph rune, tone string) {
+	if x < 0 || y < 0 || x >= c.width || y >= c.height || glyph == ' ' {
+		return
+	}
+	c.cells[y][x] = topologyCell{glyph: glyph, tone: tone}
+}
+
+func (c topologyCanvas) render() []string {
+	lines := make([]string, c.height)
+	for y, row := range c.cells {
+		var line strings.Builder
+		for _, cell := range row {
+			glyph := cell.glyph
+			if (glyph == 0 || glyph == ' ') && cell.dots != 0 {
+				glyph = rune(0x2800) + rune(cell.dots)
+			}
+			if glyph == 0 {
+				glyph = ' '
+			}
+			text := string(glyph)
+			if glyph == ' ' {
+				line.WriteString(text)
+			} else {
+				line.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color(cell.tone)).Render(text))
+			}
+		}
+		lines[y] = strings.TrimRight(line.String(), " ")
+	}
+	return lines
+}
+
+func padTopology(value string, width int) string {
+	value = truncateText(value, width)
+	return value + strings.Repeat(" ", max(0, width-lipgloss.Width(value)))
 }
 
 func topologyCompactState(state string) string {
@@ -692,43 +913,6 @@ func compactDuration(value time.Duration) string {
 		return fmt.Sprintf("%dms", value.Milliseconds())
 	}
 	return value.Round(100 * time.Millisecond).String()
-}
-
-func padTopology(value string, width int) string {
-	value = truncateText(value, width)
-	return value + strings.Repeat(" ", max(0, width-lipgloss.Width(value)))
-}
-
-func (c *topologyCanvas) putText(x, y int, value, tone string) {
-	for _, r := range value {
-		c.put(x, y, r, tone)
-		x++
-	}
-}
-
-func (c *topologyCanvas) put(x, y int, glyph rune, tone string) {
-	if x < 0 || y < 0 || x >= c.width || y >= c.height || glyph == ' ' {
-		return
-	}
-	c.cells[y][x] = topologyCell{glyph: glyph, tone: tone}
-}
-
-func (c topologyCanvas) render() []string {
-	lines := make([]string, c.height)
-	for y, row := range c.cells {
-		var line strings.Builder
-		for x := 0; x < len(row); {
-			tone := row[x].tone
-			var run strings.Builder
-			for x < len(row) && row[x].tone == tone {
-				run.WriteRune(row[x].glyph)
-				x++
-			}
-			line.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color(tone)).Render(run.String()))
-		}
-		lines[y] = strings.TrimRight(line.String(), " ")
-	}
-	return lines
 }
 
 func (m model) renderTopologyDetails(width int) []string {

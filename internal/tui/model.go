@@ -66,6 +66,10 @@ type core interface {
 	CoordinatePeer(context.Context, peer.ID) (coordination.Session, error)
 }
 
+type entryPointBatchAdder interface {
+	AddEntryPoints([]string) error
+}
+
 type networkEventMsg struct{ event node.Event }
 type tickMsg struct{}
 type pingResultMsg struct {
@@ -132,52 +136,55 @@ type peerRow struct {
 }
 
 type model struct {
-	ctx                    context.Context
-	core                   core
-	clipboard              clipboardService
-	version                string
-	settings               config.Config
-	width                  int
-	height                 int
-	input                  textField
-	commandMode            bool
-	pasteRequestID         uint64
-	showHelp               bool
-	returnToMenu           bool
-	activeTab              tab
-	focusTabs              bool
-	overviewScroll         int
-	selectedPeer           peer.ID
-	selectedTopology       peer.ID
-	selectedDHT            peer.ID
-	selectedRoute          string
-	detailRoute            string
-	detailScroll           int
-	selectedSetting        int
-	rolePending            bool
-	selectedEvent          int
-	selectedAddress        int
-	selectedAddressValue   string
-	detailPeer             peer.ID
-	topologyDetails        bool
-	topologyPaused         bool
-	topologyAnimations     bool
-	topologyShowHistory    bool
-	topologyZoom           int
-	topologyFrame          int
-	topologyTickPending    bool
-	topologyTransitions    map[peer.ID]topologyTransition
-	topologyStates         map[peer.ID]string
-	topologyInitialized    bool
-	output                 []string
-	events                 []string
-	peerIDs                []peer.ID
-	peerNums               map[peer.ID]int
-	peers                  map[peer.ID]node.PeerSummary
-	peerRecords            map[peer.ID]node.PeerRecord
-	status                 node.Snapshot
-	bootstrapEverConnected bool
-	bootstrapFailed        bool
+	ctx                         context.Context
+	core                        core
+	clipboard                   clipboardService
+	version                     string
+	settings                    config.Config
+	width                       int
+	height                      int
+	input                       textField
+	commandMode                 bool
+	pasteRequestID              uint64
+	showHelp                    bool
+	returnToMenu                bool
+	activeTab                   tab
+	focusTabs                   bool
+	overviewScroll              int
+	selectedPeer                peer.ID
+	selectedTopology            peer.ID
+	selectedDHT                 peer.ID
+	selectedRoute               string
+	detailRoute                 string
+	detailScroll                int
+	selectedSetting             int
+	rolePending                 bool
+	selectedEvent               int
+	selectedAddress             int
+	selectedAddressValue        string
+	detailPeer                  peer.ID
+	topologyDetails             bool
+	topologyPaused              bool
+	topologyAnimations          bool
+	topologyShowHistory         bool
+	topologyZoom                int
+	topologyFrame               int
+	topologyEpoch               time.Time
+	topologyTickPending         bool
+	topologyTransitions         map[peer.ID]topologyTransition
+	topologyPositions           map[peer.ID]topologyPoint
+	topologyPositionTransitions map[peer.ID]topologyPositionTransition
+	topologyStates              map[peer.ID]string
+	topologyInitialized         bool
+	output                      []string
+	events                      []string
+	peerIDs                     []peer.ID
+	peerNums                    map[peer.ID]int
+	peers                       map[peer.ID]node.PeerSummary
+	peerRecords                 map[peer.ID]node.PeerRecord
+	status                      node.Snapshot
+	bootstrapEverConnected      bool
+	bootstrapFailed             bool
 }
 
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
@@ -213,17 +220,20 @@ func Run(ctx context.Context, networkCore core, version string, settings ...conf
 
 func newModel(ctx context.Context, networkCore core, version string, settings ...config.Config) model {
 	m := model{
-		ctx:                 ctx,
-		core:                networkCore,
-		clipboard:           systemClipboard{},
-		version:             version,
-		peerNums:            make(map[peer.ID]int),
-		peers:               make(map[peer.ID]node.PeerSummary),
-		peerRecords:         make(map[peer.ID]node.PeerRecord),
-		topologyAnimations:  true,
-		topologyShowHistory: true,
-		topologyTransitions: make(map[peer.ID]topologyTransition),
-		topologyStates:      make(map[peer.ID]string),
+		ctx:                         ctx,
+		core:                        networkCore,
+		clipboard:                   systemClipboard{},
+		version:                     version,
+		peerNums:                    make(map[peer.ID]int),
+		peers:                       make(map[peer.ID]node.PeerSummary),
+		peerRecords:                 make(map[peer.ID]node.PeerRecord),
+		topologyAnimations:          true,
+		topologyShowHistory:         true,
+		topologyTransitions:         make(map[peer.ID]topologyTransition),
+		topologyPositions:           make(map[peer.ID]topologyPoint),
+		topologyPositionTransitions: make(map[peer.ID]topologyPositionTransition),
+		topologyStates:              make(map[peer.ID]string),
+		topologyEpoch:               time.Now(),
 	}
 	if len(settings) > 0 {
 		m.settings = settings[0]
@@ -240,6 +250,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.updateTopologyLayout(time.Now())
 		return m, nil
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
@@ -274,7 +285,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.topologyTickPending = false
 		if m.activeTab == tabTopology && m.topologyAnimations && !m.topologyPaused {
 			m.topologyFrame++
-			m.pruneTopologyTransitions(time.Now())
+			now := time.Now()
+			m.pruneTopologyTransitions(now)
+			m.pruneTopologyPositionTransitions(now)
 			return m, m.topologyTickCmd()
 		}
 		return m, nil
@@ -534,36 +547,47 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case strings.EqualFold(key.Text, "a"):
 		return *m, m.pingAllCommand()
 	case strings.EqualFold(key.Text, "c"):
-		if (m.activeTab == tabPeers || m.activeTab == tabTopology) && m.selectedPeer != "" {
-			if m.activeTab == tabTopology {
-				if id := m.topologyActionPeer(); id != "" {
-					return *m, m.connectCommand(id)
-				}
-				return *m, nil
-			}
-			return *m, m.connectCommand(m.selectedPeer)
-		}
 		if m.activeTab == tabTopology {
 			if id := m.topologyActionPeer(); id != "" {
 				return *m, m.connectCommand(id)
 			}
+			m.commandMode = true
+			m.pasteRequestID++
+			m.input.Set("connect ")
+			return *m, nil
+		}
+		if m.activeTab == tabPeers && m.selectedPeer != "" {
+			return *m, m.connectCommand(m.selectedPeer)
 		}
 	case m.activeTab == tabTopology && (topologyKeyText(key) == "+" || topologyKeyText(key) == "="):
 		m.topologyZoom = min(3, m.topologyZoom+1)
+		m.updateTopologyLayout(time.Now())
 	case m.activeTab == tabTopology && topologyKeyText(key) == "-":
 		m.topologyZoom = max(-3, m.topologyZoom-1)
+		m.updateTopologyLayout(time.Now())
 	case m.activeTab == tabTopology && topologyKeyText(key) == "0":
 		m.topologyZoom = 0
+		m.updateTopologyLayout(time.Now())
 	case m.activeTab == tabTopology && strings.EqualFold(key.Text, "v"):
 		m.topologyAnimations = !m.topologyAnimations
 		return *m, m.topologyTickCmd()
 	case m.activeTab == tabTopology && strings.EqualFold(key.Text, "h"):
 		m.topologyShowHistory = !m.topologyShowHistory
 		m.ensureTopologySelection()
+		m.updateTopologyLayout(time.Now())
 	case m.activeTab == tabTopology && (key.Code == tea.KeySpace || key.Code == ' ' || key.Text == " "):
 		m.topologyPaused = !m.topologyPaused
 		return *m, m.topologyTickCmd()
 	case strings.EqualFold(key.Text, "y"):
+		if m.activeTab == tabTopology {
+			link, err := m.topologyConnectLink(m.selectedTopology)
+			if err != nil {
+				m.addOutput(errorStyle.Render("Cannot create connect link: " + err.Error()))
+				return *m, nil
+			}
+			m.addOutput("Copying PRNL Connect link…")
+			return *m, copyClipboardCmd(m.ctx, m.clipboard, link)
+		}
 		if m.activeTab == tabOverview && m.status.Mode == "bootstrap" && len(m.status.ListenAddresses) > 0 {
 			address := m.status.ListenAddresses[clamp(m.selectedAddress, 0, len(m.status.ListenAddresses)-1)]
 			m.addOutput("Copying selected address…")
@@ -671,7 +695,7 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all>")
-		m.addOutput("connect <full-multiaddress> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("connect <multiaddress-or-prnlconnect-link> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -819,15 +843,44 @@ func (m *model) submit() tea.Cmd {
 		}
 	case "connect":
 		if len(args) != 1 {
-			m.addOutput(errorStyle.Render("Usage: connect <full-multiaddress-with-peer-id>"))
+			m.addOutput(errorStyle.Render("Usage: connect <multiaddress-or-prnlconnect-link>"))
 			return nil
 		}
 		address := args[0]
-		m.addOutput("Adding entry point and connecting…")
+		target, err := config.ParseConnectTarget(address)
+		if err != nil {
+			m.addOutput(errorStyle.Render("Invalid connection invitation: " + err.Error()))
+			return nil
+		}
+		if target.PeerID == m.status.PeerID {
+			m.addOutput(errorStyle.Render("Cannot connect to this node's own Peer ID."))
+			return nil
+		}
+		m.addOutput("Adding validated address hints and dialing with automatic transport selection…")
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
 			defer cancel()
-			return entryResultMsg{address: address, err: m.core.AddEntryPoint(ctx, address)}
+			if !target.URI {
+				return entryResultMsg{address: address, err: m.core.AddEntryPoint(ctx, address)}
+			}
+			if adder, ok := m.core.(entryPointBatchAdder); ok {
+				if err := adder.AddEntryPoints(target.Addresses); err != nil {
+					return entryResultMsg{address: address, err: err}
+				}
+				return entryResultMsg{address: address, err: m.core.Connect(ctx, target.PeerID)}
+			}
+			var failures []string
+			for _, candidate := range target.Addresses {
+				if err := m.core.AddEntryPoint(ctx, candidate); err == nil {
+					return entryResultMsg{address: address}
+				} else {
+					failures = append(failures, err.Error())
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			return entryResultMsg{address: address, err: fmt.Errorf("all invitation endpoints failed: %s", strings.Join(failures, "; "))}
 		}
 	case "network":
 		if len(args) < 1 || len(args) > 2 || (args[0] != "import" && args[0] != "export") {
@@ -1191,6 +1244,7 @@ func (m *model) refresh() {
 	}
 	m.observeTopologyChanges()
 	m.ensureTopologySelection()
+	m.updateTopologyLayout(time.Now())
 }
 
 func (m *model) assignPeer(id peer.ID) {
@@ -2039,7 +2093,7 @@ func (m model) renderSettings(width int) []string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect to selected participant", "Y           Copy selected/bootstrap address", ":           Open manual command mode (connect <multiaddress> adds an entry point)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy selected address or Connect Link", ":           Open manual command mode (connect <multiaddress-or-link>)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
 	}
@@ -2072,7 +2126,7 @@ func (m model) renderFooter(width int) string {
 		if !m.topologyShowHistory {
 			history = "history off"
 		}
-		hints = fmt.Sprintf("↑/↓ peer · Enter details · +/- zoom · 0 fit · Space %s · V animation %s · H %s · P ping · A ping all · C connect · : commands · Q quit", pause, animation, history)
+		hints = fmt.Sprintf("↑/↓ peer · Enter details · +/- zoom · 0 fit · Space %s · V animation %s · H %s · P ping · A ping all · C connect/new link · Y copy link · : commands · Q quit", pause, animation, history)
 	} else if m.activeTab == tabOverview && m.status.Mode == "bootstrap" {
 		hints = "↑/↓ address · PgUp/PgDn scroll · Y copy selected · ←/→ tabs · : commands · ? help · M menu · Q quit"
 	}

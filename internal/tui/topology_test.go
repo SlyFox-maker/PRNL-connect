@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -19,7 +21,7 @@ func TestTopologyDrawsOnlyLocallyConfirmedEdges(t *testing.T) {
 		node.PeerSummary{PeerID: peerB, Connected: true, ConnectionType: "Direct", DirectConnections: 1, ActivePaths: []string{"Direct QUIC IPv4"}},
 		node.PeerSummary{PeerID: peerC, Connected: true, ConnectionType: "Relayed", RelayedConnections: 1, ActivePaths: []string{"Relayed QUIC IPv4"}},
 	)
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	nodes := topologyTestNodes(&m, peerB, peerC)
 	edges := m.topologyEdges(nodes)
 	if len(edges) != 2 {
@@ -38,7 +40,7 @@ func TestTopologyDrawsOnlyLocallyConfirmedEdges(t *testing.T) {
 func TestTopologyEmptyAndSinglePeerStates(t *testing.T) {
 	localID := testPeerID(t)
 	core := testCore(localID)
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	m.setTab(tabTopology)
 	view := strings.Join(m.renderTopology(100), "\n")
 	if !strings.Contains(view, "No other participants are known") || !strings.Contains(view, "YOU") {
@@ -60,7 +62,7 @@ func TestTopologyRouteCandidateIsExplicitAndNeverAnActiveLink(t *testing.T) {
 	)
 	core.snapshot.PeerRecords = []node.PeerRecord{{PeerID: peerC.String(), Confidence: "indirect"}}
 	core.snapshot.Routes = []node.RouteSummary{{Status: "candidate", Route: node.RouteCandidate{Destination: peerC.String(), NextHop: peerB.String(), Hops: 2, Cost: 12, Path: []string{peerB.String(), peerC.String()}}}}
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	edges := m.topologyEdges(topologyTestNodes(&m, peerB, peerC))
 	if len(edges) != 2 {
 		t.Fatalf("edges = %+v, want one local connection and one route candidate", edges)
@@ -81,7 +83,7 @@ func TestTopologyRecoveryAttemptAndBackoffAreDifferent(t *testing.T) {
 		node.PeerSummary{PeerID: connectingID, Recovery: node.PeerRecoveryStatus{CurrentStrategy: "direct"}},
 		node.PeerSummary{PeerID: waitingID, Recovery: node.PeerRecoveryStatus{NextAttempt: time.Now().Add(time.Minute)}},
 	)
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	if state := topologyPeerState(m.peers[connectingID], m.peerRecords[connectingID]); state != "connecting" {
 		t.Fatalf("active recovery state = %q, want connecting", state)
 	}
@@ -98,10 +100,11 @@ func TestTopologyRecoveryAttemptAndBackoffAreDifferent(t *testing.T) {
 	if got := topologyRecoveryText(m.peers[waitingID].Recovery); !strings.Contains(got, "waiting · retry in") {
 		t.Fatalf("backoff detail = %q", got)
 	}
-	firstFrame, secondFrame := newTopologyCanvas(80, 12, false), newTopologyCanvas(80, 12, false)
+	firstFrame, secondFrame := newTopologyCanvas(80, 12, true), newTopologyCanvas(80, 12, true)
 	from, to := topologyPoint{x: 5, y: 5}, topologyPoint{x: 74, y: 6}
-	firstFrame.drawEdge(from, to, "recovery", 0)
-	secondFrame.drawEdge(from, to, "recovery", 1)
+	epoch := time.Now()
+	firstFrame.drawEdge(from, to, "recovery", epoch, epoch)
+	secondFrame.drawEdge(from, to, "recovery", epoch.Add(80*time.Millisecond), epoch)
 	if strings.Join(firstFrame.render(), "\n") == strings.Join(secondFrame.render(), "\n") {
 		t.Fatal("Recovery dashes did not advance between frames")
 	}
@@ -114,7 +117,7 @@ func TestTopologyRecoveryAttemptAndBackoffAreDifferent(t *testing.T) {
 func TestTopologySelectionSurvivesSnapshotsAndShowsConnectionFacts(t *testing.T) {
 	localID, first, second := testPeerID(t), testPeerID(t), testPeerID(t)
 	core := testCore(localID, node.PeerSummary{PeerID: first, Connected: true, DirectConnections: 1, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", Direction: "inbound", Opened: time.Now().Add(-2 * time.Minute), LocalAddress: "/ip4/192.0.2.1/udp/1/quic-v1", RemoteAddress: "/ip4/198.51.100.2/udp/2/quic-v1"}}})
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	m.setTab(tabTopology)
 	m.moveTopologySelection(1)
 	if m.selectedTopology != first {
@@ -137,7 +140,7 @@ func TestTopologySelectionSurvivesSnapshotsAndShowsConnectionFacts(t *testing.T)
 func TestTopologyDisconnectAndReconnectTransitionsAreLocal(t *testing.T) {
 	localID, remoteID := testPeerID(t), testPeerID(t)
 	core := testCore(localID, node.PeerSummary{PeerID: remoteID})
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	core.snapshot.KnownPeers[0] = node.PeerSummary{PeerID: remoteID, Connected: true, DirectConnections: 1}
 	m.refresh()
 	if transition, ok := m.topologyTransitions[remoteID]; !ok || transition.from != "known" || transition.to != "direct" {
@@ -156,7 +159,7 @@ func TestTopologyDisconnectAndReconnectTransitionsAreLocal(t *testing.T) {
 func TestTopologySnapshotRemovalCannotLeaveStaleActiveEdge(t *testing.T) {
 	localID, remoteID := testPeerID(t), testPeerID(t)
 	core := testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, DirectConnections: 1})
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	core.snapshot.KnownPeers = nil
 	m.refresh()
 	if m.peers[remoteID].Connected || len(m.peers[remoteID].ActiveConnections) != 0 {
@@ -267,8 +270,14 @@ func TestTopologyASCIIAndStaticMode(t *testing.T) {
 	canvas := newTopologyCanvas(40, 7, topologyASCII())
 	canvas.drawNode(topologyPoint{x: 20, y: 3}, topologyNode{id: testPeerID(t), local: true}, topologyAccentHex)
 	view := strings.Join(canvas.render(), "\n")
-	if !strings.Contains(view, "+------------+") || strings.Contains(view, "╭") {
+	if !strings.Contains(view, "@") || strings.Contains(view, "╭") || strings.Contains(view, "●") {
 		t.Fatalf("ASCII fallback not selected:\n%s", view)
+	}
+	asciiEdge := newTopologyCanvas(40, 7, true)
+	now := time.Now()
+	asciiEdge.drawEdge(topologyPoint{x: 2, y: 3}, topologyPoint{x: 37, y: 4}, "direct", now, now)
+	if diagonal := strings.Join(asciiEdge.render(), "\n"); strings.Contains(diagonal, "////") || strings.Contains(diagonal, "\\\\\\\\") {
+		t.Fatalf("ASCII diagonal rendered as a long slash stripe:\n%s", diagonal)
 	}
 	localID, remoteID := testPeerID(t), testPeerID(t)
 	m := newModel(context.Background(), testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true}), "0.5.11.10")
@@ -285,7 +294,7 @@ func TestTopologyLayoutIsDeterministicBoundedAndResizeSafe(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		core.snapshot.KnownPeers = append(core.snapshot.KnownPeers, node.PeerSummary{PeerID: testPeerID(t)})
 	}
-	m := newModel(context.Background(), core, "0.5.11.10")
+	m := newModel(context.Background(), core, "0.5.11.10.1")
 	m.setTab(tabTopology)
 	for _, size := range [][2]int{{40, 12}, {60, 18}, {80, 24}, {120, 30}} {
 		m.width, m.height = size[0], size[1]
@@ -310,7 +319,7 @@ func TestTopologyLayoutIsDeterministicBoundedAndResizeSafe(t *testing.T) {
 		if second[id] != point {
 			t.Fatalf("layout changed for %s: %+v vs %+v", id, point, second[id])
 		}
-		if point.x < topologyBoxWidth/2 || point.x >= 100-topologyBoxWidth/2 || point.y < topologyBoxHeight/2 || point.y >= 14-topologyBoxHeight/2 {
+		if point.x < 0 || point.x >= 100 || point.y < 0 || point.y >= 14 {
 			t.Fatalf("node %s outside canvas: %+v", id, point)
 		}
 	}
@@ -319,19 +328,162 @@ func TestTopologyLayoutIsDeterministicBoundedAndResizeSafe(t *testing.T) {
 	}
 	m.width, m.height = 120, 30
 	graph := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(120), "\n"), "")
-	box := "╭────────────╮"
-	if topologyASCII() {
-		box = "+------------+"
-	}
-	if got := strings.Count(graph, box) / 2; got != topologyMaxVisible+1 {
-		t.Fatalf("rendered %d node boxes, want local node plus %d visible peers:\n%s", got, topologyMaxVisible, graph)
+	if !strings.Contains(graph, "YOU") || strings.Count(graph, "#") < topologyMaxVisible {
+		t.Fatalf("rendered graph is missing local or remote node labels:\n%s", graph)
 	}
 	if len(m.peerIDs) > topologyMaxVisible {
 		m.selectedTopology = m.peerIDs[topologyMaxVisible]
 		graph = ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(120), "\n"), "")
-		if !strings.Contains(graph, fmt.Sprintf("%02d", m.peerNums[m.selectedTopology])) || !strings.Contains(graph, "participants 10–18 of 30") {
+		if !strings.Contains(graph, fmt.Sprintf("#%02d · %s", m.peerNums[m.selectedTopology], topologySuffixes(m.peerIDs)[m.selectedTopology])) || !strings.Contains(graph, "participants 5–8 of 30") {
 			t.Fatalf("selected peer on later page was not browsable:\n%s", graph)
 		}
+	}
+}
+
+func TestTopologyPeerSuffixesGrowOnCollisionAndNumbersStayStable(t *testing.T) {
+	suffixes := uniquePeerIDSuffixes([]string{"peer-prefix-AAA1234567", "different-BBB1234567", "unique-9876543"})
+	if suffixes[0] == suffixes[1] || len(suffixes[0]) <= 7 || len(suffixes[1]) <= 7 {
+		t.Fatalf("colliding suffixes were not extended: %q / %q", suffixes[0], suffixes[1])
+	}
+	if suffixes[2] != "9876543" {
+		t.Fatalf("unique suffix = %q, want the last seven characters", suffixes[2])
+	}
+
+	localID, firstID, secondID := testPeerID(t), testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{PeerID: firstID}, node.PeerSummary{PeerID: secondID})
+	m := newModel(context.Background(), core, "0.5.11.10.1")
+	firstNumber := m.peerNums[firstID]
+	core.snapshot.KnownPeers = append(core.snapshot.KnownPeers, node.PeerSummary{PeerID: testPeerID(t)})
+	m.refresh()
+	if m.peerNums[firstID] != firstNumber {
+		t.Fatalf("session peer number changed from %d to %d", firstNumber, m.peerNums[firstID])
+	}
+}
+
+func TestTopologyEndpointLabelsUseAuthenticatedConnectionFacts(t *testing.T) {
+	remoteID, relayID := testPeerID(t), testPeerID(t)
+	direct := node.PeerSummary{PeerID: remoteID, Connected: true, RTT: 163 * time.Millisecond, ActiveConnections: []node.PeerConnectionSummary{{
+		ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: "/ip6/2001:db8::7/udp/4102/quic-v1/p2p/" + remoteID.String(),
+	}}}
+	endpoint := topologyPeerEndpoint(direct)
+	if endpoint.address != "[2001:db8::7]:4102" || topologyConnectionMeta(direct, endpoint) != "QUIC · 163ms" {
+		t.Fatalf("IPv6 active endpoint label = %+v / %q", endpoint, topologyConnectionMeta(direct, endpoint))
+	}
+
+	relayed := node.PeerSummary{PeerID: remoteID, Connected: true, ConnectionType: "Relayed", RelayedConnections: 1, ActiveConnections: []node.PeerConnectionSummary{{
+		ConnectionType: "Relayed", Transport: "QUIC", RemoteAddress: "/ip4/198.51.100.8/udp/5102/quic-v1/p2p/" + relayID.String() + "/p2p-circuit/p2p/" + remoteID.String(),
+	}}}
+	endpoint = topologyPeerEndpoint(relayed)
+	if endpoint.address != "Relay server 198.51.100.8:5102" || topologyConnectionMeta(relayed, endpoint) != "Relay QUIC" {
+		t.Fatalf("relay endpoint label = %+v / %q", endpoint, topologyConnectionMeta(relayed, endpoint))
+	}
+
+	disconnected := node.PeerSummary{PeerID: remoteID, AddressDetails: []node.PeerAddressSummary{
+		{Address: "/ip4/127.0.0.1/tcp/1", Source: "peerstore", Status: "local hint · unverified"},
+		{Address: "/ip4/192.0.2.4/tcp/4001", Source: "previous authenticated connection", Status: "stale · last successful 2026-01-01"},
+	}}
+	endpoint = topologyPeerEndpoint(disconnected)
+	if endpoint.address != "Historical 192.0.2.4:4001" || topologyConnectionMeta(disconnected, endpoint) != "Last TCP" {
+		t.Fatalf("historical endpoint label = %+v / %q", endpoint, topologyConnectionMeta(disconnected, endpoint))
+	}
+	disconnected.AddressDetails = disconnected.AddressDetails[:1]
+	if endpoint := topologyPeerEndpoint(disconnected); endpoint.address != "Unknown" {
+		t.Fatalf("unverified loopback became primary endpoint: %+v", endpoint)
+	}
+}
+
+func TestTopologyThreeParticipantGraphShowsCompactConnectionLabels(t *testing.T) {
+	localID, firstID, secondID := testPeerID(t), testPeerID(t), testPeerID(t)
+	core := testCore(localID,
+		node.PeerSummary{PeerID: firstID, Connected: true, ConnectionType: "Direct", DirectConnections: 1, RTT: 163 * time.Millisecond, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: "/ip4/72.56.124.34/udp/4001/quic-v1/p2p/" + firstID.String()}}},
+		node.PeerSummary{PeerID: secondID, Connected: true, ConnectionType: "Direct", DirectConnections: 1, RTT: 91 * time.Millisecond, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "TCP", RemoteAddress: "/ip6/2001:db8::34/tcp/4002/p2p/" + secondID.String()}}},
+	)
+	m := newModel(context.Background(), core, "0.5.11.10.1")
+	m.setTab(tabTopology)
+	m.width, m.height = 120, 30
+	m.topologyAnimations = false
+	graph := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(120), "\n"), "")
+	for _, want := range []string{"YOU", fmt.Sprintf("#%02d · %s", m.peerNums[firstID], topologySuffixes(m.peerIDs)[firstID]), "72.56.124.34:4001", "QUIC · 163ms", fmt.Sprintf("#%02d · %s", m.peerNums[secondID], topologySuffixes(m.peerIDs)[secondID]), "[2001:db8::34]:4002", "TCP · 91ms"} {
+		if !strings.Contains(graph, want) {
+			t.Errorf("three-participant graph is missing %q:\n%s", want, graph)
+		}
+	}
+}
+
+func TestTopologyLocalLabelRequiresConfirmedPublicAddress(t *testing.T) {
+	snapshot := node.Snapshot{AdvertisedAddresses: []node.AddressReachability{
+		{Address: "/ip4/192.168.1.7/tcp/4001", Status: "unknown"},
+		{Address: "/ip4/8.8.8.8/udp/4002/quic-v1", Status: "public"},
+	}}
+	if got := topologyLocalAddress(snapshot); got != "External 8.8.8.8" {
+		t.Fatalf("confirmed local address label = %q", got)
+	}
+	snapshot.AdvertisedAddresses[1].Status = "observed · unconfirmed"
+	if got := topologyLocalAddress(snapshot); got != "External IP unknown" {
+		t.Fatalf("unconfirmed observation was promoted: %q", got)
+	}
+}
+
+func TestTopologyCopiesConnectLinkAndCOpensManualLinkInputOnYOU(t *testing.T) {
+	localID := testPeerID(t)
+	address := "/ip4/8.8.4.4/udp/4102/quic-v1/p2p/" + localID.String()
+	core := testCore(localID)
+	core.snapshot.AdvertisedAddresses = []node.AddressReachability{{Address: address, Status: "public"}}
+	m := newModel(context.Background(), core, "0.5.11.10.1")
+	m.setTab(tabTopology)
+	clipboard := &fakeClipboard{}
+	m.clipboard = clipboard
+	cmd := sendKey(&m, press('y', "y"))
+	if cmd == nil {
+		t.Fatal("Y did not start copying a local Connect Link")
+	}
+	result, ok := cmd().(clipboardCopyResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("copy result = %#v", result)
+	}
+	target, err := config.ParseConnectURI(clipboard.value)
+	if err != nil || target.PeerID != localID || !slices.Contains(target.Addresses, address) {
+		t.Fatalf("copied local link = %#v, %v", target, err)
+	}
+
+	sendKey(&m, press('c', "c"))
+	if !m.commandMode || m.input.String() != "connect " {
+		t.Fatalf("C on YOU did not open invitation input: commandMode=%t input=%q", m.commandMode, m.input.String())
+	}
+}
+
+func TestTopologyLabelsMaskEdgesAndCanvasBounds(t *testing.T) {
+	canvas := newTopologyCanvas(20, 9, false)
+	canvas.drawEdge(topologyPoint{x: 1, y: 5}, topologyPoint{x: 18, y: 5}, "direct", time.Now(), time.Now())
+	canvas.drawLabel(topologyPoint{x: 10, y: 2}, [3]string{"PEER", "8.8.8.8", "QUIC · 163ms"}, 12, topologyAccentHex)
+	for y := 5; y < 8; y++ {
+		for x := 4; x < 16; x++ {
+			if canvas.cells[y][x].dots != 0 {
+				t.Fatalf("edge dots remained visible under label at %d,%d", x, y)
+			}
+		}
+	}
+	for _, line := range canvas.render() {
+		if lipgloss.Width(line) > canvas.width {
+			t.Fatalf("canvas row exceeds width: %q", line)
+		}
+	}
+}
+
+func TestTopologyBrailleCanvasDrawsDirectEdges(t *testing.T) {
+	canvas := newTopologyCanvas(20, 8, false)
+	now := time.Now()
+	canvas.drawEdge(topologyPoint{x: 2, y: 3}, topologyPoint{x: 17, y: 4}, "direct", now, now)
+	view := strings.Join(canvas.render(), "\n")
+	var hasBraille bool
+	for _, glyph := range view {
+		if glyph > 0x2800 && glyph <= 0x28FF {
+			hasBraille = true
+			break
+		}
+	}
+	if !hasBraille {
+		t.Fatalf("Braille canvas did not draw any direct edge pixels:\n%s", view)
 	}
 }
 

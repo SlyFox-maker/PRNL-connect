@@ -90,6 +90,25 @@ func TestParseBootstrapOptions(t *testing.T) {
 	}
 }
 
+func TestBootstrapPeerFlagAcceptsConnectURIAndKeepsAllTransportHints(t *testing.T) {
+	id := connectTestPeerID(t)
+	addresses := []string{
+		"/ip4/203.0.113.11/tcp/4101/p2p/" + id.String(),
+		"/ip6/2001:db8::11/udp/4102/quic-v1/p2p/" + id.String(),
+	}
+	link, err := FormatConnectURI(id, addresses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]string{"-bootstrap-peer", link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Bootstrap || cfg.BootstrapPeer != addresses[0] || !reflect.DeepEqual(cfg.EntryPoints, addresses) {
+		t.Fatalf("CLI invitation config = %#v, want first peer hint and all transport hints", cfg)
+	}
+}
+
 func TestBootstrapEntryHintDoesNotSelectBootstrapPort(t *testing.T) {
 	cfg, err := Parse([]string{"-bootstrap-peer", "/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWJ5Hh5N5hYkmjSb2yQx4NK5XGt4sZ1Y5y1Y9Jx6t6g4xV"})
 	if err != nil {

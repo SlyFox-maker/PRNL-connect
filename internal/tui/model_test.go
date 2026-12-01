@@ -462,6 +462,32 @@ func TestRecoveryOverviewAndManualEntryPoint(t *testing.T) {
 	m.applyEntryResult(result)
 }
 
+func TestConnectCommandImportsAllInvitationAddressesAndUsesCoreDial(t *testing.T) {
+	localID, targetID := testPeerID(t), testPeerID(t)
+	addresses := []string{
+		"/ip4/203.0.113.21/tcp/4101/p2p/" + targetID.String(),
+		"/ip6/2001:db8::21/udp/4102/quic-v1/p2p/" + targetID.String(),
+	}
+	link, err := config.FormatConnectURI(targetID, addresses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := testCore(localID)
+	m := newModel(context.Background(), core, "0.5.11.10.1")
+	m.input.Set("connect " + link)
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("connect URI did not schedule an operation")
+	}
+	result, ok := cmd().(entryResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("connect URI result = %#v", result)
+	}
+	if !slices.Equal(core.imported, addresses) || !slices.Equal(core.connects, []peer.ID{targetID}) {
+		t.Fatalf("URI dial inputs = %v and %v, want both endpoints and target Peer ID", core.imported, core.connects)
+	}
+}
+
 func TestOverviewShowsUnknownNetworkGenerationWithoutInventingAChange(t *testing.T) {
 	core := testCore(testPeerID(t))
 	core.snapshot.Network = node.NetworkStatus{State: "route-selected", IPv4Route: "selected", IPv6Route: "not selected", Generation: 1, Monitoring: "active"}
@@ -986,6 +1012,31 @@ func TestWizardPeerFlowValidatesBootstrapAndPort(t *testing.T) {
 	m.Update(press(tea.KeyEnter, ""))
 	if !m.selected || m.result.Bootstrap || m.result.BootstrapPeer != "/ip4/127.0.0.1/tcp/4001/p2p/"+bootstrapID.String() || m.result.IdentityPath != "state/node.key" {
 		t.Fatalf("unexpected peer wizard result: %#v", m.result)
+	}
+}
+
+func TestWizardPeerFlowAcceptsConnectURIWithMultipleAddresses(t *testing.T) {
+	bootstrapID := testPeerID(t)
+	addresses := []string{
+		"/ip4/203.0.113.12/tcp/4101/p2p/" + bootstrapID.String(),
+		"/ip6/2001:db8::12/udp/4102/quic-v1/p2p/" + bootstrapID.String(),
+	}
+	link, err := config.FormatConnectURI(bootstrapID, addresses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newWizardModel(context.Background(), "0.5.11.10.1", config.Config{IdentityPath: "state/node.key"}, false)
+	m.screen = wizardMode
+	m.Update(press(tea.KeyDown, ""))
+	m.Update(press(tea.KeyEnter, ""))
+	m.address.Set(link)
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardConfirm {
+		t.Fatalf("wizard did not accept connect link: screen=%v message=%q", m.screen, m.message)
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected || m.result.BootstrapPeer != addresses[0] || !slices.Equal(m.result.EntryPoints, addresses) {
+		t.Fatalf("wizard invitation config = %#v, want all link endpoints", m.result)
 	}
 }
 

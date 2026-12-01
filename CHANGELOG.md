@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.11.10.1 — Topology Polish & Universal Connect (research)
+
+- Replace the rectangular topology layout with a compact 2×4 Braille canvas, rounded node markers, masked line interiors/labels, a small-network layout, a responsive compact view, and the existing ASCII fallback.
+- Show each stable session peer number with the last seven Peer ID characters; expand the suffix only where IDs collide. Show the active connection endpoint, transport, and measured RTT when Snapshot provides them. Relay labels identify the relay server endpoint; disconnected peers use only a last authenticated address labeled Historical. Unknown remains explicit, and the local external IP is shown only for a Snapshot-confirmed public address.
+- Add bounded versioned `prnlconnect://` invitation encoding/decoding for a Peer ID and multiple validated TCP, QUIC v1, IPv4/IPv6, or Relay endpoint hints. Startup Wizard and `connect` accept links while retaining legacy multiaddresses and `network.json`; `-bootstrap-peer` also accepts a quoted link.
+- Add a Topology `Y` Copy Connect Link action and let `C` on `YOU` open the existing command input. Endpoint hints go through the current registry and Node.Connect/libp2p dial ranker; no parallel transport manager or new network protocol is introduced.
+- Add URI validation and round-trip tests, CLI and wizard invitation tests, topology label/rendering and selection tests, and local TCP/QUIC alternate-endpoint integration coverage. `GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 -timeout 600s ./...` passed; the `internal/node` package completed in 241.612s. Targeted Topology and endpoint-fallback Race Detector tests passed. Linux amd64 built as a static ELF; Windows amd64 built as PE32+ console and imports only the Windows system `kernel32.dll`. `git diff --check` passed. The Linux test binary is `dist/PRNL-Connect-v0.5.11.10.1-linux-amd64` (39,972,679 bytes; SHA-256 `e471f4eb8184fb2177bbf6fe466fbcec2de00d62eefb4647fcb0951685231c0d`). The Snapshot render fixture was visually inspected in a terminal. No physical Windows runtime, WAN/NAT/CGNAT, or three-process visual test was run.
+- This remains a local research candidate. Tests do not claim WAN/NAT/CGNAT behavior or physical Windows terminal behavior.
+
 ## v0.5.11.10 — Animated Network Topology (research)
 
 - Add a separate Bubble Tea/Lip Gloss Topology tab with a deterministic, bounded node layout, rounded labels, connection lines, responsive compact mode, and ASCII fallback.

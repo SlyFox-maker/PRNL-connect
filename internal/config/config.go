@@ -68,7 +68,7 @@ func Parse(args []string) (Config, error) {
 	flags.Var(&listen, "listen", "libp2p listen multiaddress; may be repeated or comma-separated")
 	identity := flags.String("identity", "data/identity.key", "path to the node's private identity key")
 	bootstrap := flags.Bool("bootstrap", false, "advertise the Bootstrap entry-point role")
-	bootstrapPeer := flags.String("bootstrap-peer", "", "entry peer multiaddress ending in /p2p/<peer-id>")
+	bootstrapPeer := flags.String("bootstrap-peer", "", "entry peer multiaddress or prnlconnect:// invitation")
 	networkFile := flags.String("network-config", "", "import a portable network.json invitation")
 	headless := flags.Bool("headless", false, "run without the interactive terminal dashboard")
 	profile := flags.String("profile", "", "named local node profile (separate identity and settings)")
@@ -152,6 +152,14 @@ func Parse(args []string) (Config, error) {
 		return Config{}, errors.New("-stun-mode must be auto, enabled, or disabled")
 	}
 	cfg := Config{ListenAddresses: addresses, PortMappingMode: DefaultPortMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
+	if strings.HasPrefix(strings.ToLower(cfg.BootstrapPeer), ConnectURIScheme+":") {
+		target, err := ParseConnectURI(cfg.BootstrapPeer)
+		if err != nil {
+			return Config{}, fmt.Errorf("bootstrap connect link: %w", err)
+		}
+		cfg.BootstrapPeer = target.Addresses[0]
+		cfg.EntryPoints = append(cfg.EntryPoints, target.Addresses...)
+	}
 	if cfg.NetworkFile != "" {
 		network, err := ReadNetworkConfig(cfg.NetworkFile)
 		if err != nil {
@@ -159,6 +167,12 @@ func Parse(args []string) (Config, error) {
 		}
 		cfg.NetworkID = network.NetworkID
 		cfg.EntryPoints = append(cfg.EntryPoints, network.EntryPoints...)
+	}
+	entryPoints := slices.Clone(cfg.EntryPoints)
+	cfg.EntryPoints = nil
+	cfg = MergeEntryPoints(cfg, entryPoints)
+	if len(cfg.EntryPoints) > 32 {
+		return Config{}, errors.New("configuration contains more than 32 distinct entry points")
 	}
 	return cfg, nil
 }
