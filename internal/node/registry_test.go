@@ -3,9 +3,11 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -171,6 +173,37 @@ func TestRegistryPersistenceAndRestartRevision(t *testing.T) {
 	}
 	if err := loaded.load(path, now); err == nil {
 		t.Fatal("accepted corrupt registry")
+	}
+}
+
+func TestRegistryAcceptsControlStateWithMoreThanPeerRegistryAddressLimit(t *testing.T) {
+	local, remote := registryTestID(t), registryTestID(t)
+	addresses := make([]string, 17)
+	for i := range addresses {
+		addresses[i] = fmt.Sprintf("/ip4/198.51.100.%d/tcp/%d/p2p/%s", i+1, 4100+i, remote)
+	}
+	state := control.State{
+		PeerID: remote, Version: "0.5.11.10.2", Roles: []string{"peer", "relay"},
+		Capabilities: []string{"control", "ping"}, ListenAddresses: addresses,
+		Revision: 7, Incarnation: "address-overflow-test",
+	}
+	if len(state.ListenAddresses) > control.MaxStateEntries {
+		t.Fatal("test state exceeds the Control Protocol address bound")
+	}
+	registry := newRegistry(local)
+	if !registry.observeState(state, remote, time.Now()) {
+		t.Fatal("valid ControlState was rejected when it exceeded the smaller registry storage bound")
+	}
+	peers := registry.peerSnapshot()
+	if len(peers) != 1 {
+		t.Fatalf("expected one stored peer, got %d", len(peers))
+	}
+	got := peers[0]
+	if got.Confidence != "direct" || got.Revision != state.Revision || !slices.Equal(got.Roles, state.Roles) {
+		t.Fatalf("authenticated peer metadata was not retained: %+v", got)
+	}
+	if len(got.Addresses) != 16 {
+		t.Fatalf("registry should retain its 16-address storage bound, got %d", len(got.Addresses))
 	}
 }
 

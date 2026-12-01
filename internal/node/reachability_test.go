@@ -72,6 +72,46 @@ func TestReachabilityUnknownIndependentFamiliesAndExpiry(t *testing.T) {
 	}
 }
 
+type staticLibp2pReachability struct {
+	global                 network.Reachability
+	reachable, unreachable []multiaddr.Multiaddr
+	unknown                []multiaddr.Multiaddr
+}
+
+func (s staticLibp2pReachability) Reachability() network.Reachability { return s.global }
+func (s staticLibp2pReachability) ConfirmedAddrs() ([]multiaddr.Multiaddr, []multiaddr.Multiaddr, []multiaddr.Multiaddr) {
+	return s.reachable, s.unreachable, s.unknown
+}
+
+func TestLibp2pReachabilityStateRefreshAndNetworkGeneration(t *testing.T) {
+	manager := newReachabilityManager()
+	checked := time.Now()
+	address := multiaddr.StringCast("/ip4/8.8.8.8/udp/4001/quic-v1")
+	manager.updateGlobal(network.ReachabilityPublic, checked)
+	manager.updateConfirmed([]multiaddr.Multiaddr{address}, nil, nil, checked)
+
+	provider := staticLibp2pReachability{global: network.ReachabilityPublic, reachable: []multiaddr.Multiaddr{address}}
+	refreshedAt := checked.Add(31 * time.Minute)
+	if state := manager.snapshot(refreshedAt); state.Current {
+		t.Fatalf("expected old event snapshot to expire before libp2p state was read: %+v", state)
+	}
+	if !refreshReachabilityFromLibp2p(manager, provider, refreshedAt) {
+		t.Fatal("current libp2p state was not reconciled")
+	}
+	state := manager.snapshot(refreshedAt)
+	if state.Global != "public" || state.IPv4 != "public" || !state.Current || !state.LastChecked.Equal(refreshedAt) {
+		t.Fatalf("libp2p's current state did not refresh the snapshot: %+v", state)
+	}
+
+	manager.setNetworkGeneration(1)
+	if refreshReachabilityFromLibp2p(manager, provider, refreshedAt.Add(time.Minute)) {
+		t.Fatal("old libp2p state was accepted after the local network generation changed")
+	}
+	if state := manager.snapshot(refreshedAt.Add(time.Minute)); state.Current || state.Global != "unknown" {
+		t.Fatalf("network change did not invalidate previous evidence: %+v", state)
+	}
+}
+
 func TestIPv6ReachabilityRejectsMappedAndSpecialRanges(t *testing.T) {
 	cases := []struct {
 		address string

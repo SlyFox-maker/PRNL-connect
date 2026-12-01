@@ -5,9 +5,25 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/event"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/control"
 )
+
+type libp2pReachabilityProvider interface {
+	Reachability() network.Reachability
+	ConfirmedAddrs() (reachable, unreachable, unknown []multiaddr.Multiaddr)
+}
+
+func refreshReachabilityFromLibp2p(manager *reachabilityManager, provider libp2pReachabilityProvider, now time.Time) bool {
+	if manager == nil || provider == nil || !manager.hasEvidenceForCurrentNetwork() {
+		return false
+	}
+	manager.updateGlobal(provider.Reachability(), now)
+	reachable, unreachable, unknown := provider.ConfirmedAddrs()
+	manager.updateConfirmed(reachable, unreachable, unknown, now)
+	return true
+}
 
 // runReachability consumes libp2p AutoNAT results; it performs no custom probes.
 func (n *Node) runReachability(sub event.Subscription) {
@@ -57,8 +73,17 @@ func (n *Node) runReachability(sub event.Subscription) {
 			}
 			if changed {
 				n.publishReachability()
+				if autoNATResult {
+					select {
+					case n.relayPolicyWake <- struct{}{}:
+					default:
+					}
+				}
 			}
 		case <-reachabilityTicker.C:
+			if provider, ok := n.host.(libp2pReachabilityProvider); ok {
+				refreshReachabilityFromLibp2p(n.reachability, provider, time.Now())
+			}
 			n.publishReachability()
 		case <-networkTicker.C:
 			n.pollNetworkChange()

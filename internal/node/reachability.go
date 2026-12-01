@@ -221,6 +221,20 @@ func (m *reachabilityManager) setNetworkGeneration(generation uint64) {
 	m.mu.Unlock()
 }
 
+func (m *reachabilityManager) hasEvidenceForCurrentNetwork() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.global.at.IsZero() && m.global.networkGeneration == m.networkGeneration {
+		return true
+	}
+	for _, check := range m.confirmed {
+		if !check.at.IsZero() && check.networkGeneration == m.networkGeneration {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *reachabilityManager) setListening(addresses []multiaddr.Multiaddr) {
 	listening := make([]string, 0, len(addresses))
 	for _, address := range addresses {

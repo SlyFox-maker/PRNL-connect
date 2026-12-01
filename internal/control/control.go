@@ -22,6 +22,7 @@ import (
 
 const ProtocolID protocol.ID = "/pornaul/control/1.0.0"
 const MaxMessageSize = 16 * 1024
+const MaxStateEntries = 64
 const streamTimeout = 5 * time.Second
 
 // State is a peer's untrusted declaration of its current control capabilities.
@@ -388,7 +389,7 @@ func validateState(state State, remote peer.ID) error {
 		return errors.New("invalid incarnation")
 	}
 	for _, list := range [][]string{state.Roles, state.Capabilities, state.ControlProtocols, state.ProxyProtocols, state.Transports, state.ListenAddresses} {
-		if len(list) > 64 {
+		if len(list) > MaxStateEntries {
 			return errors.New("too many control state entries")
 		}
 		for _, value := range list {

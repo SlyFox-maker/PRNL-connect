@@ -153,6 +153,18 @@ func validAddresses(addresses []string, expected string) bool {
 	return true
 }
 
+func validControlStateAddresses(addresses []string, expected string) bool {
+	if len(addresses) > control.MaxStateEntries {
+		return false
+	}
+	for _, address := range addresses {
+		if !validAddresses([]string{address}, expected) {
+			return false
+		}
+	}
+	return true
+}
+
 func addressObservationTime(record PeerRecord) time.Time {
 	if !record.AddressesObservedAt.IsZero() {
 		return record.AddressesObservedAt
@@ -174,7 +186,7 @@ func validatedPeerAddresses(addresses []string, expected string) []string {
 }
 
 func (r *registry) observeState(state control.State, source string, now time.Time) bool {
-	if !validPeerID(state.PeerID) || state.PeerID == r.local || !validAddresses(state.ListenAddresses, state.PeerID) {
+	if !validPeerID(state.PeerID) || state.PeerID == r.local || !validControlStateAddresses(state.ListenAddresses, state.PeerID) {
 		return false
 	}
 	r.mu.Lock()
@@ -186,7 +198,11 @@ func (r *registry) observeState(state control.State, source string, now time.Tim
 	if !exists && len(r.peers) >= maxRegistryPeers {
 		return false
 	}
-	addresses := retainRelayHints(normalizeAddresses(state.ListenAddresses), old.Addresses, state.PeerID)
+	addresses := normalizeAddresses(state.ListenAddresses)
+	if len(addresses) > 16 {
+		addresses = addresses[:16]
+	}
+	addresses = retainRelayHints(addresses, old.Addresses, state.PeerID)
 	changed := !exists || old.Revision != state.Revision || old.Incarnation != state.Incarnation || old.Confidence != "direct" || !slices.Equal(old.Addresses, addresses)
 	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: addresses, AddressesObservedAt: now, RoutingAddressHints: append([]PeerAddressHint(nil), old.RoutingAddressHints...), LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
 	return changed
