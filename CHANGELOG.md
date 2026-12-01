@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.12 — Connectivity Stabilization candidate
+
+- Record the user's five reported WAN recovery checks on Arch Linux, Pornaul VM, and VPS2 as user-reported manual results; do not generalize them to other NAT/CGNAT networks.
+- Extend the existing 50-cycle Circuit Relay recovery stress test with bounded heap, goroutine, FD/socket, connection/stream, Registry, route, Recovery-candidate, and Relay-capacity samples, including a sample after explicit shutdown. No production networking behavior or dependency changed.
+- Verification passed: full `go test -p 1 -count=1 -timeout 600s ./...`, `go vet -p 1 ./...`, targeted Race Detector runs for node/control/coordination/identity/config/TUI/portmapping/STUN, and static Linux amd64 plus Windows amd64 cross-builds with `CGO_ENABLED=0`.
+- The 10 warm-up plus 50 measured circuit-expiry/recovery cycles passed with stable connections/resources and no goroutine accumulation. Short headless/TUI Overview RSS/FD/CPU observations are recorded in [Connectivity Stabilization Report](docs/connectivity-stabilization-report.md); active Topology process overhead was not measured.
+- The intermittent DCUtR integration setup failure remains unresolved and release-blocking. WAN follow-up, physical Windows runtime, real gateway mappings, and general NAT/CGNAT claims remain unverified. This is a local candidate, not a release.
+
 ## v0.5.11.10.2 — Topology & Connect Link Bugfix (research)
 
 - Show only the local node and authenticated active Direct/Relay peers by default. History is off until `H`; active peers retain priority, selection pages after filtering, disconnected nodes fade for 900 ms, and hidden inactive peers are counted without changing Registry or peer numbers. Recovery-attempt targets are visible in History while an attempt is active; retry backoff alone is not animated.
