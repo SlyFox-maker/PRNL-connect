@@ -1,8 +1,8 @@
 # v0.5.12 Connectivity Stabilization & System Stress Report
 
-**Status:** local stabilization candidate; awaiting user review. This is not a release declaration.  
-**Branch:** `feature/real-network-stabilization`  
-**Source baseline:** v0.5.11.10.2, `1f3e14bda95f532ca8df9dfb9e24c0600b4be547`  
+**Status:** local stabilization candidate; awaiting user review. This is not a release declaration.
+**Branch:** `feature/real-network-stabilization`
+**Source baseline:** v0.5.11.10.2, `1f3e14bda95f532ca8df9dfb9e24c0600b4be547`
 **Application version string:** remains v0.5.11.10.2; no release version was assigned.
 
 ## Summary
