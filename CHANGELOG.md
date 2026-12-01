@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.13.2 — Advanced Invite v2 (research candidate)
+
+- Add `prnlconnect://invite/v2/<base64url-json>` without changing v1. The fixed schema signs canonical JSON with a domain-separated signature from the running persistent libp2p identity and binds its public key to the Peer ID.
+- Collect up to 16 of the issuer's own bounded public IPv4/IPv6 TCP, QUIC v1 and current Relay candidates from current local reachability, Identify, Distributed STUN, finite port-mapping and listener state. Preserve source, claim, expiry, network epoch and socket generation; reject local/special-use/unsupported endpoints. These signed claims are not reachability proof.
+- Add v2 import through `connect`, the Startup Wizard and explicit `-bootstrap-peer`; TUI review requires acceptance before import/dial. Copy `invite v2` links without logging the full URI. Hints stay local and use the existing Registry, Peerstore, libp2p dialer and Recovery worker.
+- Add v1 compatibility, canonicalization, signature/tamper/key binding, clock/expiry/freshness, address policy, collector, Registry persistence, ephemeral-config, CLI, TUI and Wizard tests.
+- Automated checks and controlled Arch–VM–VPS2 WAN results are recorded in [Advanced Invite v2](docs/advanced-invite-v2.md). V2 invitations established the tested direct TCP and QUIC paths and passed Ping/Control exchange; IPv6, C-to-B, cold join with C stopped, and WAN v1 comparison remain untested. The previous intermittent DCUtR integration-test instability remains unresolved and release-blocking; no NAT/CGNAT generalization is claimed.
+
 ## v0.5.12 — Connectivity Stabilization candidate
 
 - Record the user's five reported WAN recovery checks on Arch Linux, Pornaul VM, and VPS2 as user-reported manual results; do not generalize them to other NAT/CGNAT networks.

@@ -10,6 +10,8 @@ The current form is:
 prnlconnect://invite/v1/<peer-id>?transport=auto&addr=<encoded-multiaddress>&addr=<encoded-multiaddress>
 ```
 
+The separately versioned `prnlconnect://invite/v2/<base64url-payload>` form is an Advanced Invite. It carries a canonical JSON envelope signed by the existing libp2p identity, with bounded public candidates and signed provenance/freshness claims. The parser verifies the signature and public-key-to-Peer-ID binding. A signature does not establish that an endpoint is reachable. V2 candidates are inserted only as local unverified Registry/Peerstore hints and use the existing Recovery and libp2p dial path. The TUI requires review/confirmation before an interactive `connect` imports and dials one. Details are in [Advanced Invite v2](advanced-invite-v2.md).
+
 Each `addr` value is a complete libp2p multiaddress ending in the invited peer's `/p2p/<peer-id>`. It can represent IPv4 or IPv6, TCP or UDP/QUIC v1, and a supported Circuit Relay path. Every address is explicit, so TCP and QUIC can use different ports. A relay path names both the Relay peer and the final invited peer.
 
 `transport=auto` means PRNL passes the validated endpoint set to the existing libp2p host dial operation. Libp2p's configured dial ranker, transport support, and existing Recovery behavior select among usable paths. PRNL does not create a second transport manager or promise that a particular endpoint will work.
@@ -23,6 +25,8 @@ Each `addr` value is a complete libp2p multiaddress ending in the invited peer's
 - The format contains no keys, passwords, tokens, local paths, profile state, or Registry history.
 - Addresses remain untrusted dial hints. A connection becomes live only after libp2p authenticates the remote identity against the expected peer ID.
 
+V1 remains unchanged and unsigned for compatibility. V2 has its own schema, signature, size/freshness limits, and strict public IP-only candidate policy. Do not treat its signed reachability claims as local reachability evidence or export the full invitation through DHT, Control State, or the public Peer Registry.
+
 The URI and ordinary full libp2p multiaddresses remain supported. `network.json` is unchanged and can still contain multiple entry points.
 
 ## Use
@@ -31,6 +35,7 @@ The URI and ordinary full libp2p multiaddresses remain supported. `network.json`
 - In the running TUI, press `:` and enter `connect <multiaddress-or-link>`. For a link, PRNL validates and adds all of its endpoints to the current local peer registry, then invokes the existing `Node.Connect` path for the invited peer.
 - On the Topology tab, select `YOU` and press `C` to open the command field with `connect ` ready for an invitation. Press `Y` to copy a Connect Link for the local node when Snapshot contains confirmed public or confirmed relay endpoints. If none is available, `Y` opens the manual `invite <public-ip> <tcp-port|-> <quic-port|->` command. Select a peer and press `Y` to copy a link from its active authenticated endpoint and any retained successfully authenticated endpoint.
 - The existing `-bootstrap-peer` CLI flag accepts either a full multiaddress or a quoted Connect Link. A `network.json` file remains available through `-network-config`.
+- `invite` and `invite v1` create the standard v1 link; `invite v2` creates and copies a signed Advanced Invite. `connect <v2-link>` opens a signature/candidate review and asks for acceptance. The Startup Wizard accepts either version in the Peer Node invitation field. The explicit `-bootstrap-peer '<v2-link>'` option is also supported for headless use.
 
 Diagnostic-only local addresses are not exported as Connect Links. A manually supplied public IP and listener port can be added as an Unverified hint; it is not promoted into Reachability or advertised state. Replace the format examples with an address that belongs to the local host and ports that actually reach active listeners. No OS-level URI handler is installed; links are accepted inside PRNL only.
 

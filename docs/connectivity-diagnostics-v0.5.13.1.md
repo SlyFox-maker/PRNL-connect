@@ -76,7 +76,7 @@ The remote binaries were byte-identical. No user identity or profile data was bu
 
 ### Address mapping observations
 
-On B, the existing NAT-PMP mapping exposed the active UDP listener on the VPS public address; the observed UDP port remained stable across the tested restarts. On A, the UPnP gateway-facing address was private (`192.168.100.60`) and forwarded to a local virtual interface, so that mapping alone did not prove an internet-reachable public endpoint. No firewall or router configuration was changed manually. These facts explain why this test's direct A↔B path is not evidence that all NAT/CGNAT combinations can connect directly.
+The earlier application report for B showed a NAT-PMP mapping to the VPS public address and a stable UDP port across the tested restarts. The available record does not include an independent packet-level inbound check or gateway trace, so treat this as an application-reported mapping, not confirmation that the gateway forwarded traffic or that the endpoint was reachable. On A, the reported UPnP gateway-facing address was private and forwarded to a local virtual interface; that mapping likewise did not prove an internet-reachable public endpoint. No firewall or router configuration was changed manually. The direct A↔B path is not evidence that all NAT/CGNAT combinations can connect directly.
 
 ### Coordination messages
 
