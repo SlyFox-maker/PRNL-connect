@@ -61,9 +61,48 @@ type ExternalSTUNSnapshot struct {
 	InFlight      bool
 }
 
+type ExternalSTUNProviderGroup string
+
+const (
+	ExternalSTUNGroupAutomatic ExternalSTUNProviderGroup = "automatic"
+	ExternalSTUNGroupOptional  ExternalSTUNProviderGroup = "optional"
+	ExternalSTUNGroupRussian   ExternalSTUNProviderGroup = "russian"
+)
+
+// ExternalSTUNCatalogEntry describes a documented endpoint without implying
+// that a response proves reachability or that the operator offers an SLA.
+type ExternalSTUNCatalogEntry struct {
+	Endpoint string
+	Operator string
+	Group    ExternalSTUNProviderGroup
+}
+
+var externalSTUNCatalog = []ExternalSTUNCatalogEntry{
+	{Endpoint: "stun.cloudflare.com:3478", Operator: "Cloudflare", Group: ExternalSTUNGroupAutomatic},
+	{Endpoint: "stun.l.google.com:19302", Operator: "Google", Group: ExternalSTUNGroupAutomatic},
+	{Endpoint: "stunserver2025.stunprotocol.org:3478", Operator: "STUNProtocol", Group: ExternalSTUNGroupAutomatic},
+	{Endpoint: "eu-stun.xcally.com:15349", Operator: "XCALLY", Group: ExternalSTUNGroupAutomatic},
+	{Endpoint: "us-stun.xcally.com:15349", Operator: "XCALLY", Group: ExternalSTUNGroupAutomatic},
+	{Endpoint: "sg-stun.xcally.com:15349", Operator: "XCALLY", Group: ExternalSTUNGroupAutomatic},
+	{Endpoint: "stun.flashdance.cx:3478", Operator: "Flashdance", Group: ExternalSTUNGroupOptional},
+	{Endpoint: "global.stun.twilio.com:3478", Operator: "Twilio", Group: ExternalSTUNGroupOptional},
+	{Endpoint: "stun.nextcloud.com:3478", Operator: "Nextcloud", Group: ExternalSTUNGroupOptional},
+	{Endpoint: "stun.telnyx.com:3478", Operator: "Telnyx", Group: ExternalSTUNGroupOptional},
+	{Endpoint: "stun.freeswitch.org:3478", Operator: "FreeSWITCH", Group: ExternalSTUNGroupOptional},
+	{Endpoint: "stun.sip.us:3478", Operator: "sip.us", Group: ExternalSTUNGroupOptional},
+	{Endpoint: "stun.sipnet.net:3478", Operator: "SIPNET", Group: ExternalSTUNGroupRussian},
+}
+
+// ExternalSTUNProviderCatalog returns a copy of the reviewed built-in
+// endpoints. Optional endpoints are only included after an explicit request.
+func ExternalSTUNProviderCatalog() []ExternalSTUNCatalogEntry {
+	return slices.Clone(externalSTUNCatalog)
+}
+
 type externalSTUNProvider struct {
 	address string
 	russian bool
+	group   ExternalSTUNProviderGroup
 }
 
 type externalSTUNState struct {
@@ -270,7 +309,7 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 	}
 	s.mu.Unlock()
 	n.emit(Event{Kind: "external-stun-started", ConnectionDetail: cause})
-	err := n.performExternalSTUN(ctx, policy)
+	err := n.performExternalSTUN(ctx, policy, manual)
 	requestErr := ctx.Err()
 	parentErr := parent.Err()
 	cancel()
@@ -311,8 +350,11 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 	return nil
 }
 
-func (n *Node) performExternalSTUN(ctx context.Context, policy ExternalSTUNPolicy) error {
-	providers := externalSTUNProviders(policy)
+func (n *Node) performExternalSTUN(ctx context.Context, policy ExternalSTUNPolicy, explicitRequest bool) error {
+	providers := externalSTUNAutomaticProviders(policy)
+	if explicitRequest {
+		providers = externalSTUNProviders(policy)
+	}
 	if n != nil && n.externalSTUN != nil {
 		providers = n.externalSTUN.preferRecentSuccess(providers, time.Now())
 	}
@@ -462,18 +504,35 @@ func (n *Node) makeExternalObservation(provider string, mapped *net.UDPAddr, rtt
 }
 
 func externalSTUNProviders(policy ExternalSTUNPolicy) []externalSTUNProvider {
-	// These providers document publicly usable STUN endpoints. Probing remains
-	// opt-in, sequential, and bounded; this list is only the final fallback.
-	providers := []externalSTUNProvider{
-		{address: "stun.cloudflare.com:3478"},
-		{address: "stun.l.google.com:19302"},
-		{address: "stunserver2025.stunprotocol.org:3478"},
+	return externalSTUNProviderList(policy, true)
+}
+
+func externalSTUNAutomaticProviders(policy ExternalSTUNPolicy) []externalSTUNProvider {
+	return externalSTUNProviderList(policy, false)
+}
+
+func externalSTUNProviderList(policy ExternalSTUNPolicy, includeOptional bool) []externalSTUNProvider {
+	var automatic, optional, russian []externalSTUNProvider
+	seen := make(map[string]struct{}, len(externalSTUNCatalog)+len(policy.CustomServers))
+	for _, entry := range externalSTUNCatalog {
+		provider := externalSTUNProvider{address: entry.Endpoint, group: entry.Group, russian: entry.Group == ExternalSTUNGroupRussian}
+		if provider.group == ExternalSTUNGroupOptional && !includeOptional {
+			continue
+		}
+		key := externalSTUNProviderKey(provider.address)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		switch provider.group {
+		case ExternalSTUNGroupRussian:
+			russian = append(russian, provider)
+		case ExternalSTUNGroupOptional:
+			optional = append(optional, provider)
+		default:
+			automatic = append(automatic, provider)
+		}
 	}
-	seen := make(map[string]struct{}, len(providers)+len(policy.CustomServers))
-	for _, provider := range providers {
-		seen[externalSTUNProviderKey(provider.address)] = struct{}{}
-	}
-	var international, russian []externalSTUNProvider
 	for _, raw := range policy.CustomServers {
 		declaredRussian := strings.HasPrefix(raw, "ru@")
 		address := strings.TrimPrefix(raw, "ru@")
@@ -482,14 +541,15 @@ func externalSTUNProviders(policy ExternalSTUNPolicy) []externalSTUNProvider {
 			continue
 		}
 		seen[key] = struct{}{}
-		p := externalSTUNProvider{address: address, russian: declaredRussian || knownRussianSTUNProvider(address)}
+		p := externalSTUNProvider{address: address, russian: declaredRussian || knownRussianSTUNProvider(address), group: ExternalSTUNGroupOptional}
 		if p.russian {
+			p.group = ExternalSTUNGroupRussian
 			russian = append(russian, p)
-		} else {
-			international = append(international, p)
+		} else if includeOptional {
+			optional = append(optional, p)
 		}
 	}
-	providers = append(providers, international...)
+	providers := append(automatic, optional...)
 	if policy.AllowRussian && !policy.DenyRussian {
 		providers = append(providers, russian...)
 	}
@@ -544,8 +604,8 @@ func (s *externalSTUNState) preferRecentSuccess(providers []externalSTUNProvider
 	}
 	s.mu.Unlock()
 	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].russian != ordered[j].russian {
-			return !ordered[i].russian
+		if ordered[i].group != ordered[j].group {
+			return externalSTUNGroupRank(ordered[i].group) < externalSTUNGroupRank(ordered[j].group)
 		}
 		iTime, jTime := successes[ordered[i].address], successes[ordered[j].address]
 		if iTime.IsZero() != jTime.IsZero() {
@@ -557,6 +617,19 @@ func (s *externalSTUNState) preferRecentSuccess(providers []externalSTUNProvider
 		return false
 	})
 	return ordered
+}
+
+func externalSTUNGroupRank(group ExternalSTUNProviderGroup) int {
+	switch group {
+	case ExternalSTUNGroupAutomatic:
+		return 0
+	case ExternalSTUNGroupOptional:
+		return 1
+	case ExternalSTUNGroupRussian:
+		return 2
+	default:
+		return 1
+	}
 }
 
 func resolveSTUNProvider(ctx context.Context, endpoint string) ([]netip.Addr, error) {

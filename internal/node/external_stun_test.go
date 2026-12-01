@@ -18,7 +18,14 @@ func TestExternalSTUNProviderOrderAndRussianHardDeny(t *testing.T) {
 		"custom.example:3478", "stun1.l.google.com:19302", "stun.nextcloud.com:443",
 		"stun.rtc.yandex.net:3478", "ru@custom.ru:3478",
 	}})
-	want := []string{"stun.cloudflare.com:3478", "stun.l.google.com:19302", "stunserver2025.stunprotocol.org:3478", "custom.example:3478", "stun.nextcloud.com:443", "stun.rtc.yandex.net:3478", "custom.ru:3478"}
+	want := []string{
+		"stun.cloudflare.com:3478", "stun.l.google.com:19302", "stunserver2025.stunprotocol.org:3478",
+		"eu-stun.xcally.com:15349", "us-stun.xcally.com:15349", "sg-stun.xcally.com:15349",
+		"stun.flashdance.cx:3478", "global.stun.twilio.com:3478", "stun.nextcloud.com:3478",
+		"stun.telnyx.com:3478", "stun.freeswitch.org:3478", "stun.sip.us:3478",
+		"custom.example:3478", "stun.nextcloud.com:443",
+		"stun.sipnet.net:3478", "stun.rtc.yandex.net:3478", "custom.ru:3478",
+	}
 	if len(base) != len(want) {
 		t.Fatalf("unexpected default/custom provider order: %+v", base)
 	}
@@ -26,21 +33,69 @@ func TestExternalSTUNProviderOrderAndRussianHardDeny(t *testing.T) {
 		if provider.address != want[i] {
 			t.Fatalf("provider[%d] = %+v, want %q: %+v", i, provider, want[i], base)
 		}
-		if i >= 5 && !provider.russian {
+		if i >= 14 && !provider.russian {
 			t.Fatalf("Russian provider was not classified/placed last: %+v", provider)
 		}
 	}
 	disabledByDefault := externalSTUNProviders(ExternalSTUNPolicy{CustomServers: []string{"stun.sipnet.net:3478", "stun.rtc.yandex.net:3478"}})
-	if len(disabledByDefault) != 3 {
+	if len(disabledByDefault) != 12 {
 		t.Fatalf("known Russian providers were not excluded by default: %+v", disabledByDefault)
 	}
 	allowed := externalSTUNProviders(ExternalSTUNPolicy{AllowRussian: true, CustomServers: []string{"ru@custom.ru:3478", "stun.sipnet.net:3478"}})
-	if len(allowed) != 5 || !allowed[len(allowed)-1].russian || allowed[len(allowed)-1].address != "stun.sipnet.net:3478" {
+	if len(allowed) != 14 || !allowed[len(allowed)-1].russian || allowed[len(allowed)-1].address != "custom.ru:3478" {
 		t.Fatalf("Russian providers were not placed last: %+v", allowed)
 	}
 	denied := externalSTUNProviders(ExternalSTUNPolicy{AllowRussian: true, DenyRussian: true, CustomServers: []string{"ru@custom.ru:3478", "mangosip.ru:3478"}})
-	if len(denied) != 3 {
+	if len(denied) != 12 {
 		t.Fatalf("deny-Russian did not override allow: %+v", denied)
+	}
+}
+
+func TestExternalSTUNAutomaticFallbackExcludesOptionalAndCustomProviders(t *testing.T) {
+	policy := ExternalSTUNPolicy{Mode: "auto", CustomServers: []string{"custom.example:3478", "ru@custom.ru:3478"}}
+	providers := externalSTUNAutomaticProviders(policy)
+	want := []string{
+		"stun.cloudflare.com:3478", "stun.l.google.com:19302", "stunserver2025.stunprotocol.org:3478",
+		"eu-stun.xcally.com:15349", "us-stun.xcally.com:15349", "sg-stun.xcally.com:15349",
+	}
+	if len(providers) != len(want) {
+		t.Fatalf("automatic providers = %+v, want only reviewed public group %+v", providers, want)
+	}
+	for i, provider := range providers {
+		if provider.address != want[i] || provider.group != ExternalSTUNGroupAutomatic {
+			t.Fatalf("automatic provider[%d] = %+v, want %q in automatic group", i, provider, want[i])
+		}
+	}
+	policy.AllowRussian = true
+	providers = externalSTUNAutomaticProviders(policy)
+	if len(providers) != len(want)+2 || providers[len(providers)-2].address != "stun.sipnet.net:3478" || providers[len(providers)-1].address != "custom.ru:3478" || providers[len(providers)-2].group != ExternalSTUNGroupRussian || providers[len(providers)-1].group != ExternalSTUNGroupRussian {
+		t.Fatalf("explicit Russian permission did not append Russian endpoints last: %+v", providers)
+	}
+	policy.DenyRussian = true
+	if got := externalSTUNAutomaticProviders(policy); len(got) != len(want) {
+		t.Fatalf("Russian hard deny did not override allow: %+v", got)
+	}
+}
+
+func TestExternalSTUNCatalogContainsReviewedGroupsAndXCALLYRegions(t *testing.T) {
+	catalog := ExternalSTUNProviderCatalog()
+	counts := map[ExternalSTUNProviderGroup]int{}
+	xcally := 0
+	for _, entry := range catalog {
+		counts[entry.Group]++
+		if entry.Operator == "XCALLY" {
+			xcally++
+		}
+	}
+	if len(catalog) != 13 || counts[ExternalSTUNGroupAutomatic] != 6 || counts[ExternalSTUNGroupOptional] != 6 || counts[ExternalSTUNGroupRussian] != 1 {
+		t.Fatalf("unexpected provider catalog groups: total=%d groups=%v", len(catalog), counts)
+	}
+	if xcally != 3 {
+		t.Fatalf("XCALLY must be one operator group with three regional endpoints, got %d", xcally)
+	}
+	catalog[0].Endpoint = "mutated.example:1"
+	if ExternalSTUNProviderCatalog()[0].Endpoint == "mutated.example:1" {
+		t.Fatal("provider catalog exposed mutable internal state")
 	}
 }
 
@@ -52,6 +107,7 @@ func TestExternalSTUNRecentSuccessOnlyReordersWithinProviderGroup(t *testing.T) 
 	now := time.Now()
 	state.providerOK["stunserver2025.stunprotocol.org:3478"] = now.Add(-time.Minute)
 	state.providerOK["stun.l.google.com:19302"] = now.Add(-time.Second)
+	state.providerOK["stun.sip.us:3478"] = now.Add(-time.Second)
 	state.providerOK["custom.ru:3478"] = now
 	providers := state.preferRecentSuccess(externalSTUNProviders(ExternalSTUNPolicy{
 		AllowRussian:  true,
@@ -60,7 +116,10 @@ func TestExternalSTUNRecentSuccessOnlyReordersWithinProviderGroup(t *testing.T) 
 	if providers[0].address != "stun.l.google.com:19302" || providers[1].address != "stunserver2025.stunprotocol.org:3478" {
 		t.Fatalf("recent international successes were not preferred: %+v", providers)
 	}
-	if !providers[len(providers)-1].russian || providers[len(providers)-1].address != "custom.ru:3478" {
+	if providers[6].address != "stun.sip.us:3478" || providers[6].group != ExternalSTUNGroupOptional {
+		t.Fatalf("recent optional success did not move within its group: %+v", providers)
+	}
+	if !providers[len(providers)-1].russian || providers[len(providers)-1].address != "stun.sipnet.net:3478" {
 		t.Fatalf("Russian provider escaped last-priority group: %+v", providers)
 	}
 	state.providerOK["stun.l.google.com:19302"] = now.Add(-externalSTUNSuccessWindow - time.Second)

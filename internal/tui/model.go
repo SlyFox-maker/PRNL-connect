@@ -2365,7 +2365,18 @@ func enabledLabel(enabled bool) string {
 }
 
 func externalProviderSummary(policy node.ExternalSTUNPolicy) string {
-	providers := []string{"Cloudflare", "Google", "STUNProtocol (built-in)"}
+	automatic, optional, russian := []string{}, []string{}, []string{}
+	for _, provider := range node.ExternalSTUNProviderCatalog() {
+		switch provider.Group {
+		case node.ExternalSTUNGroupAutomatic:
+			automatic = append(automatic, provider.Operator)
+		case node.ExternalSTUNGroupOptional:
+			optional = append(optional, provider.Operator)
+		case node.ExternalSTUNGroupRussian:
+			russian = append(russian, provider.Operator)
+		}
+	}
+	providers := []string{"Auto: " + strings.Join(uniqueStrings(automatic), ", "), "optional/manual: " + strings.Join(uniqueStrings(optional), ", "), "RU: " + strings.Join(russian, ", ")}
 	for _, raw := range policy.CustomServers {
 		label := strings.TrimPrefix(raw, "ru@")
 		if isRussianExternalProvider(raw) {
@@ -2373,6 +2384,7 @@ func externalProviderSummary(policy node.ExternalSTUNPolicy) string {
 		}
 		providers = append(providers, label)
 	}
+	providers = append(providers, "custom providers are manual only")
 	if policy.DenyRussian {
 		return strings.Join(providers, ", ") + " · Russian blocked"
 	}
@@ -2380,6 +2392,22 @@ func externalProviderSummary(policy node.ExternalSTUNPolicy) string {
 		return strings.Join(providers, ", ") + " · Russian off"
 	}
 	return strings.Join(providers, ", ")
+}
+
+func uniqueStrings(values []string) []string {
+	if len(values) < 2 {
+		return values
+	}
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
 }
 
 func isRussianExternalProvider(raw string) bool {

@@ -1556,3 +1556,16 @@ func TestWizardViewFitsResizedTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalProviderSummaryShowsPolicyGroups(t *testing.T) {
+	got := externalProviderSummary(node.ExternalSTUNPolicy{})
+	for _, want := range []string{"Auto: Cloudflare, Google, STUNProtocol, XCALLY", "optional/manual:", "Flashdance", "Twilio", "Nextcloud", "Telnyx", "FreeSWITCH", "sip.us", "RU: SIPNET", "Russian off", "custom providers are manual only"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("provider summary %q does not contain %q", got, want)
+		}
+	}
+	allowed := externalProviderSummary(node.ExternalSTUNPolicy{AllowRussian: true, CustomServers: []string{"custom.example:3478"}})
+	if !strings.Contains(allowed, "custom.example:3478") || strings.Contains(allowed, "Russian off") {
+		t.Fatalf("provider summary did not reflect custom/Russian policy: %q", allowed)
+	}
+}

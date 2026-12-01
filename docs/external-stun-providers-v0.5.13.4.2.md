@@ -1,67 +1,81 @@
 # v0.5.13.4.2 — External STUN Provider Diversity
 
-Status: research candidate; not a production release. This work changes only the last-resort external STUN provider selection. It does not change Genesis Connectivity, Recovery, invite validation, or reachability policy. The known DCUtR instability remains a public-release blocker.
+Status: research candidate, not a production release. This update completes the reviewed endpoint catalog and keeps the external-provider path as a bounded last resort. It does not change PRNL's candidate authentication or reachability policy. A STUN response is an observation from one server; it is not proof that an inbound P2P connection is possible.
 
-## Policy and implementation
+## Policy
 
-External STUN remains disabled for new and legacy profiles. It is used only when explicitly configured as `auto` or `manual` and PRNL's local, Identify, peer-assisted, Distributed STUN, and other eligible sources did not provide sufficient candidates. A STUN response is a local, short-lived `observed-unverified` endpoint; it is not evidence that another participant can dial it.
+PRNL's own listener, AutoNAT, port-mapping observations, Identify, peer-assisted discovery, Distributed STUN, Relay, and other eligible sources take priority. External STUN is considered only when the current eligible PRNL candidate set is insufficient and the profile has explicitly selected `auto` or `manual`. After an authenticated P2P connection, in-flight external requests are cancelled. External providers are not contacted periodically as heartbeats.
 
-The built-in international fallback order is:
+Automatic fallback is sequential and limited to the `automatic` group. Endpoints whose operator terms are unclear or product-specific are available only on an explicit one-shot `stun external` request in Manual mode (or as user-supplied custom endpoints); they do not silently join Auto fallback. Russian endpoints are always last, disabled unless separately permitted, and blocked by the hard-deny setting regardless of other settings.
 
-1. `stun.cloudflare.com:3478`
-2. `stun.l.google.com:19302`
-3. `stunserver2025.stunprotocol.org:3478`
+The shared operation budget is at most eight actual STUN Binding probes, independent of catalog size. The operation has an eight-second overall timeout, a 900 ms per-provider resolution/probe timeout, and a 45-second automatic retry cooldown. Each provider endpoint has a two-minute failure cooldown; a recent success may reorder endpoints only inside its own policy group and only for 15 minutes. Requests are sequential, use the existing shared QUIC UDP socket and a minimal 20-byte Binding Request, and stop once each usable local socket family has a fresh valid observation. No Peer ID, PRNL metadata, credentials, or optional identifying attributes are sent. Observations remain local, short-lived, and `observed-unverified`.
 
-Only these three are built in. Nextcloud, Sipgate, Framasoft, and the Russian service endpoints remain optional/custom candidates because available documentation is service-specific or does not establish a general third-party UDP STUN service. A custom provider is not independently vetted by PRNL.
+## Complete reviewed catalog
 
-Known Russian endpoints are classified as Russian even if a custom setting omits the `ru@` marker. They are excluded by default, require the existing `Allow Russian` setting, always follow all eligible international candidates, and remain subject to the hard `Deny Russian` setting. No Russian provider was probed in this work.
+The application catalog contains every endpoint requested after the limited availability check: 12 international endpoints and one Russian endpoint. XCALLY's three regional endpoints are one operator group, not three independent providers. The catalog's policy group reflects evidence for automated general-purpose use, not measured quality or guaranteed availability.
 
-Known aliases are deduplicated by operator (`stun1.l.google.com` and `stun.l.google.com` count as one). A provider that succeeded recently can move ahead of untried providers inside the same international/Russian group. This preference expires after 15 minutes, is cleared on a network-generation change, and is removed for a provider that later fails or returns a rejected endpoint. It never moves a Russian provider ahead of an international provider.
+| Policy group | Operator | Endpoint | Evidence and handling |
+| --- | --- | --- | --- |
+| Automatic | Cloudflare | `stun.cloudflare.com:3478/udp` | Official Realtime documentation describes the endpoint and public STUN/TURN offering. Sequential automatic fallback. [Cloudflare Realtime STUN/TURN](https://developers.cloudflare.com/realtime/turn/) |
+| Automatic | Google | `stun.l.google.com:19302/udp` | Used as a public ICE/STUN example in Google's WebRTC guide; no SLA is implied. Included as a low-volume fallback. [WebRTC peer connections](https://webrtc.org/getting-started/peer-connections) |
+| Automatic | STUNProtocol | `stunserver2025.stunprotocol.org:3478/udp` | Operator documents a public STUN server for standard Binding requests. [STUNProtocol](https://www.stunprotocol.org/) |
+| Automatic | XCALLY | `eu-stun.xcally.com:15349/udp` | Published as one of XCALLY's public STUN servers; grouped with its other regions. [XCALLY public STUN servers](https://xcally.atlassian.net/wiki/spaces/XM/pages/1849393153/How+to+use+XCALLY+Public+STUN+servers) |
+| Automatic | XCALLY | `us-stun.xcally.com:15349/udp` | Same operator group as EU and SG; does not count as an independent provider. [XCALLY public STUN servers](https://xcally.atlassian.net/wiki/spaces/XM/pages/1849393153/How+to+use+XCALLY+Public+STUN+servers) |
+| Automatic | XCALLY | `sg-stun.xcally.com:15349/udp` | Same operator group as EU and US; does not count as an independent provider. [XCALLY public STUN servers](https://xcally.atlassian.net/wiki/spaces/XM/pages/1849393153/How+to+use+XCALLY+Public+STUN+servers) |
+| Optional/manual | Flashdance | `stun.flashdance.cx:3478/udp` | Responded in the supplied availability results. Found in community endpoint catalogs, but generic third-party use terms were not confirmed. [Community catalog](https://github.com/pradt2/always-online-stun/blob/master/valid_hosts.txt) |
+| Optional/manual | Twilio | `global.stun.twilio.com:3478/udp` | Responded in the supplied results. Twilio documents connectivity for its Video product; unrestricted use by unrelated applications was not confirmed. [Twilio Video network requirements](https://www.twilio.com/docs/video/ip-addresses) |
+| Optional/manual | Nextcloud | `stun.nextcloud.com:3478/udp` | Responded in the supplied results. Available documentation is deployment/product-oriented and does not establish a general service commitment. The separately checked `:443` endpoint timed out from the VM and is not in the catalog. [Nextcloud Talk configuration](https://nextcloud-talk.readthedocs.io/en/stable/occ/) |
+| Optional/manual | Telnyx | `stun.telnyx.com:3478/udp` | Responded in the supplied results. Documentation is tied to Telnyx SIP/communications use; generic third-party terms were not confirmed. [Telnyx SIP documentation](https://sip.telnyx.com/) |
+| Optional/manual | FreeSWITCH | `stun.freeswitch.org:3478/udp` | Responded in the supplied results and is used in FreeSWITCH guidance. General third-party service terms were not confirmed. [FreeSWITCH media handling](https://developer.signalwire.com/freeswitch/media-and-codecs/handling/) |
+| Optional/manual | sip.us | `stun.sip.us:3478/udp` | Responded in the supplied results. Public catalogs list the endpoint, but operator terms for arbitrary third-party use were not confirmed. [Community catalog](https://github.com/ilsdevrep/stun-servers-list/blob/master/json_list.json) |
+| Russian, separately permitted and last | SIPNET | `stun.sipnet.net:3478/udp` | Responded in the supplied results. SIPNET lists STUN in its telephony-device configuration, not as a general-purpose public service. Requires the separate Russian-provider permission and follows all eligible international endpoints. [SIPNET device settings](https://www.sipnet.net/faq/nastrojki-oborudovanija) |
 
-The request path remains sequential and bounded: at most eight STUN probes across all providers and address families in one pass, at most eight seconds overall, a 900 ms per-provider DNS/probe timeout, a 45 second automatic retry cooldown, a two minute failure cooldown per provider, and a two minute observation lifetime. It reuses the existing shared QUIC UDP socket, sends only a minimal standard Binding Request, validates the response transaction and source through the existing Pion implementation, and stops after each compatible socket family has a fresh usable mapped endpoint. No worker, socket, dependency, telemetry, TURN, or external signaling service was added.
+Optional/manual means the user explicitly triggers a bounded probe; it is not a claim that the endpoint is endorsed or guaranteed. Custom endpoints are treated the same way. Russian classification is applied to known Russian domains even if a custom entry omitted the `ru@` prefix. The hard Russian deny overrides both permission and custom configuration.
 
-## Provider documentation assessment
+## Previously obtained availability results
 
-| Candidate | Evidence and decision |
-| --- | --- |
-| Cloudflare `stun.cloudflare.com:3478/udp` | Cloudflare documents this endpoint and describes its STUN offering as free/unlimited. Included first, with PRNL's own request caps. [Cloudflare Realtime STUN/TURN](https://developers.cloudflare.com/realtime/turn/), [FAQ](https://developers.cloudflare.com/realtime/turn/faq/). |
-| Google `stun.l.google.com:19302/udp` | Google's WebRTC guide uses this hostname and port as an ICE example. It does not establish a general-purpose SLA. Included as a bounded fallback candidate, not a guaranteed service. The `stun1` alias is not counted separately. [WebRTC peer connections](https://webrtc.org/getting-started/peer-connections). |
-| STUNProtocol `stunserver2025.stunprotocol.org:3478/udp` | The operator's site identifies this public server and invites standard Binding requests. Included after Cloudflare and Google. [STUNProtocol public server](https://www.stunprotocol.org/). |
-| Nextcloud `stun.nextcloud.com:443` | Nextcloud Talk documents it as an example setting for its own deployment. The available page does not establish a general third-party service commitment or the endpoint's behavior for this product's UDP request path. Custom only. [Nextcloud Talk configuration](https://nextcloud-talk.readthedocs.io/en/stable/occ/). |
-| Sipgate `stun.sipgate.net:3478` | Available Sipgate help material concerns configuring Sipgate clients. It does not establish a general-purpose third-party service contract. Custom only. [Sipgate FAQ](https://secure.live.sipgate.de/faq/setup/index/id/63). |
-| Framasoft `stun.framasoft.org:3478` | No authoritative Framasoft documentation confirming this endpoint and third-party UDP use was found. Excluded from defaults; users may supply a custom endpoint at their discretion. |
-| SIPNET `stun.sipnet.net:3478`, `stun.sipnet.ru:3478` | SIPNET documentation describes STUN as part of its softphone/equipment configuration, not a general third-party service. Russian opt-in/custom only; not probed. [SIPNET equipment settings](https://www.sipnet.ru/en/faq/nastrojki-oborudovanija/tipovye-nastrojki), [Cisco ATA setup](https://wikijs.sipnet.ru/ru/home/VOIP-equipment/Cisco/Cisco_ATA_186). |
-| Mango `mangosip.ru:3478` | The published requirement is for Mango Office Contact Center operation. It does not establish general third-party use. Russian opt-in/custom only; not probed. [Mango Office network requirements](https://2fhr-opera.mango-office.ru/support/7_podderzhka/4_kontakt-tsentr/6_tekhnicheskie_tребования_tsov/1_требования_к_сетевым_настройкам/). |
-| Yandex `stun.rtc.yandex.net:3478` | Yandex's network settings page lists the hostname in an HTTPS/443 context, not as UDP/3478. A prior single UDP/3478 attempt timed out. Russian opt-in/custom only; not probed in this stage. [Yandex 360 network settings](https://yandex.ru/support/yandex-360/business/admin/en/network-settings). |
+No public STUN requests were repeated for this catalog update. The following are the already obtained limited results from the Pornaul VM in Russia: one minimal IPv4 Binding request per listed endpoint, validated response source/transaction, and a 3.5-second timeout. The exact mapped address is intentionally omitted. No IPv6 requests were sent because the VM had no IPv6 default route. These checks measure only whether a server answered that VM at that time.
 
-The endpoint list is evidence-based rather than exhaustive. A service appearing in a product configuration example does not imply that its operator promises availability or authorizes arbitrary high-volume use. PRNL uses only a low-volume, sequential, minimal Binding request and makes no availability guarantee.
+| Endpoint | Pornaul VM result | RTT |
+| --- | --- | ---: |
+| `stun.cloudflare.com:3478` | PASS, valid Binding Success | 61.9 ms |
+| `stun.l.google.com:19302` | TIMEOUT | — |
+| `stun.flashdance.cx:3478` | PASS, valid Binding Success | 79.1 ms |
+| `global.stun.twilio.com:3478` | PASS, valid Binding Success | 94.3 ms |
+| `stun.nextcloud.com:3478` | PASS, valid Binding Success | 105.0 ms |
+| `stun.nextcloud.com:443` | TIMEOUT; excluded from catalog | — |
+| `stun.telnyx.com:3478` | PASS, valid Binding Success | 107.4 ms |
+| `eu-stun.xcally.com:15349` | PASS, valid Binding Success | 154.1 ms |
+| `stun.freeswitch.org:3478` | PASS, valid Binding Success | 192.0 ms |
+| `stun.sip.us:3478` | PASS, valid Binding Success | 200.8 ms |
+| `us-stun.xcally.com:15349` | PASS, valid Binding Success | 220.7 ms |
+| `stunserver2025.stunprotocol.org:3478` | PASS, valid Binding Success | 239.8 ms |
+| `sg-stun.xcally.com:15349` | PASS, valid Binding Success | 310.8 ms |
+| `stun.sipnet.net:3478` | PASS, valid Binding Success | 70.4 ms |
 
-## Limited provider probes
+The separately obtained Arch results include valid responses from Cloudflare, Google, STUNProtocol, and all three XCALLY regions over IPv4 and IPv6. Google therefore remains present despite its single VM timeout. A timeout is not proof of filtering or service failure. A valid mapped endpoint is not proof of inbound reachability, NAT traversal, or suitability for another peer.
 
-Each probe used one standard 20-byte Binding Request per provider and address family, with a one-second receive timeout. The diagnostic did not print mapped IP addresses. No attributes carried a Peer ID, PRNL metadata, credentials, or user data. There were no retries, parallel requests, or Russian-provider requests.
+No provider result is generalized to other networks, operators, or times. No precise external address of the research machine is included.
 
-| Machine | Provider | IPv4 | IPv6 | RTT when valid |
+## Verification and boundaries
+
+Automated tests use local fake STUN responders and cover catalog membership and grouping, XCALLY operator grouping, Russian allow/deny and last priority, custom-provider handling, recent-success ordering, the shared eight-probe budget, sequential fallback, early stop, cancellation, and suppression when PRNL's own candidate sources are sufficient. Tests never send requests to public STUN services.
+
+The catalog does not add TURN, a signaling service, or a transport. External STUN remains a last-resort endpoint observation; invitation candidates keep their source and unverified claim. Real inbound connectivity and NAT/CGNAT behavior must be evaluated separately. The existing DCUtR stability issue remains a release blocker.
+
+## Bidirectional Genesis WAN validation
+
+This limited run used two new task-owned profiles on Arch Linux (Mexico) and the Pornaul VM (Russia). Each profile began with a newly created identity, empty Registry/observations, and zero connected peers. VPS2 was not accessed or used as a PRNL participant, entry point, Relay, or coordinator. Both processes listened on IPv4 TCP and QUIC with OS-assigned ports, `-port-mapping disabled`, and `-relay-mode disabled`. No router, firewall, UPnP, NAT-PMP, route, or system service was changed. Test traffic used libp2p QUIC directly; SSH only transferred the test binary and carried CLI input/output.
+
+The task binary was Linux amd64, built with `CGO_ENABLED=0` from worktree changes based on `6f983514b9d9665933fcf6bf3e5877392658503f`; its SHA-256 was `798877e804977f4ce8836b0fd82b6ab5e58a2f59c36488dea2acc0807aa51b53`. The binary was copied once to the VM and its SHA-256 was verified before launch. All exact external IP literals are omitted here; runtime address family, transport, and UDP port are retained so the path can be distinguished without publishing the research endpoints.
+
+| Scenario | Result | Candidate provenance and provider requests | Runtime path and services | Timing / Ping |
 | --- | --- | --- | --- | --- |
-| Arch Linux | Cloudflare | Valid Binding success and mapped endpoint | Valid Binding success and mapped endpoint | 41.5 ms / 41.5 ms |
-| Arch Linux | Google | Valid Binding success and mapped endpoint | Valid Binding success and mapped endpoint | 10.6 ms / 10.1 ms |
-| Arch Linux | STUNProtocol | Valid Binding success and mapped endpoint | Valid Binding success and mapped endpoint | 62.1 ms / 63.4 ms |
-| Pornaul VM | Cloudflare | Timeout | Local socket `OSError` | No successful RTT |
-| Pornaul VM | Google | Timeout | Local socket `OSError` | No successful RTT |
-| Pornaul VM | STUNProtocol | Timeout | Local socket `OSError` | No successful RTT |
+| A — Arch Advanced Invite → VM dial | The single-sided Advanced Invite dial did not connect: QUIC reported `timeout: no recent network activity`; no DHT routing peers or Relay path were available. After the old candidate expired, a fresh Interactive Invite/Accept/Confirm exchange succeeded. | Arch Advanced Invite: `external-stun`, `observed-unverified`, IPv4/QUIC. The successful Interactive Invite and VM Accept each contained `external-stun` candidates. Cloudflare answered; Arch recorded 2 Binding requests total (one for the first Advanced Invite and one for a fresh candidate), VM recorded 1. An earlier exchange was rejected as stale/expired; a fresh exchange was then completed. | **Direct QUIC**, no Relay; runtime endpoints matched the exchanged UDP ports: Arch external candidate `/ip4/[redacted]/udp/40865/quic-v1`, VM `/ip4/[redacted]/udp/59517/quic-v1`. Arch's local QUIC port was 33031 and VM's was 59517. TCP listeners were active but not selected. Control state revision 2 and peer discovery were observed on both nodes. | The successful fresh Interactive exchange and `connected direct` event were captured within a 5.5-second command sequence; exact dial duration was not separately instrumented. Explicit Ping: Arch→VM 310.8 ms; VM→Arch 261.4 ms. |
+| B — VM Advanced Invite → Arch dial | The single-sided Advanced Invite dial did not connect: QUIC reported `timeout: no recent network activity`; no DHT routing peers or Relay path were available. Interactive Invite/Accept/Confirm then succeeded. | VM Advanced Invite: `external-stun`, `observed-unverified`, IPv4/QUIC. The successful Interactive Invite and Arch Accept each contained `external-stun` candidates. Cloudflare answered once on each profile: VM 1 Binding request, Arch 1. | **Direct QUIC**, no Relay; runtime endpoints matched the exchanged UDP ports: VM `/ip4/[redacted]/udp/49551/quic-v1`, Arch `/ip4/[redacted]/udp/19009/quic-v1`. VM's local QUIC port was 49551 and Arch's was 40345. TCP listeners were active but not selected. Control state revision 2 and peer discovery were observed on both nodes. | 48.4 seconds from the VM's Advanced Invite command to receipt of the `connected direct` event, including CLI/SSH exchange time. Explicit Ping: Arch→VM 299.3 ms; VM→Arch 259.3 ms. |
 
-The VM diagnostic captured the IPv6 error type but not its errno, so it does not identify a specific route or policy cause. The single IPv4 timeout per provider does not prove filtering or provider unavailability. The Arch probe used standalone diagnostic UDP sockets; it establishes provider response from that host at that time, not that a PRNL shared socket or remote participant can use the mapped endpoint. The earlier limited Genesis WAN observations remain in the [v0.5.13.4.1 report](genesis-connectivity-v0.5.13.4.1.md) and are not generalized to NAT/CGNAT.
+In both scenarios, `-port-mapping disabled` reported zero active mappings; the processes did not discover or request NAT-PMP/UPnP mappings. The VM had no selected IPv6 route, and only IPv4 listeners were configured for this test, so IPv6 was not tested. Reachability stayed `Unknown` on both profiles throughout; the successful pairwise connection does not promote either STUN observation to globally confirmed reachability.
 
-## Verification
+After each authenticated connection, the request counts remained unchanged during an additional five-second observation window (A: Arch 2, VM 1; B: Arch 1, VM 1). No optional/manual or Russian provider was contacted, no external request was sent after connection, and no Relay circuit or Connection Coordination path was used.
 
-Automated tests cover provider order, alias deduplication, Russian classification/opt-in/hard deny, recent-success ordering, fallback after a rejected provider, stopping after a sufficient result, the eight-probe budget, provider-specific cooldown, suppression of external STUN when internal observations are sufficient, and compatibility of profiles without the external-STUN fields. Test providers are local fake STUN responders; automated tests do not contact public services.
-
-Completed checks on the v0.5.13.4.2 source:
-
-- Targeted STUN, candidate-source, and profile compatibility tests: **PASS**.
-- `GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 ./...`: **PASS**; `internal/node` completed in 252.170 seconds, including its existing 50-cycle circuit recovery stress test.
-- Targeted `go test -race -p 1 ./internal/node` for External STUN and internal-candidate suppression: **PASS** (1.405 seconds).
-- `GOMAXPROCS=1 GOMEMLIMIT=600MiB go vet -p 1 ./...`: **PASS**.
-- Linux amd64, `CGO_ENABLED=0` build: **PASS**; the temporary 40,890,256-byte executable had SHA-256 `b4f8080102d38f2434dc86b2d0a7f6e548c0b9b8483227007e596fb884f445c1` and was removed after verification.
-- Windows amd64 portable build is a separate Connectivity Checkpoint artifact built from the final pushed `main`; its PE metadata and checksum are reported with the artifact.
-
-No upstream dependency was added or changed, so `THIRD_PARTY_NOTICES.md` and `LICENSES/` do not require changes.
+The evidence indicates that, for these two network paths at that time, the one-sided Advanced Invite dial to an observed UDP endpoint timed out, while the signed Interactive exchange's coordinated direct QUIC checks succeeded. The timeout did not identify the NAT mapping/filtering type, and this result is not a general claim about NAT/CGNAT. The successful path is not a confirmed DCUtR upgrade: it was an Interactive Invite coordinated direct connection, with Relay disabled. The candidate's `observed-unverified` claim remains distinct from the later authenticated, live Direct connection.

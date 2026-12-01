@@ -45,6 +45,26 @@ func TestParseExternalSTUNPolicyAndProviders(t *testing.T) {
 	}
 }
 
+func TestParsePortMappingModeCanBeDisabledExplicitly(t *testing.T) {
+	defaultConfig, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaultConfig.PortMappingMode != "enabled" {
+		t.Fatalf("default port mapping mode = %q, want enabled", defaultConfig.PortMappingMode)
+	}
+	disabled, err := Parse([]string{"-port-mapping", "disabled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.PortMappingMode != "disabled" {
+		t.Fatalf("explicit port mapping mode = %q, want disabled", disabled.PortMappingMode)
+	}
+	if _, err := Parse([]string{"-port-mapping", "maybe"}); err == nil {
+		t.Fatal("invalid port mapping mode was accepted")
+	}
+}
+
 func TestLegacyProfileWithoutExternalSTUNFieldsRemainsCompatible(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if err := SaveLastRun(Config{

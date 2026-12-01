@@ -87,6 +87,7 @@ func Parse(args []string) (Config, error) {
 	var listen listenFlag
 	flags.Var(&listen, "listen", "libp2p listen multiaddress; may be repeated or comma-separated")
 	identity := flags.String("identity", "data/identity.key", "path to the node's private identity key")
+	portMappingMode := flags.String("port-mapping", DefaultPortMappingMode, "automatic router port mapping: enabled or disabled")
 	bootstrap := flags.Bool("bootstrap", false, "advertise the Bootstrap entry-point role")
 	bootstrapPeer := flags.String("bootstrap-peer", "", "entry peer multiaddress or prnlconnect:// invitation")
 	networkFile := flags.String("network-config", "", "import a portable network.json invitation")
@@ -126,6 +127,9 @@ func Parse(args []string) (Config, error) {
 	}
 	if strings.TrimSpace(*identity) == "" {
 		return Config{}, errors.New("identity path must not be empty")
+	}
+	if *portMappingMode != "enabled" && *portMappingMode != "disabled" {
+		return Config{}, errors.New("-port-mapping must be enabled or disabled")
 	}
 	perPeerExplicit := false
 	flags.Visit(func(f *flag.Flag) {
@@ -191,7 +195,7 @@ func Parse(args []string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid external STUN provider %q: %w", provider, err)
 		}
 	}
-	cfg := Config{ListenAddresses: addresses, PortMappingMode: DefaultPortMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders)}
+	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders)}
 	if *profile != "" {
 		var explicitExternalMode, explicitRussianAllow, explicitRussianDeny, explicitExternalProviders bool
 		flags.Visit(func(f *flag.Flag) {

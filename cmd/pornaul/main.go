@@ -342,8 +342,18 @@ func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error 
 		fmt.Println("LOCAL DCUtR TEST MODE: loopback addresses used only for this test")
 	}
 	external := peer.Snapshot().ExternalSTUN
-	externalProviders := append([]string{"stun.cloudflare.com:3478", "stun.l.google.com:19302", "stunserver2025.stunprotocol.org:3478"}, external.Policy.CustomServers...)
-	fmt.Printf("External STUN: mode=%s; providers=%s; Russian allowed=%t; Russian denied=%t; fresh observations=%d; last=%s\n", external.Policy.Mode, strings.Join(externalProviders, ", "), external.Policy.AllowRussian, external.Policy.DenyRussian, len(external.Observations), external.LastResult)
+	automaticProviders, optionalProviders, russianProviders := 0, 0, 0
+	for _, provider := range node.ExternalSTUNProviderCatalog() {
+		switch provider.Group {
+		case node.ExternalSTUNGroupAutomatic:
+			automaticProviders++
+		case node.ExternalSTUNGroupOptional:
+			optionalProviders++
+		case node.ExternalSTUNGroupRussian:
+			russianProviders++
+		}
+	}
+	fmt.Printf("External STUN: mode=%s; automatic=%d; optional/manual=%d; Russian=%d; custom=%d; Russian allowed=%t; hard-denied=%t; fresh observations=%d; last=%s\n", external.Policy.Mode, automaticProviders, optionalProviders, russianProviders, len(external.Policy.CustomServers), external.Policy.AllowRussian, external.Policy.DenyRussian, len(external.Observations), external.LastResult)
 	fmt.Println("Headless commands: stun external · invite v2 · invite interactive · accept <URI> · confirm <URI> · connect-session <URI> · session status/start/cancel/refresh")
 	headlessCtx, cancel := context.WithCancel(ctx)
 	commandsDone := make(chan struct{})
@@ -456,6 +466,17 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 				external := snapshot.ExternalSTUN
 				fmt.Fprintf(output, "Status: Peer ID=%s · connections=%d · external-stun=%s · requests=%d · fresh-observations=%d · last=%s\n",
 					snapshot.PeerID, core.ConnectionCount(), external.Policy.Mode, external.Requests, len(external.Observations), external.LastResult)
+				fmt.Fprintf(output, "Reachability: global=%s · IPv4=%s · IPv6=%s · port-mapping=%s · active-mappings=%d\n",
+					snapshot.Reachability, snapshot.IPv4Reachability, snapshot.IPv6Reachability, snapshot.PortMapping.Mode, snapshot.PortMapping.ActiveMappings)
+				for _, known := range snapshot.KnownPeers {
+					if !known.Connected {
+						continue
+					}
+					for _, connection := range known.ActiveConnections {
+						fmt.Fprintf(output, "Active connection: peer=%s · type=%s · transport=%s · direction=%s · local=%s · remote=%s\n",
+							known.PeerID, connection.ConnectionType, connection.Transport, connection.Direction, connection.LocalAddress, connection.RemoteAddress)
+					}
+				}
 				for _, observation := range external.Observations {
 					fmt.Fprintf(output, "External observation: provider=%s · endpoint=%s · status=%s · socket=%s/%d · network-generation=%d · age=%s\n",
 						observation.Provider, observation.Endpoint, observation.Status, observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, time.Since(observation.Checked).Round(time.Millisecond))
@@ -503,7 +524,9 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 						fmt.Fprintln(output, "Advanced Invite encoding failed:", err)
 						continue
 					}
-					fmt.Fprintf(output, "Advanced Invite · %d candidate(s) · claims are not reachability proof\nPRNLCONNECT_URI=%s\n", len(value.Candidates), token)
+					fmt.Fprintf(output, "Advanced Invite · %d candidate(s) · claims are not reachability proof\n", len(value.Candidates))
+					printInviteCandidates(output, value.Candidates)
+					fmt.Fprintf(output, "PRNLCONNECT_URI=%s\n", token)
 					continue
 				}
 				if len(args) != 2 || !strings.EqualFold(args[1], "interactive") {
@@ -524,7 +547,11 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 					fmt.Fprintln(output, "Interactive Invite failed:", err)
 					continue
 				}
-				fmt.Fprintf(output, "Interactive Invite ready · session=%s · candidates=%d · session %s · earliest candidate %s\nINTERACTIVE_INVITE_URI=%s\n", session.ID, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil), token)
+				fmt.Fprintf(output, "Interactive Invite ready · session=%s · candidates=%d · session %s · earliest candidate %s\n", session.ID, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil))
+				if value, parseErr := invite.ParseInteractiveInviteURI(token, time.Now()); parseErr == nil {
+					printInviteCandidates(output, value.State.Candidates)
+				}
+				fmt.Fprintf(output, "INTERACTIVE_INVITE_URI=%s\n", token)
 			case "accept":
 				if len(args) != 2 {
 					fmt.Fprintln(output, "Usage: accept <interactive-Invite-URI>")
@@ -608,6 +635,13 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 				fmt.Fprintln(output, "Unknown headless command. Type help.")
 			}
 		}
+	}
+}
+
+func printInviteCandidates(output io.Writer, candidates []invite.InviteCandidate) {
+	for index, candidate := range candidates {
+		fmt.Fprintf(output, "Invite candidate %02d · source=%s · claim=%s · transport=%s · family=%s · address=%s\n",
+			index+1, candidate.Source, candidate.Claim, candidate.Transport, candidate.Family, candidate.Multiaddr)
 	}
 }
 
