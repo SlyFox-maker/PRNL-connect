@@ -32,6 +32,26 @@ In v0.5.4, a peer hint may contain a full public circuit multiaddress. Validatio
 
 In v0.5.7, `state.stun` is an optional backward-compatible declaration with `supported`, `service_ready`, and at most eight `candidates`. Each candidate is a literal public IPv4/IPv6 UDP multiaddress (for example `/ip4/198.51.100.20/udp/4001`); TCP, QUIC suffixes, peer IDs, circuit paths, private, loopback, link-local, and DNS names are rejected. The authenticated Control stream identifies the announcing peer but does not authenticate ownership of the UDP endpoint. Candidates are untrusted probe hints; only a response matching an outstanding transaction and source endpoint is recorded as an observation, still not as AutoNAT proof or a route. Existing 16 KiB message and 5 second timeout limits remain unchanged.
 
+## Peer-assisted endpoint observation (v0.5.13.4)
+
+The protocol accepts an additive `observe_endpoint` request on the existing stream:
+
+```json
+{"type":"observe_endpoint","peer_id":"<requester's authenticated Peer ID>","request_id":"<32 hexadecimal characters>"}
+```
+
+The responder returns one of:
+
+```json
+{"type":"observation_result","request_id":"<same request ID>","observation":{"request_id":"<same request ID>","observer_peer_id":"<responder Peer ID>","subject_peer_id":"<requester Peer ID>","observed_multiaddr":"/ip4/203.0.113.10/udp/43000/quic-v1","transport":"quic-v1","address_family":"ipv4","connection_direction":"inbound","connection_type":"direct","observed_at":"<RFC3339 timestamp>"}}
+```
+
+or a fixed `observation_error` reason (`not-direct`, `unsupported-transport`, `non-literal-endpoint`, `unknown-connection-direction`, `invalid-endpoint`, `busy`). The example address is illustrative only; documentation/test ranges are not dial candidates.
+
+This request is permitted only over an already-established Direct connection. The initiator uses `WithNoDial`; the responder reports only the authenticated stream connection's remote endpoint and cannot query another Peer ID. Requester and responder bind both claimed identities to the protected libp2p connection and match the random request ID. Address, transport, family, direction, nonzero port, and timestamp are validated; Relay paths, DNS names, malformed addresses, and observations older than 30 seconds are rejected. One request per peer is allowed every 15 seconds, replay IDs are retained for one minute, and a process allows at most two concurrent observations. Invite refresh asks at most three Direct neighbors, with a 1.2 second per-request deadline and a four second total limit. The generic Control limit of 32 requests per sender per 10 seconds, 256 sender cap, 16 KiB message limit, and five second stream deadline also apply.
+
+The observation is local, ephemeral, and unverified. It does not alter AutoNAT, reachability, Relay/STUN readiness, or advertised Control state, and is never stored in Peer Registry or gossiped through DHT/Control hints. Candidate collection retains the existing Advanced Invite v2 `identify`/`observed-unverified` values, so the wire schema is unchanged. Observer Peer IDs are not placed in the invitation. TCP source ports are eligible only when the requester accepted the connection on a matching active listener; a TCP dialer's ephemeral port is rejected. QUIC requires a match to the requester's current shared UDP socket and socket generation. Private and loopback observations remain local and are filtered by ordinary production candidate policy. See [Distributed Peer-Assisted Endpoint Discovery](peer-assisted-endpoint-discovery.md).
+
 Received declarations are untrusted metadata. The response Peer ID must match the authenticated remote connection, but capabilities, roles, and addresses are not proof of service availability. A cache contains the most recently validated declaration. On connection, each side requests the other's state. `ControlState` requests a fresh declaration explicitly.
 
 Future transport negotiation and private access exchange are specified separately in [Transport Negotiation and Access Exchange](transport-negotiation.md). The current one-request/one-response protocol does not implement that exchange.
