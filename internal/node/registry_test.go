@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,6 +205,90 @@ func TestRegistryAcceptsControlStateWithMoreThanPeerRegistryAddressLimit(t *test
 	}
 	if len(got.Addresses) != 16 {
 		t.Fatalf("registry should retain its 16-address storage bound, got %d", len(got.Addresses))
+	}
+}
+
+func TestControlStateAddressLimitIsDeterministicAndPreservesEndpointDiversity(t *testing.T) {
+	local, remote := registryTestID(t), registryTestID(t)
+	var relayIDs []string
+	for range 2 {
+		relayIDs = append(relayIDs, registryTestID(t))
+	}
+	addresses := make([]string, 0, 28)
+	for i := 1; i <= 20; i++ {
+		addresses = append(addresses, fmt.Sprintf("/ip4/198.51.100.%d/tcp/%d/p2p/%s", i, 4000+i, remote))
+	}
+	addresses = append(addresses,
+		"/ip4/8.8.8.8/udp/4001/quic-v1/p2p/"+remote,
+		"/ip6/2001:4860:4860::8888/tcp/4002/p2p/"+remote,
+		"/ip6/2001:4860:4860::8844/udp/4003/quic-v1/p2p/"+remote,
+	)
+	for i, relayID := range relayIDs {
+		addresses = append(addresses, fmt.Sprintf("/ip4/72.56.124.%d/tcp/4100/p2p/%s/p2p-circuit/p2p/%s", 34+i, relayID, remote))
+	}
+	first := validatedPeerAddresses(addresses, remote)
+	for left, right := 0, len(addresses)-1; left < right; left, right = left+1, right-1 {
+		addresses[left], addresses[right] = addresses[right], addresses[left]
+	}
+	second := validatedPeerAddresses(addresses, remote)
+	if len(first) != 16 || !reflect.DeepEqual(first, second) {
+		t.Fatalf("bounded address selection is not stable: first=%v second=%v", first, second)
+	}
+	var hasV6, hasQUIC bool
+	for _, address := range first {
+		hasV6 = hasV6 || strings.Contains(address, "/ip6/")
+		hasQUIC = hasQUIC || strings.Contains(address, "/quic-v1")
+	}
+	if !hasV6 || !hasQUIC {
+		t.Fatalf("bounded selection lost transport/family diversity: %v", first)
+	}
+
+	state := control.State{PeerID: remote, ListenAddresses: addresses, Revision: 1, Incarnation: "stable"}
+	r := newRegistry(local)
+	if !r.observeState(state, remote, time.Now()) {
+		t.Fatal("oversized but valid state was not retained")
+	}
+	record, ok := r.peerRecord(remote)
+	direct, _ := splitRelayAddresses(addresses, remote)
+	wantDirect := selectPeerAddressSubset(direct, 16)
+	if !ok || !reflect.DeepEqual(record.Addresses, wantDirect) {
+		t.Fatalf("registry did not apply deterministic selection: %+v", record)
+	}
+	if len(record.RoutingAddressHints) != len(relayIDs) {
+		t.Fatalf("relay paths were not kept as separate bounded hints: %+v", record.RoutingAddressHints)
+	}
+}
+
+func TestRelayAddressHintLifetimeIsNotRefreshedByNewPeerState(t *testing.T) {
+	local, remote, relay := registryTestID(t), registryTestID(t), registryTestID(t)
+	r := newRegistry(local)
+	now := time.Now()
+	relayAddress := "/ip4/72.56.124.34/tcp/4100/p2p/" + relay + "/p2p-circuit/p2p/" + remote
+	directAddress := "/ip4/8.8.8.8/tcp/4101/p2p/" + remote
+	if !r.observeState(control.State{PeerID: remote, ListenAddresses: []string{directAddress, relayAddress}, Revision: 1}, remote, now) {
+		t.Fatal("initial state was not stored")
+	}
+	first, _ := r.peerRecord(remote)
+	if slices.Contains(first.Addresses, relayAddress) || len(first.RoutingAddressHints) != 1 {
+		t.Fatalf("relay path was not separated from direct listening addresses: %+v", first)
+	}
+	originalExpiry := first.RoutingAddressHints[0].Expires
+	if !originalExpiry.Equal(now.Add(relayAddressHintTTL)) {
+		t.Fatalf("unexpected initial relay hint expiry: %s", originalExpiry)
+	}
+	if !r.observeState(control.State{PeerID: remote, ListenAddresses: []string{directAddress}, Revision: 2}, remote, now.Add(10*time.Minute)) {
+		t.Fatal("updated peer state was not applied")
+	}
+	second, _ := r.peerRecord(remote)
+	if len(second.RoutingAddressHints) != 1 || !second.RoutingAddressHints[0].Expires.Equal(originalExpiry) {
+		t.Fatalf("new state improperly extended old relay address: %+v", second.RoutingAddressHints)
+	}
+	if !r.observeState(control.State{PeerID: remote, ListenAddresses: []string{directAddress}, Revision: 3}, remote, now.Add(31*time.Minute)) {
+		t.Fatal("later peer state was not applied")
+	}
+	third, _ := r.peerRecord(remote)
+	if len(third.RoutingAddressHints) != 0 {
+		t.Fatalf("expired relay candidate remained usable: %+v", third.RoutingAddressHints)
 	}
 }
 

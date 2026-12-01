@@ -39,6 +39,37 @@ func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
 	}
 }
 
+func TestUsableRecordAddressesReservesCapacityForCurrentAlternatives(t *testing.T) {
+	now := time.Now()
+	id := registryTestID(t)
+	current := []string{
+		"/ip4/8.8.8.1/tcp/4101", "/ip4/8.8.8.2/tcp/4102",
+		"/ip4/8.8.4.1/udp/4103/quic-v1", "/ip4/8.8.4.2/udp/4104/quic-v1",
+		"/ip6/2001:4860:4860::8888/tcp/4105", "/ip6/2001:4860:4860::8844/tcp/4106",
+		"/ip6/2001:4860:4860::8888/udp/4107/quic-v1", "/ip6/2001:4860:4860::8844/udp/4108/quic-v1",
+	}
+	successful := make([]SuccessfulPeerAddress, 8)
+	for i := range successful {
+		successful[i] = SuccessfulPeerAddress{Address: fmt.Sprintf("/ip4/9.9.9.%d/tcp/%d", i+1, 4200+i), LastSuccessful: now.Add(-time.Duration(i) * time.Minute)}
+	}
+	record := PeerRecord{PeerID: id, Addresses: current, AddressesObservedAt: now, LastSuccessfulAddresses: successful}
+	got := usableRecordAddresses(record, now)
+	if len(got) != recoveryMaxAddressesPerPeer {
+		t.Fatalf("recovery address bound was not applied: %v", got)
+	}
+	currentCount, hasV6, hasQUIC := 0, false, false
+	for _, address := range got {
+		if strings.Contains(address.String(), "/8.8.") || strings.Contains(address.String(), "/2001:") {
+			currentCount++
+		}
+		hasV6 = hasV6 || strings.Contains(address.String(), "/ip6/")
+		hasQUIC = hasQUIC || strings.Contains(address.String(), "/quic-v1")
+	}
+	if currentCount < recoveryMaxAddressesPerPeer/2 || !hasV6 || !hasQUIC {
+		t.Fatalf("recent history crowded out current family/transport alternatives: %v", got)
+	}
+}
+
 func TestAddressFreshnessUsesSeparateBoundedTimestamp(t *testing.T) {
 	now := time.Now()
 	id := registryTestID(t)

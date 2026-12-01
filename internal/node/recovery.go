@@ -101,9 +101,9 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 	addressesObservedAt := addressObservationTime(record)
 	addressesAge := now.Sub(addressesObservedAt)
 	addressesFresh := !addressesObservedAt.IsZero() && addressesAge >= 0 && addressesAge <= peerLifetime
-	addresses := make([]multiaddr.Multiaddr, 0, len(record.LastSuccessfulAddresses)+len(record.Addresses))
-	seen := make(map[string]struct{}, cap(addresses))
-	appendAddress := func(raw string) {
+	var successful, current []string
+	seen := make(map[string]struct{}, len(record.LastSuccessfulAddresses)+len(record.Addresses))
+	appendAddress := func(raw string, target *[]string) {
 		address, err := multiaddr.NewMultiaddr(raw)
 		if err != nil {
 			return
@@ -149,23 +149,64 @@ func usableRecordAddresses(record PeerRecord, now time.Time) []multiaddr.Multiad
 			return
 		}
 		seen[address.String()] = struct{}{}
-		addresses = append(addresses, address)
+		*target = append(*target, address.String())
 	}
+	var successfulEntries []SuccessfulPeerAddress
 	for _, entry := range record.LastSuccessfulAddresses {
 		age := now.Sub(entry.LastSuccessful)
 		if !entry.LastSuccessful.IsZero() && age >= 0 && age <= successfulAddressLifetime {
-			appendAddress(entry.Address)
+			successfulEntries = append(successfulEntries, entry)
 		}
+	}
+	sort.Slice(successfulEntries, func(i, j int) bool {
+		if !successfulEntries[i].LastSuccessful.Equal(successfulEntries[j].LastSuccessful) {
+			return successfulEntries[i].LastSuccessful.After(successfulEntries[j].LastSuccessful)
+		}
+		return successfulEntries[i].Address < successfulEntries[j].Address
+	})
+	for _, entry := range successfulEntries {
+		appendAddress(entry.Address, &successful)
 	}
 	if addressesFresh {
 		for _, raw := range record.Addresses {
-			appendAddress(raw)
-			if len(addresses) == recoveryMaxAddressesPerPeer {
-				break
-			}
+			appendAddress(raw, &current)
 		}
 	}
-	return addresses[:min(len(addresses), recoveryMaxAddressesPerPeer)]
+
+	// Keep recent authenticated endpoints first, but reserve half of the fixed
+	// recovery budget for current state when enough current alternatives exist.
+	// Otherwise stale-but-successful history could crowd every fresh endpoint
+	// out of the candidate set after an address change.
+	result := make([]multiaddr.Multiaddr, 0, recoveryMaxAddressesPerPeer)
+	selected := make(map[string]struct{}, recoveryMaxAddressesPerPeer)
+	appendSelected := func(raw string) {
+		if len(result) >= recoveryMaxAddressesPerPeer {
+			return
+		}
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil {
+			return
+		}
+		if _, ok := selected[address.String()]; ok {
+			return
+		}
+		selected[address.String()] = struct{}{}
+		result = append(result, address)
+	}
+	preferredSuccesses := len(successful)
+	if len(current) > 0 {
+		preferredSuccesses = min(preferredSuccesses, recoveryMaxAddressesPerPeer/2)
+	}
+	for _, raw := range successful[:preferredSuccesses] {
+		appendSelected(raw)
+	}
+	for _, raw := range selectPeerAddressSubset(current, recoveryMaxAddressesPerPeer-len(result)) {
+		appendSelected(raw)
+	}
+	for _, raw := range successful[preferredSuccesses:] {
+		appendSelected(raw)
+	}
+	return result
 }
 
 // hasSupportedDialTransport excludes syntactically valid UDP endpoints that
@@ -284,7 +325,8 @@ func (n *Node) recoveryAddresses(record PeerRecord, now time.Time) []multiaddr.M
 		hintRecord := PeerRecord{PeerID: record.PeerID, Source: hint.Source, Confidence: "indirect", LastSeen: hint.Received, Addresses: []string{hint.Address}}
 		addresses = append(addresses, n.recoveryPolicy.filterRecordAddresses(hintRecord, now)...)
 	}
-	return uniqueMultiaddrs(addresses)
+	addresses = uniqueMultiaddrs(addresses)
+	return addresses[:min(len(addresses), recoveryMaxAddressesPerPeer)]
 }
 
 func uniqueMultiaddrs(addresses []multiaddr.Multiaddr) []multiaddr.Multiaddr {

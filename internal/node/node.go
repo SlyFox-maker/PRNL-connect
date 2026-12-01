@@ -1247,6 +1247,9 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 			n.emit(Event{Kind: "relay-connected", PeerID: id, Connections: n.ConnectionCount()})
 		}
 		n.refreshNeighbor(id)
+		if n.connectionCounts(id).direct > 0 && n.holePunch != nil {
+			n.holePunch.noteDirectConnection(id)
+		}
 		n.queueSync(id, false)
 	} else if kind == "connection-removed" {
 		n.refreshNeighbor(id)

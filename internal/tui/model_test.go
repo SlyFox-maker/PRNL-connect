@@ -268,7 +268,7 @@ func TestRelaySettingsCyclesPolicyModes(t *testing.T) {
 func TestHolePunchSnapshotAndMixedConnections(t *testing.T) {
 	id := testPeerID(t)
 	core := testCore(testPeerID(t), node.PeerSummary{PeerID: id, Connected: true, ConnectionType: "Direct + Relayed", DirectConnections: 1, RelayedConnections: 1, UpgradeStatus: "DCUtR succeeded"})
-	core.snapshot.HolePunch = node.HolePunchSnapshot{Enabled: true, Attempts: 2, Successes: 1, Failures: 1}
+	core.snapshot.HolePunch = node.HolePunchSnapshot{Enabled: true, Attempts: 2, Successes: 1, Failures: 1, SetupFailures: 1, CandidateUnavailable: 1, DirectDialSuccesses: 1, DirectDialFailures: 2}
 	m := newModel(context.Background(), core, "0.5.3")
 	for view, expected := range map[string]string{
 		strings.Join(m.renderOverview(100), "\n"):        "Hole Punching",
@@ -278,6 +278,16 @@ func TestHolePunchSnapshotAndMixedConnections(t *testing.T) {
 		if !strings.Contains(view, expected) {
 			t.Fatalf("TUI missing %q: %s", expected, view)
 		}
+	}
+	overview := strings.Join(m.renderOverview(100), "\n")
+	for _, expected := range []string{"1 no candidate", "direct 1 ok / 2 failed"} {
+		if !strings.Contains(overview, expected) {
+			t.Fatalf("TUI diagnostics missing %q: %s", expected, overview)
+		}
+	}
+	setupEvent := formatEvent(time.Now(), node.Event{Kind: "hole-punch-candidate-unavailable", Err: errors.New("no public addresses")})
+	if !strings.Contains(setupEvent, "candidate unavailable") || !strings.Contains(setupEvent, "no public addresses") {
+		t.Fatalf("candidate diagnostic event is unclear: %s", setupEvent)
 	}
 }
 

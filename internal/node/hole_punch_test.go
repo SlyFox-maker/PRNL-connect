@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,8 +44,32 @@ func TestHolePunchDisabledAndTracerClassification(t *testing.T) {
 	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.StartHolePunchEvtT})
 	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.HolePunchAttemptEvtT})
 	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.EndHolePunchEvtT, Evt: &holepunch.EndHolePunchEvt{Success: false, Error: "dial rejected"}})
-	if got := monitor.snapshot(); got.Attempts != 1 || got.Failures != 1 || got.Successes != 0 {
+	if got := monitor.snapshot(); got.NegotiationsStarted != 1 || got.Attempts != 1 || got.Failures != 1 || got.Successes != 0 || got.DirectDialSuccesses != 1 {
 		t.Fatalf("incorrect DCUtR counters: %+v", got)
+	}
+}
+
+func TestHolePunchProtocolDiagnosticsDistinguishSetupAndCandidates(t *testing.T) {
+	monitor := newHolePunchMonitor(true, false, nil)
+	remote := peer.ID("test-remote")
+	var eventKinds []string
+	monitor.setReporter(func(kind string, _ peer.ID, _ error) { eventKinds = append(eventKinds, kind) })
+	monitor.Trace(&holepunch.Event{Remote: remote, Type: holepunch.ProtocolErrorEvtT, Evt: &holepunch.ProtocolErrorEvt{Error: "rejecting hole punch request, as we don't have any public addresses"}})
+	got := monitor.snapshot()
+	if got.ProtocolErrors != 1 || got.SetupFailures != 1 || got.CandidateUnavailable != 1 || got.Attempts != 0 || got.Failures != 0 {
+		t.Fatalf("protocol setup failure was misclassified: %+v", got)
+	}
+	if status := monitor.lastResult(remote); !strings.Contains(status, "candidate unavailable") {
+		t.Fatalf("candidate failure is not explicit: %q", status)
+	}
+	if len(eventKinds) != 1 || eventKinds[0] != "hole-punch-candidate-unavailable" {
+		t.Fatalf("unexpected event classification: %v", eventKinds)
+	}
+
+	other := peer.ID("direct-only-peer")
+	monitor.noteDirectConnection(other)
+	if status := monitor.lastResult(other); status != "Direct connection observed; DCUtR not confirmed" {
+		t.Fatalf("ordinary direct connection was not distinguished: %q", status)
 	}
 }
 

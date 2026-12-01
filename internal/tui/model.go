@@ -1527,6 +1527,7 @@ func (m model) renderOverview(width int) []string {
 		fmt.Sprintf("Relay circuits        %d/%d · reservations %d/%d", m.status.Relay.Circuits, m.status.Relay.Limits.MaxCircuits, m.status.Relay.Reservations, m.status.Relay.Limits.MaxReservations),
 		fmt.Sprintf("Relay refusals        %d reservations · %d circuits", m.status.Relay.RejectedReservations, m.status.Relay.RejectedCircuits),
 		fmt.Sprintf("Hole Punching         %s · %d attempts · %d succeeded · %d failed", enabledLabel(m.status.HolePunch.Enabled), m.status.HolePunch.Attempts, m.status.HolePunch.Successes, m.status.HolePunch.Failures),
+		fmt.Sprintf("DCUtR preflight       %d setup issues · %d no candidate · direct %d ok / %d failed", m.status.HolePunch.SetupFailures, m.status.HolePunch.CandidateUnavailable, m.status.HolePunch.DirectDialSuccesses, m.status.HolePunch.DirectDialFailures),
 		fmt.Sprintf("Participants   %d known · %d directly connected", len(m.status.KnownPeers), m.status.ConnectedPeers),
 		fmt.Sprintf("Route entries  %d candidates · %d DHT peers", len(m.status.Routes), len(m.status.RoutingPeers)),
 		fmt.Sprintf("Control        %s · rev %d", controlStatus, m.status.ControlRevision),
@@ -2610,8 +2611,20 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Forced relay reservation attempt"
 	case "relay-reservation-failed":
 		label = "Forced relay reservation failed"
+	case "direct-dial-succeeded":
+		label = "Direct dial succeeded; DCUtR not required"
+	case "direct-dial-failed":
+		label = "Direct dial failed; DCUtR fallback"
+	case "hole-punch-coordinated":
+		label = "DCUtR coordination completed"
+	case "hole-punch-attempt-started":
+		label = "DCUtR synchronized attempt started"
 	case "hole-punch-started":
 		label = "DCUtR started"
+	case "hole-punch-setup-failed":
+		label = "DCUtR setup failed before attempt"
+	case "hole-punch-candidate-unavailable":
+		label = "DCUtR candidate unavailable"
 	case "hole-punch-succeeded":
 		label = "DCUtR succeeded"
 	case "hole-punch-failed":
@@ -2637,13 +2650,13 @@ func formatEvent(at time.Time, event node.Event) string {
 	if event.Revision > 0 && event.Kind != "route-added" {
 		label += fmt.Sprintf(" · rev %d", event.Revision)
 	}
-	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "relay-policy-wait" || event.Kind == "hole-punch-failed" || strings.HasPrefix(event.Kind, "coordination-")) {
+	if event.Err != nil && (event.Kind == "recovery-connect-failed" || event.Kind == "bootstrap-connect-failed" || event.Kind == "relay-candidate-skipped" || event.Kind == "relay-candidate-offered" || event.Kind == "relay-source-empty" || event.Kind == "relay-reservation-failed" || event.Kind == "relay-resource-rejected" || event.Kind == "relay-policy-failed" || event.Kind == "relay-policy-wait" || strings.HasPrefix(event.Kind, "hole-punch-") || strings.HasPrefix(event.Kind, "direct-dial-") || strings.HasPrefix(event.Kind, "coordination-")) {
 		label += " · " + event.Err.Error()
 	}
 	style := mutedStyle
 	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" || event.Kind == "recovery-address-refreshed" {
 		style = connectedStyle
-	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
+	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "unavailable") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
 		style = warningStyle
 	} else if strings.Contains(event.Kind, "changed") {
 		style = headingStyle

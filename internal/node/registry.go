@@ -14,6 +14,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
 )
 
@@ -28,6 +29,7 @@ const (
 	maxSuccessfulAddresses    = 8
 	maxRoutingAddressHints    = 8
 	routingAddressHintTTL     = 30 * time.Minute
+	relayAddressHintTTL       = 30 * time.Minute
 	peerstoreAddressHintTTL   = 5 * time.Minute
 )
 
@@ -173,16 +175,13 @@ func addressObservationTime(record PeerRecord) time.Time {
 }
 
 func validatedPeerAddresses(addresses []string, expected string) []string {
-	if len(addresses) > 16 {
-		addresses = addresses[:16]
-	}
 	valid := make([]string, 0, len(addresses))
 	for _, address := range addresses {
 		if validAddresses([]string{address}, expected) {
 			valid = append(valid, address)
 		}
 	}
-	return normalizeAddresses(valid)
+	return selectPeerAddressSubset(valid, 16)
 }
 
 func (r *registry) observeState(state control.State, source string, now time.Time) bool {
@@ -198,13 +197,17 @@ func (r *registry) observeState(state control.State, source string, now time.Tim
 	if !exists && len(r.peers) >= maxRegistryPeers {
 		return false
 	}
-	addresses := normalizeAddresses(state.ListenAddresses)
-	if len(addresses) > 16 {
-		addresses = addresses[:16]
+	direct, relay := splitRelayAddresses(state.ListenAddresses, state.PeerID)
+	addresses := selectPeerAddressSubset(direct, 16)
+	hints := mergeRelayAddressHints(old.RoutingAddressHints, old.Addresses, relay, state.PeerID, addressObservationTime(old), now)
+	changed := !exists || old.Revision != state.Revision || old.Incarnation != state.Incarnation || old.Confidence != "direct" || !slices.Equal(old.Addresses, addresses) || !slices.Equal(old.RoutingAddressHints, hints)
+	record := PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: addresses, AddressesObservedAt: now, RoutingAddressHints: hints, LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
+	if len(addresses) == 0 && len(old.Addresses) > 0 && len(direct) == 0 {
+		// A relay-only state must not erase still-fresh direct hints.
+		record.Addresses = slices.Clone(old.Addresses)
+		record.AddressesObservedAt = old.AddressesObservedAt
 	}
-	addresses = retainRelayHints(addresses, old.Addresses, state.PeerID)
-	changed := !exists || old.Revision != state.Revision || old.Incarnation != state.Incarnation || old.Confidence != "direct" || !slices.Equal(old.Addresses, addresses)
-	r.peers[state.PeerID] = PeerRecord{PeerID: state.PeerID, Version: state.Version, Roles: append([]string(nil), state.Roles...), Capabilities: append([]string(nil), state.Capabilities...), ControlProtocols: append([]string(nil), state.ControlProtocols...), ProxyProtocols: append([]string(nil), state.ProxyProtocols...), Transports: append([]string(nil), state.Transports...), Addresses: addresses, AddressesObservedAt: now, RoutingAddressHints: append([]PeerAddressHint(nil), old.RoutingAddressHints...), LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: state.Revision, Incarnation: state.Incarnation, Confidence: "direct", ReportedReachability: cloneReachability(state.Reachability)}
+	r.peers[state.PeerID] = record
 	return changed
 }
 
@@ -221,9 +224,11 @@ func (r *registry) observeHint(h control.PeerHint, source string, now time.Time)
 	if !exists && len(r.peers) >= maxRegistryPeers {
 		return false
 	}
-	addresses := normalizeAddresses(h.Addresses)
+	direct, relay := splitRelayAddresses(h.Addresses, h.PeerID)
+	addresses := selectPeerAddressSubset(direct, 16)
 	addressesChanged := !exists || !slices.Equal(old.Addresses, addresses)
-	changed := !exists || old.Revision != h.Revision || old.Incarnation != h.Incarnation || old.Confidence != "indirect" || !slices.Equal(old.Addresses, addresses)
+	hints := mergeRelayAddressHints(old.RoutingAddressHints, old.Addresses, relay, h.PeerID, addressObservationTime(old), now)
+	changed := !exists || old.Revision != h.Revision || old.Incarnation != h.Incarnation || old.Confidence != "indirect" || !slices.Equal(old.Addresses, addresses) || !slices.Equal(old.RoutingAddressHints, hints)
 	addressesObservedAt := old.AddressesObservedAt
 	if addressesObservedAt.IsZero() {
 		addressesObservedAt = old.LastSeen
@@ -231,7 +236,11 @@ func (r *registry) observeHint(h control.PeerHint, source string, now time.Time)
 	if addressesChanged {
 		addressesObservedAt = now
 	}
-	r.peers[h.PeerID] = PeerRecord{PeerID: h.PeerID, Addresses: addresses, AddressesObservedAt: addressesObservedAt, RoutingAddressHints: append([]PeerAddressHint(nil), old.RoutingAddressHints...), LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: h.Revision, Incarnation: h.Incarnation, Confidence: "indirect"}
+	if len(addresses) == 0 && len(old.Addresses) > 0 && len(direct) == 0 {
+		addresses = slices.Clone(old.Addresses)
+		addressesObservedAt = old.AddressesObservedAt
+	}
+	r.peers[h.PeerID] = PeerRecord{PeerID: h.PeerID, Addresses: addresses, AddressesObservedAt: addressesObservedAt, RoutingAddressHints: hints, LastSuccessfulAddresses: cloneSuccessfulAddresses(old.LastSuccessfulAddresses), Source: source, LastSeen: now, LastConnected: old.LastConnected, Revision: h.Revision, Incarnation: h.Incarnation, Confidence: "indirect"}
 	return changed
 }
 
@@ -317,14 +326,18 @@ func validRoutingAddressHint(hint PeerAddressHint, expected string, now time.Tim
 }
 
 func routingAddressHintTTLForSource(source string) time.Duration {
-	if source == "libp2p-peerstore" {
+	switch source {
+	case "libp2p-peerstore":
 		return peerstoreAddressHintTTL
+	case "control-relay":
+		return relayAddressHintTTL
+	default:
+		return routingAddressHintTTL
 	}
-	return routingAddressHintTTL
 }
 
 func validRoutingHintSource(source string) bool {
-	return source == "dht-peer-routing" || source == "dht-provider" || source == "libp2p-peerstore"
+	return source == "dht-peer-routing" || source == "dht-provider" || source == "libp2p-peerstore" || source == "control-relay"
 }
 
 func validRoutingAddressHints(hints []PeerAddressHint, expected string, now time.Time) []PeerAddressHint {
@@ -440,11 +453,13 @@ func (r *registry) markConnected(id string, addresses []string, now time.Time) b
 		record = PeerRecord{PeerID: id, Source: "connection", Confidence: "indirect"}
 	}
 	if len(addresses) > 0 && validAddresses(addresses, id) {
-		updated := retainRelayHints(addresses, record.Addresses, id)
-		if !slices.Equal(record.Addresses, updated) {
+		direct, relay := splitRelayAddresses(addresses, id)
+		updated := selectPeerAddressSubset(direct, 16)
+		if len(updated) > 0 && !slices.Equal(record.Addresses, updated) {
 			record.Addresses = updated
 			record.AddressesObservedAt = now
 		}
+		record.RoutingAddressHints = mergeRelayAddressHints(record.RoutingAddressHints, record.Addresses, relay, id, addressObservationTime(record), now)
 	}
 	var changed bool
 	record.LastSuccessfulAddresses, changed = rememberSuccessfulAddresses(record.LastSuccessfulAddresses, addresses, id, now)
@@ -500,21 +515,135 @@ func rememberSuccessfulAddresses(previous []SuccessfulPeerAddress, rawAddresses 
 	return result, changed
 }
 
-// retainRelayHints keeps a previously authenticated circuit address as a dial
-// hint when a newer direct connection or declaration replaces the address list.
-// It does not claim that the reservation is still active.
-func retainRelayHints(current, previous []string, expected string) []string {
-	result := append([]string(nil), current...)
-	for _, raw := range previous {
-		if len(result) >= 16 || slices.Contains(result, raw) || !validAddresses([]string{raw}, expected) {
+// splitRelayAddresses keeps circuit paths separate from listening endpoints.
+func splitRelayAddresses(addresses []string, expected string) (direct, relay []string) {
+	for _, raw := range addresses {
+		if !validAddresses([]string{raw}, expected) {
 			continue
 		}
 		address, err := multiaddr.NewMultiaddr(raw)
-		if err == nil && transportFor(address) == "libp2p-relay-v2" {
-			result = append(result, raw)
+		if err != nil {
+			continue
+		}
+		if transportFor(address) == "libp2p-relay-v2" {
+			relay = append(relay, address.String())
+		} else {
+			direct = append(direct, address.String())
 		}
 	}
-	return normalizeAddresses(result)
+	return normalizeAddresses(direct), normalizeAddresses(relay)
+}
+
+// mergeRelayAddressHints retains circuit paths as short-lived local dial hints.
+// Reobserving an identical address does not extend its lifetime.
+func mergeRelayAddressHints(previousHints []PeerAddressHint, previousAddresses, currentRelay []string, expected string, previousObservedAt, now time.Time) []PeerAddressHint {
+	byAddress := make(map[string]PeerAddressHint, len(previousHints)+len(previousAddresses)+len(currentRelay))
+	for _, hint := range previousHints {
+		if validRoutingAddressHint(hint, expected, now) {
+			byAddress[hint.Address] = hint
+		}
+	}
+	add := func(raw string, received time.Time) {
+		if received.IsZero() || received.After(now) || !validAddresses([]string{raw}, expected) {
+			return
+		}
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err != nil || transportFor(address) != "libp2p-relay-v2" {
+			return
+		}
+		canonical := address.String()
+		if _, exists := byAddress[canonical]; exists {
+			return
+		}
+		byAddress[canonical] = PeerAddressHint{Address: canonical, Source: "control-relay", Received: received, Expires: received.Add(relayAddressHintTTL)}
+	}
+	for _, raw := range previousAddresses {
+		add(raw, previousObservedAt)
+	}
+	for _, raw := range currentRelay {
+		add(raw, now)
+	}
+	out := make([]PeerAddressHint, 0, len(byAddress))
+	for _, hint := range byAddress {
+		if validRoutingAddressHint(hint, expected, now) {
+			out = append(out, hint)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Received.Equal(out[j].Received) {
+			return out[i].Received.After(out[j].Received)
+		}
+		return out[i].Address < out[j].Address
+	})
+	return out[:min(len(out), maxRoutingAddressHints)]
+}
+
+// selectPeerAddressSubset chooses a deterministic, transport- and family-
+// diverse bounded set. Public-looking addresses sort ahead only as dial hints;
+// this does not establish or claim reachability.
+func selectPeerAddressSubset(addresses []string, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	addresses = normalizeAddresses(addresses)
+	if len(addresses) <= limit {
+		return addresses
+	}
+	selected := make([]string, 0, limit)
+	seen := make(map[string]struct{}, limit)
+	add := func(raw string) {
+		if len(selected) >= limit {
+			return
+		}
+		if _, exists := seen[raw]; exists {
+			return
+		}
+		seen[raw] = struct{}{}
+		selected = append(selected, raw)
+	}
+	// Cover the most useful endpoint dimensions before filling the remainder.
+	for _, scope := range []string{"public", "other"} {
+		for _, path := range []string{"direct", "relay"} {
+			for _, family := range []string{"ip4", "ip6"} {
+				for _, transport := range []string{"tcp", "quic"} {
+					for _, raw := range addresses {
+						if addressSelectionKey(raw) == scope+"|"+path+"|"+family+"|"+transport {
+							add(raw)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, raw := range addresses {
+		add(raw)
+	}
+	return selected
+}
+
+func addressSelectionKey(raw string) string {
+	address, err := multiaddr.NewMultiaddr(raw)
+	if err != nil {
+		return ""
+	}
+	scope := "other"
+	if manet.IsPublicAddr(address) {
+		scope = "public"
+	}
+	path := "direct"
+	if transportFor(address) == "libp2p-relay-v2" {
+		path = "relay"
+	}
+	family := "ip6"
+	if _, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		family = "ip4"
+	}
+	transport := "quic"
+	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+		transport = "tcp"
+	}
+	return scope + "|" + path + "|" + family + "|" + transport
 }
 
 func normalizeAddresses(addresses []string) []string {
