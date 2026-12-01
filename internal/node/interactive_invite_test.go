@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,6 +13,28 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/invite"
 )
+
+func TestInteractiveResultEventKindRequiresPostConnectValidation(t *testing.T) {
+	validationErr := errors.New("libp2p Ping failed")
+	for _, test := range []struct {
+		name  string
+		state string
+		err   error
+		want  string
+	}{
+		{name: "validated direct", state: "connected direct", want: "interactive-connectivity-succeeded"},
+		{name: "direct ping failed", state: "connected direct", err: validationErr, want: "interactive-connectivity-failed"},
+		{name: "validated relay", state: "connected via relay", want: "interactive-connectivity-succeeded"},
+		{name: "relay ping failed", state: "connected via relay", err: validationErr, want: "interactive-connectivity-failed"},
+		{name: "relay retained", state: "relay fallback retained", err: validationErr, want: "interactive-relay-fallback"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := interactiveResultEventKind(test.state, test.err); got != test.want {
+				t.Fatalf("interactiveResultEventKind(%q, %v) = %q, want %q", test.state, test.err, got, test.want)
+			}
+		})
+	}
+}
 
 func TestInteractiveInviteRoundTripConnectsTwoNodesWithoutCoordinator(t *testing.T) {
 	for _, test := range []struct{ name, listen, transport string }{

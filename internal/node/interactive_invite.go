@@ -704,15 +704,19 @@ func (n *Node) finishInteractive(id, state string, err error) (invite.Interactiv
 		view = entry.view
 	}
 	n.interactiveMu.Unlock()
-	kind := "interactive-connectivity-failed"
-	if state == "connected direct" || state == "connected via relay" || state == "already connected directly" {
-		kind = "interactive-connectivity-succeeded"
-	}
-	if state == "relay fallback retained" {
-		kind = "interactive-relay-fallback"
-	}
+	kind := interactiveResultEventKind(state, err)
 	n.emitInteractive(kind, view, err)
 	return view, err
+}
+
+func interactiveResultEventKind(state string, err error) string {
+	if state == "relay fallback retained" {
+		return "interactive-relay-fallback"
+	}
+	if err == nil && (state == "connected direct" || state == "connected via relay" || state == "already connected directly") {
+		return "interactive-connectivity-succeeded"
+	}
+	return "interactive-connectivity-failed"
 }
 
 func interactiveConnectedTransport(n *Node, peerID string) string {
