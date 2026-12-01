@@ -165,6 +165,7 @@ type model struct {
 	detailPeer                  peer.ID
 	topologyDetails             bool
 	topologyPaused              bool
+	topologyPauseStarted        time.Time
 	topologyAnimations          bool
 	topologyShowHistory         bool
 	topologyZoom                int
@@ -228,7 +229,7 @@ func newModel(ctx context.Context, networkCore core, version string, settings ..
 		peers:                       make(map[peer.ID]node.PeerSummary),
 		peerRecords:                 make(map[peer.ID]node.PeerRecord),
 		topologyAnimations:          true,
-		topologyShowHistory:         true,
+		topologyShowHistory:         false,
 		topologyTransitions:         make(map[peer.ID]topologyTransition),
 		topologyPositions:           make(map[peer.ID]topologyPoint),
 		topologyPositionTransitions: make(map[peer.ID]topologyPositionTransition),
@@ -251,7 +252,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.updateTopologyLayout(time.Now())
-		return m, nil
+		return m, m.topologyTickCmd()
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
@@ -271,6 +272,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clipboardCopyResultMsg:
 		if msg.err != nil {
 			m.addOutput(errorStyle.Render("Copy failed: " + msg.err.Error()))
+		} else if strings.HasPrefix(msg.address, config.ConnectURIScheme+":") {
+			m.addOutput(connectedStyle.Render("Connect Link copied to system clipboard via " + msg.method + "."))
 		} else {
 			m.addOutput(connectedStyle.Render("Copied to system clipboard via " + msg.method + ": " + msg.address))
 		}
@@ -485,6 +488,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.moveSelection(-1)
 		}
+		if m.activeTab == tabTopology {
+			return *m, m.topologyTickCmd()
+		}
 	case key.Code == tea.KeyDown:
 		if key.Mod.Contains(tea.ModShift) {
 			m.focusTabs = false
@@ -492,6 +498,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.overviewScroll++
 		} else {
 			m.moveSelection(1)
+		}
+		if m.activeTab == tabTopology {
+			return *m, m.topologyTickCmd()
 		}
 	case key.Code == tea.KeyPgUp:
 		if m.activeTab == tabOverview {
@@ -562,12 +571,15 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case m.activeTab == tabTopology && (topologyKeyText(key) == "+" || topologyKeyText(key) == "="):
 		m.topologyZoom = min(3, m.topologyZoom+1)
 		m.updateTopologyLayout(time.Now())
+		return *m, m.topologyTickCmd()
 	case m.activeTab == tabTopology && topologyKeyText(key) == "-":
 		m.topologyZoom = max(-3, m.topologyZoom-1)
 		m.updateTopologyLayout(time.Now())
+		return *m, m.topologyTickCmd()
 	case m.activeTab == tabTopology && topologyKeyText(key) == "0":
 		m.topologyZoom = 0
 		m.updateTopologyLayout(time.Now())
+		return *m, m.topologyTickCmd()
 	case m.activeTab == tabTopology && strings.EqualFold(key.Text, "v"):
 		m.topologyAnimations = !m.topologyAnimations
 		return *m, m.topologyTickCmd()
@@ -575,13 +587,39 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.topologyShowHistory = !m.topologyShowHistory
 		m.ensureTopologySelection()
 		m.updateTopologyLayout(time.Now())
+		return *m, m.topologyTickCmd()
 	case m.activeTab == tabTopology && (key.Code == tea.KeySpace || key.Code == ' ' || key.Text == " "):
-		m.topologyPaused = !m.topologyPaused
+		if m.topologyPaused {
+			if !m.topologyPauseStarted.IsZero() {
+				pausedFor := time.Since(m.topologyPauseStarted)
+				m.topologyEpoch = m.topologyEpoch.Add(pausedFor)
+				for id, transition := range m.topologyTransitions {
+					transition.started = transition.started.Add(pausedFor)
+					m.topologyTransitions[id] = transition
+				}
+				for id, transition := range m.topologyPositionTransitions {
+					transition.started = transition.started.Add(pausedFor)
+					m.topologyPositionTransitions[id] = transition
+				}
+			}
+			m.topologyPauseStarted = time.Time{}
+			m.topologyPaused = false
+		} else {
+			m.topologyPauseStarted = time.Now()
+			m.topologyPaused = true
+		}
 		return *m, m.topologyTickCmd()
 	case strings.EqualFold(key.Text, "y"):
 		if m.activeTab == tabTopology {
 			link, err := m.topologyConnectLink(m.selectedTopology)
 			if err != nil {
+				if m.selectedTopology == m.status.PeerID {
+					m.addOutput(warningStyle.Render("No confirmed local endpoint. Enter a public IP and available TCP/QUIC ports to create an Unverified invitation."))
+					m.commandMode = true
+					m.pasteRequestID++
+					m.input.Set("invite ")
+					return *m, nil
+				}
 				m.addOutput(errorStyle.Render("Cannot create connect link: " + err.Error()))
 				return *m, nil
 			}
@@ -695,7 +733,7 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all>")
-		m.addOutput("connect <multiaddress-or-prnlconnect-link> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("connect <multiaddress-or-prnlconnect-link> · invite <public-ip> <tcp-port|-> <quic-port|-> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -882,6 +920,19 @@ func (m *model) submit() tea.Cmd {
 			}
 			return entryResultMsg{address: address, err: fmt.Errorf("all invitation endpoints failed: %s", strings.Join(failures, "; "))}
 		}
+	case "invite":
+		if len(args) != 3 {
+			m.addOutput(errorStyle.Render("Usage: invite <public-ip> <tcp-port|-> <quic-port|->"))
+			return nil
+		}
+		link, err := config.ManualPublicConnectURI(m.status.PeerID, args[0], args[1], args[2])
+		if err != nil {
+			m.addOutput(errorStyle.Render("Cannot create manual Connect Link: " + err.Error()))
+			return nil
+		}
+		m.addOutput(warningStyle.Render("Supplied endpoint hints are Unverified until a connection authenticates this Peer ID."))
+		m.addOutput("Connect Link (Unverified): " + link)
+		return copyClipboardCmd(m.ctx, m.clipboard, link)
 	case "network":
 		if len(args) < 1 || len(args) > 2 || (args[0] != "import" && args[0] != "export") {
 			m.addOutput(errorStyle.Render("Usage: network import [path] | network export [path]"))
@@ -2093,7 +2144,7 @@ func (m model) renderSettings(width int) []string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy selected address or Connect Link", ":           Open manual command mode (connect <multiaddress-or-link>)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
 	}
@@ -2335,7 +2386,11 @@ func (m model) renderOutput(width int) []string {
 	}
 	lines := []string{headingStyle.Render("COMMAND OUTPUT")}
 	for _, line := range m.output[max(0, len(m.output)-8):] {
-		lines = append(lines, truncateStyled(line, width))
+		if strings.Contains(line, "prnlconnect://") && !strings.Contains(line, "\x1b[") {
+			lines = append(lines, wrapText(line, width)...)
+		} else {
+			lines = append(lines, truncateStyled(line, width))
+		}
 	}
 	return lines
 }

@@ -130,11 +130,7 @@ func topologyPeerEndpoint(info node.PeerSummary) topologyEndpoint {
 			}
 			bestRank = rank
 			bestAddress = full
-			label := full
-			if relayed {
-				label = "Relay server " + full
-			}
-			best = topologyEndpoint{address: label, transport: connection.Transport, relayed: relayed}
+			best = topologyEndpoint{address: full, transport: connection.Transport, relayed: relayed}
 		}
 		if bestRank < 100 {
 			return best
@@ -149,7 +145,7 @@ func topologyPeerEndpoint(info node.PeerSummary) topologyEndpoint {
 		if !ok {
 			continue
 		}
-		return topologyEndpoint{address: "Historical " + net.JoinHostPort(ip, port), transport: topologyTransportFromAddress(address.Address), historical: true}
+		return topologyEndpoint{address: net.JoinHostPort(ip, port), transport: topologyTransportFromAddress(address.Address), historical: true}
 	}
 	return topologyEndpoint{address: "Unknown"}
 }
@@ -163,10 +159,10 @@ func topologyConnectionMeta(info node.PeerSummary, endpoint topologyEndpoint) st
 		if transport == "unknown" {
 			return "Historical"
 		}
-		return "Last " + transport
+		return "Historical · Last " + transport
 	}
 	if endpoint.relayed {
-		transport = "Relay " + transport
+		transport = "Relay server · " + transport
 	}
 	if transport == "" || transport == "unknown" {
 		transport = "Unknown transport"

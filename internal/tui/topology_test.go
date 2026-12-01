@@ -22,6 +22,7 @@ func TestTopologyDrawsOnlyLocallyConfirmedEdges(t *testing.T) {
 		node.PeerSummary{PeerID: peerC, Connected: true, ConnectionType: "Relayed", RelayedConnections: 1, ActivePaths: []string{"Relayed QUIC IPv4"}},
 	)
 	m := newModel(context.Background(), core, "0.5.11.10.1")
+	m.setTab(tabTopology)
 	nodes := topologyTestNodes(&m, peerB, peerC)
 	edges := m.topologyEdges(nodes)
 	if len(edges) != 2 {
@@ -84,6 +85,8 @@ func TestTopologyRecoveryAttemptAndBackoffAreDifferent(t *testing.T) {
 		node.PeerSummary{PeerID: waitingID, Recovery: node.PeerRecoveryStatus{NextAttempt: time.Now().Add(time.Minute)}},
 	)
 	m := newModel(context.Background(), core, "0.5.11.10.1")
+	m.setTab(tabTopology)
+	m.topologyShowHistory = true
 	if state := topologyPeerState(m.peers[connectingID], m.peerRecords[connectingID]); state != "connecting" {
 		t.Fatalf("active recovery state = %q, want connecting", state)
 	}
@@ -111,6 +114,19 @@ func TestTopologyRecoveryAttemptAndBackoffAreDifferent(t *testing.T) {
 	m.peers[connectingID] = node.PeerSummary{PeerID: connectingID, Recovery: node.PeerRecoveryStatus{NextAttempt: time.Now().Add(time.Minute)}}
 	if m.topologyNeedsAnimation(time.Now()) {
 		t.Fatal("backoff-only peer kept the animation timer active")
+	}
+}
+
+func TestTopologyRecoveryAnimationRequiresHistoryVisibility(t *testing.T) {
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	m := newModel(context.Background(), testCore(localID, node.PeerSummary{PeerID: remoteID, Recovery: node.PeerRecoveryStatus{CurrentStrategy: "direct"}}), "0.5.11.10.2")
+	m.setTab(tabTopology)
+	if slices.Contains(m.topologyPeerIDs(), remoteID) || m.topologyNeedsAnimation(time.Now()) || m.topologyTickCmd() != nil {
+		t.Fatal("hidden inactive Recovery peer scheduled animation with History off")
+	}
+	_, cmd := m.handleKey(press('h', "h"))
+	if !slices.Contains(m.topologyPeerIDs(), remoteID) || cmd == nil {
+		t.Fatal("History did not reveal the active Recovery attempt and schedule its animation")
 	}
 }
 
@@ -165,8 +181,8 @@ func TestTopologySnapshotRemovalCannotLeaveStaleActiveEdge(t *testing.T) {
 	if m.peers[remoteID].Connected || len(m.peers[remoteID].ActiveConnections) != 0 {
 		t.Fatalf("removed Snapshot peer retained active state: %+v", m.peers[remoteID])
 	}
-	if edges := m.topologyEdges(topologyTestNodes(&m, remoteID)); len(edges) != 0 {
-		t.Fatalf("removed Snapshot peer still has a graph edge: %+v", edges)
+	if edges := m.topologyEdges(topologyTestNodes(&m, remoteID)); len(edges) != 1 || !edges[0].fading || edges[0].kind != "direct" {
+		t.Fatalf("removed Snapshot peer did not transition to a fading edge: %+v", edges)
 	}
 }
 
@@ -202,6 +218,12 @@ func TestTopologyKeyboardControlsAndTickLifecycle(t *testing.T) {
 	if duplicate := m.topologyTickCmd(); duplicate != nil {
 		t.Fatal("Topology scheduled duplicate animation timers")
 	}
+	firstTick := cmd()
+	updated, nextTick := m.Update(firstTick)
+	m = updated.(model)
+	if m.topologyFrame != 1 || nextTick == nil || !m.topologyTickPending {
+		t.Fatal("Bubble Tea tick did not advance and schedule exactly one following frame")
+	}
 	zoom := m.topologyZoom
 	sendKey(&m, press('+', "+"))
 	if m.topologyZoom != zoom+1 {
@@ -220,7 +242,7 @@ func TestTopologyKeyboardControlsAndTickLifecycle(t *testing.T) {
 		t.Fatal("Space did not pause animation")
 	}
 	stateBefore := core.snapshot.KnownPeers[0].Connected
-	updated, _ := m.Update(topologyTickMsg{})
+	updated, _ = m.Update(topologyTickMsg{})
 	m = updated.(model)
 	if !m.topologyPaused || core.snapshot.KnownPeers[0].Connected != stateBefore {
 		t.Fatal("paused animation changed network state")
@@ -249,9 +271,48 @@ func TestTopologyKeyboardControlsAndTickLifecycle(t *testing.T) {
 	}
 }
 
+func TestTopologyPauseFreezesFramesAndResumeShiftsTransitions(t *testing.T) {
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	m := newModel(context.Background(), testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, ConnectionType: "Direct", DirectConnections: 1}), "0.5.11.10.2")
+	m.setTab(tabTopology)
+	m.width, m.height = 120, 30
+	start := time.Now()
+	m.topologyEpoch = start
+	m.updateTopologyLayout(start)
+	pauseStart := start.Add(100 * time.Millisecond)
+	m.topologyPaused = true
+	m.topologyPauseStarted = pauseStart
+	first := m.renderTopologyAt(120, pauseStart)
+	later := m.renderTopologyAt(120, pauseStart.Add(5*time.Second))
+	if !slices.Equal(first, later) {
+		t.Fatal("rendering during a pause advanced topology animation time")
+	}
+
+	oldEpoch := m.topologyEpoch
+	oldEdgeTransition := pauseStart.Add(-200 * time.Millisecond)
+	oldPositionTransition := pauseStart.Add(-150 * time.Millisecond)
+	m.topologyTransitions[remoteID] = topologyTransition{from: "relay", to: "direct", started: oldEdgeTransition}
+	m.topologyPositionTransitions[remoteID] = topologyPositionTransition{from: topologyPoint{x: 30, y: 5}, to: topologyPoint{x: 40, y: 5}, started: oldPositionTransition}
+	m.topologyPauseStarted = time.Now().Add(-2 * time.Second)
+	_, cmd := m.handleKey(press(' ', " "))
+	if m.topologyPaused || cmd == nil {
+		t.Fatal("Space did not resume the paused topology and restart its one tick chain")
+	}
+	shift := m.topologyEpoch.Sub(oldEpoch)
+	if shift < time.Second {
+		t.Fatalf("resuming did not preserve elapsed animation time: shifted by %s", shift)
+	}
+	if got := m.topologyTransitions[remoteID].started.Sub(oldEdgeTransition); got != shift {
+		t.Fatalf("edge transition shifted by %s, want the pause duration %s", got, shift)
+	}
+	if got := m.topologyPositionTransitions[remoteID].started.Sub(oldPositionTransition); got != shift {
+		t.Fatalf("layout transition shifted by %s, want the pause duration %s", got, shift)
+	}
+}
+
 func TestTopologyDoesNotScheduleAnimationOnOtherTabsOrHeadlessCore(t *testing.T) {
 	localID, remoteID := testPeerID(t), testPeerID(t)
-	m := newModel(context.Background(), testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true}), "0.5.11.10")
+	m := newModel(context.Background(), testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, ConnectionType: "Direct", DirectConnections: 1}), "0.5.11.10")
 	if cmd := m.topologyTickCmd(); cmd != nil || m.topologyTickPending {
 		t.Fatal("animation scheduled while Overview is active")
 	}
@@ -296,6 +357,7 @@ func TestTopologyLayoutIsDeterministicBoundedAndResizeSafe(t *testing.T) {
 	}
 	m := newModel(context.Background(), core, "0.5.11.10.1")
 	m.setTab(tabTopology)
+	m.topologyShowHistory = true
 	for _, size := range [][2]int{{40, 12}, {60, 18}, {80, 24}, {120, 30}} {
 		m.width, m.height = size[0], size[1]
 		view := m.View().Content
@@ -374,7 +436,7 @@ func TestTopologyEndpointLabelsUseAuthenticatedConnectionFacts(t *testing.T) {
 		ConnectionType: "Relayed", Transport: "QUIC", RemoteAddress: "/ip4/198.51.100.8/udp/5102/quic-v1/p2p/" + relayID.String() + "/p2p-circuit/p2p/" + remoteID.String(),
 	}}}
 	endpoint = topologyPeerEndpoint(relayed)
-	if endpoint.address != "Relay server 198.51.100.8:5102" || topologyConnectionMeta(relayed, endpoint) != "Relay QUIC" {
+	if endpoint.address != "198.51.100.8:5102" || topologyConnectionMeta(relayed, endpoint) != "Relay server · QUIC" {
 		t.Fatalf("relay endpoint label = %+v / %q", endpoint, topologyConnectionMeta(relayed, endpoint))
 	}
 
@@ -383,7 +445,7 @@ func TestTopologyEndpointLabelsUseAuthenticatedConnectionFacts(t *testing.T) {
 		{Address: "/ip4/192.0.2.4/tcp/4001", Source: "previous authenticated connection", Status: "stale · last successful 2026-01-01"},
 	}}
 	endpoint = topologyPeerEndpoint(disconnected)
-	if endpoint.address != "Historical 192.0.2.4:4001" || topologyConnectionMeta(disconnected, endpoint) != "Last TCP" {
+	if endpoint.address != "192.0.2.4:4001" || topologyConnectionMeta(disconnected, endpoint) != "Historical · Last TCP" {
 		t.Fatalf("historical endpoint label = %+v / %q", endpoint, topologyConnectionMeta(disconnected, endpoint))
 	}
 	disconnected.AddressDetails = disconnected.AddressDetails[:1]
@@ -408,6 +470,192 @@ func TestTopologyThreeParticipantGraphShowsCompactConnectionLabels(t *testing.T)
 			t.Errorf("three-participant graph is missing %q:\n%s", want, graph)
 		}
 	}
+}
+
+func TestTopologyIPv4LabelUsesWidthAvailableBetweenNodes(t *testing.T) {
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	m := newModel(context.Background(), testCore(localID), "0.5.11.10.2")
+	positions := map[peer.ID]topologyPoint{
+		localID:  {x: 40, y: 5},
+		remoteID: {x: 80, y: 5},
+	}
+	width := topologyLabelWidth(positions[remoteID], positions, remoteID, 120)
+	info := node.PeerSummary{PeerID: remoteID, Connected: true, DirectConnections: 1, ActiveConnections: []node.PeerConnectionSummary{{
+		ConnectionType: "Direct", Transport: "TCP", RemoteAddress: "/ip4/255.255.255.255/tcp/65535/p2p/" + remoteID.String(),
+	}}}
+	label := m.topologyNodeLabel(topologyNode{id: remoteID, number: 1, info: info, state: "direct"}, "1234567", width)
+	if width < len("255.255.255.255:65535") || !strings.Contains(label[1], "255.255.255.255:65535") {
+		t.Fatalf("available label width %d truncated IPv4 endpoint: %q", width, label[1])
+	}
+
+	positions[remoteID] = topologyPoint{x: 58, y: 5}
+	narrow := topologyLabelWidth(positions[remoteID], positions, remoteID, 120)
+	if narrow >= width {
+		t.Fatalf("label width did not adapt to node spacing: wide=%d narrow=%d", width, narrow)
+	}
+}
+
+func TestTopologyHistoryStartsOffAndActivePeersArePrioritized(t *testing.T) {
+	localID := testPeerID(t)
+	core := testCore(localID)
+	active := make([]peer.ID, 0, topologyMaxVisible+2)
+	for i := 0; i < topologyMaxVisible+2; i++ {
+		id := testPeerID(t)
+		active = append(active, id)
+		kind := "Direct"
+		if i%2 == 1 {
+			kind = "Relayed"
+		}
+		peerSummary := node.PeerSummary{PeerID: id, Connected: true, ConnectionType: kind}
+		if kind == "Direct" {
+			peerSummary.DirectConnections = 1
+		} else {
+			peerSummary.RelayedConnections = 1
+		}
+		core.snapshot.KnownPeers = append(core.snapshot.KnownPeers, peerSummary)
+	}
+	historyIDs := []peer.ID{testPeerID(t), testPeerID(t), testPeerID(t)}
+	for index, id := range historyIDs {
+		core.snapshot.KnownPeers = append(core.snapshot.KnownPeers, node.PeerSummary{PeerID: id})
+		core.snapshot.PeerRecords = append(core.snapshot.PeerRecords, node.PeerRecord{PeerID: id.String(), Confidence: "historical"})
+		if index == len(historyIDs)-1 {
+			core.snapshot.KnownPeers[len(core.snapshot.KnownPeers)-1].Recovery.CurrentStrategy = "relay"
+		}
+	}
+
+	m := newModel(context.Background(), core, "0.5.11.10.2")
+	m.setTab(tabTopology)
+	if m.topologyShowHistory {
+		t.Fatal("History should start off")
+	}
+	ids := m.topologyPeerIDs()
+	if len(ids) != len(active) || !slices.Equal(ids, active) {
+		t.Fatalf("default graph peers = %v, want active peers only %v", ids, active)
+	}
+	if got := m.topologyHiddenInactiveCount(); got != len(historyIDs) {
+		t.Fatalf("hidden inactive count = %d, want %d", got, len(historyIDs))
+	}
+	_, visible := m.topologyVisiblePeerPage(ids)
+	if len(visible) != topologyMaxVisible || !slices.Equal(visible, active[:topologyMaxVisible]) {
+		t.Fatalf("visible first page = %v, active priority lost: %v", visible, active)
+	}
+	stableNumber := m.peerNums[historyIDs[0]]
+	if stableNumber == 0 || len(m.peerIDs) != len(active)+len(historyIDs) {
+		t.Fatal("hiding History altered the known participant registry")
+	}
+
+	sendKey(&m, press('h', "h"))
+	if !m.topologyShowHistory || m.topologyHiddenInactiveCount() != 0 {
+		t.Fatal("H did not enable history")
+	}
+	allIDs := m.topologyPeerIDs()
+	if len(allIDs) != len(active)+len(historyIDs) || !slices.Equal(allIDs[:len(active)], active) || m.peerNums[historyIDs[0]] != stableNumber {
+		t.Fatalf("History toggle changed registry or active priority: %v", allIDs)
+	}
+	sendKey(&m, press('h', "h"))
+	if m.topologyShowHistory || slices.Contains(m.topologyPeerIDs(), historyIDs[0]) {
+		t.Fatal("H did not hide inactive participants again")
+	}
+}
+
+func TestTopologyDisconnectFadesThenHidesWithoutRemovingPeer(t *testing.T) {
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, DirectConnections: 1})
+	m := newModel(context.Background(), core, "0.5.11.10.2")
+	m.width, m.height = 120, 30
+	m.updateTopologyLayout(time.Now())
+	core.snapshot.KnownPeers[0] = node.PeerSummary{PeerID: remoteID}
+	m.refresh()
+	if !slices.Contains(m.topologyPeerIDs(), remoteID) {
+		t.Fatal("disconnected participant did not remain visible for the fade-out")
+	}
+	nodes := topologyGraphNodes(&m, []peer.ID{remoteID}, time.Now())
+	edges := m.topologyEdges(nodes)
+	if len(edges) != 1 || !edges[0].fading || edges[0].kind != "direct" {
+		t.Fatalf("disconnect transition edge = %+v, want fading Direct line", edges)
+	}
+	started := m.topologyTransitions[remoteID].started
+	_, initialFade := m.topologyEdgeAppearance(edges[0], started.Add(450*time.Millisecond))
+	if initialFade < 0.4 || initialFade > 0.6 {
+		t.Fatalf("mid-transition line fade progress = %f, want about 0.5", initialFade)
+	}
+	m.topologyTransitions[remoteID] = topologyTransition{from: "direct", to: "known", started: time.Now().Add(-time.Second)}
+	if slices.Contains(m.topologyPeerIDs(), remoteID) {
+		t.Fatal("completed disconnect animation left the participant on the default graph")
+	}
+	if !slices.Contains(m.peerIDs, remoteID) || m.peers[remoteID].PeerID != remoteID {
+		t.Fatal("hiding the peer altered the local peer registry or session identity")
+	}
+}
+
+func TestTopologyBrailleIndicatorsMoveAcrossFramesWithStaticSnapshot(t *testing.T) {
+	t.Setenv("PRNL_TUI_ASCII", "0")
+	t.Setenv("TERM", "xterm-256color")
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, DirectConnections: 1, ConnectionType: "Direct"})
+	m := newModel(context.Background(), core, "0.5.11.10.2")
+	m.setTab(tabTopology)
+	m.width, m.height = 120, 30
+	m.topologyEpoch = time.Now()
+	m.updateTopologyLayout(m.topologyEpoch)
+	firstAt := m.topologyEpoch
+	secondAt := firstAt.Add(250 * time.Millisecond)
+	first := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopologyAt(120, firstAt), "\n"), "")
+	second := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopologyAt(120, secondAt), "\n"), "")
+	firstMarkers := topologyIndicatorPositions(first)
+	secondMarkers := topologyIndicatorPositions(second)
+	if len(firstMarkers) < 1 || len(secondMarkers) != len(firstMarkers) {
+		t.Fatalf("moving indicator counts = %v and %v", firstMarkers, secondMarkers)
+	}
+	if slices.Equal(firstMarkers, secondMarkers) || first == second {
+		t.Fatalf("Braille indicator did not change rendered positions over time: %v -> %v", firstMarkers, secondMarkers)
+	}
+	if !core.snapshot.KnownPeers[0].Connected || !m.peers[remoteID].Connected {
+		t.Fatal("frame rendering changed the static network Snapshot")
+	}
+}
+
+func TestTopologyLongEdgesHaveMultipleEvenlySpacedMarkers(t *testing.T) {
+	epoch := time.Unix(1_800_000_000, 0)
+	from, to := topologyPoint{x: 5, y: 10}, topologyPoint{x: 95, y: 10}
+	canvas := newTopologyCanvas(100, 20, false)
+	canvas.drawEdgeWithStyle(from, to, "direct", topologyGreenHex, 0, epoch, epoch)
+	if len(canvas.indicators) != 3 {
+		t.Fatalf("long edge produced %d markers, want 3", len(canvas.indicators))
+	}
+	positions := make([]int, len(canvas.indicators))
+	for i, indicator := range canvas.indicators {
+		positions[i] = indicator.point.x
+	}
+	slices.Sort(positions)
+	firstGap := positions[1] - positions[0]
+	secondGap := positions[2] - positions[1]
+	if firstGap <= 0 || secondGap <= 0 || absInt(firstGap-secondGap) > 1 {
+		t.Fatalf("long-edge markers are not evenly spaced: %v", positions)
+	}
+
+	later := newTopologyCanvas(100, 20, false)
+	later.drawEdgeWithStyle(from, to, "direct", topologyGreenHex, 0, epoch.Add(250*time.Millisecond), epoch)
+	laterPositions := make([]int, len(later.indicators))
+	for i, indicator := range later.indicators {
+		laterPositions[i] = indicator.point.x
+	}
+	slices.Sort(laterPositions)
+	if slices.Equal(positions, laterPositions) {
+		t.Fatalf("time-based long-edge markers did not move: %v", positions)
+	}
+}
+
+func topologyIndicatorPositions(view string) []topologyPoint {
+	var positions []topologyPoint
+	for y, line := range strings.Split(view, "\n") {
+		for x, glyph := range []rune(line) {
+			if glyph == '•' {
+				positions = append(positions, topologyPoint{x: x, y: y})
+			}
+		}
+	}
+	return positions
 }
 
 func TestTopologyLocalLabelRequiresConfirmedPublicAddress(t *testing.T) {
@@ -449,6 +697,39 @@ func TestTopologyCopiesConnectLinkAndCOpensManualLinkInputOnYOU(t *testing.T) {
 	sendKey(&m, press('c', "c"))
 	if !m.commandMode || m.input.String() != "connect " {
 		t.Fatalf("C on YOU did not open invitation input: commandMode=%t input=%q", m.commandMode, m.input.String())
+	}
+}
+
+func TestTopologyYOffersManualPublicInvitationAndKeepsItUnverified(t *testing.T) {
+	localID := testPeerID(t)
+	core := testCore(localID)
+	m := newModel(context.Background(), core, "0.5.11.10.2")
+	m.setTab(tabTopology)
+	clipboard := &fakeClipboard{}
+	m.clipboard = clipboard
+	sendKey(&m, press('y', "y"))
+	if !m.commandMode || m.input.String() != "invite " {
+		t.Fatalf("Y without a confirmed endpoint did not offer manual invitation input: mode=%t input=%q", m.commandMode, m.input.String())
+	}
+	m.input.Set("invite 8.8.8.8 4001 4002")
+	_, cmd := m.handleKey(press(tea.KeyEnter, ""))
+	if m.commandMode || cmd == nil {
+		t.Fatal("manual invitation command did not finish or start clipboard copy")
+	}
+	result, ok := cmd().(clipboardCopyResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("manual invitation clipboard result = %#v", result)
+	}
+	parsed, err := config.ParseConnectURI(clipboard.value)
+	if err != nil || parsed.PeerID != localID || len(parsed.Addresses) != 2 {
+		t.Fatalf("copied manual invitation = %#v, %v", parsed, err)
+	}
+	if len(core.snapshot.AdvertisedAddresses) != 0 {
+		t.Fatal("manual endpoint hints were incorrectly promoted into local reachability Snapshot")
+	}
+	output := strings.Join(m.output, "\n")
+	if !strings.Contains(output, "Unverified") || !strings.Contains(strings.Join(m.renderOutput(60), ""), clipboard.value) {
+		t.Fatal("manual invitation was not clearly marked Unverified or fully available in wrapped output")
 	}
 }
 

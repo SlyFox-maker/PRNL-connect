@@ -29,10 +29,10 @@ The URI and ordinary full libp2p multiaddresses remain supported. `network.json`
 
 - In the Startup Wizard's Peer Node field, paste either one full multiaddress or a `prnlconnect://` invitation.
 - In the running TUI, press `:` and enter `connect <multiaddress-or-link>`. For a link, PRNL validates and adds all of its endpoints to the current local peer registry, then invokes the existing `Node.Connect` path for the invited peer.
-- On the Topology tab, select `YOU` and press `C` to open the command field with `connect ` ready for an invitation. Press `Y` to copy a Connect Link for the local node when Snapshot contains confirmed public or confirmed relay endpoints. Select a peer and press `Y` to copy a link from its active authenticated endpoint and any retained successfully authenticated endpoint.
+- On the Topology tab, select `YOU` and press `C` to open the command field with `connect ` ready for an invitation. Press `Y` to copy a Connect Link for the local node when Snapshot contains confirmed public or confirmed relay endpoints. If none is available, `Y` opens the manual `invite <public-ip> <tcp-port|-> <quic-port|->` command. Select a peer and press `Y` to copy a link from its active authenticated endpoint and any retained successfully authenticated endpoint.
 - The existing `-bootstrap-peer` CLI flag accepts either a full multiaddress or a quoted Connect Link. A `network.json` file remains available through `-network-config`.
 
-Diagnostic-only local addresses are not exported as Connect Links. If Snapshot has no permitted endpoint, PRNL reports that it cannot create a link rather than copying an unverified address. No OS-level URI handler is installed; links are accepted inside PRNL only.
+Diagnostic-only local addresses are not exported as Connect Links. A manually supplied public IP and listener port can be added as an Unverified hint; it is not promoted into Reachability or advertised state. Replace the format examples with an address that belongs to the local host and ports that actually reach active listeners. No OS-level URI handler is installed; links are accepted inside PRNL only.
 
 ## Current limits
 

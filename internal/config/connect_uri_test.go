@@ -118,6 +118,60 @@ func TestConnectURIAppliesAddressAndCountLimits(t *testing.T) {
 	}
 }
 
+func TestManualPublicConnectURIIncludesOnlyAvailableTransportsAsUnverifiedHints(t *testing.T) {
+	id := connectTestPeerID(t)
+	link, err := ManualPublicConnectURI(id, "8.8.8.8", "4001", "4002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseConnectURI(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/ip4/8.8.8.8/tcp/4001/p2p/" + id.String(),
+		"/ip4/8.8.8.8/udp/4002/quic-v1/p2p/" + id.String(),
+	}
+	if !slices.Equal(got.Addresses, want) {
+		t.Fatalf("manual public invitation endpoints = %v, want %v", got.Addresses, want)
+	}
+
+	quicOnly, err := ManualPublicConnectURI(id, "2001:4860:4860::8888", "-", "4402")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = ParseConnectURI(quicOnly)
+	if err != nil || len(got.Addresses) != 1 || got.Addresses[0] != "/ip6/2001:4860:4860::8888/udp/4402/quic-v1/p2p/"+id.String() {
+		t.Fatalf("manual IPv6 QUIC-only invitation = %#v, %v", got, err)
+	}
+}
+
+func TestManualPublicConnectURIRejectsNonPublicAddressesAndPorts(t *testing.T) {
+	id := connectTestPeerID(t)
+	tests := []struct {
+		name, ip, tcp, quic string
+	}{
+		{name: "unspecified IPv4", ip: "0.0.0.0", tcp: "4001", quic: "-"},
+		{name: "unspecified IPv6", ip: "::", tcp: "4001", quic: "-"},
+		{name: "loopback", ip: "127.0.0.1", tcp: "4001", quic: "-"},
+		{name: "private", ip: "192.168.1.4", tcp: "4001", quic: "-"},
+		{name: "carrier grade NAT", ip: "100.64.0.7", tcp: "4001", quic: "-"},
+		{name: "documentation IPv4", ip: "203.0.113.12", tcp: "4001", quic: "-"},
+		{name: "benchmarking IPv4", ip: "198.18.0.1", tcp: "4001", quic: "-"},
+		{name: "documentation IPv6", ip: "2001:db8::12", tcp: "4001", quic: "-"},
+		{name: "invalid tcp port", ip: "8.8.8.8", tcp: "65536", quic: "-"},
+		{name: "zero quic port", ip: "8.8.8.8", tcp: "-", quic: "0"},
+		{name: "no transport", ip: "8.8.8.8", tcp: "-", quic: "-"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := ManualPublicConnectURI(id, test.ip, test.tcp, test.quic); err == nil {
+				t.Fatal("accepted invalid public endpoint")
+			}
+		})
+	}
+}
+
 func connectTestPeerID(t *testing.T) peer.ID {
 	t.Helper()
 	key, _, err := crypto.GenerateEd25519Key(nil)

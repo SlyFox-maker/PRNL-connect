@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.11.10.2 — Topology & Connect Link Bugfix (research)
+
+- Show only the local node and authenticated active Direct/Relay peers by default. History is off until `H`; active peers retain priority, selection pages after filtering, disconnected nodes fade for 900 ms, and hidden inactive peers are counted without changing Registry or peer numbers. Recovery-attempt targets are visible in History while an attempt is active; retry backoff alone is not animated.
+- Keep IPv4 endpoints intact whenever label spacing permits and render moving markers after the static edge, node, and label passes. The old Braille motion bit used the same glyph and tone as the static line, and the edge pass also ran before node/label painting; ticks advanced but their marks were visually indistinguishable or overwritten. Bright markers now move on an elapsed-time phase, skip nodes and label regions, and remain time-based across frame delays. The existing single 85 ms Bubble Tea tick chain remains topology-only and does not poll the network.
+- Add `invite <public-ip> <tcp-port|-> <quic-port|->`; pressing `Y` on `YOU` opens the manual form when there is no confirmed local endpoint. It accepts only public address ranges and available transport ports, makes one Connect Link, labels it Unverified, and does not promote it into Reachability or advertised state.
+- Add regression coverage for history filtering, stable counters and priority, disconnect fading, IPv4 label width, rendered indicator motion, and manual invitation validation. PTY and automated verification results are recorded in [Animated Network Topology](docs/animated-network-topology.md).
+- Verification: targeted configuration and Topology tests passed; targeted Race Detector tests passed for `internal/config` and `internal/tui`; the full `GOMAXPROCS=1 GOMEMLIMIT=450MiB go test -p 1 -timeout 600s ./...` suite passed before and after the pause-clock fix (the uncached `internal/node` pass took 241.745s). A three-process loopback PTY run showed changing marker cursor positions between frames, survived resize, pause/resume and V toggles, and shut down cleanly. Linux amd64 static ELF and Windows amd64 PE32+ console builds passed. WAN/NAT behavior and a physical Windows runtime remain unverified.
+
 ## v0.5.11.10.1 — Topology Polish & Universal Connect (research)
 
 - Replace the rectangular topology layout with a compact 2×4 Braille canvas, rounded node markers, masked line interiors/labels, a small-network layout, a responsive compact view, and the existing ASCII fallback.

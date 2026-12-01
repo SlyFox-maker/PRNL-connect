@@ -3,12 +3,15 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 const (
@@ -92,6 +95,61 @@ func FormatConnectURI(id peer.ID, addresses []string) (string, error) {
 		return "", fmt.Errorf("connect link exceeds %d bytes", ConnectURIMaxBytes)
 	}
 	return link, nil
+}
+
+// ManualPublicConnectURI builds an invitation from user-supplied public IP and
+// listener ports. The returned addresses are still unverified dial hints; the
+// function does not update reachability or advertise them in the local state.
+// Use "-" for a transport that is not available.
+func ManualPublicConnectURI(id peer.ID, rawIP, tcpPort, quicPort string) (string, error) {
+	ip, err := netip.ParseAddr(rawIP)
+	if err != nil || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.Is4In6() {
+		return "", errors.New("enter a public IPv4 or IPv6 address; local, private, and unspecified addresses are not allowed")
+	}
+	sharedIPv4 := netip.MustParsePrefix("100.64.0.0/10")
+	if sharedIPv4.Contains(ip) {
+		return "", errors.New("carrier-grade NAT addresses cannot be used as public endpoints")
+	}
+	ipProtocol := "ip4"
+	if ip.Is6() {
+		ipProtocol = "ip6"
+	}
+	policyAddress, err := multiaddr.NewMultiaddr(fmt.Sprintf("/%s/%s/tcp/1", ipProtocol, ip))
+	if err != nil || !netpolicy.IsPublicMultiaddr(policyAddress) {
+		return "", errors.New("documentation, benchmarking, and reserved addresses cannot be used as public endpoints")
+	}
+
+	ports := []struct {
+		name  string
+		value string
+	}{
+		{name: "tcp", value: tcpPort},
+		{name: "udp", value: quicPort},
+	}
+	if (tcpPort == "" || tcpPort == "-") && (quicPort == "" || quicPort == "-") {
+		return "", errors.New("specify at least one available TCP or QUIC port")
+	}
+
+	addresses := make([]string, 0, 2)
+	for _, port := range ports {
+		if port.value == "" || port.value == "-" {
+			continue
+		}
+		number, parseErr := strconv.ParseUint(port.value, 10, 16)
+		if parseErr != nil || number == 0 {
+			transport := "QUIC"
+			if port.name == "tcp" {
+				transport = "TCP"
+			}
+			return "", fmt.Errorf("invalid %s listener port %q", transport, port.value)
+		}
+		if port.name == "tcp" {
+			addresses = append(addresses, fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", ipProtocol, ip, number, id))
+		} else {
+			addresses = append(addresses, fmt.Sprintf("/%s/%s/udp/%d/quic-v1/p2p/%s", ipProtocol, ip, number, id))
+		}
+	}
+	return FormatConnectURI(id, addresses)
 }
 
 // ParseConnectURI validates a versioned invitation without treating its
