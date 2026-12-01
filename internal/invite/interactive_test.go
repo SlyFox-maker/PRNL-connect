@@ -64,6 +64,31 @@ func TestInteractiveInviteAcceptConfirmRoundTrip(t *testing.T) {
 	}
 }
 
+func TestInteractiveInviteMustUsePostRefreshIssueTime(t *testing.T) {
+	started := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	refreshedAt := started.Add(2 * time.Second)
+	key, id := interactiveTestKey(t)
+	candidate := candidateForTest(t, id, "/ip4/8.8.8.8/udp/4101/quic-v1/p2p/", "quic-v1", "ipv4", "identify", "observed-unverified", refreshedAt)
+	advanced, err := NewAdvancedInvite(key, "test", []string{"/pornaul/control/1.0.0"}, []string{"quic-v1"}, nil, nil, 1, []InviteCandidate{candidate}, refreshedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tooLong, err := NewInteractiveInvite(key, advanced, 1, started)
+	if err != nil {
+		t.Fatalf("construct pre-refresh regression value: %v", err)
+	}
+	if _, err := FormatInteractiveInviteURI(tooLong); err == nil {
+		t.Fatal("Interactive Invite accepted a pre-refresh issue time that extends beyond the Advanced Invite lifetime")
+	}
+	current, err := NewInteractiveInvite(key, advanced, 1, refreshedAt)
+	if err != nil {
+		t.Fatalf("Interactive Invite rejected the post-refresh issue time: %v", err)
+	}
+	if _, err := FormatInteractiveInviteURI(current); err != nil {
+		t.Fatalf("post-refresh Interactive Invite did not serialize: %v", err)
+	}
+}
+
 func TestInteractiveParserRejectsMalformedWrongTypeAndOversizedMessages(t *testing.T) {
 	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
 	for _, raw := range []string{

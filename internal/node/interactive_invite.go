@@ -43,10 +43,13 @@ func (n *Node) CreateInteractiveInvite() (string, invite.InteractiveSession, err
 	if n == nil || n.ctx.Err() != nil || n.control == nil {
 		return "", invite.InteractiveSession{}, errors.New("node is not running")
 	}
-	now := time.Now()
 	advanced, err := n.CreateAdvancedInvite()
+	now := time.Now()
 	var value invite.InteractiveInvite
 	if err == nil {
+		// Candidate refresh may make bounded Control Protocol requests. Start the
+		// interactive session lifetime after that work so it cannot exceed the
+		// Advanced Invite's remaining lifetime.
 		key := n.host.Peerstore().PrivKey(n.host.ID())
 		value, err = invite.NewInteractiveInvite(key, advanced, n.control.LocalState().Revision, now)
 	} else if n.relayDiagnostic {
