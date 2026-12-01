@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/invite"
@@ -444,8 +445,39 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 			}
 			switch strings.ToLower(args[0]) {
 			case "help":
-				fmt.Fprintln(output, "invite v2 | invite interactive | accept <Invite-URI> | confirm <Accept-URI> | connect-session <Confirm-URI>")
+				fmt.Fprintln(output, "status | ping <Peer-ID> | invite v2 | invite interactive | accept <Invite-URI> | confirm <Accept-URI> | connect-session <Confirm-URI>")
 				fmt.Fprintln(output, "stun external (one-shot user-enabled request) | session status | session start <id> | session cancel <id> | session refresh | exit")
+			case "status":
+				if len(args) != 1 {
+					fmt.Fprintln(output, "Usage: status")
+					continue
+				}
+				snapshot := core.Snapshot()
+				external := snapshot.ExternalSTUN
+				fmt.Fprintf(output, "Status: Peer ID=%s · connections=%d · external-stun=%s · requests=%d · fresh-observations=%d · last=%s\n",
+					snapshot.PeerID, core.ConnectionCount(), external.Policy.Mode, external.Requests, len(external.Observations), external.LastResult)
+				for _, observation := range external.Observations {
+					fmt.Fprintf(output, "External observation: provider=%s · endpoint=%s · status=%s · socket=%s/%d · network-generation=%d · age=%s\n",
+						observation.Provider, observation.Endpoint, observation.Status, observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, time.Since(observation.Checked).Round(time.Millisecond))
+				}
+			case "ping":
+				if len(args) != 2 {
+					fmt.Fprintln(output, "Usage: ping <Peer-ID>")
+					continue
+				}
+				id, err := peer.Decode(args[1])
+				if err != nil {
+					fmt.Fprintln(output, "Invalid Peer ID:", err)
+					continue
+				}
+				pingCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				rtt, err := core.Ping(pingCtx, id)
+				cancel()
+				if err != nil {
+					fmt.Fprintf(output, "Ping failed · peer=%s · %v\n", id, err)
+					continue
+				}
+				fmt.Fprintf(output, "Ping succeeded · peer=%s · RTT=%s\n", id, rtt)
 			case "stun":
 				if len(args) != 2 || !strings.EqualFold(args[1], "external") {
 					fmt.Fprintln(output, "Usage: stun external")

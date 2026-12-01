@@ -78,8 +78,9 @@ func TestHeadlessInteractiveCommandsUseSignedWorkflow(t *testing.T) {
 	if !strings.Contains(resultA, idB.String()) || !strings.Contains(resultB, idA.String()) {
 		t.Fatalf("headless result did not identify the authenticated participants: A=%q B=%q", resultA, resultB)
 	}
-	if _, err := a.Ping(ctx, idB); err != nil {
-		t.Fatalf("Ping after headless Interactive Invite: %v", err)
+	cliA.send(t, "ping "+idB.String())
+	if line := cliA.readPrefix(t, "Ping succeeded"); !strings.Contains(line, idB.String()) || !strings.Contains(line, "RTT=") {
+		t.Fatalf("headless command did not report libp2p Ping result: %q", line)
 	}
 }
 
