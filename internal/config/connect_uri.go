@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
@@ -24,15 +25,25 @@ const (
 // ConnectTarget contains authenticated-peer addressing hints. The addresses
 // remain hints until libp2p authenticates the peer during a connection.
 type ConnectTarget struct {
-	PeerID    peer.ID
-	Addresses []string
-	URI       bool
+	PeerID         peer.ID
+	Addresses      []string
+	URI            bool
+	AdvancedInvite *AdvancedInvite
 }
 
 // ParseConnectTarget accepts either a versioned PRNL Connect URI or one legacy
 // full libp2p multiaddress ending in /p2p/<peer-id>.
 func ParseConnectTarget(raw string) (ConnectTarget, error) {
 	if strings.HasPrefix(strings.ToLower(raw), ConnectURIScheme+":") {
+		if strings.Contains(strings.ToLower(raw), "/invite/v2/") {
+			invite, err := ParseAdvancedInviteURI(raw, time.Now())
+			if err != nil {
+				return ConnectTarget{}, err
+			}
+			addresses := invite.UsableAddresses(time.Now())
+			id, _ := peer.Decode(invite.PeerID)
+			return ConnectTarget{PeerID: id, Addresses: addresses, URI: true, AdvancedInvite: &invite}, nil
+		}
 		return ParseConnectURI(raw)
 	}
 	if raw == "" || len(raw) > connectAddressMaxBytes || strings.TrimSpace(raw) != raw {

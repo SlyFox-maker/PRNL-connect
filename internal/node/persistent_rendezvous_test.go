@@ -74,6 +74,48 @@ func TestRoutingAddressHintsAreBoundedUnverifiedAndPersistent(t *testing.T) {
 	}
 }
 
+func TestAdvancedInviteRegistryHintsPreserveSignedFreshnessAndRejectReplayRefresh(t *testing.T) {
+	local, target := registryTestID(t), registryTestID(t)
+	r := newRegistry(local)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	address := "/ip4/8.8.8.8/udp/4102/quic-v1/p2p/" + target
+	hint := PeerAddressHint{Address: address, Source: "invite-v2/identify", Transport: "quic-v1", Family: "ipv4", Claim: "observed-unverified", NetworkEpoch: 9, SocketGeneration: 3, Received: now.Add(-time.Minute), Expires: now.Add(4 * time.Minute)}
+	if !r.observeAdvancedInviteHints(target, []PeerAddressHint{hint}, now) {
+		t.Fatal("fresh signed candidate was not retained")
+	}
+	record, ok := r.peerRecord(target)
+	if !ok || len(record.RoutingAddressHints) != 1 || record.Confidence != "indirect" {
+		t.Fatalf("advanced invite hint record = %+v", record)
+	}
+	if record.RoutingAddressHints[0] != hint {
+		t.Fatalf("signed observation times changed: got %+v want %+v", record.RoutingAddressHints[0], hint)
+	}
+	if r.observeAdvancedInviteHints(target, []PeerAddressHint{hint}, now.Add(time.Minute)) {
+		t.Fatal("reimported invitation refreshed its original observation time")
+	}
+	stored, _ := r.peerRecord(target)
+	if stored.RoutingAddressHints[0] != hint {
+		t.Fatalf("replay altered candidate lifetime: %+v", stored.RoutingAddressHints[0])
+	}
+	path := filepath.Join(t.TempDir(), "invite-registry.json")
+	if err := r.save(path, now); err != nil {
+		t.Fatal(err)
+	}
+	restored := newRegistry(local)
+	if err := restored.load(path, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	restoredRecord, ok := restored.peerRecord(target)
+	if !ok || len(restoredRecord.RoutingAddressHints) != 1 || restoredRecord.RoutingAddressHints[0] != hint {
+		t.Fatalf("persisted invite provenance/freshness changed: %+v", restoredRecord)
+	}
+	bad := hint
+	bad.Source = "invite-v2/unknown-source"
+	if r.observeAdvancedInviteHints(registryTestID(t), []PeerAddressHint{bad}, now) {
+		t.Fatal("unknown invite provenance was accepted")
+	}
+}
+
 func TestExpiredRoutingHintIsNotRecoveryEligible(t *testing.T) {
 	now := time.Now()
 	record := PeerRecord{

@@ -70,6 +70,14 @@ type entryPointBatchAdder interface {
 	AddEntryPoints([]string) error
 }
 
+type advancedInviteCreator interface {
+	CreateAdvancedInvite() (config.AdvancedInvite, error)
+}
+
+type advancedInviteImporter interface {
+	AddAdvancedInvite(config.AdvancedInvite) error
+}
+
 type networkEventMsg struct{ event node.Event }
 type tickMsg struct{}
 type pingResultMsg struct {
@@ -93,6 +101,10 @@ type connectResultMsg struct {
 type entryResultMsg struct {
 	address string
 	err     error
+}
+type advancedInviteConnectResultMsg struct {
+	peerID peer.ID
+	err    error
 }
 type roleResultMsg struct {
 	role    string
@@ -186,6 +198,7 @@ type model struct {
 	status                      node.Snapshot
 	bootstrapEverConnected      bool
 	bootstrapFailed             bool
+	pendingInvite               *config.AdvancedInvite
 }
 
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
@@ -323,6 +336,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case entryResultMsg:
 		m.applyEntryResult(msg)
 		return m, nil
+	case advancedInviteConnectResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Advanced Invite candidates were saved, but the initial connection failed; bounded Recovery will continue: " + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render("Advanced Invite accepted · authenticated connection to " + msg.peerID.String()))
+		}
+		m.refresh()
+		return m, nil
 	case roleResultMsg:
 		m.rolePending = false
 		if msg.err != nil {
@@ -373,6 +394,8 @@ func (m model) View() tea.View {
 	switch {
 	case m.showHelp:
 		lines = append(lines, m.renderHelp(width)...)
+	case m.pendingInvite != nil:
+		lines = append(lines, m.renderAdvancedInviteReview(width)...)
 	case m.detailPeer != "":
 		lines = append(lines, visibleDetail(m.renderPeerDetails(width, m.detailPeer), m.detailScroll, max(1, m.height-10))...)
 	case m.detailRoute != "":
@@ -415,6 +438,19 @@ func (m model) View() tea.View {
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
+	if m.pendingInvite != nil {
+		if key.Code == tea.KeyEscape || strings.EqualFold(key.Text, "n") {
+			m.pendingInvite = nil
+			m.addOutput("Advanced Invite import cancelled.")
+			return *m, nil
+		}
+		if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn || strings.EqualFold(key.Text, "y") {
+			value := *m.pendingInvite
+			m.pendingInvite = nil
+			return *m, m.advancedInviteConnectCmd(value)
+		}
+		return *m, nil
+	}
 	if m.showHelp {
 		if key.Code == tea.KeyEscape || key.Code == tea.KeyEnter || key.Text == "?" {
 			m.showHelp = false
@@ -724,7 +760,11 @@ func (m *model) submit() tea.Cmd {
 	command := strings.ToLower(parts[0])
 	args := parts[1:]
 	if command != "clear" {
-		m.addOutput(mutedStyle.Render("› ") + line)
+		if command == "connect" && len(args) == 1 && strings.HasPrefix(strings.ToLower(args[0]), config.ConnectURIScheme+"://invite/v2/") {
+			m.addOutput(mutedStyle.Render("› connect <Advanced Invite v2 redacted>"))
+		} else {
+			m.addOutput(mutedStyle.Render("› ") + line)
+		}
 	}
 	switch command {
 	case "help":
@@ -733,7 +773,7 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all>")
-		m.addOutput("connect <multiaddress-or-prnlconnect-link> · invite <public-ip> <tcp-port|-> <quic-port|-> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
+		m.addOutput("connect <multiaddress-or-prnlconnect-link> · invite [v1|v2] · invite <public-ip> <tcp-port|-> <quic-port|-> · coordinate <number|peer-id> · stun <number|peer-id> (with -stun-diagnostic) · network import [path] · network export [path] · dht · clear · exit. Peer numbers stay stable for this session.")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -894,6 +934,11 @@ func (m *model) submit() tea.Cmd {
 			m.addOutput(errorStyle.Render("Cannot connect to this node's own Peer ID."))
 			return nil
 		}
+		if target.AdvancedInvite != nil {
+			m.pendingInvite = target.AdvancedInvite
+			m.addOutput(warningStyle.Render("Advanced Invite signature is valid. Candidate addresses are signed claims, not reachability proof; review and confirm before dialing."))
+			return nil
+		}
 		m.addOutput("Adding validated address hints and dialing with automatic transport selection…")
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
@@ -921,8 +966,56 @@ func (m *model) submit() tea.Cmd {
 			return entryResultMsg{address: address, err: fmt.Errorf("all invitation endpoints failed: %s", strings.Join(failures, "; "))}
 		}
 	case "invite":
+		if len(args) <= 1 {
+			format := "v1"
+			if len(args) == 1 {
+				format = strings.ToLower(args[0])
+			}
+			if format != "v1" && format != "v2" {
+				m.addOutput(errorStyle.Render("Usage: invite [v1|v2] or invite <public-ip> <tcp-port|-> <quic-port|->"))
+				return nil
+			}
+			if format == "v2" {
+				creator, ok := m.core.(advancedInviteCreator)
+				if !ok {
+					m.addOutput(errorStyle.Render("The active network core cannot create Advanced Invite v2 links."))
+					return nil
+				}
+				value, err := creator.CreateAdvancedInvite()
+				if err != nil {
+					m.addOutput(errorStyle.Render("Cannot create Advanced Invite: " + err.Error()))
+					return nil
+				}
+				link, err := config.FormatAdvancedInviteURI(value)
+				if err != nil {
+					m.addOutput(errorStyle.Render("Cannot encode Advanced Invite: " + err.Error()))
+					return nil
+				}
+				m.addOutput(strings.Join(advancedInviteSummary(value), " · "))
+				m.addOutput(fmt.Sprintf("Advanced Invite size: %d bytes", len(link)))
+				m.addOutput(warningStyle.Render("Signed candidate claims do not prove reachability; sharing discloses the listed public endpoints."))
+				return copyClipboardCmd(m.ctx, m.clipboard, link)
+			}
+			var points []string
+			for _, address := range m.status.AdvertisedAddresses {
+				if address.Status == "public" || address.Status == "reservation confirmed" {
+					points = append(points, address.Address)
+				}
+			}
+			if len(points) == 0 {
+				m.addOutput(errorStyle.Render("No confirmed public or relay entry points are available for a standard v1 invite."))
+				return nil
+			}
+			link, err := config.FormatConnectURI(m.status.PeerID, points[:min(len(points), config.ConnectURIMaxAddresses)])
+			if err != nil {
+				m.addOutput(errorStyle.Render("Cannot create v1 Connect Link: " + err.Error()))
+				return nil
+			}
+			m.addOutput("Standard v1 Connect Link prepared from current confirmed or relay entry points.")
+			return copyClipboardCmd(m.ctx, m.clipboard, link)
+		}
 		if len(args) != 3 {
-			m.addOutput(errorStyle.Render("Usage: invite <public-ip> <tcp-port|-> <quic-port|->"))
+			m.addOutput(errorStyle.Render("Usage: invite [v1|v2] or invite <public-ip> <tcp-port|-> <quic-port|->"))
 			return nil
 		}
 		link, err := config.ManualPublicConnectURI(m.status.PeerID, args[0], args[1], args[2])
@@ -1034,6 +1127,99 @@ func (m *model) pingCommand(id peer.ID) tea.Cmd {
 		rtt, err := m.core.Ping(ctx, id)
 		return pingResultMsg{peerID: id, rtt: rtt, err: err}
 	}
+}
+
+func (m *model) advancedInviteConnectCmd(value config.AdvancedInvite) tea.Cmd {
+	return func() tea.Msg {
+		id, err := peer.Decode(value.PeerID)
+		if err != nil {
+			return advancedInviteConnectResultMsg{err: err}
+		}
+		importer, ok := m.core.(advancedInviteImporter)
+		if !ok {
+			return advancedInviteConnectResultMsg{peerID: id, err: errors.New("the active network core cannot import Advanced Invite v2")}
+		}
+		if err := importer.AddAdvancedInvite(value); err != nil {
+			return advancedInviteConnectResultMsg{peerID: id, err: err}
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
+		defer cancel()
+		return advancedInviteConnectResultMsg{peerID: id, err: m.core.Connect(ctx, id)}
+	}
+}
+
+func advancedInviteSummary(value config.AdvancedInvite) []string {
+	candidates := value.UsableCandidates(time.Now())
+	families, transports, sources, claims := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	observed, mapped, relay := 0, 0, 0
+	for _, candidate := range candidates {
+		families[candidate.Family] = true
+		transports[candidate.Transport] = true
+		sources[candidate.Source] = true
+		claims[candidate.Claim] = true
+		switch candidate.Source {
+		case "identify", "distributed-stun":
+			observed++
+		case "port-mapping":
+			mapped++
+		case "relay-reservation":
+			relay++
+		}
+	}
+	familyList, transportList, sourceList, claimList := make([]string, 0, len(families)), make([]string, 0, len(transports)), make([]string, 0, len(sources)), make([]string, 0, len(claims))
+	for value := range families {
+		familyList = append(familyList, value)
+	}
+	for value := range transports {
+		transportList = append(transportList, value)
+	}
+	for value := range sources {
+		sourceList = append(sourceList, value)
+	}
+	for value := range claims {
+		claimList = append(claimList, value)
+	}
+	slices.Sort(familyList)
+	slices.Sort(transportList)
+	slices.Sort(sourceList)
+	slices.Sort(claimList)
+	if len(familyList) == 0 {
+		familyList = append(familyList, "none")
+	}
+	if len(transportList) == 0 {
+		transportList = append(transportList, "none")
+	}
+	if len(sourceList) == 0 {
+		sourceList = append(sourceList, "none")
+	}
+	if len(claimList) == 0 {
+		claimList = append(claimList, "none")
+	}
+	return []string{
+		"Peer " + value.PeerID,
+		fmt.Sprintf("%d/%d fresh candidates", len(candidates), len(value.Candidates)),
+		"Families " + strings.Join(familyList, ","),
+		"Transports " + strings.Join(transportList, ","),
+		fmt.Sprintf("Observed %d · mapped %d · Relay %d · claims unverified locally", observed, mapped, relay),
+		"Sources " + strings.Join(sourceList, ","),
+		"Claims " + strings.Join(claimList, ","),
+		"Expires " + time.UnixMilli(value.ExpiresAt).UTC().Format(time.RFC3339),
+	}
+}
+
+func (m *model) renderAdvancedInviteReview(width int) []string {
+	value := *m.pendingInvite
+	lines := []string{headingStyle.Render("ADVANCED INVITE REVIEW"), connectedStyle.Render("Signature valid · libp2p Peer ID bound to signing key")}
+	lines = append(lines, advancedInviteSummary(value)...)
+	lines = append(lines, warningStyle.Render("Address claims are unverified at this node. A successful dial still requires libp2p identity authentication."))
+	if len(value.UsableCandidates(time.Now())) == 0 {
+		lines = append(lines, errorStyle.Render("No fresh candidate is currently usable; import will be rejected without dialing."))
+	}
+	lines = append(lines, "Press Y or Enter to accept and attempt a bounded connection; N or Esc to cancel.")
+	for i := range lines {
+		lines[i] = truncateStyled(lines[i], width)
+	}
+	return []string{borderStyle.Width(max(1, width-2)).Render(strings.Join(lines, "\n"))}
 }
 
 func (m *model) coordinateCommand(id peer.ID) tea.Cmd {
@@ -2157,7 +2343,9 @@ func (m model) renderHelp(width int) []string {
 
 func (m model) renderFooter(width int) string {
 	hints := "←/→ tabs · ↑/↓ select/scroll · PgUp/PgDn page · Tab focus · Enter details · : commands · ? help · M menu · Q quit"
-	if m.commandMode {
+	if m.pendingInvite != nil {
+		hints = "Advanced Invite review · Y/Enter accept and dial · N/Esc cancel"
+	} else if m.commandMode {
 		hints = "Enter run · Esc cancel · ←/→ cursor · Backspace/Delete edit · Ctrl+Shift+V or Ctrl+V paste"
 	} else if m.activeTab == tabPeers {
 		hints = "↑/↓ select · Enter details · P ping · C connect · A ping all · : commands · ? help · M menu · Q quit"

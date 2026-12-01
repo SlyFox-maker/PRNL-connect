@@ -2,10 +2,12 @@ package config
 
 import (
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -66,6 +68,112 @@ func TestParseConnectTargetKeepsLegacyMultiaddressSupport(t *testing.T) {
 	}
 	if got.URI || got.PeerID != id || len(got.Addresses) != 1 || got.Addresses[0] != address {
 		t.Fatalf("legacy multiaddress parsed as %#v", got)
+	}
+}
+
+func TestParseConnectTargetSupportsSignedV2WithoutChangingV1(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	candidate := InviteCandidate{
+		Multiaddr: "/ip4/8.8.8.8/tcp/4101/p2p/" + id.String(), Transport: "tcp", Family: "ipv4",
+		Source: "listener", Claim: "observed-unverified", ObservedAt: now.UnixMilli(),
+		ExpiresAt: now.Add(AdvancedInviteLifetime).UnixMilli(),
+	}
+	value, err := NewAdvancedInvite(key, "test", []string{"/pornaul/control/1.0.0"}, []string{"tcp"}, nil, nil, 1, []InviteCandidate{candidate}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := FormatAdvancedInviteURI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseConnectTarget(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.PeerID != id || !parsed.URI || parsed.AdvancedInvite == nil || len(parsed.Addresses) != 1 || parsed.Addresses[0] != candidate.Multiaddr {
+		t.Fatalf("v2 ConnectTarget = %+v", parsed)
+	}
+	v1, err := FormatConnectURI(id, []string{"/ip4/8.8.4.4/tcp/4102/p2p/" + id.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := ParseConnectTarget(v1)
+	if err != nil || legacy.AdvancedInvite != nil || legacy.PeerID != id {
+		t.Fatalf("v1 compatibility target = %+v, %v", legacy, err)
+	}
+}
+
+func TestCLIParseKeepsV2InvitationAsEphemeralRuntimeInput(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	candidate := InviteCandidate{Multiaddr: "/ip4/8.8.8.8/tcp/4101/p2p/" + id.String(), Transport: "tcp", Family: "ipv4", Source: "listener", Claim: "observed-unverified", ObservedAt: now.UnixMilli(), ExpiresAt: now.Add(AdvancedInviteLifetime).UnixMilli()}
+	value, err := NewAdvancedInvite(key, "test", []string{"/pornaul/control/1.0.0"}, []string{"tcp"}, nil, nil, 1, []InviteCandidate{candidate}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := FormatAdvancedInviteURI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]string{"-bootstrap-peer", uri, "-headless", "-listen", "/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AdvancedInvite == nil || cfg.AdvancedInvite.PeerID != id.String() || cfg.BootstrapPeer != "" || len(cfg.EntryPoints) != 0 {
+		t.Fatalf("CLI config persisted invite as a plain entry point: %+v", cfg)
+	}
+}
+
+func TestSaveLastRunNeverPersistsAdvancedInviteEnvelope(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	candidate := InviteCandidate{Multiaddr: "/ip4/8.8.8.8/tcp/4101/p2p/" + id.String(), Transport: "tcp", Family: "ipv4", Source: "listener", Claim: "observed-unverified", ObservedAt: now.UnixMilli(), ExpiresAt: now.Add(AdvancedInviteLifetime).UnixMilli()}
+	value, err := NewAdvancedInvite(key, "test", []string{"/pornaul/control/1.0.0"}, []string{"tcp"}, nil, nil, 1, []InviteCandidate{candidate}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := FormatAdvancedInviteURI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLastRun(Config{Profile: "invite-test", IdentityPath: "/local/identity.key", NetworkID: NetworkID, AdvancedInvite: &value}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := RecentConfigPathFor("invite-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{uri, value.SessionID, value.PublicKey, value.Signature} {
+		if strings.Contains(string(data), secret) {
+			t.Fatalf("recent configuration persisted Advanced Invite material %q", secret)
+		}
 	}
 }
 

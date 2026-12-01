@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -46,6 +47,7 @@ type wizardModel struct {
 	address        textField
 	networkPath    textField
 	network        config.NetworkConfig
+	advancedInvite *config.AdvancedInvite
 	message        string
 	pasteRequestID uint64
 	result         config.Config
@@ -375,14 +377,17 @@ func (m *wizardModel) accept() {
 		switch m.choices {
 		case 0:
 			m.network = config.NetworkConfig{}
+			m.advancedInvite = nil
 			m.bootstrap, m.screen, m.choices, m.portEdited = true, wizardPort, 0, false
 			m.port.Set("4001")
 		case 1:
 			m.network = config.NetworkConfig{}
+			m.advancedInvite = nil
 			m.bootstrap, m.choices = false, 0
 			m.address.Set(m.last.BootstrapPeer)
 			m.screen = wizardBootstrapAddress
 		case 2:
+			m.advancedInvite = nil
 			path, err := config.NetworkConfigPathFor(m.profileName)
 			if err != nil {
 				m.message = err.Error()
@@ -394,10 +399,12 @@ func (m *wizardModel) accept() {
 			m.screen, m.choices = wizardPrevious, 0
 		}
 	case wizardBootstrapAddress:
-		if _, err := config.ParseConnectTarget(strings.TrimSpace(m.address.String())); err != nil {
-			m.message = "Enter a valid libp2p multiaddress or PRNL Connect link."
+		target, err := config.ParseConnectTarget(strings.TrimSpace(m.address.String()))
+		if err != nil {
+			m.message = "Invalid invitation or multiaddress: " + err.Error()
 			return
 		}
+		m.advancedInvite = target.AdvancedInvite
 		m.port.Set("0")
 		m.screen = wizardConfirm
 	case wizardPort:
@@ -408,6 +415,18 @@ func (m *wizardModel) accept() {
 		}
 		m.screen = wizardConfirm
 	case wizardConfirm:
+		if m.advancedInvite != nil {
+			if err := config.VerifyAdvancedInvite(*m.advancedInvite, time.Now()); err != nil {
+				m.message = "Advanced Invite is no longer valid: " + err.Error()
+				m.screen = wizardBootstrapAddress
+				return
+			}
+			if len(m.advancedInvite.UsableCandidates(time.Now())) == 0 {
+				m.message = "Advanced Invite has no fresh candidates; paste a newly generated invitation."
+				m.screen = wizardBootstrapAddress
+				return
+			}
+		}
 		cfg := config.Config{
 			ListenAddresses: []string{"/ip4/0.0.0.0/tcp/" + m.port.String(), "/ip4/0.0.0.0/udp/" + m.port.String() + "/quic-v1"},
 			IdentityPath:    m.identityPath,
@@ -428,8 +447,12 @@ func (m *wizardModel) accept() {
 					m.message = "Connection link is invalid: " + err.Error()
 					return
 				}
-				cfg.BootstrapPeer = target.Addresses[0]
-				if target.URI {
+				if target.AdvancedInvite != nil {
+					cfg.AdvancedInvite = target.AdvancedInvite
+				} else if len(target.Addresses) > 0 {
+					cfg.BootstrapPeer = target.Addresses[0]
+				}
+				if target.URI && target.AdvancedInvite == nil {
 					cfg.EntryPoints = append(cfg.EntryPoints, target.Addresses...)
 				}
 			}
@@ -470,8 +493,19 @@ func (m *wizardModel) View() tea.View {
 			if m.network.NetworkID != "" {
 				body = append(body, "Network    "+m.network.NetworkID, fmt.Sprintf("Entry points  %d", len(m.network.EntryPoints)))
 			} else {
-				body = append(body, "Bootstrap  ")
-				body = append(body, wrapAddress(m.address.String(), width)...)
+				if m.advancedInvite != nil {
+					value := m.advancedInvite
+					usable := value.UsableCandidates(time.Now())
+					body = append(body, "Invite     Advanced v2 · signature valid")
+					body = append(body, advancedInviteSummary(*value)...)
+					body = append(body, mutedStyle.Render("Claims are unverified here; a signature does not prove reachability. Dial still authenticates the Peer ID."))
+					if len(usable) == 0 {
+						body = append(body, errorStyle.Render("No fresh address candidates; import will fail with a clear reason."))
+					}
+				} else {
+					body = append(body, "Bootstrap  ")
+					body = append(body, wrapAddress(m.address.String(), width)...)
+				}
 			}
 		}
 		body = append(body, "", connectedStyle.Render("Press Enter to start"))
@@ -538,7 +572,11 @@ func validateWizardConfig(cfg config.Config) error {
 			return fmt.Errorf("invalid listening multiaddress")
 		}
 	}
-	if cfg.BootstrapPeer != "" || !cfg.Bootstrap && len(cfg.EntryPoints) == 0 {
+	if cfg.AdvancedInvite != nil {
+		if err := config.VerifyAdvancedInvite(*cfg.AdvancedInvite, time.Now()); err != nil {
+			return fmt.Errorf("invalid advanced invite: %w", err)
+		}
+	} else if cfg.BootstrapPeer != "" || !cfg.Bootstrap && len(cfg.EntryPoints) == 0 {
 		if _, err := parseBootstrapAddress(cfg.BootstrapPeer); err != nil {
 			return fmt.Errorf("invalid bootstrap multiaddress")
 		}

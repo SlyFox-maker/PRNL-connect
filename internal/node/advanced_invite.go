@@ -1,0 +1,460 @@
+package node
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/netpolicy"
+)
+
+const (
+	inviteObservedCandidateTTL = 2 * time.Minute
+	inviteRelayCandidateTTL    = 2 * time.Minute
+	inviteClockSkew            = 2 * time.Minute
+)
+
+// CreateAdvancedInvite collects only this node's bounded address evidence and
+// signs it with the identity already held by the libp2p host.
+func (n *Node) CreateAdvancedInvite() (invite.AdvancedInvite, error) {
+	if n == nil || n.ctx.Err() != nil || n.control == nil {
+		return invite.AdvancedInvite{}, errors.New("node is not running")
+	}
+	now := time.Now()
+	reachability := n.reachability.snapshot(now)
+	networkGeneration := reachability.NetworkGeneration
+	candidates := make([]invite.InviteCandidate, 0, invite.AdvancedInviteMaxCandidates)
+	seen := make(map[string]struct{})
+	add := func(base multiaddr.Multiaddr, source, claim string, observed, expires time.Time, epoch, socketGeneration uint64) {
+		if base == nil || observed.IsZero() || expires.IsZero() || !expires.After(now) || observed.After(now.Add(inviteClockSkew)) {
+			return
+		}
+		if expires.After(now.Add(invite.AdvancedInviteLifetime)) {
+			expires = now.Add(invite.AdvancedInviteLifetime)
+		}
+		if expires.After(observed.Add(invite.AdvancedCandidateMaxAge)) {
+			expires = observed.Add(invite.AdvancedCandidateMaxAge)
+		}
+		if !expires.After(now) || !publicInviteEndpoint(base) {
+			return
+		}
+		full := base.Encapsulate(multiaddr.StringCast("/p2p/" + n.host.ID().String()))
+		transport := inviteTransport(base)
+		family := inviteFamily(base)
+		if transport == "" || family == "" {
+			return
+		}
+		if _, ok := seen[full.String()]; ok {
+			return
+		}
+		seen[full.String()] = struct{}{}
+		candidates = append(candidates, invite.InviteCandidate{
+			Multiaddr: full.String(), Transport: transport, Family: family,
+			Source: source, Claim: claim, ObservedAt: observed.UnixMilli(),
+			ExpiresAt: expires.UnixMilli(), NetworkEpoch: epoch, SocketGeneration: socketGeneration,
+		})
+	}
+	inviteExpiry := now.Add(invite.AdvancedInviteLifetime)
+
+	// Public literal listener endpoints are merely unverified hints: being bound
+	// locally is not evidence that an inbound path works from the Internet.
+	for _, address := range n.host.Network().ListenAddresses() {
+		if publicInviteEndpoint(address) {
+			add(address, "listener", "observed-unverified", now, minTime(inviteExpiry, now.Add(inviteObservedCandidateTTL)), networkGeneration, 0)
+		}
+	}
+	for _, raw := range reachability.PublicAddresses {
+		address, err := multiaddr.NewMultiaddr(raw)
+		if err == nil {
+			checkTime := reachability.LastChecked
+			for _, check := range reachability.Addresses {
+				if check.Address == raw && check.Source == "autonat-v2" {
+					checkTime = check.LastChecked
+					break
+				}
+			}
+			add(address, "autonat", "confirmed-for-address", checkTime, minTime(inviteExpiry, checkTime.Add(30*time.Minute)), networkGeneration, 0)
+		}
+	}
+	for _, observation := range reachability.Observed {
+		age := now.Sub(observation.LastObserved)
+		if observation.Scope != "global-looking" || observation.Status != "observed · unconfirmed" || observation.NetworkGeneration != networkGeneration || age < 0 || age > inviteObservedCandidateTTL {
+			continue
+		}
+		if observation.Transport == "libp2p-quic-v1" {
+			if observation.SocketID == "" || observation.SocketGeneration == 0 {
+				continue
+			}
+			validSocket := false
+			for index := range n.stunLocalSockets {
+				if observation.SocketID == n.stunSocketID(index) && observation.SocketGeneration == 1 {
+					validSocket = true
+					break
+				}
+			}
+			if !validSocket {
+				continue
+			}
+		} else if observation.Transport != tcpTransport {
+			continue
+		}
+		address, err := multiaddr.NewMultiaddr(observation.Address)
+		if err != nil {
+			continue
+		}
+		if base, target := peer.SplitAddr(address); target != "" && target != n.host.ID() {
+			continue
+		} else if base != nil {
+			address = base
+		}
+		add(address, "identify", "observed-unverified", observation.LastObserved, minTime(inviteExpiry, observation.LastObserved.Add(inviteObservedCandidateTTL)), networkGeneration, observation.SocketGeneration)
+	}
+	for _, observation := range n.stunSnapshot().Observations {
+		age := now.Sub(observation.Checked)
+		if observation.Status != "observed · unverified" || observation.NetworkGeneration != networkGeneration || age < 0 || age > stunObservationTTL || observation.SocketGeneration == 0 {
+			continue
+		}
+		validSocket := false
+		for index := range n.stunLocalSockets {
+			if observation.SocketID == n.stunSocketID(index) && observation.SocketGeneration == 1 {
+				validSocket = true
+				break
+			}
+		}
+		if !validSocket {
+			continue
+		}
+		endpoint, err := netip.ParseAddrPort(observation.Endpoint)
+		if err != nil || endpoint.Port() == 0 {
+			continue
+		}
+		protocol := "ip4"
+		if endpoint.Addr().Is6() {
+			protocol = "ip6"
+		}
+		address, err := multiaddr.NewMultiaddr(fmt.Sprintf("/%s/%s/udp/%d/quic-v1", protocol, endpoint.Addr(), endpoint.Port()))
+		if err == nil {
+			add(address, "distributed-stun", "observed-unverified", observation.Checked, minTime(inviteExpiry, observation.Checked.Add(stunObservationTTL)), networkGeneration, observation.SocketGeneration)
+		}
+	}
+	if n.portMapping != nil {
+		mappingSnapshot := n.portMapping.Snapshot()
+		for _, listener := range n.host.Network().ListenAddresses() {
+			mapped := n.portMapping.GetMapping(listener)
+			if mapped == nil {
+				continue
+			}
+			var observed, expires time.Time
+			for _, mapping := range mappingSnapshot.Mappings {
+				if mapping.Status != "mapped · unverified" {
+					continue
+				}
+				mappedIP, mappedPort, ok := multiaddrEndpoint(mapped)
+				if !ok || mapping.External != netip.AddrPortFrom(mappedIP, mappedPort).String() {
+					continue
+				}
+				observed, expires = mapping.LastRenewal, mapping.ExpiresAt
+				break
+			}
+			if observed.IsZero() || !expires.After(now) {
+				continue
+			}
+			add(mapped, "port-mapping", "mapped-unverified", observed, minTime(inviteExpiry, expires), networkGeneration, 0)
+		}
+	}
+	if !n.relayDiagnostic {
+		for _, address := range n.host.Addrs() {
+			if inviteTransport(address) != "relay-v2" || !n.relayAddressConfirmed(address) {
+				continue
+			}
+			add(address, "relay-reservation", "active-relay-unverified", now, minTime(inviteExpiry, now.Add(inviteRelayCandidateTTL)), networkGeneration, 0)
+		}
+	}
+	if len(candidates) == 0 {
+		return invite.AdvancedInvite{}, errors.New("no eligible public candidate: no fresh public AutoNAT confirmation, public Identify/STUN observation, active finite mapping, literal public listener, or confirmed relay reservation is available")
+	}
+	candidates = rankInviteCandidates(candidates)
+	state := n.control.LocalState()
+	key := n.host.Peerstore().PrivKey(n.host.ID())
+	if key == nil {
+		return invite.AdvancedInvite{}, errors.New("the running host identity key is unavailable")
+	}
+	for count := len(candidates); count > 0; count-- {
+		created, err := invite.NewAdvancedInvite(key, state.Version, state.ControlProtocols, state.Transports, state.Capabilities, state.ProxyProtocols, networkGeneration, candidates[:count], now)
+		if err != nil {
+			return invite.AdvancedInvite{}, err
+		}
+		if _, err := invite.FormatAdvancedInviteURI(created); err == nil {
+			return created, nil
+		} else if !strings.Contains(err.Error(), "exceeds") {
+			return invite.AdvancedInvite{}, err
+		}
+	}
+	return invite.AdvancedInvite{}, errors.New("eligible candidates do not fit within the 8 KiB invite size limit")
+}
+
+// AddAdvancedInvite adds only fresh, signed, public candidates to this node's
+// local recovery hints. It does not dial or persist the invite envelope.
+func (n *Node) AddAdvancedInvite(value invite.AdvancedInvite) error {
+	if n == nil || n.ctx.Err() != nil {
+		return errors.New("node is closed")
+	}
+	now := time.Now()
+	if err := invite.VerifyAdvancedInvite(value, now); err != nil {
+		return err
+	}
+	id, err := peer.Decode(value.PeerID)
+	if err != nil || id == n.host.ID() {
+		return errors.New("cannot import an advanced invite for this node's own Peer ID")
+	}
+	candidates := value.UsableCandidates(now)
+	if len(candidates) == 0 {
+		return errors.New("valid advanced invite has no fresh candidates; request a newly generated invite")
+	}
+	hints := make([]PeerAddressHint, 0, min(len(candidates), maxRoutingAddressHints))
+	addrs := make([]multiaddr.Multiaddr, 0, cap(hints))
+	addressExpiry := make(map[string]time.Time, cap(hints))
+	for _, candidate := range candidates {
+		if len(hints) == maxRoutingAddressHints {
+			break
+		}
+		address, err := multiaddr.NewMultiaddr(candidate.Multiaddr)
+		if err != nil {
+			return fmt.Errorf("parse signed invite candidate: %w", err)
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || info.ID != id || len(info.Addrs) != 1 {
+			return errors.New("signed invite candidate identity mismatch")
+		}
+		hints = append(hints, PeerAddressHint{
+			Address: candidate.Multiaddr, Source: "invite-v2/" + candidate.Source,
+			Transport: candidate.Transport, Family: candidate.Family, Claim: candidate.Claim,
+			NetworkEpoch: candidate.NetworkEpoch, SocketGeneration: candidate.SocketGeneration,
+			Received: time.UnixMilli(candidate.ObservedAt), Expires: time.UnixMilli(candidate.ExpiresAt),
+		})
+		addrs = append(addrs, info.Addrs[0])
+		addressExpiry[candidate.Multiaddr] = time.UnixMilli(candidate.ExpiresAt)
+	}
+	changed := n.registry.observeAdvancedInviteHints(id.String(), hints, now)
+	record, ok := n.registry.peerRecord(id.String())
+	if !ok {
+		return errors.New("advanced invite candidates were rejected by the local Peer Registry")
+	}
+	stored := make(map[string]struct{}, len(record.RoutingAddressHints))
+	for _, hint := range record.RoutingAddressHints {
+		if validRoutingAddressHint(hint, id.String(), now) {
+			stored[hint.Address] = struct{}{}
+		}
+	}
+	accepted := make([]multiaddr.Multiaddr, 0, len(addrs))
+	for index, hint := range hints {
+		if _, ok := stored[hint.Address]; ok && index < len(addrs) {
+			accepted = append(accepted, addrs[index])
+		}
+	}
+	if len(accepted) == 0 {
+		return errors.New("advanced invite candidates were rejected or superseded in the local Peer Registry")
+	}
+	for _, address := range uniqueMultiaddrs(accepted) {
+		fullAddress := address.Encapsulate(multiaddr.StringCast("/p2p/" + id.String())).String()
+		expires := addressExpiry[fullAddress]
+		if inviteExpiry := time.UnixMilli(value.ExpiresAt); inviteExpiry.Before(expires) {
+			expires = inviteExpiry
+		}
+		ttl := min(time.Until(expires), peerstore.TempAddrTTL)
+		if ttl > 0 {
+			n.host.Peerstore().AddAddrs(id, []multiaddr.Multiaddr{address}, ttl)
+		}
+	}
+	if changed {
+		n.requestRegistrySave()
+	}
+	n.wakeRecovery()
+	n.emit(Event{Kind: "advanced-invite-imported", PeerID: id, Connections: n.ConnectionCount()})
+	return nil
+}
+
+func publicInviteEndpoint(address multiaddr.Multiaddr) bool {
+	if address == nil {
+		return false
+	}
+	if inviteTransport(address) == "relay-v2" {
+		beforeCircuit := strings.SplitN(address.String(), "/p2p-circuit", 2)[0]
+		peerIndex := strings.LastIndex(beforeCircuit, "/p2p/")
+		if peerIndex < 0 {
+			return false
+		}
+		base, err := multiaddr.NewMultiaddr(beforeCircuit[:peerIndex])
+		if err != nil {
+			return false
+		}
+		_, tcpErr := base.ValueForProtocol(multiaddr.P_TCP)
+		_, quicErr := base.ValueForProtocol(multiaddr.P_QUIC_V1)
+		return (tcpErr == nil || quicErr == nil) && netpolicy.IsPublicMultiaddr(base)
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+		if _, udpErr := address.ValueForProtocol(multiaddr.P_UDP); udpErr != nil {
+			return false
+		}
+	} else if _, err := address.ValueForProtocol(multiaddr.P_TCP); err != nil {
+		return false
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_IP4); err != nil {
+		if _, err6 := address.ValueForProtocol(multiaddr.P_IP6); err6 != nil {
+			return false
+		}
+	}
+	return netpolicy.IsPublicMultiaddr(address)
+}
+
+func inviteTransport(address multiaddr.Multiaddr) string {
+	if address == nil {
+		return ""
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+		return "relay-v2"
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
+		if _, udpErr := address.ValueForProtocol(multiaddr.P_UDP); udpErr == nil {
+			return "quic-v1"
+		}
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+		return "tcp"
+	}
+	return ""
+}
+
+func inviteFamily(address multiaddr.Multiaddr) string {
+	if address == nil {
+		return ""
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		return "ipv4"
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		return "ipv6"
+	}
+	return ""
+}
+
+func multiaddrEndpoint(address multiaddr.Multiaddr) (netip.Addr, uint16, bool) {
+	if address == nil {
+		return netip.Addr{}, 0, false
+	}
+	var ip netip.Addr
+	if raw, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		ip, err = netip.ParseAddr(raw)
+		if err != nil {
+			return netip.Addr{}, 0, false
+		}
+	} else if raw, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		ip, err = netip.ParseAddr(raw)
+		if err != nil {
+			return netip.Addr{}, 0, false
+		}
+	} else {
+		return netip.Addr{}, 0, false
+	}
+	portText, err := address.ValueForProtocol(multiaddr.P_TCP)
+	if err != nil {
+		portText, err = address.ValueForProtocol(multiaddr.P_UDP)
+	}
+	if err != nil {
+		return netip.Addr{}, 0, false
+	}
+	port, err := netip.ParseAddrPort(net.JoinHostPort(ip.String(), portText))
+	if err != nil {
+		return netip.Addr{}, 0, false
+	}
+	return ip, port.Port(), true
+}
+
+func inviteCandidateRank(candidate invite.InviteCandidate) int {
+	switch candidate.Claim {
+	case "confirmed-for-address":
+		return 0
+	case "mapped-unverified":
+		return 1
+	case "active-relay-unverified":
+		return 2
+	case "observed-unverified":
+		return 3
+	case "historical-authenticated":
+		return 4
+	default:
+		return 5
+	}
+}
+
+func rankInviteCandidates(candidates []invite.InviteCandidate) []invite.InviteCandidate {
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if inviteCandidateRank(a) != inviteCandidateRank(b) {
+			return inviteCandidateRank(a) < inviteCandidateRank(b)
+		}
+		if a.ObservedAt != b.ObservedAt {
+			return a.ObservedAt > b.ObservedAt
+		}
+		return a.Multiaddr < b.Multiaddr
+	})
+	if len(candidates) <= invite.AdvancedInviteMaxCandidates {
+		return candidates
+	}
+	selected := make([]invite.InviteCandidate, 0, invite.AdvancedInviteMaxCandidates)
+	used := make(map[string]struct{}, invite.AdvancedInviteMaxCandidates)
+	families, transports := map[string]bool{}, map[string]bool{}
+	for _, candidate := range candidates {
+		if !families[candidate.Family] || !transports[candidate.Transport] {
+			selected = append(selected, candidate)
+			used[candidate.Multiaddr] = struct{}{}
+			families[candidate.Family], transports[candidate.Transport] = true, true
+			if len(selected) == invite.AdvancedInviteMaxCandidates {
+				return selected
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if len(selected) == invite.AdvancedInviteMaxCandidates {
+			break
+		}
+		if _, exists := used[candidate.Multiaddr]; !exists {
+			selected = append(selected, candidate)
+		}
+	}
+	slices.SortFunc(selected, func(a, b invite.InviteCandidate) int {
+		if inviteCandidateRank(a) != inviteCandidateRank(b) {
+			return inviteCandidateRank(a) - inviteCandidateRank(b)
+		}
+		if a.ObservedAt != b.ObservedAt {
+			if a.ObservedAt > b.ObservedAt {
+				return -1
+			}
+			return 1
+		}
+		if a.Multiaddr < b.Multiaddr {
+			return -1
+		}
+		if a.Multiaddr > b.Multiaddr {
+			return 1
+		}
+		return 0
+	})
+	return selected
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}

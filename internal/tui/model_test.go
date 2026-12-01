@@ -35,6 +35,21 @@ type fakeCore struct {
 	coordinates []peer.ID
 }
 
+type advancedInviteFakeCore struct {
+	*fakeCore
+	generated config.AdvancedInvite
+	imported  []config.AdvancedInvite
+}
+
+func (f *advancedInviteFakeCore) CreateAdvancedInvite() (config.AdvancedInvite, error) {
+	return f.generated, nil
+}
+
+func (f *advancedInviteFakeCore) AddAdvancedInvite(value config.AdvancedInvite) error {
+	f.imported = append(f.imported, value)
+	return nil
+}
+
 type fakeClipboard struct {
 	value string
 	err   error
@@ -496,6 +511,115 @@ func TestConnectCommandImportsAllInvitationAddressesAndUsesCoreDial(t *testing.T
 	if !slices.Equal(core.imported, addresses) || !slices.Equal(core.connects, []peer.ID{targetID}) {
 		t.Fatalf("URI dial inputs = %v and %v, want both endpoints and target Peer ID", core.imported, core.connects)
 	}
+}
+
+func TestAdvancedInviteConnectRequiresReviewAndPreservesV2Flow(t *testing.T) {
+	localID, value, link := makeAdvancedInviteForTUI(t)
+	core := &advancedInviteFakeCore{fakeCore: testCore(localID), generated: value}
+	m := newModel(context.Background(), core, "0.5.13.2")
+	m.input.Set("connect " + link)
+	if cmd := m.submit(); cmd != nil {
+		t.Fatal("v2 import attempted a connection before user review")
+	}
+	if m.pendingInvite == nil || len(core.imported) != 0 || len(core.connects) != 0 {
+		t.Fatal("v2 invitation was not held for confirmation")
+	}
+	if strings.Contains(strings.Join(m.output, "\n"), link) {
+		t.Fatal("raw signed invite was written to TUI output history")
+	}
+	view := m.View().Content
+	for _, want := range []string{"ADVANCED INVITE REVIEW", "Signature valid", value.PeerID, "fresh candidates"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("review panel missing %q:\n%s", want, view)
+		}
+	}
+	cmd := sendKey(&m, press('y', "y"))
+	if cmd == nil {
+		t.Fatal("Y did not confirm Advanced Invite")
+	}
+	result, ok := cmd().(advancedInviteConnectResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("import/dial result = %#v", result)
+	}
+	targetID, err := peer.Decode(value.PeerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(core.imported) != 1 || core.imported[0].SessionID != value.SessionID || !slices.Equal(core.connects, []peer.ID{targetID}) {
+		var importedSession string
+		if len(core.imported) > 0 {
+			importedSession = core.imported[0].SessionID
+		}
+		t.Fatalf("accepted invite flow imported=%d session=%q want=%q connects=%#v len=%d want=%#v", len(core.imported), importedSession, value.SessionID, core.connects, len(core.connects), targetID)
+	}
+}
+
+func TestAdvancedInviteReviewCanBeCancelledWithoutImport(t *testing.T) {
+	localID, value, link := makeAdvancedInviteForTUI(t)
+	core := &advancedInviteFakeCore{fakeCore: testCore(localID), generated: value}
+	m := newModel(context.Background(), core, "0.5.13.2")
+	m.input.Set("connect " + link)
+	m.submit()
+	sendKey(&m, press(tea.KeyEscape, ""))
+	if m.pendingInvite != nil || len(core.imported) != 0 || len(core.connects) != 0 {
+		t.Fatal("cancelled Advanced Invite was imported or dialed")
+	}
+}
+
+func TestInviteV2CreatesAndCopiesSignedURIWithoutLoggingIt(t *testing.T) {
+	localID, value, link := makeAdvancedInviteForTUI(t)
+	core := &advancedInviteFakeCore{fakeCore: testCore(localID), generated: value}
+	clipboard := &fakeClipboard{}
+	m := newModel(context.Background(), core, "0.5.13.2")
+	m.clipboard = clipboard
+	m.input.Set("invite v2")
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("invite v2 did not create a clipboard command")
+	}
+	result, ok := cmd().(clipboardCopyResultMsg)
+	if !ok || result.err != nil || clipboard.value != link {
+		t.Fatalf("Advanced Invite clipboard result=%#v linkMatch=%t", result, clipboard.value == link)
+	}
+	updated, _ := m.Update(result)
+	m = updated.(model)
+	if strings.Contains(strings.Join(m.output, "\n"), link) {
+		t.Fatal("raw Advanced Invite was logged")
+	}
+	if !strings.Contains(strings.Join(m.output, "\n"), "Signed candidate claims do not prove reachability") {
+		t.Fatalf("invite status omitted trust warning: %v", m.output)
+	}
+}
+
+func makeAdvancedInviteForTUI(t *testing.T) (peer.ID, config.AdvancedInvite, string) {
+	t.Helper()
+	localKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localID, err := peer.IDFromPrivateKey(localKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuerKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuerID, err := peer.IDFromPrivateKey(issuerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	candidate := config.InviteCandidate{Multiaddr: "/ip4/8.8.8.8/tcp/4101/p2p/" + issuerID.String(), Transport: "tcp", Family: "ipv4", Source: "listener", Claim: "observed-unverified", ObservedAt: now.UnixMilli(), ExpiresAt: now.Add(config.AdvancedInviteLifetime).UnixMilli()}
+	value, err := config.NewAdvancedInvite(issuerKey, "test", []string{"/pornaul/control/1.0.0"}, []string{"tcp"}, nil, nil, 1, []config.InviteCandidate{candidate}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := config.FormatAdvancedInviteURI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return localID, value, link
 }
 
 func TestOverviewShowsUnknownNetworkGenerationWithoutInventingAChange(t *testing.T) {
@@ -1047,6 +1171,29 @@ func TestWizardPeerFlowAcceptsConnectURIWithMultipleAddresses(t *testing.T) {
 	m.Update(press(tea.KeyEnter, ""))
 	if !m.selected || m.result.BootstrapPeer != addresses[0] || !slices.Equal(m.result.EntryPoints, addresses) {
 		t.Fatalf("wizard invitation config = %#v, want all link endpoints", m.result)
+	}
+}
+
+func TestWizardPeerFlowReviewsSignedV2AndKeepsInviteEphemeral(t *testing.T) {
+	_, value, link := makeAdvancedInviteForTUI(t)
+	m := newWizardModel(context.Background(), "0.5.13.2", config.Config{IdentityPath: "state/node.key"}, false)
+	m.screen = wizardMode
+	m.Update(press(tea.KeyDown, ""))
+	m.Update(press(tea.KeyEnter, ""))
+	m.address.Set(link)
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardConfirm || m.advancedInvite == nil {
+		t.Fatalf("wizard did not stage the v2 invite: screen=%d message=%q", m.screen, m.message)
+	}
+	view := m.View().Content
+	for _, want := range []string{"signature valid", value.PeerID, "Observed", "claims unverified locally", "does not prove reachability"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("wizard confirmation omitted %q:\n%s", want, view)
+		}
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected || m.result.AdvancedInvite == nil || m.result.BootstrapPeer != "" || len(m.result.EntryPoints) != 0 {
+		t.Fatalf("wizard persisted v2 hints as plain entry points: %#v", m.result)
 	}
 }
 

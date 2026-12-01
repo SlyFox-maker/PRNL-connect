@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,7 @@ const (
 	routingAddressHintTTL     = 30 * time.Minute
 	relayAddressHintTTL       = 30 * time.Minute
 	peerstoreAddressHintTTL   = 5 * time.Minute
+	advancedInviteHintTTL     = 15 * time.Minute
 )
 
 // PeerRecord distinguishes authenticated state from a third-party hint.
@@ -58,10 +60,15 @@ type PeerRecord struct {
 // PeerAddressHint is an unverified address learned through a routing service.
 // It is a bounded dial candidate, never proof of current reachability.
 type PeerAddressHint struct {
-	Address  string    `json:"address"`
-	Source   string    `json:"source"`
-	Received time.Time `json:"received"`
-	Expires  time.Time `json:"expires"`
+	Address          string    `json:"address"`
+	Source           string    `json:"source"`
+	Transport        string    `json:"transport,omitempty"`
+	Family           string    `json:"family,omitempty"`
+	Claim            string    `json:"claim,omitempty"`
+	NetworkEpoch     uint64    `json:"network_epoch,omitempty"`
+	SocketGeneration uint64    `json:"socket_generation,omitempty"`
+	Received         time.Time `json:"received"`
+	Expires          time.Time `json:"expires"`
 }
 
 // SuccessfulPeerAddress records an endpoint used by an authenticated direct
@@ -318,9 +325,86 @@ func (r *registry) observeRoutingAddressHints(id string, addresses []string, sou
 	return true
 }
 
+// observeAdvancedInviteHints stores signed invite endpoints with their
+// original observation and expiry times. Re-importing an old invitation never
+// refreshes a candidate's freshness.
+func (r *registry) observeAdvancedInviteHints(id string, incoming []PeerAddressHint, now time.Time) bool {
+	if !validPeerID(id) || id == r.local || len(incoming) == 0 || len(incoming) > maxRoutingAddressHints {
+		return false
+	}
+	validated := make([]PeerAddressHint, 0, len(incoming))
+	for _, hint := range incoming {
+		if !strings.HasPrefix(hint.Source, "invite-v2/") || !validRoutingAddressHint(hint, id, now) {
+			continue
+		}
+		validated = append(validated, hint)
+	}
+	if len(validated) == 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record, exists := r.peers[id]
+	if !exists {
+		if len(r.peers) >= maxRegistryPeers {
+			return false
+		}
+		record = PeerRecord{PeerID: id, Source: "invite-v2", Confidence: "indirect", LastSeen: now}
+	}
+	hints := make([]PeerAddressHint, 0, len(record.RoutingAddressHints)+len(validated))
+	byAddress := make(map[string]int, len(record.RoutingAddressHints)+len(validated))
+	for _, hint := range record.RoutingAddressHints {
+		if !validRoutingAddressHint(hint, id, now) {
+			continue
+		}
+		byAddress[hint.Address] = len(hints)
+		hints = append(hints, hint)
+	}
+	changed := false
+	for _, hint := range validated {
+		if index, ok := byAddress[hint.Address]; ok {
+			old := hints[index]
+			// A newer signed observation may replace a stale one; an old replay
+			// cannot extend expiry or make a candidate appear newly observed.
+			if !hint.Received.After(old.Received) || !hint.Expires.After(now) {
+				continue
+			}
+			hints[index] = hint
+			changed = true
+			continue
+		}
+		byAddress[hint.Address] = len(hints)
+		hints = append(hints, hint)
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	sort.Slice(hints, func(i, j int) bool {
+		if !hints[i].Received.Equal(hints[j].Received) {
+			return hints[i].Received.After(hints[j].Received)
+		}
+		return hints[i].Address < hints[j].Address
+	})
+	if len(hints) > maxRoutingAddressHints {
+		hints = hints[:maxRoutingAddressHints]
+	}
+	record.RoutingAddressHints = hints
+	if record.Source == "" || record.Confidence == "indirect" {
+		record.Source = "invite-v2"
+		record.Confidence = "indirect"
+	}
+	r.peers[id] = record
+	return true
+}
+
 func validRoutingAddressHint(hint PeerAddressHint, expected string, now time.Time) bool {
+	futureTolerance := time.Minute
+	if strings.HasPrefix(hint.Source, "invite-v2/") {
+		futureTolerance = 2 * time.Minute
+	}
 	return validRoutingHintSource(hint.Source) &&
-		!hint.Received.IsZero() && !hint.Received.After(now.Add(time.Minute)) &&
+		!hint.Received.IsZero() && !hint.Received.After(now.Add(futureTolerance)) &&
 		hint.Expires.After(now) && !hint.Expires.After(hint.Received.Add(routingAddressHintTTLForSource(hint.Source))) &&
 		validAddresses([]string{hint.Address}, expected)
 }
@@ -332,12 +416,26 @@ func routingAddressHintTTLForSource(source string) time.Duration {
 	case "control-relay":
 		return relayAddressHintTTL
 	default:
+		if strings.HasPrefix(source, "invite-v2/") {
+			return advancedInviteHintTTL
+		}
 		return routingAddressHintTTL
 	}
 }
 
 func validRoutingHintSource(source string) bool {
-	return source == "dht-peer-routing" || source == "dht-provider" || source == "libp2p-peerstore" || source == "control-relay"
+	if source == "dht-peer-routing" || source == "dht-provider" || source == "libp2p-peerstore" || source == "control-relay" {
+		return true
+	}
+	if !strings.HasPrefix(source, "invite-v2/") {
+		return false
+	}
+	switch strings.TrimPrefix(source, "invite-v2/") {
+	case "listener", "autonat", "identify", "distributed-stun", "port-mapping", "relay-reservation", "authenticated-history":
+		return true
+	default:
+		return false
+	}
 }
 
 func validRoutingAddressHints(hints []PeerAddressHint, expected string, now time.Time) []PeerAddressHint {

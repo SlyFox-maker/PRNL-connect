@@ -22,6 +22,7 @@ type Config struct {
 	IdentityPath                string
 	Bootstrap                   bool
 	BootstrapPeer               string
+	AdvancedInvite              *AdvancedInvite
 	EntryPoints                 []string
 	NetworkID                   string
 	NetworkFile                 string
@@ -153,12 +154,17 @@ func Parse(args []string) (Config, error) {
 	}
 	cfg := Config{ListenAddresses: addresses, PortMappingMode: DefaultPortMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic}
 	if strings.HasPrefix(strings.ToLower(cfg.BootstrapPeer), ConnectURIScheme+":") {
-		target, err := ParseConnectURI(cfg.BootstrapPeer)
+		target, err := ParseConnectTarget(cfg.BootstrapPeer)
 		if err != nil {
 			return Config{}, fmt.Errorf("bootstrap connect link: %w", err)
 		}
-		cfg.BootstrapPeer = target.Addresses[0]
-		cfg.EntryPoints = append(cfg.EntryPoints, target.Addresses...)
+		if target.AdvancedInvite != nil {
+			cfg.AdvancedInvite = target.AdvancedInvite
+			cfg.BootstrapPeer = ""
+		} else {
+			cfg.BootstrapPeer = target.Addresses[0]
+			cfg.EntryPoints = append(cfg.EntryPoints, target.Addresses...)
+		}
 	}
 	if cfg.NetworkFile != "" {
 		network, err := ReadNetworkConfig(cfg.NetworkFile)

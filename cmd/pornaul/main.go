@@ -16,7 +16,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.11.10.2"
+const version = "0.5.13.2"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -214,6 +214,12 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 			return fmt.Errorf("cannot listen on the selected bootstrap port: %w; choose another port with the startup wizard or -listen", err)
 		}
 		return err
+	}
+	if cfg.AdvancedInvite != nil {
+		if err := peer.AddAdvancedInvite(*cfg.AdvancedInvite); err != nil {
+			_ = peer.Close()
+			return fmt.Errorf("import advanced invite: %w", err)
+		}
 	}
 	if cfg.Profile != "" {
 		settings := cfg
