@@ -149,3 +149,7 @@ If it only produces stale candidate lists, requires synchronized clocks, cannot 
 
 - Current [Connect URI v1](connect-uri.md), [Connection Coordination](connection-coordination.md), [Candidate Manager](../internal/coordination/candidates.go), and [libp2p Peer ID specification](https://github.com/libp2p/specs/blob/master/peer-ids/peer-ids.md).
 - Standards background: [ICE RFC 8445](https://datatracker.ietf.org/doc/html/rfc8445), [Trickle ICE RFC 8838](https://datatracker.ietf.org/doc/html/rfc8838), [ICE offer/answer RFC 8839](https://datatracker.ietf.org/doc/html/rfc8839), [STUN RFC 8489](https://datatracker.ietf.org/doc/html/rfc8489).
+
+## v0.5.13.3 implementation decision
+
+The follow-up stage implements a separate `/session/v1/` signed Invite/Accept/Confirm flow, reusing the existing v2 candidate collector and libp2p host. Confirm was included only as explicit transcript-bound start intent after the recipient's Accept; it does not schedule synchronized dial times. Attempts use `WithForceDirectDial`, `WithSimultaneousConnect`, existing shared sockets, the existing dial semaphore, native libp2p backoff, and a finite retry window. The current relay path is retained on direct failure, and a fresh public signed relay path may be tried as a bounded fallback. No candidate trickling, full ICE, or new Recovery worker was added. See [the v0.5.13.3 protocol report](interactive-invite-v0.5.13.3.md).

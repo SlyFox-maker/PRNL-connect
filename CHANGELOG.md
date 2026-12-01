@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.13.3 — Interactive Invite / Accept & Coordinated Connectivity
+
+- Add a signed, short-lived, out-of-band Invite → Accept → Confirm handshake on `prnlconnect://session/v1/`, bound to the persistent libp2p identities, exact prior messages, participants, and `pornaul-main` network.
+- Reuse Advanced Invite v2 candidates and the existing host, shared QUIC sockets, dial semaphore, libp2p dialer, Control Protocol, Ping, Registry, and Recovery. Try bounded direct QUIC/TCP attempts, respect native dial backoff, retain an existing Relay path, and use a fresh signed public Relay candidate as a separately reported fallback.
+- Add local-only bounded session state, candidate/session expiry countdowns, cancellation, network-generation invalidation, replay rejection for the running process, and TUI/headless workflows. No invitation token or session state is persisted or gossiped.
+- Add tests for message binding, replay/tampering/expiry, address policy, local TCP/QUIC integration without a third Pornaul peer, cancellation, network changes, Relay retention, TUI approval, and actual headless command exchange.
+- Local integration tests are not WAN/NAT evidence. One controlled WAN comparison used the same single Identify-derived TCP/IPv4 candidate: v1 did not connect within 35 seconds; a clean v2 receiver authenticated the peer and Ping succeeded after C had stopped. Interactive WAN checks remain inconclusive because A/B already had a connection before message exchange; cold profiles without C produced no Invite URI. No general NAT claim is made, and DCUtR, Auto STUN/Relay, DHT Recovery, PCP, and NAT-profile blockers remain open.
+- No dependency was added. No merge, push, tag, or release is performed by this change.
+
 ## v0.5.13.2 — Advanced Invite v2 (research candidate)
 
 - Add `prnlconnect://invite/v2/<base64url-json>` without changing v1. The fixed schema signs canonical JSON with a domain-separated signature from the running persistent libp2p identity and binds its public key to the Peer ID.
