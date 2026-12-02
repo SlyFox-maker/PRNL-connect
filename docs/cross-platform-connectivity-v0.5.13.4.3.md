@@ -2,9 +2,9 @@
 
 ## Scope and evidence labels
 
-This stage starts from checkpoint `e14c0f660e470c19e1ea52d28c672d87e287256c` on Windows 10 amd64. The branch is `feature/v0.5.13.4.3-cross-platform-connectivity-invite-ux`. User observations below are reported evidence; source review and local test results are kept separate. A STUN response is an endpoint observation, not proof that a remote peer can connect.
+This stage started from checkpoint e14c0f660e470c19e1ea52d28c672d87e287256c on Windows 10 amd64. The implementation and local validation are recorded at source commit cf42497791e1e5decc3f4f07f3dade425bf72048 on branch feature/v0.5.13.4.3-cross-platform-connectivity-invite-ux. User observations, source findings, local validation, and WAN observations are kept separate. A STUN response is an endpoint observation, not proof that a remote peer can connect.
 
-VPS2 is prohibited for this stage and was not used. No remote machine has been contacted as part of the implementation work documented here. The Pornaul VM is reserved for the bounded WAN matrix only after local validation and a safe Windows SSH-key path check.
+VPS2 is prohibited for this stage and was not used. The Pornaul VM was used for the bounded WAN checks listed below after local validation. The local SSH key path was resolved without displaying credentials; the key is encrypted and is not currently loaded into the Windows SSH agent.
 
 ## User-reported manual experiments
 
@@ -54,14 +54,35 @@ LAN hints are held in memory, rechecked against current interfaces when used, an
 
 ## Validation status
 
-Validation is pending. The Windows machine has Go 1.27.4 amd64 installed from the official Go distribution; the module declares Go 1.26.0 and no `toolchain` directive. Persistent caches are configured at `%LOCALAPPDATA%\go-build` and `%USERPROFILE%\go\pkg\mod`, with `%USERPROFILE%\go` as GOPATH. The module cache is currently empty, so the first Go validation will also download the pinned modules into that persistent location. At the latest resource check C: had 19.56 GiB free, physical memory available was 0.48 GiB, free system virtual memory was 2.85 GiB, and the 12 GiB pagefile was using about 1.8 GiB. Do not start compilation at this resource level; recheck after more memory is available. Then use `GOMAXPROCS=1`, `-p 1`, and a conservative `GOMEMLIMIT`, and run heavy commands sequentially.
+The Windows environment uses Go 1.27.4 windows/amd64; go.mod declares Go 1.26.0 and has no toolchain directive. Git 2.54.0 and native Windows OpenSSH are available. Persistent caches are GOPATH %USERPROFILE%/go, GOCACHE %LOCALAPPDATA%/go-build, and GOMODCACHE %USERPROFILE%/go/pkg/mod. All Go work reused these locations. Builds and tests were run sequentially with GOMAXPROCS=1, GOMEMLIMIT=450MiB, and package parallelism 1. C: remained above the 5 GB minimum, with about 11 GB free after builds; available RAM was constrained to roughly 0.5–0.8 GB during the heaviest work.
 
-Targeted tests, full `go test ./...`, `go vet ./...`, Linux/Windows amd64 builds, and WAN tests have not yet been run. The target Windows executable must be created only after checking a task-owned output path does not already exist. `gcc` is not available and `CGO_ENABLED=0`, so the Windows Race Detector cannot run without a C toolchain; the stage request says not to install heavy extra tools when they are absent.
+The full Windows suite passed with go test -p 1 ./... after Windows profile-isolation and platform-specific test fixes. The command package was rerun after the version update and passed. The test helpers set both APPDATA and XDG_CONFIG_HOME to a test-owned temporary directory. No runtime behavior was changed after this validation.
+
+Standard go vet -p 1 ./... reports two unsafeptr warnings in internal/tui/clipboard_windows.go, where Win32 GlobalLock returns unmanaged memory through uintptr. The remaining analyzers pass with go vet -p 1 -unsafeptr=false ./.... The Windows Race Detector was not run because no C compiler is installed.
+
+The Windows amd64 candidate is dist/pornaul-v0.5.13.4.3-windows-amd64.exe (41,172,992 bytes), SHA-256 8B7C21D8A547FE0B33968A812C72DAF17D16951205D69F50EE649B6CDEE2C81C. Go build metadata records Go 1.27.4, windows/amd64, CGO_ENABLED=0, source revision cf42497791e1e5decc3f4f07f3dade425bf72048, and a clean source tree. This task-owned output path did not exist before the build.
+
+A Linux amd64 binary was cross-compiled on Windows because the VM has no Go installation. It is 40,997,583 bytes with SHA-256 4E266B00DA99F94333ED1724D61A1A2DC70009D94BB6E0B615EAD9525BFA4E49; the transferred copy matched. No Go installation or persistent cache was created on the VM.
+
+## Bounded WAN observations
+
+The Windows node ran in a task-owned profile. A read-only network audit found IPv4 and IPv6 Internet routes and no firewall profile enabled at audit time; no firewall, route, adapter, or system setting was changed. With ordinary production defaults, Reachability was Unknown and Advanced Invite v2 had no eligible public candidate. Restarting with external STUN Auto and the Russian-provider deny option produced an Advanced Invite. This records successful candidate creation through the configured fallback, not inbound reachability.
+
+The Pornaul VM ran the same cross-compiled candidate with its own task-owned profile. It had no selected IPv6 route. Startup reported finite NAT-PMP mappings as mapped but unverified; no PCP was used. QUIC startup warned that the UDP receive buffer could be raised only to 416 KiB versus the requested 7168 KiB; no sysctl was changed. The VM snapshot remained Reachability Unknown.
+
+A fresh Windows Advanced Invite was delivered through the already-established VM TUI session. The VM verified the signature and candidate claims; after explicit approval, its initial connection failed and bounded Recovery continued. The dashboard later showed libp2p dial backoff. The TUI truncated the full dial error even at the available terminal width, so the underlying transport error was not captured. No authenticated connection, Control synchronization, or Ping was established. This result applies only to this tested Windows-to-VM path and candidate set.
+
+A subsequent new SSH invocation failed public-key authentication because the encrypted Windows key was not unlocked in ssh-agent. The prior TUI session remained available for the attempt above. The reverse VM-to-Windows Invite path and Interactive Invite were not completed in this continuation. No VPS2 access or Russian STUN provider use occurred.
+
+## Profile isolation incident
+
+An initial Windows package test run set XDG_CONFIG_HOME but not APPDATA. Windows Go code used APPDATA and may have written or updated the active-profile marker and test settings under %APPDATA%/pornaul. Those profile contents were not read, backed up, restored, or deleted, so the exact changes cannot be established. Later test helpers set both environment variables to a test-owned temporary directory. The user should review the active profile before relying on it.
 
 ## Remaining evidence and limits
 
-- Run targeted regression tests for candidate freshness, recovery yielding, private hint filtering, LAN address scope, clipboard fallback, create-only export, and shared QUIC socket provenance when Windows memory permits.
-- Run the complete local suite and vet sequentially with constrained parallelism, then Linux and Windows amd64 builds with `CGO_ENABLED=0`.
-- If resources permit, run only the authorized Windows Mexico↔Pornaul VM WAN matrix, using the same source commit and clean temporary profiles for Advanced and Interactive Invite separately. Verify SSH key path existence without printing credentials. Do not contact VPS2 or Russian STUN providers.
-- Capture actual runtime multiaddresses, transport, family, candidate provenance, connection type, and Ping. Report STUN response separately from Direct connectivity.
-- The user's reported paths, DCUtR integration instability, WAN IPv6, broad NAT/CGNAT behavior, long-outage recovery, and physical Windows/Russia behavior remain unverified by this stage's implementation.
+- Cross-platform WAN validation is incomplete: the reverse Invite direction and Interactive Invite were not run in this continuation because the SSH key is encrypted and not unlocked in the current agent.
+- No confirmed public reachability, WAN DCUtR success, Relay reservation/fallback, IPv6 ingress, or broad NAT/CGNAT behavior was established.
+- The direct dial failure's full libp2p error was truncated by the TUI output renderer; no root cause is claimed.
+- The user's prior Windows/Russia and Arch/VM observations remain path-specific and do not establish general behavior.
+- The reported one-hour cold-start recovery case, long-term recovery, and physical Windows/Russia behavior remain unverified by this stage.
+- PCP, firewall/router changes, VPS2, and Russian STUN providers remain out of scope.
