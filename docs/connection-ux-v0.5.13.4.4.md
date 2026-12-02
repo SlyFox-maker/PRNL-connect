@@ -61,7 +61,7 @@ The full suite, targeted Race Detector, vet, and source diff checks passed at th
 
 ## v0.5.13.4.4 WAN validation (2026-12-02)
 
-Experiments used only Arch Linux in Mexico and Pornaul VM in Russia. Each direction used newly created, separate profiles under task-owned temporary configuration roots, with no imported registry or observations from the other direction. Each node used a QUIC/UDP listener, Relay disabled, port mapping disabled, and Russian external STUN denied. No firewall, router, route, or system network setting was changed. VPS2 was not used.
+Experiments used only Arch Linux in Mexico and Pornaul VM in Russia. Each direction used newly created, separate profiles under task-owned temporary configuration roots, with no imported registry or observations from the other direction. Each node used a QUIC/UDP listener, Relay disabled, port mapping disabled, and Russian external STUN denied. No firewall, router, route, or system network setting was changed. VPS2 was not used. The WAN binary contained the port-mapping persistence fix but predated the later CLI candidate-update export fix; the network core was unchanged by that CLI fix, and its IPC path was verified by the post-fix automated integration test rather than repeating the full WAN run.
 
 | Direction | Invite initiator | Manual file handoffs | Connection result | Validation |
 |---|---|---:|---|---|
