@@ -1,6 +1,17 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 during v0.5.13.6 NAT Behavior Profiling.
+Updated 2026-12-02 during v0.5.14 Connectivity Core Final Validation.
+
+## Current checkout and v0.5.14 validation
+
+- Current branch: `feature/connectivity-final-validation`, based on `81a38ff48ea3364f83c32d9e7aa984da638eb87b`.
+- Accepted v0.5.13.6 was fast-forwarded to local `main` and pushed; `main`, `origin/main`, and the validation branch base agree at `81a38ff`. No v0.5.14 code changed. The stage report commit is local only; do not merge, push, or release this validation stage without a separate decision.
+- Full `go test -p 1 -count=1 ./...`, targeted Race Detector checks, `go vet -p 1 ./...`, `go mod verify`, Linux amd64 build, Windows amd64 cross-build, and PE inspection passed. The initial full-test attempt used an overlong temporary path and caused four local IPC fixture failures; rerunning with `TMPDIR=/tmp` passed. Caches remained in the persistent system locations.
+- The authorized Arch↔Pornaul VM run used clean task-owned profiles, no VPS2, no Russian STUN, no Relay, and no port mapping. One Invite plus one Accept established Direct IPv4 QUIC; Control and bidirectional Ping passed. External STUN counters were one per process and did not rise after authentication. After the VM daemon was stopped for about eight seconds and restarted with the same profile, the same Peer ID and UDP port were restored and Recovery re-established Direct QUIC without an invite or manual dial. AutoNAT stayed Unknown; peer-assisted counters stayed zero. Exact provider and winning multiaddress were not retained, so they must not be inferred.
+- The signed candidate TTL stayed at its original 120 seconds and became stale; it was not artificially extended. No candidate refresh was exchanged during WAN validation. The 65-second residual check threshold leaves at most 55 seconds for transfer/processing. Keep this bound pending a separately justified protocol change.
+- The full validation matrix, Windows artifact digest, evidence scope, open issues, and manual follow-ups are in `docs/connectivity-final-validation-v0.5.14.md`. DCUtR's historical intermittent integration setup issue remains a public-release blocker. Native Windows runtime, WAN DCUtR/Relay, broad NAT/CGNAT, real router mappings, IPv6 WAN, and peer-assisted rejection cause remain unverified.
+- The task-owned Linux validation binary, temporary Go temp directories, local test profiles, and remote test profile root were removed after confirming the test processes and sockets were stopped. The Windows cross-build was preserved at `dist/pornaul-v0.5.14-connectivity-final-validation-windows-amd64.exe` (42,629,632 bytes, SHA-256 `6e4ba0a286828cea4182a5298fa301cf4940151802c82295f4d3a5df04112413`). It is a cross-build only, not native Windows runtime evidence. Generated EXEs under `dist/` are ignored by Git.
+- No defect was confirmed in this stage and no source/dependency changes were needed. Only the stage report, README, roadmap, and this handoff are updated. Do not begin v0.5.14.1, merge, push, or publish until joint review.
 
 ## Checkout and stage
 

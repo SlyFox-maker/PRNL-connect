@@ -1,5 +1,7 @@
 # Roadmap
 
+**Current checkpoint — v0.5.14 Connectivity Core Final Validation:** the complete Go suite, targeted race checks, vet, module verification, and Linux/Windows amd64 cross-builds passed at `81a38ff`. A single bounded Arch↔Pornaul VM test established Direct IPv4 QUIC and direct recovery after restart; AutoNAT remained Unknown, peer-assisted exchange was not triggered, and general NAT/CGNAT behavior remains unproven. DCUtR retains its known intermittent integration-test blocker. This is not a release. See the [full validation matrix and report](connectivity-final-validation-v0.5.14.md).
+
 The v0.5.0 NAT Traversal Preview consolidates internal stages v0.5.1–v0.5.5: [AutoNAT and Network Reachability](network-reachability.md), [Circuit Relay and AutoRelay](circuit-relay.md), [Hole Punching and Direct Connection Upgrade](hole-punching.md), Relay Resource Management and Admission Control, and zero-configuration startup with portable network invitations. Real NAT and CGNAT operation still requires external testing. See [Network Configuration](network-config.md) and the [real-network test plan](real-network-testing.md). Future stages require separate implementation tasks.
 
 - **v0.5.7 — Distributed STUN Service:** add optional STUN Binding over the existing QUIC UDP sockets, bounded provider declarations and probe observations. It does not guarantee inbound reachability or replace ICE/DCUtR. See [Distributed STUN](distributed-stun.md).
