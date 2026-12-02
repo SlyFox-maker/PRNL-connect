@@ -329,6 +329,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		// A resize changes the entire coordinate system. Snap the graph to its
+		// collision-checked layout instead of animating nodes through each other.
+		m.topologyPositions = make(map[peer.ID]topologyPoint)
+		m.topologyPositionTransitions = make(map[peer.ID]topologyPositionTransition)
 		m.updateTopologyLayout(time.Now())
 		return m, m.topologyTickCmd()
 	case tea.KeyPressMsg:
@@ -781,7 +785,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if key.Mod.Contains(tea.ModShift) {
 			m.focusTabs = true
 		} else if m.activeTab == tabOverview && m.status.Mode != "bootstrap" {
-			m.overviewScroll = max(0, m.overviewScroll-1)
+			m.scrollOverview(-1)
 		} else {
 			m.moveSelection(-1)
 		}
@@ -792,7 +796,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if key.Mod.Contains(tea.ModShift) {
 			m.focusTabs = false
 		} else if m.activeTab == tabOverview && m.status.Mode != "bootstrap" {
-			m.overviewScroll++
+			m.scrollOverview(1)
 		} else {
 			m.moveSelection(1)
 		}
@@ -801,13 +805,13 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case key.Code == tea.KeyPgUp:
 		if m.activeTab == tabOverview {
-			m.overviewScroll = max(0, m.overviewScroll-m.pageSize())
+			m.scrollOverview(-m.pageSize())
 		} else {
 			m.moveSelection(-m.pageSize())
 		}
 	case key.Code == tea.KeyPgDown:
 		if m.activeTab == tabOverview {
-			m.overviewScroll += m.pageSize()
+			m.scrollOverview(m.pageSize())
 		} else {
 			m.moveSelection(m.pageSize())
 		}
@@ -964,6 +968,14 @@ func (m *model) handlePeerAction(key tea.Key, id peer.ID) (tea.Model, tea.Cmd) {
 }
 
 func (m model) pageSize() int { return max(1, m.height-12) }
+
+func (m *model) scrollOverview(delta int) {
+	width := max(16, m.width-2)
+	lines := append(m.renderOverview(width), m.renderAllOutput(width)...)
+	visibleRows := max(1, m.height-9)
+	maxScroll := max(0, len(lines)-visibleRows)
+	m.overviewScroll = clamp(m.overviewScroll+delta, 0, maxScroll)
+}
 
 func (m *model) setTab(next tab) {
 	if next < 0 {
@@ -2286,198 +2298,28 @@ func (m model) renderOverview(width int) []string {
 	}
 	controlStatus := warningStyle.Render("unavailable")
 	if m.status.ControlReady {
-		controlStatus = connectedStyle.Render("active")
+		controlStatus = connectedStyle.Render("ready")
 	}
 	roles := strings.Join(m.status.Roles, ", ")
 	if roles == "" {
 		roles = "unknown"
 	}
-	networkState := nonempty(m.status.Network.State)
-	if m.status.Network.Monitoring == "snapshot unavailable" {
-		networkState += " · monitor snapshot unavailable"
-	}
-	networkChangeConfidence := "—"
-	if !m.status.Network.LastChange.IsZero() && m.status.Network.ChangeConfirmed {
-		networkChangeConfidence = "confirmed"
-	} else if !m.status.Network.LastChange.IsZero() {
-		networkChangeConfidence = "possible / recheck"
+	recovery := fmt.Sprintf("Recovery  %s · %d candidates", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates)
+	if !m.status.Recovery.NextAttempt.IsZero() {
+		recovery += " · next retry " + m.status.Recovery.NextAttempt.Local().Format("15:04")
 	}
 	lines := []string{
 		headingStyle.Render("LOCAL NODE"),
-		"Mode           " + colorTextStyle.Render(m.status.Mode),
-		"Roles          " + colorTextStyle.Render(roles),
-		"Bootstrap      " + statusStyle.Render(bootstrap),
-		"Network Reachability  " + reachabilityStyle(m.status.Reachability),
-		"IPv4 Reachability     " + reachabilityStyle(m.status.IPv4Reachability),
-		"IPv6 Reachability     " + reachabilityStyle(m.status.IPv6Reachability),
-		"Last checked          " + checkedTime(m.status.ReachabilityChecked),
-		"Automatic Port Mapping " + nonempty(m.status.PortMapping.Mode) + " · " + nonempty(m.status.PortMapping.GatewayStatus),
-		"Local network         " + networkState + " · local route view only",
-		"IPv4 route selection  " + nonempty(m.status.Network.IPv4Route),
-		"IPv6 route selection  " + nonempty(m.status.Network.IPv6Route),
-		fmt.Sprintf("Network generation   %d · %s", m.status.Network.Generation, nonempty(m.status.Network.ChangeReason)),
-		"Last network change   " + checkedTime(m.status.Network.LastChange) + " · " + networkChangeConfidence,
-		"Recovery notified     " + checkedTime(m.status.Network.RecoveryNotified),
-		"Reachability refresh  " + nonempty(m.status.Network.ReachabilityReassessment),
-		"Relay Service         " + nonempty(m.status.Relay.ServiceStatus),
-		"Relay policy          " + nonempty(m.status.Relay.Mode),
-		"Relay Auto eligibility " + autoRelayEligibilityLabel(m.status.Relay),
-		"Relay capacity        " + nonempty(m.status.Relay.CapacityStatus),
-		fmt.Sprintf("Relay reservations    %d served · %d advertised paths", m.status.Relay.Reservations, len(m.status.Relay.UsedRelays)),
-		fmt.Sprintf("Relay circuits        %d/%d · reservations %d/%d", m.status.Relay.Circuits, m.status.Relay.Limits.MaxCircuits, m.status.Relay.Reservations, m.status.Relay.Limits.MaxReservations),
-		fmt.Sprintf("Relay refusals        %d reservations · %d circuits", m.status.Relay.RejectedReservations, m.status.Relay.RejectedCircuits),
-		fmt.Sprintf("Hole Punching         %s · %d attempts · %d succeeded · %d failed", enabledLabel(m.status.HolePunch.Enabled), m.status.HolePunch.Attempts, m.status.HolePunch.Successes, m.status.HolePunch.Failures),
-		fmt.Sprintf("DCUtR preflight       %d setup issues · %d no candidate · direct %d ok / %d failed", m.status.HolePunch.SetupFailures, m.status.HolePunch.CandidateUnavailable, m.status.HolePunch.DirectDialSuccesses, m.status.HolePunch.DirectDialFailures),
-		fmt.Sprintf("Participants   %d known · %d directly connected", len(m.status.KnownPeers), m.status.ConnectedPeers),
-		fmt.Sprintf("Route entries  %d candidates · %d DHT peers", len(m.status.Routes), len(m.status.RoutingPeers)),
-		fmt.Sprintf("Control        %s · rev %d", controlStatus, m.status.ControlRevision),
-		fmt.Sprintf("Coordination   %d coordinators · %s", m.status.CoordinationCoordinators, coordinationSummary(m.status.Coordination, m.status.CoordinationStats)),
-		fmt.Sprintf("Auto-connect   direct first · %d active coordination sessions", activeCoordinationCount(m.status.Coordination)),
-		fmt.Sprintf("Interactive Invite %d local session(s) · use session status", len(m.status.InteractiveSessions)),
-		fmt.Sprintf("External STUN         %s · %d fresh observed-unverified endpoint(s)", nonempty(m.status.ExternalSTUN.Policy.Mode), len(m.status.ExternalSTUN.Observations)),
-		fmt.Sprintf("Recovery       %s · %d candidates%s", nonempty(m.status.Recovery.State), m.status.Recovery.Candidates, recoveryErrorSuffix(m.status.Recovery.LastError)),
-		"Distributed STUN      " + nonempty(m.status.STUN.ServiceStatus),
-		fmt.Sprintf("STUN policy           %s · %d known providers", nonempty(m.status.STUN.Mode), m.status.STUN.KnownProviders),
-		fmt.Sprintf("STUN public UDP paths %d confirmed", m.status.STUN.PublicQUICCandidates),
-		fmt.Sprintf("STUN traffic          %d requests · %d responses · %d probes · %d failed · %d limited", m.status.STUN.Requests, m.status.STUN.Responses, m.status.STUN.Probes, m.status.STUN.Failures, m.status.STUN.RateLimited),
-	}
-	if m.status.Recovery.LastFailureClass != "" {
-		lines = append(lines, "Recovery reason  "+m.status.Recovery.LastFailureClass)
-	}
-	if m.status.ExternalSTUN.LastResult != "" {
-		lines = append(lines, "External STUN result  "+m.status.ExternalSTUN.LastResult+" · "+checkedTime(m.status.ExternalSTUN.LastAt))
-	}
-	if m.status.ExternalSTUN.LastError != "" {
-		lines = append(lines, wrapText("External STUN detail  "+m.status.ExternalSTUN.LastError, width-2)...)
-	}
-	if m.status.ExternalSTUN.FallbackCause != "" {
-		lines = append(lines, wrapText("External STUN reason  "+m.status.ExternalSTUN.FallbackCause, width-2)...)
-	}
-	for _, observation := range m.status.ExternalSTUN.Observations[:min(2, len(m.status.ExternalSTUN.Observations))] {
-		lines = append(lines, wrapText(fmt.Sprintf("External endpoint  %s · %s · %s · RTT %s · expires %s", observation.Provider, observation.Endpoint, observation.Status, durationString(observation.RTT), checkedTime(observation.ExpiresAt)), width-2)...)
-	}
-	if m.status.PortMapping.Protocol != "" {
-		lines = append(lines, "Port mapping protocol  "+m.status.PortMapping.Protocol)
-	}
-	for _, mapping := range m.status.PortMapping.Mappings[:min(2, len(m.status.PortMapping.Mappings))] {
-		lines = append(lines, wrapText(fmt.Sprintf("Mapping %s  %s → %s · %s · expires %s", mapping.Protocol, mapping.Internal, mapping.External, mapping.Status, checkedTime(mapping.ExpiresAt)), width-2)...)
-	}
-	if m.status.PortMapping.LastError != "" {
-		lines = append(lines, wrapText("Port mapping detail  "+m.status.PortMapping.LastError, width-2)...)
-	}
-	if m.status.STUNDiagnostic {
-		lines = append(lines, warningStyle.Render("STUN LOCAL DIAGNOSTIC MODE · selected connected peers only"))
-	}
-	if m.status.STUN.PolicyReason != "" {
-		lines = append(lines, wrapText("STUN Auto waiting  "+m.status.STUN.PolicyReason, width-2)...)
-	}
-	for _, diagnostic := range m.status.TransportDiagnostics {
-		style := mutedStyle
-		if strings.Contains(diagnostic, "warning") || strings.Contains(diagnostic, "unavailable") {
-			style = warningStyle
-		}
-		lines = append(lines, style.Render(diagnostic))
-	}
-	if m.status.Relay.Diagnostic {
-		lines = append(lines, warningStyle.Render("RELAY DIAGNOSTIC MODE · local test only"))
-		if m.status.Relay.ForcedAddress != "" {
-			lines = append(lines, wrapText("Forced path    "+m.status.Relay.ForcedAddress, width-2)...)
-			lines = append(lines, warningStyle.Render("Y copy full diagnostic relay path"))
-		}
-		if m.status.Relay.ForcedError != "" {
-			lines = append(lines, wrapText("Reservation error  "+m.status.Relay.ForcedError, width-2)...)
-		}
-	}
-	if m.status.HolePunch.LocalTest {
-		lines = append(lines, warningStyle.Render("LOCAL DCUtR TEST MODE · loopback simulation"))
-	}
-	if m.status.Relay.Resources.Available {
-		r := m.status.Relay.Resources
-		lines = append(lines, fmt.Sprintf("libp2p resources     %d/%d connections · %d/%d streams · %d/%d MiB", r.Connections, r.ConnectionLimit, r.Streams, r.StreamLimit, r.MemoryBytes/(1<<20), r.MemoryLimit/(1<<20)))
-	}
-	if m.status.Relay.LastRejection != "" {
-		lines = append(lines, wrapText("Last relay refusal  "+m.status.Relay.LastRejection, width-2)...)
-	}
-	if !m.status.Recovery.NextAttempt.IsZero() {
-		lines = append(lines, "Next attempt   "+m.status.Recovery.NextAttempt.Format("15:04:05"))
+		fmt.Sprintf("%s · %s", colorTextStyle.Render(nonempty(m.status.Mode)), colorTextStyle.Render(roles)),
+		fmt.Sprintf("Participants  %d connected · %d known", m.connectedParticipantCount(), m.participantCount()),
+		"Control  " + controlStatus + " · Bootstrap " + statusStyle.Render(bootstrap),
+		"Network  " + reachabilityStyle(m.status.Reachability) + fmt.Sprintf(" · IPv4 %s · IPv6 %s", nonempty(m.status.IPv4Reachability), nonempty(m.status.IPv6Reachability)),
+		recovery,
+		"Relay  " + nonempty(m.status.Relay.ServiceStatus) + fmt.Sprintf(" · %d reservations · %d/%d circuits", m.status.Relay.Reservations, m.status.Relay.Circuits, m.status.Relay.Limits.MaxCircuits),
+		fmt.Sprintf("Routes  %d candidates", len(m.status.Routes)),
 	}
 	if m.status.Recovery.LastError != "" {
-		lines = append(lines, wrapText("Last error     "+m.status.Recovery.LastError, width-2)...)
-	}
-	lines = append(lines, headingStyle.Render("CONFIGURED LISTEN ADDRESSES"))
-	if len(m.status.ConfiguredListenAddresses) == 0 {
-		lines = append(lines, mutedStyle.Render("No listen addresses configured."))
-	} else {
-		for _, address := range m.status.ConfiguredListenAddresses[:min(4, len(m.status.ConfiguredListenAddresses))] {
-			lines = append(lines, wrapAddress(address, width-2)...)
-		}
-		if len(m.status.ConfiguredListenAddresses) > 4 {
-			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more configured addresses", len(m.status.ConfiguredListenAddresses)-4)))
-		}
-	}
-	lines = append(lines, headingStyle.Render("ACTIVE LISTENING ADDRESSES · local bind"))
-	if len(m.status.ListeningAddresses) == 0 {
-		lines = append(lines, mutedStyle.Render("No active listening addresses."))
-	} else {
-		for _, address := range m.status.ListeningAddresses[:min(2, len(m.status.ListeningAddresses))] {
-			lines = append(lines, wrapAddress(address, width-2)...)
-		}
-		if len(m.status.ListeningAddresses) > 2 {
-			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more local binds", len(m.status.ListeningAddresses)-2)))
-		}
-	}
-	lines = append(lines, headingStyle.Render("OBSERVED EXTERNAL ADDRESSES · Identify · unconfirmed"))
-	if len(m.status.ObservedExternalAddresses) == 0 {
-		lines = append(lines, mutedStyle.Render("No Identify observations yet."))
-	} else {
-		for _, observation := range m.status.ObservedExternalAddresses[:min(2, len(m.status.ObservedExternalAddresses))] {
-			source := shortTextID(observation.SourcePeerID, 13)
-			label := fmt.Sprintf("%s · %s · %s · %s", source, observation.Scope, observation.Status, checkedTime(observation.LastObserved))
-			lines = append(lines, truncateText(label, width-2))
-			lines = append(lines, wrapAddress(observation.Address, width-2)...)
-		}
-		if len(m.status.ObservedExternalAddresses) > 2 {
-			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more observations", len(m.status.ObservedExternalAddresses)-2)))
-		}
-	}
-	lines = append(lines, headingStyle.Render("ADVERTISED ADDRESSES · libp2p host.Addrs"))
-	lines = append(lines, wrapText("Peer ID        "+m.status.PeerID.String(), width-2)...)
-	addresses := m.status.ListenAddresses
-	if len(m.status.AdvertisedAddresses) > 0 {
-		addresses = make([]string, 0, len(m.status.AdvertisedAddresses))
-		for _, entry := range m.status.AdvertisedAddresses {
-			addresses = append(addresses, entry.Address)
-		}
-	}
-	if len(addresses) == 0 {
-		lines = append(lines, mutedStyle.Render("No advertised addresses."))
-	}
-	if m.status.Mode == "bootstrap" && len(addresses) > 0 {
-		maxRows := max(1, m.height-30)
-		start := visibleStart(m.selectedAddress, len(m.status.ListenAddresses), maxRows)
-		end := min(len(addresses), start+maxRows)
-		for i := start; i < end; i++ {
-			address := addresses[i]
-			label := fmt.Sprintf("%d  %-17s %-8s %s", i+1, addressKind(address), m.addressCheck(address), compactAddress(address))
-			if i == m.selectedAddress {
-				lines = append(lines, lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› "+truncateText(label, width-2)))
-			} else {
-				lines = append(lines, "  "+truncateText(label, width-2))
-			}
-		}
-		if end < len(addresses) {
-			lines = append(lines, mutedStyle.Render(fmt.Sprintf("↓ %d more addresses", len(addresses)-end)))
-		}
-		lines = append(lines, headingStyle.Render("SELECTED FULL ADVERTISED ADDRESS"))
-		lines = append(lines, wrapAddress(addresses[clamp(m.selectedAddress, 0, len(addresses)-1)], width-2)...)
-		lines = append(lines, warningStyle.Render("↑/↓ select address · Y copy full address with Peer ID"))
-	} else {
-		for _, address := range addresses[:min(3, len(addresses))] {
-			lines = append(lines, wrapAddress(m.addressCheck(address)+" · "+address+" · "+advertisedSource(m.status.AdvertisedAddresses, address), width-2)...)
-		}
-		if len(addresses) > 3 {
-			lines = append(lines, mutedStyle.Render(fmt.Sprintf("+ %d more advertised addresses", len(addresses)-3)))
-		}
+		lines = append(lines, warningStyle.Render("Recovery issue  "+truncateText(m.status.Recovery.LastError, max(12, width-18))))
 	}
 	return lines
 }
@@ -3110,7 +2952,9 @@ func (m model) renderFooter(width int) string {
 
 func (m model) renderHeader(width int) []string {
 	title := brandStyle.Render("PRNL CONNECT") + mutedStyle.Render("  v"+m.version)
-	peerLabel := mutedStyle.Render("PEER  ") + lipgloss.NewStyle().Foreground(colorText).Render(m.status.PeerID.String())
+	peerIDs := append([]peer.ID{m.status.PeerID}, m.peerIDs...)
+	suffix := topologySuffixes(peerIDs)[m.status.PeerID]
+	peerLabel := mutedStyle.Render("LOCAL · ") + lipgloss.NewStyle().Foreground(colorText).Render(suffix)
 	return []string{title, truncateStyled(peerLabel, width)}
 }
 

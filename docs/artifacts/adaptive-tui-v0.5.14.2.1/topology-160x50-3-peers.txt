@@ -1,0 +1,35 @@
+# Renderer snapshot · synthetic 3-peer fixture · paged view
+PRNL CONNECT  v0.5.14.2.1
+LOCAL · 9TPtg3K
+ Overview    Peers    Routes    DHT    Events    Topology    Settings 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+NETWORK TOPOLOGY · YOU centered ·   3 known · 3 connected · local view
+
+                                                                              ⢀
+                                                                           ⢀⠖⠉⠁⠉⠑⢆
+                                                                           ⢜  ●  ⢘⠄
+                                                                           ⠘⣄   ⢀⡜
+                                                                             ⠉⠑⠉⠁
+                                                              #01 · 1NbXdpF
+                                                              203.0.113.1:4001
+                                                              DIRECT · QUIC · 75ms
+                                                                              ⢸
+                                                                              ⢀
+                                                                           ⢀⠖⠉⠁⠉⠑⢆
+                                                                          ⣀⢜  ◆  ⢘⣄⡀
+                                                              ⣀⣀⣀⠤⠤⠤⠒⠒⠒⠉⠉⠉ ⠘⣄   ⢀⡜ ⠈⠉⠉⠑⠒⠒⠢⠤⠤⢄⣀⣀⡀                               ⢀
+                             ⢀                   ⢀⣀⣀⡠⠤⠤⠤⠒⠒⠒⠉⠉⠉               ⠉⠑⠉⠁              ⠈⠉⠉⠑⠒⠒⠢⠤•⠤⣀⣀⣀                ⡠⠊⠁⢁⠁⠉⠢⡀
+                          ⢀⠖⠉⠁⠉⠑⢆    ⢀⣀⣀⡠⠤⠤⠔⠒⠒⠊⠉⠉⠁                   YOU                                    ⠉⠉⠉⠒⠒⠒⠤⠤⠤⣀⣀⣀  ⢠⠊⢀⠖⠉⠁⠉⠑⢆⠈⢢
+                          ⢜  ●  ⢘⠖⠊⠉⠉⠁                               local node                                         ⠉⠉⢔ ⢜  *  ⢘⠄⢐⠄
+                          ⠘⣄   ⢀⡜                                                                                         ⠰⡀⠘⣄   ⢀⡜ ⡰
+                            ⠉⠑⠉⠁                                                                                           ⠈⠢⡀⠉⠑⠉⠁⡠⠊
+             #03 · FBFa9Lb                                                                                                   ⠈⠁⠑⠁⠉
+             203.0.113.3:4003                                                                                  > #02 · BUnVPCQ
+             DIRECT · QUIC · 101ms                                                                             203.0.113.2:4002
+                                                                                                               DIRECT · QUIC · 88ms
+
+Legend  ── Direct  ┄┄ Relay circuit  ·· Recovery / route candidate
+SELECTED · 02  direct · Enter for details
+Path  direct · QUIC · RTT 88ms
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+↑/↓ peer · Enter details · +/- zoom · 0 fit · Space running · V animation off · H history off · P ping · A ping all · C connect/new link · Y copy link · : co…

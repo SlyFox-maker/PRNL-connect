@@ -1,0 +1,14 @@
+# Renderer snapshot · synthetic one-peer fixture · PRNL_TUI_ASCII=1
+PRNL CONNECT  v0.5.14.2.1
+LOCAL · mmrQvmH
+ Overview    Peers    Routes    DHT    Events    Topology    Settings 
+─────────────────────────────────────────────────────────────────────────────
+NETWORK TOPOLOGY · YOU at center
+  .---.                                                                  .-.
+ (( Y ))----------------------------------------------------------------( o )
+  '---'                                                                  '-'
+  #01 · W8NQFYd
+  203.0.113.1:4001
+  DIRECT · QUIC · 75ms
+──────────────────────────────────────────────────────────────────────────────
+↑/↓ peer · Enter details · +/- zoom · 0 fit · Space running · V animation off…

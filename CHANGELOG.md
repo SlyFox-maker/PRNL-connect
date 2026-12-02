@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.14.2.1 — Adaptive TUI & Network Topology (Linux research candidate)
+
+- Update the displayed application version to `0.5.14.2.1`.
+- Keep the Overview focused on node state, participants, Control/Bootstrap, reachability, Recovery, Relay, and route candidates; retain detailed diagnostics in existing snapshots and detail views.
+- Adapt the circular topology graph to terminal dimensions with cell-aware collision checks, concentric peer rings, paging, complete peer endpoints, ASCII fallback, and selected-peer retention across resize.
+- Distinguish authenticated Direct and Circuit Relay connections, show relay intermediates only when confirmed by the local connection snapshot, and highlight the selected route without claiming general multi-hop forwarding.
+- Add renderer and layout regression coverage. No core, protocol, dependency, or network-behavior changes.
+- Record local Direct and Circuit Relay v2 scenarios, validation results, screenshot limitation, and text snapshots in [the Linux stage report](docs/adaptive-tui-linux-v0.5.14.2.1.md).
+
 ## v0.5.14.1 — Universal Clipboard & Invite UX (research candidate)
 
 - Update the displayed application version to `0.5.14.1`.

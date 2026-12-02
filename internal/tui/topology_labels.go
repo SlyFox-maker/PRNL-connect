@@ -64,17 +64,27 @@ func (m model) topologyNodeLabel(item topologyNode, suffix string, width int) [3
 	width = max(1, width)
 	if item.local {
 		return [3]string{
-			padTopology(truncateText("YOU", width), width),
-			padTopology(truncateText(topologyLocalAddress(m.status), width), width),
-			padTopology("Local node", width),
+			"YOU",
+			"Local node",
+			"",
 		}
 	}
 	endpoint := topologyPeerEndpoint(item.info)
 	identity := fmt.Sprintf("#%02d · %s", item.number, suffix)
+	meta := topologyConnectionMeta(item.info, endpoint)
+	if relay := m.topologyRelayForPeer(item.id); relay != "" {
+		if relayNumber := m.peerNums[relay]; relayNumber > 0 {
+			meta = fmt.Sprintf("Via relay #%02d", relayNumber)
+		} else {
+			meta = "Via confirmed relay"
+		}
+	} else if item.relayPath {
+		meta = "Relay node"
+	}
 	return [3]string{
-		padTopology(truncateText(identity, width), width),
-		padTopology(truncateText(endpoint.address, width), width),
-		padTopology(truncateText(topologyConnectionMeta(item.info, endpoint), width), width),
+		identity,
+		endpoint.address,
+		meta,
 	}
 }
 

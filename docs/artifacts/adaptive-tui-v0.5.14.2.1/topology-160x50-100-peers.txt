@@ -1,0 +1,36 @@
+# Renderer snapshot · synthetic 100-peer fixture · paged view
+PRNL CONNECT  v0.5.14.2.1
+LOCAL · bprfPr5
+ Overview    Peers    Routes    DHT    Events    Topology    Settings 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+NETWORK TOPOLOGY · YOU centered ·   100 known · 100 connected · local view · ↑/↓ to page
+
+                                                                              ⢀
+                                                                           ⢀⠖⠉⠁⠉⠑⢆
+                                                                           ⢜  ●  ⢘⠄                                   ⢀
+                                      ⢀                                    ⠘⣄   ⢀⡜                                 ⡠⠊⠁⢁⠁⠉⠢⡀
+                                   ⢀⠖⠉⠁⠉⠑⢆                                   ⠉⠑⠉⠁                                ⢠⠊⢀⠖⠉⠁⠉⠑⢆⠈⢢
+                                   ⢜  ●  ⢘⠄                   #01 · 9ozYdKQ                                      ⢔ ⢜  *  ⢘⠄⢐⠄
+                                   ⠘⣄   ⢀⡜⠑⠒⠢⠤⣀⡀              203.0.113.1:4001                                ⣀⡠⠤⠰⡀⠘⣄   ⢀⡜ ⡰
+                                     ⠉⠑⠉⠁      ⠈⠉⠑⠒⠤⠤⣀⡀       DIRECT · QUIC · 75ms                     ⣀⡠⠤⠔⠒⠉⠉    ⠈⠢⡀⠉⠑⠉⠁⡠⠊
+                            #08 · vkuxGDX             ⠈⠉⠒⠒⠤⢄⣀⡀                ⢸                 ⣀⣀•⠔⠒⠊⠉             ⠈⠁⠑⠁⠉
+                     ⢀      203.0.113.8:4008                 ⠈⠉⠒⠢⠤⢄⣀          ⢀          ⢀⣀⠤⠤⠒⠊⠉            > #02 · uGfM1aC            ⢀
+                  ⢀⠖⠉⠁⠉⠑⢆   DIRECT · QUIC                           ⠉⠉⠒⠢⠤⣀⣀⢀⠖⠉⠁⠉⠑⢆⢀⣀⡠⠤⠒⠊⠉⠁                  203.0.113.2:4002        ⢀⠖⠉⠁⠉⠑⢆
+                  ⢜  ●  ⢘⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⢜  ◆  ⢘⠥⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤DIRECT · QUIC · 88ms⠤⠤⠤⠤⢜  ●  ⢘⠄
+                  ⠘⣄   ⢀⡜                                             ⣀⡠⠤⠒⠒⠘⣄   ⢀⡜⠑⠒⠢⠤⣀⡀                                            ⠘⣄   ⢀⡜
+                    ⠉⠑⠉⠁                                       ⣀⡠⠤⠔⠒⠉⠉       ⠉⠑⠉⠁      ⠈⠉⠑⠒⠤⠤⣀⡀                                       ⠉⠑⠉⠁
+           #07 · xyRLddX                                ⣀⣀⠤⠔⠒⠊⠉      YOU                      ⠈⠉⠒⠒⠤⢄⣀⡀                       #03 · kwNrj51
+           203.0.113.7:4007           ⢀          ⢀⣀⠤⠤⠒⠊⠉      #05 · waMnyRQ                          ⠈⠉⠒⠢⠤⢄⣀          ⢀      203.0.113.3:4003
+           DIRECT · QUIC           ⢀⠖⠉⠁⠉⠑⢆⢀⣀⡠⠤⠒⠊⠉⠁            203.0.113.5:4005                              ⠉⠉⠒⠢⠤⣀⣀⢀⠖⠉⠁⠉⠑⢆   DIRECT · QUIC
+                                   ⢜  ●  ⢘⠅                   DIRECT · QUIC · 127ms                                ⢜  ●  ⢘⠄
+                                   ⠘⣄   ⢀⡜                                    ⢀                                    ⠘⣄   ⢀⡜
+                                     ⠉⠑⠉⠁                                  ⢀⠖⠉⠁⠉⠑⢆                                   ⠉⠑⠉⠁
+                            #06 · Xb5w8tD                                  ⢜  ●  ⢘⠄                         #04 · VySPQt2
+                            203.0.113.6:4006                               ⠘⣄   ⢀⡜                          203.0.113.4:4004
+                            DIRECT · QUIC                                    ⠉⠑⠉⠁                           DIRECT · QUIC
+Legend  ── Direct  ┄┄ Relay circuit  ·· Recovery / route candidate
+Showing participants 1–8 of 100 · select peers with ↑/↓
+SELECTED · 02  direct · Enter for details
+Path  direct · QUIC · RTT 88ms
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+↑/↓ peer · Enter details · +/- zoom · 0 fit · Space running · V animation off · H history off · P ping · A ping all · C connect/new link · Y copy link · : co…

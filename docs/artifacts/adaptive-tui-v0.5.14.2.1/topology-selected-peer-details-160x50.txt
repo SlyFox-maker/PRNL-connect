@@ -1,0 +1,48 @@
+# Renderer snapshot · synthetic direct peer · selected details
+PRNL CONNECT  v0.5.14.2.1
+LOCAL · GLovkGH
+ Overview    Peers    Routes    DHT    Events    Topology    Settings 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+NETWORK TOPOLOGY · YOU centered ·   3 known · 3 connected · local view
+
+                                                                              ⢀
+                                                                           ⢀⠖⠉⠁⠉⠑⢆
+                                                                           ⢜  ●  ⢘⠄
+                                                                           ⠘⣄   ⢀⡜
+                                                                             ⠉⠑⠉⠁
+                                                              #01 · nWr6J9G
+                                                              203.0.113.1:4001
+                                                              DIRECT · QUIC · 75ms
+                                                                              ⢸
+                                                                              ⢀
+                                                                           ⢀⠖⠉⠁⠉⠑⢆
+                                                                          ⣀⢜  ◆  ⢘⣄⡀
+                                                              ⣀⣀⣀⠤⠤⠤⠒⠒⠒⠉⠉⠉ ⠘⣄   ⢀⡜ ⠈⠉⠉⠑⠒⠒⠢⠤⠤⢄⣀⣀⡀                               ⢀
+                             ⢀                   ⢀⣀⣀⡠⠤⠤⠤⠒⠒⠒⠉⠉⠉               ⠉⠑⠉⠁              ⠈⠉⠉⠑⠒⠒⠢⠤•⠤⣀⣀⣀                ⡠⠊⠁⢁⠁⠉⠢⡀
+                          ⢀⠖⠉⠁⠉⠑⢆    ⢀⣀⣀⡠⠤⠤⠔⠒⠒⠊⠉⠉⠁                   YOU                                    ⠉⠉⠉⠒⠒⠒⠤⠤⠤⣀⣀⣀  ⢠⠊⢀⠖⠉⠁⠉⠑⢆⠈⢢
+                          ⢜  ●  ⢘⠖⠊⠉⠉⠁                               local node                                         ⠉⠉⢔ ⢜  *  ⢘⠄⢐⠄
+                          ⠘⣄   ⢀⡜                                                                                         ⠰⡀⠘⣄   ⢀⡜ ⡰
+                            ⠉⠑⠉⠁                                                                                           ⠈⠢⡀⠉⠑⠉⠁⡠⠊
+             #03 · 6Wc93DJ                                                                                                   ⠈⠁⠑⠁⠉
+             203.0.113.3:4003                                                                                  > #02 · xQvFzFE
+             DIRECT · QUIC · 101ms                                                                             203.0.113.2:4002
+                                                                                                               DIRECT · QUIC · 88ms
+
+Legend  ── Direct  ┄┄ Relay circuit  ·· Recovery / route candidate
+SELECTED · 02  direct · Enter for details
+Peer ID
+12D3KooWRrmy3mFJYxJeda67KTp2afRNN5rmjKRdGMbxhxQvFzFE
+Roles            unknown
+Capabilities     unknown
+Control revision unknown
+Entry point      no
+Connection       Direct · QUIC ·  · open unknown
+Last success     unknown
+RTT              88ms · measurement time unavailable
+Reachability     unknown · no peer report
+Recovery         unknown
+Address source   unknown · unknown
+Address age      unknown
+Known addresses  none
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+↑/↓ peer · Enter details · +/- zoom · 0 fit · Space running · V animation off · H history off · P ping · A ping all · C connect/new link · Y copy link · : co…

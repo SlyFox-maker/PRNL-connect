@@ -1,8 +1,18 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 during v0.5.14.1 Universal Clipboard & Invite UX.
+Updated 2026-12-02 during v0.5.14.2.1 Adaptive TUI & Network Topology (Linux).
 
-## Current v0.5.14.1 stage
+## Current v0.5.14.2.1 stage
+
+- Current branch: `feature/adaptive-tui-linux`, based on `51b7fa94616268382e03f0af66a26cacc65d8878`. The base checkpoint is already local `main` and `origin/main`; this stage has not been merged or pushed. Do not merge, push, or release without separate authorization.
+- Linux TUI implementation keeps circular topology in all sizes, adds adaptive pages and concentric layout, full visible IP labels, selected-peer retention through resize, explicit ASCII fallback, and confirmed Direct/Relay edges. Overview is shorter and its scroll is bounded. Core snapshots and connectivity behavior are unchanged.
+- Local real-process coverage: one TUI Bootstrap plus four headless peers connected over loopback QUIC; direct Ping succeeded to all four. A separate three-Core A/B/D setup confirmed one Relay reservation, one circuit, A↔D relayed connection with Direct connections to B, Control synchronization, and bidirectional Ping. Diagnostic setup required an explicit local circuit-address hint for D; this did not trigger changes to Discovery or Recovery.
+- Synthetic layout coverage: 1, 3, 5, 10, 25, 50, and 100 peers, plus six terminal sizes from 40×15 through 160×50. Renderer artifacts are under `docs/artifacts/adaptive-tui-v0.5.14.2.1/`; these are text snapshots, not screenshots.
+- GNOME Terminal ran the TUI, but actual screenshot capture was denied (`AccessDenied: Screenshot is not allowed`); the available import capture saw only a 1×1 Shell overlay. Do not describe the snapshots as screenshots. Real screenshot review is still open.
+- `go test -p 1 ./internal/tui`, `go test -p 1 ./...`, `go vet -p 1 ./...`, Linux amd64 CGO-disabled build, Windows amd64 CGO-disabled cross-build, and `git diff --check` passed with persistent caches and `GOMAXPROCS=1 GOMEMLIMIT=450MiB`. No Race Detector run was needed: no new shared concurrent state or worker was introduced. Windows runtime and Windows CMD/PowerShell adaptation are deferred.
+- Detailed results and limitations are in `docs/adaptive-tui-linux-v0.5.14.2.1.md`. No dependency changed. The build output and temporary local profiles are task-owned; remove them after final verification. Existing DCUtR and NAT/CGNAT release blockers remain.
+
+## Previous v0.5.14.1 stage
 
 - Accepted v0.5.14 checkpoint `c1a0bff8354ce28bec67ca92f64398357584d47f` was fast-forwarded to `main` and pushed before this stage, with no history rewrite. The feature branch `feature/universal-clipboard-invite-ux` starts from that checkpoint. Do not merge, push, or release v0.5.14.1 without a separate authorization.
 - v0.5.14.1 keeps the network core and invite formats unchanged. Native clipboard copy requires exact readback; explicit OSC 52 is reported as unconfirmed; file export/import and Automation CLI stdin/stdout are the fallbacks. No dependency changed.

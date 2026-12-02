@@ -1,0 +1,35 @@
+# Renderer snapshot · synthetic 1-peer fixture · paged view
+PRNL CONNECT  v0.5.14.2.1
+LOCAL · UumEjQN
+ Overview    Peers    Routes    DHT    Events    Topology    Settings 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+NETWORK TOPOLOGY · YOU centered ·   1 known · 1 connected · local view
+
+
+
+
+
+
+
+
+
+                                                                              ⢀
+                                                                           ⡠⠊⠁⢁⠁⠉⠢⡀                                                    ⢀
+                                                                         ⢠⠊⢀⠖⠉⠁⠉⠑⢆⠈⢢                                                ⢀⠖⠉⠁⠉⠑⢆
+                                                                         ⢔ ⢜  ◆  ⢘⠄⢐⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⢜  ●  ⢘⠄
+                                                                         ⠰⡀⠘⣄   ⢀⡜ ⡰                                                ⠘⣄   ⢀⡜
+                                                                          ⠈⠢⡀⠉⠑⠉⠁⡠⠊                                                   ⠉⠑⠉⠁
+                                                                     YOU                                               #01 · 9nv53ZL
+                                                                     local node                                        203.0.113.1:4001
+                                                                                                                       DIRECT · QUIC · 75ms
+
+
+
+
+
+
+Legend  ── Direct  ┄┄ Relay circuit  ·· Recovery / route candidate
+SELECTED · YOU  local node
+Local identity and connectivity · Enter for details
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+↑/↓ peer · Enter details · +/- zoom · 0 fit · Space running · V animation off · H history off · P ping · A ping all · C connect/new link · Y copy link · : co…

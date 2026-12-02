@@ -1,0 +1,35 @@
+# Renderer snapshot · actual local relay Core Snapshot; transient Peer IDs anonymized
+PRNL CONNECT  v0.5.14.2.1
+LOCAL · W7BoEWR
+ Overview    Peers    Routes    DHT    Events    Topology    Settings 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+NETWORK TOPOLOGY · YOU centered ·   2 known · 2 connected · local view
+
+
+
+
+
+
+
+
+
+                                                                                                                                       ⢀
+                     ⢀                                                        ⢀                                                     ⡠⠊⠁⢁⠁⠉⠢⡀
+                  ⢀⠖⠉⠁⠉⠑⢆                                                  ⢀⠖⠉⠁⠉⠑⢆                                                ⢠⠊⢀⠖⠉⠁⠉⠑⢆⠈⢢
+                  ⢜  R  ⢘⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤•⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⢜  ◆  ⢘⠤⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⠠⢔ ⢜  *  ⢘⠄⢐⠄
+                  ⠘⣄   ⢀⡜                                                  ⠘⣄   ⢀⡜                                                ⠰⡀⠘⣄   ⢀⡜ ⡰
+                    ⠉⠑⠉⠁                                                     ⠉⠑⠉⠁                                                  ⠈⠢⡀⠉⠑⠉⠁⡠⠊
+     #02 · SM8xKem                                                   YOU                                                             ⠈⠁⠑⠁⠉
+     127.0.0.1:54374                                                 local node                                        > #01 · rDkXHVq
+     DIRECT · QUIC                                                                                                     Relay #02 · 127.0.0.1:54374
+     RELAY PATH                                                                                                        RELAY · QUIC · 578µs
+
+
+
+
+
+Legend  ── Direct  ┄┄ Relay circuit  ·· Recovery / route candidate
+SELECTED · 01  relay · Enter for details
+Path  relay · Relay · RTT 578µs
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+↑/↓ peer · Enter details · +/- zoom · 0 fit · Space running · V animation off · H history off · P ping · A ping all · C connect/new link · Y copy link · : co…

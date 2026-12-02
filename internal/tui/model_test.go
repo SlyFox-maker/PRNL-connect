@@ -233,10 +233,13 @@ func TestOverviewShowsReachabilityWithoutTreatingListenAsPublic(t *testing.T) {
 	core.snapshot.AddressReachability = []node.AddressReachability{{Address: address, Status: "unknown"}}
 	m := newModel(context.Background(), core, "0.5.1")
 	view := strings.Join(m.renderOverview(100), "\n")
-	for _, expected := range []string{"Network Reachability", "IPv4 Reachability", "IPv6 Reachability", "Last checked", "unknown · /ip4/127.0.0.1/tcp/4001/p2p", core.snapshot.PeerID.String()} {
+	for _, expected := range []string{"Network  ", "IPv4 private", "IPv6 unknown", "Participants  0 connected · 0 known"} {
 		if !strings.Contains(view, expected) {
 			t.Fatalf("overview missing %q: %s", expected, view)
 		}
+	}
+	if strings.Contains(view, "/ip4/127.0.0.1") || strings.Contains(view, core.snapshot.PeerID.String()) || strings.Contains(view, "public") {
+		t.Fatalf("Overview exposed an unverified listener as a public endpoint:\n%s", view)
 	}
 }
 
@@ -283,10 +286,13 @@ func TestOverviewSeparatesBoundObservedAndAdvertisedAddresses(t *testing.T) {
 	}
 	m := newModel(context.Background(), core, "0.5.0")
 	view := strings.Join(m.renderOverview(120), "\n")
-	for _, expected := range []string{"LISTENING ADDRESSES · local bind", listen, "OBSERVED EXTERNAL ADDRESSES · Identify · unconfirmed", observed, "global-looking", "ADVERTISED ADDRESSES · libp2p host.Addrs", "unconfirmed · /ip4/1.1.1.1/tcp/4001/p2p", core.snapshot.PeerID.String(), "libp2p advertised", "Automatic Port Mapping enabled · active", "NAT-PMP", "mapped · unverified"} {
-		if !strings.Contains(view, expected) {
-			t.Fatalf("overview missing %q: %s", expected, view)
+	for _, hidden := range []string{listen, observed, "global-looking", advertised, "NAT-PMP", "mapped · unverified"} {
+		if strings.Contains(view, hidden) {
+			t.Fatalf("Overview included technical address detail %q:\n%s", hidden, view)
 		}
+	}
+	if len(m.status.ListeningAddresses) != 1 || len(m.status.ObservedExternalAddresses) != 1 || len(m.status.AdvertisedAddresses) != 1 || m.status.PortMapping.ActiveMappings != 1 {
+		t.Fatal("overview cleanup altered the network Snapshot diagnostics")
 	}
 }
 
@@ -298,11 +304,15 @@ func TestOverviewScrollsOnShortTerminal(t *testing.T) {
 		t.Fatal("initial overview scroll should be at the top")
 	}
 	sendKey(&m, press(tea.KeyPgDown, ""))
-	if m.overviewScroll == 0 {
-		t.Fatal("PageDown did not scroll the Overview")
+	if m.overviewScroll != 0 {
+		t.Fatal("concise Overview scrolled despite fitting in a short terminal")
 	}
-	if len(visibleDetail(m.renderOverview(78), m.overviewScroll, max(1, m.height-9))) == 0 {
-		t.Fatal("short terminal overview produced no visible rows")
+	resizeTopologyModelForOverview := func(width, height int) {
+		m.width, m.height = width, height
+	}
+	resizeTopologyModelForOverview(80, 18)
+	if len(m.View().Content) == 0 || len(strings.Split(m.View().Content, "\n")) > m.height {
+		t.Fatal("short terminal Overview exceeded the terminal height")
 	}
 }
 
@@ -348,20 +358,18 @@ func TestHolePunchSnapshotAndMixedConnections(t *testing.T) {
 	core := testCore(testPeerID(t), node.PeerSummary{PeerID: id, Connected: true, ConnectionType: "Direct + Relayed", DirectConnections: 1, RelayedConnections: 1, UpgradeStatus: "DCUtR succeeded"})
 	core.snapshot.HolePunch = node.HolePunchSnapshot{Enabled: true, Attempts: 2, Successes: 1, Failures: 1, SetupFailures: 1, CandidateUnavailable: 1, DirectDialSuccesses: 1, DirectDialFailures: 2}
 	m := newModel(context.Background(), core, "0.5.3")
-	for view, expected := range map[string]string{
-		strings.Join(m.renderOverview(100), "\n"):        "Hole Punching",
-		strings.Join(m.renderPeerTable(100), "\n"):       "mixed",
-		strings.Join(m.renderPeerDetails(100, id), "\n"): "1 direct · 1 relayed",
-	} {
-		if !strings.Contains(view, expected) {
-			t.Fatalf("TUI missing %q: %s", expected, view)
-		}
-	}
 	overview := strings.Join(m.renderOverview(100), "\n")
-	for _, expected := range []string{"1 no candidate", "direct 1 ok / 2 failed"} {
-		if !strings.Contains(overview, expected) {
-			t.Fatalf("TUI diagnostics missing %q: %s", expected, overview)
-		}
+	if !strings.Contains(overview, "1 connected") || strings.Contains(overview, "Hole Punching") {
+		t.Fatalf("Overview is not concise or misreports participant count:\n%s", overview)
+	}
+	if peerTable := strings.Join(m.renderPeerTable(100), "\n"); !strings.Contains(peerTable, "mixed") {
+		t.Fatalf("peer table lost mixed connection state: %s", peerTable)
+	}
+	if details := strings.Join(m.renderPeerDetails(100, id), "\n"); !strings.Contains(details, "1 direct · 1 relayed") {
+		t.Fatalf("peer details lost direct/relay facts: %s", details)
+	}
+	if m.status.HolePunch.Attempts != 2 || m.status.HolePunch.Successes != 1 {
+		t.Fatal("hiding diagnostic counters altered the Snapshot")
 	}
 	setupEvent := formatEvent(time.Now(), node.Event{Kind: "hole-punch-candidate-unavailable", Err: errors.New("no public addresses")})
 	if !strings.Contains(setupEvent, "candidate unavailable") || !strings.Contains(setupEvent, "no public addresses") {
@@ -380,10 +388,13 @@ func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
 	m := newModel(context.Background(), core, "0.5.4")
 	overview := strings.Join(m.renderOverview(100), "\n")
 	settings := strings.Join(m.renderSettings(100), "\n")
-	for _, value := range []string{"2/6", "1/5", "3 reservations", "4 circuits", "global circuit admission limit reached", "7/40 connections"} {
-		if !strings.Contains(overview, value) {
-			t.Fatalf("overview missing %q: %s", value, overview)
+	for _, detail := range []string{"1/5", "3 reservations", "4 circuits", "global circuit admission limit reached", "7/40 connections"} {
+		if strings.Contains(overview, detail) {
+			t.Fatalf("Overview leaked detailed resource diagnostics %q:\n%s", detail, overview)
 		}
+	}
+	if !strings.Contains(overview, "2/6 circuits") || !strings.Contains(settings, "6 total · 2 per peer") || !strings.Contains(settings, "5 max") {
+		t.Fatalf("concise capacity status or detailed Settings were lost: overview=%s settings=%s", overview, settings)
 	}
 	for _, value := range []string{"RESTART TO CHANGE", "6 total · 2 per peer", "1h0m0s"} {
 		if !strings.Contains(settings, value) {
@@ -444,10 +455,8 @@ func TestCoordinateCommandUsesCoreAndRendersDiagnostics(t *testing.T) {
 	core.snapshot.Coordination = []coordination.Session{{ID: "session", Peer: targetID.String(), Coordinator: testPeerID(t).String(), State: coordination.StateScheduled, CandidateCount: 4, Transport: "quic-v1", Attempted: 1}}
 	m := newModel(context.Background(), core, "0.5.8")
 	view := strings.Join(m.renderOverview(120), "\n")
-	for _, want := range []string{"2 coordinators", "last scheduled", "quic-v1", "4 candidates"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("coordination overview missing %q: %s", want, view)
-		}
+	if !strings.Contains(view, "1 known") || strings.Contains(view, "2 coordinators") || strings.Contains(view, "last scheduled") {
+		t.Fatalf("Overview should show the connection summary, not protocol diagnostics:\n%s", view)
 	}
 	m.input.Set("coordinate 1")
 	cmd := m.submit()
@@ -480,10 +489,8 @@ func TestCoordinationRejectedRequestAppearsInOverviewAndEvents(t *testing.T) {
 	core.snapshot.Coordination = []coordination.Session{{ID: "failed", Peer: target.String(), State: coordination.StateFailed}}
 	m := newModel(context.Background(), core, "0.5.8")
 	view := strings.Join(m.renderOverview(140), "\n")
-	for _, want := range []string{"0 active", "sessions failed 1", "requests rejected 1", "loopback candidate rejected", "candidates rejected 1"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("coordination rejection diagnostics missing %q: %s", want, view)
-		}
+	if !strings.Contains(view, "0 connected · 1 known") || strings.Contains(view, "loopback candidate rejected") || strings.Contains(view, "requests rejected") {
+		t.Fatalf("Overview should be concise and keep request diagnostics out of the main view:\n%s", view)
 	}
 	line := formatEvent(time.Now(), node.Event{Kind: "coordination-rejected", PeerID: target, Err: context.DeadlineExceeded})
 	if !strings.Contains(line, "request rejected") || !strings.Contains(line, "deadline exceeded") {
@@ -535,8 +542,8 @@ func TestRecoveryDiagnosticsAndSuccessfulPathAreVisible(t *testing.T) {
 	}
 	m := newModel(context.Background(), core, "0.5.13.4")
 	view := strings.Join(m.renderOverview(100), "\n")
-	if !strings.Contains(view, "Recovery reason") || !strings.Contains(view, "libp2p UDP black-hole suppression") {
-		t.Fatalf("overview omitted classified Recovery reason: %s", view)
+	if !strings.Contains(view, "Recovery issue") || !strings.Contains(view, "dial refused") {
+		t.Fatalf("overview omitted the latest actionable Recovery issue: %s", view)
 	}
 	formatted := formatEvent(time.Now(), node.Event{Kind: "recovery-connected", PeerID: testPeerID(t), ConnectionDetail: "coordinated-quic · quic-v1"})
 	if !strings.Contains(formatted, "Recovery restored connection") || !strings.Contains(formatted, "coordinated-quic") {
@@ -546,10 +553,11 @@ func TestRecoveryDiagnosticsAndSuccessfulPathAreVisible(t *testing.T) {
 
 func TestRecoveryOverviewAndManualEntryPoint(t *testing.T) {
 	core := testCore(testPeerID(t))
-	core.snapshot.Recovery = node.RecoveryStatus{State: "retrying", Candidates: 2, LastError: "dial failed", NextAttempt: time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)}
+	nextAttempt := time.Now().Add(3 * time.Minute)
+	core.snapshot.Recovery = node.RecoveryStatus{State: "retrying", Candidates: 2, LastError: "dial failed", NextAttempt: nextAttempt}
 	m := newModel(context.Background(), core, "0.4.0")
 	view := strings.Join(m.renderOverview(100), "\n")
-	for _, want := range []string{"retrying", "2 candidates", "dial failed", "12:30:00"} {
+	for _, want := range []string{"retrying", "2 candidates", "dial failed", "next retry " + nextAttempt.Local().Format("15:04")} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("recovery overview is missing %q: %s", want, view)
 		}
@@ -820,7 +828,8 @@ func TestOverviewShowsUnknownNetworkGenerationWithoutInventingAChange(t *testing
 	core.snapshot.Network = node.NetworkStatus{State: "route-selected", IPv4Route: "selected", IPv6Route: "not selected", Generation: 1, Monitoring: "active"}
 	m := newModel(context.Background(), core, "0.5.11.4")
 	view := strings.Join(m.renderOverview(120), "\n")
-	if !strings.Contains(view, "Network generation   1") || !strings.Contains(view, "Last network change   — · —") || !strings.Contains(view, "IPv4 route selection  selected") || !strings.Contains(view, "IPv6 route selection  not selected") {
+	plainView := ansiEscapePattern.ReplaceAllString(view, "")
+	if strings.Contains(strings.ToLower(plainView), "generation") || strings.Contains(plainView, "last network change") || !strings.Contains(plainView, "Network  unknown") || m.status.Network.Generation != 1 {
 		t.Fatalf("initial network snapshot claimed a change that has not occurred:\n%s", view)
 	}
 }
@@ -842,6 +851,15 @@ func TestViewAdaptsToSmallTerminal(t *testing.T) {
 				t.Errorf("view line %d has width %d, terminal width is %d: %q", i+1, lineWidth, m.width, line)
 			}
 		}
+	}
+}
+
+func TestHeaderKeepsFullPeerIDOutOfTheMainView(t *testing.T) {
+	id := testPeerID(t)
+	m := newModel(context.Background(), testCore(id), "0.5.14.2.1")
+	header := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderHeader(100), "\n"), "")
+	if strings.Contains(header, id.String()) || !strings.Contains(header, "LOCAL · ") || !strings.Contains(header, topologySuffixes([]peer.ID{id})[id]) {
+		t.Fatalf("header should show a compact local suffix, with full identity in details/diagnostics:\n%s", header)
 	}
 }
 
@@ -909,7 +927,7 @@ func TestOverviewShowsRegistryRoutesRolesAndControl(t *testing.T) {
 	core.snapshot.Routes = []node.RouteSummary{{Route: node.RouteCandidate{Destination: first.String(), NextHop: first.String()}, Status: "direct"}}
 	m := newModel(context.Background(), core, "0.3.4")
 	text := strings.Join(m.renderOverview(100), "\n")
-	for _, expected := range []string{"2 known", "1 directly connected", "1 candidates", "peer, bootstrap", "Control", "active"} {
+	for _, expected := range []string{"1 connected · 2 known", "1 candidates", "peer, bootstrap", "Control", "not configured"} {
 		if !strings.Contains(text, expected) {
 			t.Errorf("overview missing %q:\n%s", expected, text)
 		}
@@ -1591,8 +1609,8 @@ func TestOverviewSeparatesConfiguredAndActiveListeners(t *testing.T) {
 	core.snapshot.ListeningAddresses = []string{"/ip4/0.0.0.0/udp/45678/quic-v1/p2p/12D3KooWJ5Hh5N5hYkmjSb2yQx4NK5XGt4sZ1Y5y1Y9Jx6t6g4xV"}
 	m := newModel(context.Background(), core, "0.5.7")
 	view := strings.Join(m.renderOverview(100), "\n")
-	if !strings.Contains(view, "CONFIGURED LISTEN ADDRESSES") || !strings.Contains(view, "/udp/0/quic-v1") || !strings.Contains(view, "ACTIVE LISTENING ADDRESSES") || !strings.Contains(view, "/udp/45678/quic-v1") {
-		t.Fatalf("overview does not distinguish configured from active listener addresses:\n%s", view)
+	if strings.Contains(view, "/udp/0/quic-v1") || strings.Contains(view, "/udp/45678/quic-v1") || len(m.status.ConfiguredListenAddresses) != 1 || len(m.status.ListeningAddresses) != 1 {
+		t.Fatalf("Overview exposed listener diagnostics or Snapshot data changed:\n%s", view)
 	}
 }
 
@@ -1604,10 +1622,13 @@ func TestOverviewExplainsAutomaticServiceEligibility(t *testing.T) {
 	core.snapshot.STUN.PolicyReason = "waiting for per-address AutoNAT confirmation of a public UDP/QUIC endpoint"
 	m := newModel(context.Background(), core, "0.5.10")
 	view := strings.Join(m.renderOverview(120), "\n")
-	for _, text := range []string{"Relay Auto eligibility", "waiting for confirmed public reachability", "STUN public UDP paths 0 confirmed", "waiting for per-address AutoNAT confirmation"} {
-		if !strings.Contains(view, text) {
-			t.Errorf("Overview is missing %q:\n%s", text, view)
+	for _, detail := range []string{"Relay Auto eligibility", "waiting for confirmed public reachability", "STUN public UDP paths", "waiting for per-address AutoNAT confirmation"} {
+		if strings.Contains(view, detail) {
+			t.Errorf("concise Overview leaked service policy diagnostics %q:\n%s", detail, view)
 		}
+	}
+	if m.status.Relay.PolicyReason == "" || m.status.STUN.PolicyReason == "" {
+		t.Fatal("policy diagnostics were removed from the network Snapshot")
 	}
 	if event := formatEvent(time.Now(), node.Event{Kind: "relay-policy-wait", Err: errors.New("resource threshold reached")}); !strings.Contains(event, "resource threshold reached") {
 		t.Fatalf("Relay policy wait reason is missing from Events: %s", event)

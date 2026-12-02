@@ -1,6 +1,8 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.14.1 is a local research candidate focused on universal clipboard and invitation workflows. It builds on the v0.5.14 connectivity validation checkpoint and does not change the connectivity core, invite wire formats, or network mechanisms. Native clipboard writes are verified by reading the value back; OSC 52 is an explicit, unconfirmed terminal request with a conservative payload limit; create-only file export and Automation CLI raw output provide fallbacks. This is not a production release. The prior v0.5.14 connectivity report records a limited Arch↔Pornaul VM Direct QUIC/restart-recovery run, does not generalize to NAT/CGNAT, and leaves DCUtR as a release blocker. See the [Universal Clipboard & Invite UX report](docs/universal-clipboard-v0.5.14.1.md), [v0.5.14 Connectivity Core validation report](docs/connectivity-final-validation-v0.5.14.md), and [NAT Behavior Profiling report](docs/nat-behavior-profiling-v0.5.13.6.md).
+PRNL CONNECT v0.5.14.2.1 is a Linux-focused research candidate for adaptive terminal layout and network topology visualization. It keeps the round-node graph at narrow terminal sizes, adapts paging and node placement, distinguishes confirmed Direct and Circuit Relay paths, and keeps the Overview concise. The stage does not change the connectivity core, invite formats, or network mechanisms. It is not a production release. See the [Adaptive TUI & Network Topology report](docs/adaptive-tui-linux-v0.5.14.2.1.md) and its [terminal renderer snapshots](docs/artifacts/adaptive-tui-v0.5.14.2.1/).
+
+The stage is based on accepted checkpoint `51b7fa94616268382e03f0af66a26cacc65d8878` from v0.5.14.1 and is being developed on `feature/adaptive-tui-linux`. No merge or push is included. The prior connectivity evidence remains limited to tested paths; it does not generalize to NAT/CGNAT, and DCUtR remains a release blocker. See the [Universal Clipboard & Invite UX report](docs/universal-clipboard-v0.5.14.1.md), [v0.5.14 Connectivity Core validation report](docs/connectivity-final-validation-v0.5.14.md), and [NAT Behavior Profiling report](docs/nat-behavior-profiling-v0.5.13.6.md).
 
 The accepted v0.5.14 checkpoint is `c1a0bff8354ce28bec67ca92f64398357584d47f`. The current local stage is `feature/universal-clipboard-invite-ux`; it adds no dependency and leaves connectivity behavior unchanged.
 
@@ -65,7 +67,7 @@ go build -o pornaul.exe ./cmd/pornaul
 ./pornaul.exe
 ```
 
-The v0.5.14.1 portable Windows amd64 research build is `dist/pornaul-v0.5.14.1-universal-clipboard-windows-amd64.exe` (42,688,512 bytes; SHA-256 `37c5cc46052467402d62c49f0bd0965a3111a04b082dfedc6395cf52ce6de690`). It is a `CGO_ENABLED=0` console cross-build and imports Windows system libraries only; physical Windows keyboard and clipboard behavior remain unverified. Older binaries remain unchanged. See [Windows portable testing](docs/windows-portable-testing.md). Do not distribute this research candidate as a release.
+The v0.5.14.1 portable Windows amd64 research build is `dist/pornaul-v0.5.14.1-universal-clipboard-windows-amd64.exe` (42,688,512 bytes; SHA-256 `37c5cc46052467402d62c49f0bd0965a3111a04b082dfedc6395cf52ce6de690`). It is a `CGO_ENABLED=0` console cross-build and imports Windows system libraries only; physical Windows keyboard and clipboard behavior remain unverified. The v0.5.14.2.1 adaptive TUI work is Linux-only: a Windows amd64 cross-build passed, but no Windows artifact from this stage is being distributed and Windows runtime adaptation is deferred. Older binaries remain unchanged. See [Windows portable testing](docs/windows-portable-testing.md). Do not distribute this research candidate as a release.
 
 ## Startup wizard
 
