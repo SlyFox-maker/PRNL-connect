@@ -151,6 +151,156 @@ func TestInteractiveInviteRoundTripConnectsTwoNodesWithoutCoordinator(t *testing
 	}
 }
 
+func TestInteractiveInviteV2ConnectsAfterTwoManualExchanges(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	start := func(key libcrypto.PrivKey, blocked peer.ID) *Node {
+		t.Helper()
+		n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, BlockDirectPeer: blocked.String(), STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+			Version: "v0.5.13.4.4"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := start(keyA, idB), start(keyB, idA)
+	inviteURI, issued, err := a.CreateInteractiveInviteV2(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued.ProtocolVersion != invite.InteractiveSessionV2Schema || issued.ExpiresAt.Sub(issued.IssuedAt) != invite.InteractiveSessionV2MaxLifetime {
+		t.Fatalf("v2 session was not long-lived: %+v", issued)
+	}
+	acceptURI, accepted, err := b.AcceptInteractiveInviteV2(ctx, inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted.ProtocolVersion != invite.InteractiveSessionV2Schema || accepted.InteractionDeadline.IsZero() {
+		t.Fatalf("v2 Accept did not expose an interaction deadline: %+v", accepted)
+	}
+	if _, _, err := a.ImportInteractiveAcceptV2(ctx, acceptURI); err != nil {
+		t.Fatal(err)
+	}
+	validated := func(n *Node) bool {
+		for _, session := range n.interactiveSnapshot() {
+			if session.ID == issued.ID {
+				return session.ControlValidated && (session.State == "connected direct" || session.State == "connected via relay")
+			}
+		}
+		return false
+	}
+	deadline := time.NewTimer(30 * time.Second)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer deadline.Stop()
+	defer ticker.Stop()
+	for !a.Connected(idB) || !b.Connected(idA) || !validated(a) || !validated(b) {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("two-exchange v2 session did not connect: A=%+v B=%+v; %v", a.interactiveSnapshot(), b.interactiveSnapshot(), ctx.Err())
+		case <-deadline.C:
+			t.Fatalf("two-exchange v2 session timed out: A=%+v B=%+v", a.interactiveSnapshot(), b.interactiveSnapshot())
+		case <-ticker.C:
+		}
+	}
+	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
+		t.Fatal("v2 session did not establish direct connections")
+	}
+	if _, err := a.Ping(ctx, idB); err != nil {
+		t.Fatalf("Ping over v2 session: %v", err)
+	}
+	initiatorSession := a.interactiveSnapshot()[0]
+	if !initiatorSession.ControlValidated || initiatorSession.FailureStage != "" {
+		t.Fatalf("successful session did not record Control and Ping validation: %+v", initiatorSession)
+	}
+	var localCandidate, remoteCandidate bool
+	for _, candidate := range a.InteractiveCandidateSnapshot(time.Now()) {
+		localCandidate = localCandidate || candidate.SessionID == initiatorSession.ID && candidate.Side == "local" && candidate.Source != ""
+		remoteCandidate = remoteCandidate || candidate.SessionID == initiatorSession.ID && candidate.Side == "remote" && candidate.Source != ""
+	}
+	if !localCandidate || !remoteCandidate {
+		t.Fatalf("structured diagnostics omitted signed local or remote candidate provenance: local=%t remote=%t", localCandidate, remoteCandidate)
+	}
+	updateURI, _, err := a.RefreshInteractiveSessionV2(ctx, initiatorSession.ID)
+	if err != nil {
+		t.Fatalf("refresh candidate set in the same session: %v", err)
+	}
+	if _, err := b.ApplyInteractiveCandidateUpdateV2(updateURI); err != nil {
+		t.Fatalf("apply signed candidate update: %v", err)
+	}
+	if _, err := b.ApplyInteractiveCandidateUpdateV2(updateURI); err == nil {
+		t.Fatal("replayed candidate update was accepted")
+	}
+}
+
+func TestInteractiveV2StaleInviteRefreshesCandidatesWithoutNewSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	start := func(key libcrypto.PrivKey, blocked peer.ID) *Node {
+		t.Helper()
+		n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, BlockDirectPeer: blocked.String(), STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+			Version: "v0.5.13.4.4"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := start(keyA, idB), start(keyB, idA)
+	state, err := a.localInteractiveState(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Candidates[0].ExpiresAt = time.Now().Add(time.Second).UnixMilli()
+	now := time.Now()
+	inviteValue, err := invite.SignInteractiveInviteV2(keyA, strings.Repeat("c", 32), state, now,
+		now.Add(invite.InteractiveSessionV2MaxLifetime), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := invite.InteractiveSession{ID: inviteValue.SessionID, ProtocolVersion: invite.InteractiveSessionV2Schema,
+		PeerID: idA.String(), Direction: "initiator", State: "awaiting accept", IssuedAt: now,
+		InteractionDeadline: now.Add(invite.InteractiveInteractionTimeout), ExpiresAt: time.UnixMilli(inviteValue.ExpiresAt),
+		CandidateFreshUntil: latestCandidateFreshUntil(state), UpdatedAt: now}
+	if err := a.storeInteractiveEntry(inviteValue.SessionID, &interactiveSessionEntry{view: view, inviteV2: &inviteValue, localV2State: cloneInteractiveState(&state)}, now); err != nil {
+		t.Fatal(err)
+	}
+	uri, err := invite.FormatInteractiveInviteV2URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitInteractive(ctx, 1200*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV2(ctx, uri)
+	if err != nil {
+		t.Fatalf("responder did not accept an in-session refreshable Invite: %v", err)
+	}
+	updateURI, session, err := a.ImportInteractiveAcceptV2(ctx, acceptURI)
+	if err != nil {
+		t.Fatalf("initiator did not automatically refresh stale candidates: %v", err)
+	}
+	if updateURI == "" || session.ID != inviteValue.SessionID {
+		t.Fatalf("expired candidates did not produce a same-session update: update=%t session=%s", updateURI != "", session.ID)
+	}
+	if _, err := b.ApplyInteractiveCandidateUpdateV2(updateURI); err != nil {
+		t.Fatalf("responder rejected fresh signed candidates: %v", err)
+	}
+	for !a.Connected(idB) || !b.Connected(idA) {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("refreshed session did not connect: A=%+v B=%+v; %v", a.interactiveSnapshot(), b.interactiveSnapshot(), ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func TestInteractiveSessionCancellationIsBounded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

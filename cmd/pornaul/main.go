@@ -18,15 +18,31 @@ import (
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/localapi"
 	"github.com/pornaul/pornaul/internal/node"
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.13.4.3"
+const version = "0.5.13.4.4"
 
 func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(args) > 0 && args[0] == "daemon" && len(args) > 1 && args[1] == "start" {
+		cfg, err := daemonStartupConfig(args[2:])
+		if err != nil {
+			return err
+		}
+		cfg.Headless = true
+		cfg.Daemon = true
+		if cfg.Profile == "" {
+			return errors.New("daemon start requires a named profile; pass -profile <name>")
+		}
+		return startConfigured(ctx, cfg)
+	}
+	if len(args) > 0 && isAutomationCommand(args[0]) {
+		return runAutomationCLI(ctx, args)
+	}
 	if len(args) == 0 {
 		cfg, configured, err := resolveNoArgumentStartup()
 		if err != nil {
@@ -57,6 +73,60 @@ func run(args []string) error {
 		return runStartupWizardForProfileConflict(ctx, cfg.Profile)
 	}
 	return err
+}
+
+func daemonStartupConfig(args []string) (config.Config, error) {
+	profile, onlyProfile := "", true
+	for index := 0; index < len(args); index++ {
+		value := args[index]
+		switch {
+		case value == "-profile" || value == "--profile":
+			if index+1 >= len(args) || profile != "" {
+				return config.Config{}, errors.New("daemon start requires one named profile")
+			}
+			index++
+			profile = args[index]
+		case strings.HasPrefix(value, "-profile=") || strings.HasPrefix(value, "--profile="):
+			if profile != "" {
+				return config.Config{}, errors.New("daemon start requires one named profile")
+			}
+			profile = strings.SplitN(value, "=", 2)[1]
+		default:
+			onlyProfile = false
+		}
+	}
+	if onlyProfile {
+		if profile == "" {
+			saved, found, err := config.LoadStartupConfig()
+			if err != nil {
+				return config.Config{}, err
+			}
+			if !found {
+				return config.Config{}, errors.New("daemon start needs a saved profile or -profile <name>")
+			}
+			saved.Daemon = true
+			return saved, nil
+		}
+		saved, found, err := config.LoadProfile(profile)
+		if err != nil {
+			return config.Config{}, err
+		}
+		if !found {
+			return config.Config{}, fmt.Errorf("profile %q has no saved startup configuration; configure it once in the Startup Wizard first", profile)
+		}
+		saved.Profile = profile
+		saved.Daemon = true
+		return saved, nil
+	}
+	cfg, err := config.Parse(args)
+	if err != nil {
+		return config.Config{}, fmt.Errorf("configuration: %w", err)
+	}
+	if cfg.Profile == "" {
+		return config.Config{}, errors.New("daemon start requires a named profile; pass -profile <name>")
+	}
+	cfg.Daemon = true
+	return cfg, nil
 }
 
 func resolveNoArgumentStartup() (config.Config, bool, error) {
@@ -136,6 +206,8 @@ func runStartupWizardForProfileConflict(ctx context.Context, profile string) err
 }
 
 func startConfigured(ctx context.Context, cfg config.Config) error {
+	nodeCtx, cancelNode := context.WithCancel(ctx)
+	defer cancelNode()
 	if cfg.NetworkID == "" {
 		cfg.NetworkID = config.NetworkID
 	}
@@ -187,7 +259,7 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	startNode := func(listenAddresses []string) (*node.Node, error) {
-		return node.StartWithOptions(ctx, key, node.Options{
+		return node.StartWithOptions(nodeCtx, key, node.Options{
 			ListenAddresses:     listenAddresses,
 			PortMappingMode:     cfg.PortMappingMode,
 			Bootstrap:           cfg.Bootstrap,
@@ -241,15 +313,55 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 		}
 	}
 	defer peer.Close()
+	controlDir := filepath.Dir(cfg.IdentityPath)
+	if cfg.Profile != "" {
+		controlDir, err = config.ProfileDir(cfg.Profile)
+		if err != nil {
+			return err
+		}
+	}
+	apiServer, err := localapi.Listen(controlDir, automationHandler(peer, cancelNode))
+	if err != nil {
+		return fmt.Errorf("start local control API: %w", err)
+	}
+	defer apiServer.Close()
+	apiErr := make(chan error, 1)
+	apiDone := make(chan struct{})
+	go func() {
+		defer close(apiDone)
+		err := apiServer.Serve(nodeCtx)
+		apiErr <- err
+		if err != nil {
+			cancelNode()
+		}
+	}()
+	defer func() {
+		cancelNode()
+		_ = apiServer.Close()
+		<-apiDone
+	}()
+	if cfg.Daemon {
+		fmt.Printf("PRNL CONNECT v%s daemon running · Peer ID: %s\n", version, peer.PeerID())
+		fmt.Printf("Local control endpoint: %s\n", apiServer.Endpoint())
+		select {
+		case <-nodeCtx.Done():
+			return nil
+		case err := <-apiErr:
+			if err != nil {
+				return err
+			}
+			return errors.New("local control API stopped unexpectedly")
+		}
+	}
 	if !cfg.Headless && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
-		if err := tui.Run(ctx, peer, version, cfg); errors.Is(err, tui.ErrReturnToWizard) {
+		if err := tui.Run(nodeCtx, peer, version, cfg); errors.Is(err, tui.ErrReturnToWizard) {
 			return tui.ErrReturnToWizard
 		} else if err != nil {
 			return err
 		}
 		return peer.Close()
 	}
-	return runHeadless(ctx, peer, cfg)
+	return runHeadless(nodeCtx, peer, cfg)
 }
 
 func runHeadless(ctx context.Context, peer *node.Node, cfg config.Config) error {
@@ -838,6 +950,13 @@ func logEvents(ctx context.Context, peer *node.Node, events <-chan node.Event) {
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		var automationErr *automationExitError
+		if errors.As(err, &automationErr) {
+			if !automationErr.printed {
+				fmt.Fprintln(os.Stderr, "pornaul:", automationErr.err)
+			}
+			os.Exit(automationErr.code)
+		}
 		fmt.Fprintln(os.Stderr, "Pornaul:", err)
 		os.Exit(1)
 	}

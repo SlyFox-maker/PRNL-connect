@@ -1,0 +1,657 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/pornaul/pornaul/internal/config"
+	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/localapi"
+	"github.com/pornaul/pornaul/internal/node"
+)
+
+type automationExitError struct {
+	code    int
+	err     error
+	printed bool
+}
+
+func (e *automationExitError) Error() string { return e.err.Error() }
+func (e *automationExitError) Unwrap() error { return e.err }
+
+type automationOptions struct {
+	profile string
+	input   string
+	output  string
+	json    bool
+	timeout time.Duration
+}
+
+func isAutomationCommand(value string) bool {
+	switch value {
+	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "events", "stun":
+		return true
+	default:
+		return false
+	}
+}
+
+func automationHandler(core *node.Node, stop func()) localapi.Handler {
+	return func(ctx context.Context, request localapi.Request) localapi.Response {
+		failure := func(code string, err error) localapi.Response {
+			if err == nil {
+				err = errors.New("operation failed")
+			}
+			return localapi.Response{OK: false, Code: code, Error: err.Error()}
+		}
+		ok := func(data any) localapi.Response { return localapi.Response{OK: true, Data: data} }
+		args := request.Args
+		switch request.Command {
+		case "daemon.stop":
+			return localapi.Response{OK: true, Data: map[string]string{"status": "stopping"}, After: func() {
+				if stop != nil {
+					stop()
+				}
+			}}
+		case "status", "daemon.status":
+			return ok(core.Snapshot())
+		case "peers":
+			return ok(core.Snapshot().KnownPeers)
+		case "connections":
+			var connected []node.PeerSummary
+			for _, peer := range core.Snapshot().KnownPeers {
+				if peer.Connected {
+					connected = append(connected, peer)
+				}
+			}
+			return ok(connected)
+		case "connect", "disconnect", "ping":
+			if len(args) != 1 {
+				return failure("usage", fmt.Errorf("%s requires one Peer ID", request.Command))
+			}
+			id, err := peer.Decode(args[0])
+			if err != nil {
+				return failure("invalid_peer_id", err)
+			}
+			switch request.Command {
+			case "connect":
+				if err := core.Connect(ctx, id); err != nil {
+					return failure("connect_failed", err)
+				}
+				return ok(map[string]any{"peer_id": id.String(), "connected": core.Connected(id)})
+			case "disconnect":
+				if err := core.Disconnect(id); err != nil {
+					return failure("disconnect_failed", err)
+				}
+				return ok(map[string]any{"peer_id": id.String(), "connected": core.Connected(id)})
+			default:
+				rtt, err := core.Ping(ctx, id)
+				if err != nil {
+					return failure("ping_failed", err)
+				}
+				return ok(map[string]any{"peer_id": id.String(), "rtt_ms": float64(rtt) / float64(time.Millisecond)})
+			}
+		case "invite.create":
+			version := "v2"
+			if len(args) > 1 {
+				return failure("usage", errors.New("invite create accepts optional v1 or v2"))
+			}
+			if len(args) == 1 {
+				version = strings.ToLower(args[0])
+			}
+			if version == "v1" {
+				token, session, err := core.CreateInteractiveInviteContext(ctx)
+				if err != nil {
+					return failure("invite_create_failed", err)
+				}
+				return ok(map[string]any{"token": token, "session": session})
+			}
+			if version != "v2" {
+				return failure("usage", errors.New("invite version must be v1 or v2"))
+			}
+			token, session, err := core.CreateInteractiveInviteV2(ctx)
+			if err != nil {
+				return failure("invite_create_failed", err)
+			}
+			return ok(map[string]any{"token": token, "session": session})
+		case "invite.accept":
+			if request.Input == "" {
+				return failure("usage", errors.New("invite accept requires an input token"))
+			}
+			if invite.InteractiveV2MessageType(request.Input) == "invite" {
+				token, session, err := core.AcceptInteractiveInviteV2(ctx, request.Input)
+				if err != nil {
+					return failure("invite_rejected", err)
+				}
+				return ok(map[string]any{"token": token, "session": session})
+			}
+			token, session, err := core.AcceptInteractiveInviteContext(ctx, request.Input)
+			if err != nil {
+				return failure("invite_rejected", err)
+			}
+			return ok(map[string]any{"token": token, "session": session})
+		case "invite.confirm":
+			if request.Input == "" {
+				return failure("usage", errors.New("invite confirm requires an Accept token"))
+			}
+			token, session, err := core.ConfirmInteractiveAccept(request.Input)
+			if err != nil {
+				return failure("invite_confirm_failed", err)
+			}
+			return ok(map[string]any{"token": token, "session": session})
+		case "invite.connect":
+			if request.Input == "" {
+				return failure("usage", errors.New("invite connect requires an Accept or Confirm token"))
+			}
+			switch invite.InteractiveV2MessageType(request.Input) {
+			case "accept":
+				update, session, err := core.ImportInteractiveAcceptV2(ctx, request.Input)
+				if err != nil {
+					return failure("invite_connect_failed", err)
+				}
+				return ok(map[string]any{"candidate_update": update, "session": session})
+			case "candidate-update":
+				session, err := core.ApplyInteractiveCandidateUpdateV2(request.Input)
+				if err != nil {
+					return failure("candidate_update_failed", err)
+				}
+				return ok(map[string]any{"session": session})
+			default:
+				session, err := core.StartInteractiveConnection(ctx, request.Input)
+				if err != nil {
+					return failure("invite_connect_failed", err)
+				}
+				return ok(map[string]any{"session": session})
+			}
+		case "invite.update":
+			if request.Input == "" || invite.InteractiveV2MessageType(request.Input) != "candidate-update" {
+				return failure("usage", errors.New("invite update requires a v2 candidate-update token"))
+			}
+			session, err := core.ApplyInteractiveCandidateUpdateV2(request.Input)
+			if err != nil {
+				return failure("candidate_update_failed", err)
+			}
+			return ok(session)
+		case "session.status":
+			return ok(core.Snapshot().InteractiveSessions)
+		case "session.cancel":
+			if len(args) != 1 {
+				return failure("usage", errors.New("session cancel requires a session ID"))
+			}
+			if !core.CancelInteractiveSession(args[0]) {
+				return failure("session_not_cancellable", errors.New("no cancellable interactive session has that ID"))
+			}
+			return ok(map[string]string{"session_id": args[0], "state": "cancelled"})
+		case "session.refresh":
+			if len(args) != 1 {
+				return failure("usage", errors.New("session refresh requires a v2 session ID"))
+			}
+			token, session, err := core.RefreshInteractiveSessionV2(ctx, args[0])
+			if err != nil {
+				return failure("candidate_refresh_failed", err)
+			}
+			return ok(map[string]any{"token": token, "session": session})
+		case "diagnostics":
+			return ok(buildDiagnosticExport(core))
+		case "events":
+			limit, err := parseEventLimit(args)
+			if err != nil {
+				if len(args) > 1 {
+					return failure("usage", err)
+				}
+				return failure("invalid_limit", err)
+			}
+			return ok(core.RecentEvents(limit))
+		case "stun.status":
+			snapshot := core.Snapshot()
+			return ok(map[string]any{"distributed": snapshot.STUN, "external": snapshot.ExternalSTUN})
+		case "stun.external":
+			if err := core.RequestExternalSTUN(ctx); err != nil {
+				return failure("stun_failed", err)
+			}
+			return ok(core.Snapshot().ExternalSTUN)
+		case "wait.peer-connected":
+			if len(args) != 1 {
+				return failure("usage", errors.New("wait peer-connected requires a Peer ID"))
+			}
+			id, err := peer.Decode(args[0])
+			if err != nil {
+				return failure("invalid_peer_id", err)
+			}
+			ticker := time.NewTicker(200 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if core.Connected(id) {
+					return ok(map[string]any{"peer_id": id.String(), "connected": true})
+				}
+				select {
+				case <-ctx.Done():
+					return failure("wait_timeout", ctx.Err())
+				case <-ticker.C:
+				}
+			}
+		default:
+			return failure("unknown_command", fmt.Errorf("unknown control command %q", request.Command))
+		}
+	}
+}
+
+func parseEventLimit(args []string) (int, error) {
+	limit := 50
+	if len(args) > 1 {
+		return 0, errors.New("events accepts at most one limit")
+	}
+	if len(args) == 1 {
+		parsed, err := strconv.Atoi(args[0])
+		if err != nil || parsed < 1 || parsed > 200 {
+			return 0, errors.New("event limit must be an integer between 1 and 200")
+		}
+		limit = parsed
+	}
+	return limit, nil
+}
+
+type candidateDiagnostic struct {
+	PeerID           string    `json:"peer_id"`
+	Address          string    `json:"multiaddress"`
+	Transport        string    `json:"transport"`
+	Family           string    `json:"family"`
+	Source           string    `json:"source"`
+	Verification     string    `json:"verification"`
+	ObservedAt       time.Time `json:"observed_at"`
+	Age              string    `json:"age"`
+	RemainingTTL     string    `json:"remaining_ttl"`
+	SocketID         string    `json:"socket_id,omitempty"`
+	SocketGeneration uint64    `json:"socket_generation,omitempty"`
+}
+
+type interactiveCandidateDiagnostic struct {
+	SessionID         string    `json:"session_id"`
+	Direction         string    `json:"invite_direction"`
+	Side              string    `json:"side"`
+	PeerID            string    `json:"peer_id"`
+	Address           string    `json:"multiaddress"`
+	Transport         string    `json:"transport"`
+	Family            string    `json:"family"`
+	Source            string    `json:"source"`
+	Claim             string    `json:"claim"`
+	ObservedAt        time.Time `json:"observed_at"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	Age               string    `json:"age"`
+	RemainingTTL      string    `json:"remaining_ttl"`
+	Sequence          uint64    `json:"sequence,omitempty"`
+	NetworkGeneration uint64    `json:"network_generation,omitempty"`
+	SocketGeneration  uint64    `json:"socket_generation,omitempty"`
+}
+
+func buildDiagnosticExport(core *node.Node) map[string]any {
+	now := time.Now()
+	snapshot := core.Snapshot()
+	candidates := core.CandidateSnapshot(now)
+	diagnostics := make([]candidateDiagnostic, 0, len(candidates))
+	for _, candidate := range candidates {
+		remaining := time.Until(candidate.ExpiresAt).Round(time.Millisecond)
+		if remaining < 0 {
+			remaining = 0
+		}
+		diagnostics = append(diagnostics, candidateDiagnostic{PeerID: candidate.PeerID, Address: candidate.Address,
+			Transport: candidate.Transport, Family: candidate.Family, Source: string(candidate.Source),
+			Verification: candidate.Verification, ObservedAt: candidate.ObservedAt, Age: now.Sub(candidate.ObservedAt).Round(time.Millisecond).String(),
+			RemainingTTL: remaining.String(), SocketID: candidate.SocketID, SocketGeneration: candidate.SocketGeneration})
+	}
+	interactiveCandidates := core.InteractiveCandidateSnapshot(now)
+	interactiveDiagnostics := make([]interactiveCandidateDiagnostic, 0, len(interactiveCandidates))
+	for _, candidate := range interactiveCandidates {
+		remaining := candidate.ExpiresAt.Sub(now).Round(time.Millisecond)
+		if remaining < 0 {
+			remaining = 0
+		}
+		age := now.Sub(candidate.ObservedAt).Round(time.Millisecond)
+		interactiveDiagnostics = append(interactiveDiagnostics, interactiveCandidateDiagnostic{SessionID: candidate.SessionID,
+			Direction: candidate.Direction, Side: candidate.Side, PeerID: candidate.PeerID, Address: candidate.Address,
+			Transport: candidate.Transport, Family: candidate.Family, Source: candidate.Source, Claim: candidate.Claim,
+			ObservedAt: candidate.ObservedAt, ExpiresAt: candidate.ExpiresAt, Age: age.String(), RemainingTTL: remaining.String(),
+			Sequence: candidate.Sequence, NetworkGeneration: candidate.NetworkGeneration, SocketGeneration: candidate.SocketGeneration})
+	}
+	return map[string]any{"schema_version": 1, "generated_at": now, "reachability_claims_are_not_proof": true, "snapshot": snapshot,
+		"candidates": diagnostics, "interactive_candidates": interactiveDiagnostics, "events": core.RecentEvents(200)}
+}
+
+func runAutomationCLI(ctx context.Context, argv []string) error {
+	options, args, err := parseAutomationOptions(argv)
+	if err != nil {
+		return &automationExitError{code: 2, err: err}
+	}
+	if len(args) == 0 {
+		return &automationExitError{code: 2, err: errors.New("a command is required")}
+	}
+	command, commandArgs := args[0], args[1:]
+	if command == "daemon" {
+		if len(commandArgs) != 1 || (commandArgs[0] != "stop" && commandArgs[0] != "status") {
+			return &automationExitError{code: 2, err: errors.New("usage: pornaul daemon stop|status [--profile name]")}
+		}
+		if commandArgs[0] == "stop" {
+			command = "daemon.stop"
+		} else {
+			command = "daemon.status"
+		}
+		commandArgs = nil
+	}
+	profileDir, err := localControlProfileDir(options.profile)
+	if err != nil {
+		return &automationExitError{code: 2, err: err}
+	}
+	requestCommand, positional, err := mapAutomationCommand(command, commandArgs)
+	if err != nil {
+		return &automationExitError{code: 2, err: err}
+	}
+	request := localapi.Request{Command: requestCommand, Args: positional, TimeoutMS: int(options.timeout / time.Millisecond)}
+	if strings.HasPrefix(requestCommand, "invite.") && requestCommand != "invite.create" {
+		request.Input, err = readAutomationInput(options.input, positional)
+		if err != nil {
+			return &automationExitError{code: 2, err: err}
+		}
+		request.Args = nil
+	}
+	if requestCommand == "wait.peer-connected" {
+		request.Args = positional
+	}
+	response, err := localapi.Call(ctx, profileDir, request)
+	if err != nil {
+		code := 3
+		if errors.Is(err, context.DeadlineExceeded) {
+			code = 5
+		}
+		if options.json {
+			response := localapi.Response{Version: localapi.ProtocolVersion, OK: false, Code: map[int]string{3: "daemon_unavailable", 5: "timeout"}[code], Error: err.Error()}
+			printAutomationResponse(response, options, command)
+			return &automationExitError{code: code, err: err, printed: true}
+		}
+		return &automationExitError{code: code, err: err}
+	}
+	if !response.OK {
+		printAutomationResponse(response, options, command)
+		code := 4
+		if response.Code == "wait_timeout" {
+			code = 5
+		} else if response.Code == "usage" || response.Code == "invalid_peer_id" || response.Code == "invalid_limit" {
+			code = 2
+		}
+		return &automationExitError{code: code, err: errors.New(response.Error), printed: true}
+	}
+	if options.output != "" {
+		if token, ok := tokenFromData(response.Data); ok {
+			if options.output == "-" {
+				fmt.Fprintln(os.Stdout, token)
+				response.Data = map[string]any{"written_to": "stdout"}
+			} else if err := writeTokenExclusive(options.output, token); err != nil {
+				return &automationExitError{code: 4, err: err}
+			} else {
+				response.Data = map[string]any{"written_to": options.output}
+			}
+		}
+	}
+	printAutomationResponse(response, options, command)
+	return nil
+}
+
+func parseAutomationOptions(values []string) (automationOptions, []string, error) {
+	options := automationOptions{timeout: localapi.RequestTimeout}
+	var positional []string
+	for index := 0; index < len(values); index++ {
+		value := values[index]
+		if value == "--" {
+			positional = append(positional, values[index+1:]...)
+			break
+		}
+		switch {
+		case value == "--json":
+			options.json = true
+		case value == "--human":
+			options.json = false
+		case value == "--profile" || value == "--input" || value == "--output" || value == "--timeout":
+			if index+1 >= len(values) {
+				return options, nil, fmt.Errorf("%s requires a value", value)
+			}
+			index++
+			switch value {
+			case "--profile":
+				options.profile = values[index]
+			case "--input":
+				options.input = values[index]
+			case "--output":
+				options.output = values[index]
+			case "--timeout":
+				duration, err := time.ParseDuration(values[index])
+				if err != nil || duration < time.Millisecond || duration > localapi.MaxRequestTimeout {
+					return options, nil, fmt.Errorf("--timeout must be between 1ms and %s", localapi.MaxRequestTimeout)
+				}
+				options.timeout = duration
+			}
+		case strings.HasPrefix(value, "--"):
+			return options, nil, fmt.Errorf("unknown automation option %q", value)
+		default:
+			positional = append(positional, value)
+		}
+	}
+	return options, positional, nil
+}
+
+func mapAutomationCommand(command string, args []string) (string, []string, error) {
+	if command == "invite" {
+		if len(args) == 0 {
+			return "", nil, errors.New("usage: invite create|accept|confirm|connect|update")
+		}
+		verb, rest := args[0], args[1:]
+		switch verb {
+		case "create":
+			return "invite.create", rest, nil
+		case "accept":
+			return "invite.accept", rest, nil
+		case "confirm":
+			return "invite.confirm", rest, nil
+		case "connect":
+			return "invite.connect", rest, nil
+		case "update":
+			return "invite.update", rest, nil
+		default:
+			return "", nil, fmt.Errorf("unknown invite command %q", verb)
+		}
+	}
+	if command == "session" {
+		if len(args) == 0 {
+			return "", nil, errors.New("usage: session status|cancel|refresh")
+		}
+		verb, rest := args[0], args[1:]
+		switch verb {
+		case "status":
+			return "session.status", nil, nil
+		case "cancel":
+			return "session.cancel", rest, nil
+		case "refresh":
+			return "session.refresh", rest, nil
+		default:
+			return "", nil, fmt.Errorf("unknown session command %q", verb)
+		}
+	}
+	if command == "stun" {
+		if len(args) != 1 || (args[0] != "status" && args[0] != "external") {
+			return "", nil, errors.New("usage: stun status|external")
+		}
+		return "stun." + args[0], nil, nil
+	}
+	if command == "wait" {
+		if len(args) != 2 || args[0] != "peer-connected" {
+			return "", nil, errors.New("usage: wait peer-connected <Peer-ID>")
+		}
+		return "wait.peer-connected", args[1:], nil
+	}
+	switch command {
+	case "status", "daemon.status":
+		return "status", nil, nil
+	case "daemon.stop":
+		return "daemon.stop", nil, nil
+	case "peers", "connections", "diagnostics", "events":
+		return command, args, nil
+	case "connect", "disconnect", "ping":
+		return command, args, nil
+	default:
+		return "", nil, fmt.Errorf("unknown automation command %q", command)
+	}
+}
+
+func readAutomationInput(input string, positional []string) (string, error) {
+	if input == "" && len(positional) > 0 {
+		return strings.TrimSpace(strings.Join(positional, " ")), nil
+	}
+	if input == "" {
+		return "", errors.New("provide a token directly, with --input FILE, or with --input -")
+	}
+	var reader io.Reader
+	if input == "-" {
+		reader = io.LimitReader(os.Stdin, invite.InteractiveSessionMaxBytes+1)
+	} else {
+		file, err := os.Open(input)
+		if err != nil {
+			return "", fmt.Errorf("open token input: %w", err)
+		}
+		defer file.Close()
+		reader = io.LimitReader(file, invite.InteractiveSessionMaxBytes+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return "", err
+	}
+	if len(data) > invite.InteractiveSessionMaxBytes {
+		return "", fmt.Errorf("input token exceeds %d bytes", invite.InteractiveSessionMaxBytes)
+	}
+	value := strings.TrimSpace(string(data))
+	if value == "" {
+		return "", errors.New("input token is empty")
+	}
+	return value, nil
+}
+
+func tokenFromData(data any) (string, bool) {
+	value, ok := data.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	token, ok := value["token"].(string)
+	if ok && token != "" {
+		return token, true
+	}
+	token, ok = value["candidate_update"].(string)
+	return token, ok && token != ""
+}
+
+func writeTokenExclusive(path, token string) error {
+	if strings.TrimSpace(path) == "" || token == "" {
+		return errors.New("token output path and token are required")
+	}
+	file, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("create token output without overwriting an existing file: %w", err)
+	}
+	_, writeErr := io.WriteString(file, token+"\n")
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("write token output: %w", err)
+	}
+	return nil
+}
+
+func printAutomationResponse(response localapi.Response, options automationOptions, command string) {
+	if options.json {
+		data, err := json.MarshalIndent(response, "", "  ")
+		if err == nil {
+			fmt.Fprintln(os.Stdout, string(data))
+		}
+		return
+	}
+	if !response.OK {
+		fmt.Fprintf(os.Stderr, "%s: %s\n", response.Code, response.Error)
+		return
+	}
+	if token, ok := tokenFromData(response.Data); ok {
+		fmt.Fprintln(os.Stdout, token)
+		return
+	}
+	if command == "status" || command == "daemon.status" {
+		if value, ok := response.Data.(map[string]any); ok {
+			printHumanStatus(value)
+			return
+		}
+	}
+	if command == "peers" || command == "connections" || command == "events" || command == "session.status" {
+		if values, ok := response.Data.([]any); ok {
+			fmt.Fprintf(os.Stdout, "%s: %d\n", command, len(values))
+			for _, value := range values {
+				data, err := json.Marshal(value)
+				if err == nil {
+					fmt.Fprintln(os.Stdout, string(data))
+				}
+			}
+			return
+		}
+	}
+	data, err := json.MarshalIndent(response.Data, "", "  ")
+	if err != nil {
+		fmt.Fprintln(os.Stdout, response.Data)
+		return
+	}
+	fmt.Fprintln(os.Stdout, string(data))
+}
+
+func printHumanStatus(value map[string]any) {
+	fmt.Fprintf(os.Stdout, "Peer ID: %v\n", value["PeerID"])
+	fmt.Fprintf(os.Stdout, "Connected peers: %v\n", value["ConnectedPeers"])
+	if peers, ok := value["KnownPeers"].([]any); ok {
+		fmt.Fprintf(os.Stdout, "Known peers: %d\n", len(peers))
+	}
+	if roles, ok := value["Roles"].([]any); ok {
+		fmt.Fprintf(os.Stdout, "Roles: %s\n", strings.Join(anyStrings(roles), ", "))
+	}
+	fmt.Fprintf(os.Stdout, "Reachability: %v · IPv4 %v · IPv6 %v\n", value["Reachability"], value["IPv4Reachability"], value["IPv6Reachability"])
+	fmt.Fprintf(os.Stdout, "Control Protocol: ready=%v · revision=%v\n", value["ControlReady"], value["ControlRevision"])
+	if addresses, ok := value["ListeningAddresses"].([]any); ok {
+		fmt.Fprintln(os.Stdout, "Listening addresses:")
+		for _, address := range addresses {
+			fmt.Fprintf(os.Stdout, "  %v\n", address)
+		}
+	}
+}
+
+func anyStrings(values []any) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if text, ok := value.(string); ok {
+			result = append(result, text)
+		}
+	}
+	return result
+}
+
+func localControlProfileDir(profile string) (string, error) {
+	if profile == "" {
+		if saved, found, err := config.LoadStartupConfig(); err != nil {
+			return "", err
+		} else if found {
+			profile = saved.Profile
+		}
+	}
+	if profile == "" {
+		profile = "default"
+	}
+	return config.ProfileDir(profile)
+}

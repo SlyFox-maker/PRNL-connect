@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -29,13 +30,19 @@ const (
 )
 
 type interactiveSessionEntry struct {
-	view       invite.InteractiveSession
-	invite     invite.InteractiveInvite
-	accept     *invite.InteractiveAccept
-	confirm    *invite.InteractiveConfirm
-	acceptURI  string
-	confirmURI string
-	cancel     context.CancelFunc
+	view             invite.InteractiveSession
+	invite           invite.InteractiveInvite
+	accept           *invite.InteractiveAccept
+	confirm          *invite.InteractiveConfirm
+	inviteV2         *invite.InteractiveInviteV2
+	acceptV2         *invite.InteractiveAcceptV2
+	localV2State     *invite.InteractiveCandidateState
+	remoteV2State    *invite.InteractiveCandidateState
+	localV2Sequence  uint64
+	remoteV2Sequence uint64
+	acceptURI        string
+	confirmURI       string
+	cancel           context.CancelFunc
 }
 
 // CreateInteractiveInvite creates a fresh signed candidate exchange using the
@@ -717,7 +724,7 @@ func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
 
 func interactiveTerminal(state string) bool {
 	switch state {
-	case "connected direct", "connected via relay", "already connected directly", "relay fallback retained", "unreachable", "waiting for fresh candidates", "expired", "cancelled", "rejected":
+	case "connected direct", "connected via relay", "already connected directly", "relay fallback retained", "unreachable", "expired", "cancelled", "rejected":
 		return true
 	}
 	return false
@@ -801,8 +808,21 @@ func (n *Node) finishInteractive(id, state string, err error) (invite.Interactiv
 		entry.view.State = state
 		entry.view.UpdatedAt = time.Now()
 		entry.view.LastError = ""
+		entry.view.FailureStage = ""
+		entry.view.NativeDialBackoff = false
 		if err != nil {
 			entry.view.LastError = err.Error()
+			switch state {
+			case "relay fallback retained":
+				entry.view.FailureStage = "direct_upgrade"
+			case "connected direct", "connected via relay", "already connected directly":
+				entry.view.FailureStage = "post_connect_validation"
+			case "unreachable":
+				entry.view.FailureStage = "connectivity_check"
+			default:
+				entry.view.FailureStage = "session"
+			}
+			entry.view.NativeDialBackoff = strings.Contains(strings.ToLower(err.Error()), "native dial backoff")
 		}
 		if state == "connected direct" || state == "connected via relay" {
 			entry.view.Transport = interactiveConnectedTransport(n, entry.view.PeerID)
@@ -989,10 +1009,30 @@ func (n *Node) verifyControlAndPing(ctx context.Context, target peer.ID) error {
 	}
 	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if _, err := n.Ping(pingCtx, target); err != nil {
+	rtt, err := n.Ping(pingCtx, target)
+	if err != nil {
 		return fmt.Errorf("libp2p Ping after connection: %w", err)
 	}
+	n.recordInteractiveValidation(target, rtt)
 	return nil
+}
+
+func (n *Node) recordInteractiveValidation(target peer.ID, rtt time.Duration) {
+	n.interactiveMu.Lock()
+	var updated []invite.InteractiveSession
+	for _, entry := range n.interactiveSessions {
+		if entry.view.PeerID != target.String() || entry.view.State != "checking direct candidates" {
+			continue
+		}
+		entry.view.ControlValidated = true
+		entry.view.PingRTTMillis = rtt.Milliseconds()
+		entry.view.UpdatedAt = time.Now()
+		updated = append(updated, entry.view)
+	}
+	n.interactiveMu.Unlock()
+	for _, view := range updated {
+		n.emitInteractive("interactive-post-connect-validated", view, nil)
+	}
 }
 
 func waitInteractive(ctx context.Context, duration time.Duration) error {

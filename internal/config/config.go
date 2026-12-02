@@ -29,6 +29,7 @@ type Config struct {
 	NetworkID                   string
 	NetworkFile                 string
 	Headless                    bool
+	Daemon                      bool
 	Profile                     string
 	Relay                       bool
 	RelayMode                   string

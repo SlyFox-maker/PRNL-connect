@@ -82,6 +82,7 @@ type Options struct {
 
 // Event describes a connection or discovery event for the CLI or a future local API.
 type Event struct {
+	At                     time.Time
 	Kind                   string
 	PeerID                 peer.ID
 	NextHop                peer.ID
@@ -103,6 +104,22 @@ type Event struct {
 	PortMapping            *portmapping.Event
 	ConnectionDetail       string
 	CandidateSources       []string
+}
+
+// EventSummary is a bounded, credential-free diagnostic record for local
+// operator tooling. It is never added to peer state propagation.
+type EventSummary struct {
+	At                time.Time                  `json:"at"`
+	Kind              string                     `json:"kind"`
+	PeerID            string                     `json:"peer_id,omitempty"`
+	NextHop           string                     `json:"next_hop,omitempty"`
+	ConnectionCount   int                        `json:"connection_count,omitempty"`
+	RTTMillis         int64                      `json:"rtt_ms,omitempty"`
+	Error             string                     `json:"error,omitempty"`
+	ConnectionDetail  string                     `json:"connection_detail,omitempty"`
+	CandidateSources  []string                   `json:"candidate_sources,omitempty"`
+	NetworkGeneration uint64                     `json:"network_generation,omitempty"`
+	Interactive       *invite.InteractiveSession `json:"interactive_session,omitempty"`
 }
 
 // PeerSummary is a read-only view of one peer known to the routing or connection layers.
@@ -141,6 +158,25 @@ type PeerAddressSummary struct {
 	Address string
 	Status  string
 	Source  string
+}
+
+// InteractiveCandidateDiagnostic is a local view of candidate claims attached
+// to an Interactive Invite session. It is not shared with peers or persisted.
+type InteractiveCandidateDiagnostic struct {
+	SessionID         string
+	Direction         string
+	Side              string
+	PeerID            string
+	Address           string
+	Transport         string
+	Family            string
+	Source            string
+	Claim             string
+	ObservedAt        time.Time
+	ExpiresAt         time.Time
+	Sequence          uint64
+	NetworkGeneration uint64
+	SocketGeneration  uint64
 }
 
 // Snapshot contains point-in-time node and peer state for diagnostics and frontends.
@@ -266,6 +302,9 @@ type Node struct {
 	interactiveMu        sync.Mutex
 	interactiveSessions  map[string]*interactiveSessionEntry
 	interactiveStarted   map[string]time.Time
+	interactiveClosing   bool
+	eventHistoryMu       sync.Mutex
+	eventHistory         []EventSummary
 	lanHintsMu           sync.Mutex
 	lanHints             map[peer.ID]lanRecoveryHint
 	lanDiscovery         mdns.Service
@@ -842,6 +881,42 @@ func (n *Node) relayAddressConfirmed(address multiaddr.Multiaddr) bool {
 // Events returns the stream of best-effort connection and discovery events.
 func (n *Node) Events() <-chan Event { return n.events }
 
+func (n *Node) RecentEvents(limit int) []EventSummary {
+	if n == nil || limit <= 0 {
+		return nil
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	n.eventHistoryMu.Lock()
+	defer n.eventHistoryMu.Unlock()
+	start := len(n.eventHistory) - limit
+	if start < 0 {
+		start = 0
+	}
+	result := append([]EventSummary(nil), n.eventHistory[start:]...)
+	for i := range result {
+		result[i].CandidateSources = append([]string(nil), result[i].CandidateSources...)
+		if result[i].Interactive != nil {
+			copyView := *result[i].Interactive
+			result[i].Interactive = &copyView
+		}
+	}
+	return result
+}
+
+// CandidateSnapshot returns bounded local connection hints with their
+// provenance and age. Candidates remain hints, not proof of reachability.
+func (n *Node) CandidateSnapshot(now time.Time) []coordination.Candidate {
+	if n == nil || n.coordCandidates == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return n.coordCandidates.Snapshot(now)
+}
+
 // ConnectionCount returns the current number of connected peers.
 func (n *Node) ConnectionCount() int { return len(n.host.Network().Peers()) }
 
@@ -1064,6 +1139,21 @@ func (n *Node) Connected(id peer.ID) bool {
 	return status == network.Connected || status == network.Limited
 }
 
+// Disconnect closes all libp2p connections to one peer. It does not remove the
+// peer from the local registry, so normal recovery policy may reconnect later.
+func (n *Node) Disconnect(id peer.ID) error {
+	if n == nil || n.ctx.Err() != nil {
+		return errors.New("node is not running")
+	}
+	if id == "" || id == n.host.ID() {
+		return errors.New("a remote peer ID is required")
+	}
+	if !n.Connected(id) {
+		return nil
+	}
+	return n.host.Network().ClosePeer(id)
+}
+
 func (n *Node) connectionType(id peer.ID) string {
 	counts := n.connectionCounts(id)
 	switch {
@@ -1206,6 +1296,9 @@ func (n *Node) Close() error {
 	}
 	n.closeOnce.Do(func() {
 		n.cancel()
+		n.interactiveMu.Lock()
+		n.interactiveClosing = true
+		n.interactiveMu.Unlock()
 		n.workers.Wait()
 		if n.lanDiscovery != nil {
 			if err := n.lanDiscovery.Close(); err != nil {
@@ -1354,10 +1447,44 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 }
 
 func (n *Node) emit(event Event) {
+	if event.At.IsZero() {
+		event.At = time.Now()
+	}
+	summary := EventSummary{At: event.At, Kind: event.Kind, ConnectionCount: event.Connections,
+		RTTMillis: event.RTT.Milliseconds(), ConnectionDetail: event.ConnectionDetail,
+		CandidateSources: append([]string(nil), event.CandidateSources...), NetworkGeneration: event.NetworkGeneration}
+	if event.PeerID != "" {
+		summary.PeerID = event.PeerID.String()
+	}
+	if event.NextHop != "" {
+		summary.NextHop = event.NextHop.String()
+	}
+	if event.Err != nil {
+		summary.Error = sanitizeDiagnosticError(event.Err.Error())
+	}
+	if event.InteractiveSession != nil {
+		copyView := *event.InteractiveSession
+		copyView.LastError = sanitizeDiagnosticError(copyView.LastError)
+		summary.Interactive = &copyView
+	}
+	n.eventHistoryMu.Lock()
+	if len(n.eventHistory) == 200 {
+		copy(n.eventHistory, n.eventHistory[1:])
+		n.eventHistory = n.eventHistory[:199]
+	}
+	n.eventHistory = append(n.eventHistory, summary)
+	n.eventHistoryMu.Unlock()
 	select {
 	case n.events <- event:
 	default:
 	}
+}
+
+func sanitizeDiagnosticError(value string) string {
+	if strings.Contains(value, "prnlconnect://") || strings.Contains(value, "PRNLCONNECT_URI=") {
+		return "interactive message validation failed (message payload redacted)"
+	}
+	return value
 }
 
 func (n *Node) startDiscovery(active *dht.IpfsDHT) {

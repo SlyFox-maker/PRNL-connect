@@ -48,17 +48,31 @@ type testGateway struct {
 	mapErr     error
 	mapCalls   []Listener
 	removeCall int
+	blockOnMap int
+	mapStarted chan struct{}
+	mapRelease chan struct{}
 }
 
 func (g *testGateway) Protocol() Protocol          { return g.protocol }
 func (g *testGateway) InternalAddress() netip.Addr { return g.address }
 
-func (g *testGateway) Map(_ context.Context, listener Listener, _ time.Duration) (Lease, error) {
+func (g *testGateway) Map(ctx context.Context, listener Listener, _ time.Duration) (Lease, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.mapCalls = append(g.mapCalls, listener)
 	if g.mapErr != nil {
 		return Lease{}, g.mapErr
+	}
+	if g.blockOnMap == len(g.mapCalls) {
+		close(g.mapStarted)
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			g.mu.Lock()
+			return Lease{}, ctx.Err()
+		case <-g.mapRelease:
+			g.mu.Lock()
+		}
 	}
 	return Lease{Protocol: g.protocol, ExternalIP: netip.MustParseAddr("8.8.8.8"), ExternalPort: listener.InternalPort + 10, Lifetime: g.lifetime}, nil
 }
@@ -144,16 +158,31 @@ func TestManagerRejectsPermanentLeaseAndDoesNotAdvertiseIt(t *testing.T) {
 
 func TestRefreshInvalidatesOldGenerationMappings(t *testing.T) {
 	network := &testListenNetwork{addresses: mustAddresses(t, "/ip4/0.0.0.0/udp/5000/quic-v1")}
-	gateway := &testGateway{address: netip.MustParseAddr("192.168.1.4"), protocol: ProtocolNATPMP, lifetime: time.Hour}
+	mapStarted, mapRelease := make(chan struct{}), make(chan struct{})
+	gateway := &testGateway{address: netip.MustParseAddr("192.168.1.4"), protocol: ProtocolNATPMP, lifetime: time.Hour,
+		blockOnMap: 2, mapStarted: mapStarted, mapRelease: mapRelease}
 	manager := New(context.Background(), network, func(context.Context) (Gateway, error) { return gateway, nil })
 	t.Cleanup(func() { _ = manager.Close() })
+	t.Cleanup(func() {
+		select {
+		case <-mapRelease:
+		default:
+			close(mapRelease)
+		}
+	})
 	if !waitFor(func() bool { return manager.Snapshot().ActiveMappings == 1 }) {
 		t.Fatalf("timed out waiting for initial mapping: %+v", manager.Snapshot())
 	}
 	manager.Refresh(4)
+	select {
+	case <-mapStarted:
+	case <-time.After(time.Second):
+		t.Fatal("refresh did not begin the replacement mapping request")
+	}
 	if got := manager.GetMapping(ma.StringCast("/ip4/0.0.0.0/udp/5000/quic-v1")); got != nil {
 		t.Fatalf("old-generation mapping remains advertised: %s", got)
 	}
+	close(mapRelease)
 	if !waitFor(func() bool {
 		state := manager.Snapshot()
 		return state.ActiveMappings == 1 && state.Mappings[0].ExpiresAt.After(time.Now())

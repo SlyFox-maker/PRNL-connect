@@ -64,6 +64,67 @@ func TestInteractiveInviteAcceptConfirmRoundTrip(t *testing.T) {
 	}
 }
 
+func TestInteractiveV2TwoExchangeAndSignedCandidateRefresh(t *testing.T) {
+	started := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	keyA, idA := interactiveTestKey(t)
+	keyB, idB := interactiveTestKey(t)
+	stateA := interactiveTestState(t, idA, started, "/ip4/8.8.8.8/udp/4101/quic-v1/p2p/"+idA.String(), "quic-v1")
+	inviteValue, err := SignInteractiveInviteV2(keyA, strings.Repeat("a", 32), stateA, started, started.Add(InteractiveSessionV2MaxLifetime), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err := FormatInteractiveInviteV2URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedInvite, err := ParseInteractiveInviteV2URI(inviteURI, started.Add(19*time.Minute))
+	if err != nil {
+		t.Fatalf("20-minute Invite interaction window was not preserved: %v", err)
+	}
+
+	acceptAt := started.Add(19 * time.Minute)
+	stateB := interactiveTestState(t, idB, acceptAt, "/ip4/1.1.1.1/udp/4102/quic-v1/p2p/"+idB.String(), "quic-v1")
+	acceptValue, err := NewInteractiveAcceptV2(keyB, parsedInvite, stateB, acceptAt)
+	if err != nil {
+		t.Fatalf("responder could not explicitly accept within the 20-minute stage: %v", err)
+	}
+	acceptURI, err := FormatInteractiveAcceptV2URI(acceptValue, parsedInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedAccept, err := DecodeInteractiveAcceptV2URI(acceptURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyInteractiveAcceptV2(decodedAccept, parsedInvite, acceptAt.Add(19*time.Minute)); err != nil {
+		t.Fatalf("initiator could not import Accept during its own 20-minute stage: %v", err)
+	}
+	if err := VerifyInteractiveAcceptV2(decodedAccept, parsedInvite, acceptAt.Add(20*time.Minute)); err == nil {
+		t.Fatal("Accept remained importable beyond its 20-minute interaction deadline")
+	}
+
+	refreshAt := acceptAt.Add(25 * time.Minute)
+	refreshState := interactiveTestState(t, idA, refreshAt, "/ip4/8.8.4.4/udp/4103/quic-v1/p2p/"+idA.String(), "quic-v1")
+	update, err := NewInteractiveCandidateUpdateV2(keyA, parsedInvite, decodedAccept, 1, refreshState, refreshAt)
+	if err != nil {
+		t.Fatalf("candidate refresh was incorrectly bound to the expired Accept import stage: %v", err)
+	}
+	updateURI, err := FormatInteractiveCandidateUpdateV2URI(update, parsedInvite, decodedAccept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedUpdate, err := DecodeInteractiveCandidateUpdateV2URI(updateURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyInteractiveCandidateUpdateV2(decodedUpdate, parsedInvite, decodedAccept, idB, refreshAt.Add(time.Second)); err != nil {
+		t.Fatalf("fresh signed candidate update did not verify in the same logical session: %v", err)
+	}
+	if err := VerifyInteractiveCandidateUpdateV2(decodedUpdate, parsedInvite, decodedAccept, idB, time.UnixMilli(decodedUpdate.ExpiresAt)); err == nil {
+		t.Fatal("candidate update remained valid at its exact expiry")
+	}
+}
+
 func TestInteractiveInviteMustUsePostRefreshIssueTime(t *testing.T) {
 	started := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
 	refreshedAt := started.Add(2 * time.Second)

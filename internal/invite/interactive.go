@@ -153,16 +153,23 @@ func (v InteractiveConfirm) payload() interactiveConfirmPayload {
 // written to the peer registry or gossiped.
 type InteractiveSession struct {
 	ID                  string    `json:"id"`
+	ProtocolVersion     int       `json:"protocol_version,omitempty"`
 	PeerID              string    `json:"peer_id"`
 	Direction           string    `json:"direction"`
 	State               string    `json:"state"`
 	CandidateCount      int       `json:"candidate_count"`
 	Attempts            int       `json:"attempts"`
 	IssuedAt            time.Time `json:"issued_at"`
+	InteractionDeadline time.Time `json:"interaction_deadline,omitempty"`
 	ExpiresAt           time.Time `json:"expires_at"`
 	CandidateFreshUntil time.Time `json:"candidate_fresh_until"`
+	CandidateSequence   uint64    `json:"candidate_sequence,omitempty"`
 	UpdatedAt           time.Time `json:"updated_at"`
 	Transport           string    `json:"transport,omitempty"`
+	FailureStage        string    `json:"failure_stage,omitempty"`
+	NativeDialBackoff   bool      `json:"native_dial_backoff,omitempty"`
+	ControlValidated    bool      `json:"control_validated,omitempty"`
+	PingRTTMillis       int64     `json:"ping_rtt_ms,omitempty"`
 	LastError           string    `json:"last_error,omitempty"`
 }
 

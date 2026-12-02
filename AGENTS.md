@@ -36,7 +36,11 @@
 - Add tests for identity persistence, configuration, node startup and shutdown, peer discovery, direct connectivity, and Ping when those areas change.
 - Tests that save settings, identities, registries, or profiles must redirect the platform user-config directory to a test-owned temporary directory. Never let automated tests read or modify production profiles.
 - Run `gofmt` on Go files and `go test ./...` before submitting changes.
-- Do not implement future-stage features (NAT traversal, relay, VPN/SOCKS5, API, GUI, or Android support) without a separate task.
+- Do not implement features outside the currently authorized stage. VPN/SOCKS5, public REST APIs, GUI, Android integration, PCP, and later roadmap work require separate tasks.
+- Keep the profile-local control API in `internal/localapi`: Linux Unix Domain Sockets and Windows Named Pipes only; never bind a public network listener. Scope each endpoint to one named profile and its single already-running Core instance.
+- Require private local endpoint permissions, a versioned bounded JSON protocol, finite request deadlines, a small concurrent request limit, and a per-profile rate limit. Do not log request payloads, invite tokens, credentials, or private key material.
+- Automation CLI commands must use the running node through local IPC. `daemon start` restores an existing named profile and remains protected by the existing identity lock; it must not create a second host or Recovery worker for that profile.
+- Keep Interactive Invite v1 wire compatibility. Interactive Invite v2 separates session lifetime (90 minutes maximum), each manual action deadline (20 minutes), candidate TTL, and the existing 60-second connectivity check window. Candidate refreshes are separately signed, transcript-bound, sequenced updates; never change timestamps or already-signed messages. If no authenticated shared signaling path exists, document the extra out-of-band update exchange required.
 
 ## Resource discipline
 
@@ -68,7 +72,7 @@
 - Keep headless operation available for non-interactive servers and redirected input/output.
 - Keep the dashboard and command text in English, maintain resize behavior, and distinguish peerstore/routing knowledge from active connections.
 - Keep peer numbering stable within one process, event history bounded, background UI operations context-cancellable, and all peer pings on libp2p Ping.
-- Do not add future-stage features (NAT traversal, relay, VPN/SOCKS5, API, GUI, Android) without a separate task.
+- Keep automation and diagnostics independent of PTY and clipboard. Invite input must accept a complete value from a file or stdin; token exports must not overwrite existing files.
 
 ## Third-party dependencies and licensing
 

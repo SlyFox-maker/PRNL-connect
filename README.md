@@ -1,8 +1,8 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.13.4.3 is a cross-platform connectivity and Invite UX research candidate built on the bounded external STUN provider diversity work in v0.5.13.4.2. It preserves the existing libp2p host, shared QUIC UDP sockets, Control Protocol, Peer Registry, DHT, and single Recovery worker. The stage adds invite freshness and timing safeguards, private-address gossip filtering, opt-in local mDNS hints, and explicit invite display/export. External STUN remains disabled by default; observations are not reachability proof. This is not a production release. See the [Cross-Platform Connectivity & Invite UX report](docs/cross-platform-connectivity-v0.5.13.4.3.md) for code, validation, WAN evidence, and limits.
+PRNL CONNECT v0.5.13.4.4 is a local research candidate for long-lived connection invitations and automation. It preserves the libp2p host, shared QUIC sockets, Control Protocol, DHT, profile identity, and one Recovery worker. It adds signed Interactive Invite v2 candidate refreshes, profile-local IPC, Automation CLI, and structured diagnostics; v1 remains supported. External STUN remains disabled by default, and candidate observations are not reachability proof. This is not a production release. See the [v0.5.13.4.4 stage report](docs/connection-ux-v0.5.13.4.4.md) and the [previous cross-platform Invite report](docs/cross-platform-connectivity-v0.5.13.4.3.md).
 
-The active development stage is v0.5.13.4.3 Cross-Platform Connectivity & Invite UX. It addresses candidate freshness, Interactive Invite timing, local-only LAN discovery, private-address gossip filtering, and SSH token retrieval. The stage report records implementation, completed local validation, bounded WAN observations, and remaining checks: [Cross-Platform Connectivity & Invite UX](docs/cross-platform-connectivity-v0.5.13.4.3.md).
+The active development branch is `feature/connection-ux-automation-cli`, based on the v0.5.13.4.3 checkpoint merged into `main`. `.4.4` adds a local-only control channel and non-interactive CLI without changing the network core's public topology or using VPS2.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -76,7 +76,29 @@ A `network.json` invitation carries only compatible network identifiers and full
 
 ### Interactive Invite without a connected coordinator
 
-Two participants can exchange signed candidate state through a channel they choose. In the TUI, press `:` to enter commands. Participant A runs `invite interactive`; participant B runs `accept <Invite URI>` and returns the copied Accept; A runs `confirm <Accept URI>` and sends the Confirm. That explicit Confirm starts A's bounded checks. B reviews it with `connect-session <Confirm URI>` and explicitly approves the checks. Importing Invite or Accept alone never dials. `session status`, `session refresh`, and `session cancel <session-id>` inspect, refresh with a new signed Invite, or cancel local session work. Headless runs accept the same commands on stdin. See the [Interactive Invite v0.5.13.3 protocol report](docs/interactive-invite-v0.5.13.3.md) and current [v0.5.13.4.3 stage report](docs/cross-platform-connectivity-v0.5.13.4.3.md).
+Two participants can use either the legacy v1 exchange or the simplified signed v2 session. The v2 session lasts up to 90 minutes and gives 20 minutes for each manual action; candidates retain their original TTL and the connectivity window remains 60 seconds. If the candidate set goes stale, a newly signed update is bound to the Invite/Accept transcript and has its own sequence and expiry. Where no authenticated shared signaling path exists, that update needs one additional out-of-band transfer. No timestamps are extended. The TUI's existing v1 flow remains available. See [Interactive Invite v1/v2 and the Automation CLI](docs/connection-ux-v0.5.13.4.4.md) and the [v1 protocol report](docs/interactive-invite-v0.5.13.3.md).
+
+### Profile-local Automation CLI
+
+Every running named profile exposes a local-only control endpoint: a private Unix Domain Socket on Linux or an owner-restricted Windows Named Pipe. Requests use a versioned, size-limited JSON protocol with deadlines, a concurrency limit, and a rolling per-profile rate limit. Shutdown cancels in-flight local requests and waits for their handlers. The API does not open a public port. Commands connect to the existing profile process; `daemon start` starts one foreground process from a saved profile and holds the existing identity lock.
+
+```sh
+./pornaul daemon start --profile lab
+./pornaul status --profile lab
+./pornaul status --profile lab --json
+./pornaul peers --profile lab --json
+./pornaul ping <PEER_ID> --profile lab
+./pornaul invite create --profile lab --output invite.txt
+./pornaul invite accept --profile peer-b --input invite.txt --output accept.txt
+./pornaul invite connect --profile lab --input accept.txt --output candidate-update.txt
+./pornaul invite update --profile peer-b --input candidate-update.txt
+./pornaul wait peer-connected <PEER_ID> --profile lab --timeout 2m
+./pornaul diagnostics --profile lab --json
+./pornaul events --profile lab --json
+./pornaul daemon stop --profile lab
+```
+
+`--input -` reads a complete invitation from stdin. `--output -` writes the complete token to stdout; file export creates a new file and refuses to overwrite an existing one. Use `invite create v1` for the existing v1 format. `invite accept` recognizes v1 and v2; `invite connect` accepts a v2 Accept, candidate update, or legacy v1 Confirm. JSON responses include full errors and a request ID; exit codes are 0 success, 2 usage, 3 daemon unavailable, 4 operation failure, and 5 timeout. `daemon start` is foreground so service managers or a terminal can own its process lifetime. See the stage report for full commands and examples.
 
 If system clipboard access is unavailable, generated invitations remain in memory for the current process. Run `invite show latest` to open a scrollable full-token view only when requested (`PgUp`/`PgDn` or arrow keys; `Esc` closes it), or `invite export latest <path>` to create a new text file without overwriting an existing one. This supports SSH sessions where a system clipboard backend is unavailable.
 
