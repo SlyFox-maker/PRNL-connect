@@ -4,6 +4,8 @@
 
 Interactive Invite adds a pairwise, out-of-band candidate exchange for two people who can exchange links through a channel they choose. It reuses Advanced Invite v2 candidate collection and validation, the existing libp2p identity and host, shared QUIC sockets, the standard libp2p dial path, Control Protocol, Ping, Registry, and Recovery. It does not need a connected PRNL coordinator to perform the exchange or start its bounded checks.
 
+**Current-stage note:** v0.5.13.4.3 changes the synchronization and freshness policy described below. The initiator's explicit `confirm` command starts its bounded checks while it delivers Confirm; the responder still explicitly reviews and approves the checks. See [Cross-Platform Connectivity & Invite UX v0.5.13.4.3](cross-platform-connectivity-v0.5.13.4.3.md) for the current lifecycle, candidate TTL threshold, and implementation status. The historical v0.5.13.3 section below records the original flow.
+
 This is a signed candidate exchange, not a general NAT traversal guarantee. Candidates are endpoint hints, not proof of reachability. Local loopback tests establish the handshake and libp2p behavior only; they do not establish WAN, NAT, or CGNAT traversal.
 
 ## Wire format

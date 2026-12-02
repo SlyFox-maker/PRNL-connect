@@ -50,6 +50,15 @@
 - Run cross-compilation at the end of a development stage, not after every small interface change. Run the Race Detector when a change introduces a concrete concurrency risk or at a required stage gate, not after every edit.
 - Measure cache and artifact sizes before cleanup; obtain permission before deleting shared caches or any data whose ownership or purpose is unclear.
 
+### Windows development environment
+
+- Before resource-intensive work, check free space on every Windows drive used for source, caches, temporary files, and outputs. Keep at least 5 GB free on each relevant filesystem.
+- Check available physical memory and paging-file usage before builds or tests. When memory is constrained, set GOMAXPROCS=1, use Go's -p 1 flag, and set a conservative GOMEMLIMIT based on currently available memory; do not run builds, tests, vet, or cross-compilation concurrently.
+- Reuse one persistent Go cache setup. Check go env GOCACHE GOMODCACHE GOPATH before changing paths. The standard per-user locations are %LOCALAPPDATA%\go-build for GOCACHE, %USERPROFILE%\go for GOPATH, and %USERPROFILE%\go\pkg\mod for GOMODCACHE.
+- Set CGO_ENABLED=0 for portable Windows builds unless a task explicitly requires CGO.
+- Use a task-owned output path and verify that it does not already exist before writing a binary. Never overwrite user binaries, profiles, identity keys, or runtime state.
+- Keep generated binaries, build outputs, and temporary files outside user profile data directories where practical; keep Go caches in the configured persistent locations. Remove only artifacts created for the current task after verification.
+
 ## Terminal frontend
 
 - Keep the Bubble Tea and Lip Gloss terminal frontend in `internal/tui`; do not import terminal UI libraries from the network core.
