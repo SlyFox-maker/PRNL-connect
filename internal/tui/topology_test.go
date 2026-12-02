@@ -682,8 +682,12 @@ func TestTopologyCopiesConnectLinkAndCOpensManualLinkInputOnYOU(t *testing.T) {
 	clipboard := &fakeClipboard{}
 	m.clipboard = clipboard
 	cmd := sendKey(&m, press('y', "y"))
+	if cmd != nil || !m.showClipboardActions {
+		t.Fatal("Y did not open local Connect Link actions")
+	}
+	cmd = sendKey(&m, press('c', "c"))
 	if cmd == nil {
-		t.Fatal("Y did not start copying a local Connect Link")
+		t.Fatal("Copy action did not start copying a local Connect Link")
 	}
 	result, ok := cmd().(clipboardCopyResultMsg)
 	if !ok || result.err != nil {

@@ -1,6 +1,19 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 during v0.5.14 Connectivity Core Final Validation.
+Updated 2026-12-02 during v0.5.14.1 Universal Clipboard & Invite UX.
+
+## Current v0.5.14.1 stage
+
+- Accepted v0.5.14 checkpoint `c1a0bff8354ce28bec67ca92f64398357584d47f` was fast-forwarded to `main` and pushed before this stage, with no history rewrite. The feature branch `feature/universal-clipboard-invite-ux` starts from that checkpoint. Do not merge, push, or release v0.5.14.1 without a separate authorization.
+- v0.5.14.1 keeps the network core and invite formats unchanged. Native clipboard copy requires exact readback; explicit OSC 52 is reported as unconfirmed; file export/import and Automation CLI stdin/stdout are the fallbacks. No dependency changed.
+- The TUI action menu supports verified native retry (`C`), unconfirmed terminal OSC 52 (`O`), new-file export (`F`), and explicit full-token display (`V`). Long paste, file import, token redaction, one-line framing, and raw CLI output have targeted regression coverage.
+- Termius public release information mentions ANSI OSC 52, and tmux/terminal documentation describes the required forwarding settings. No physical Termius or Windows runtime test has been performed. OSC 52 success must be checked by pasting at the receiving client; PRNL cannot obtain a reliable write acknowledgement.
+- Application version is now `0.5.14.1`. The full `go test -p 1 -count=1 ./...` suite, focused clipboard/invite tests, real Wayland clipboard round-trip, Linux amd64 build, and Windows amd64 cross-build all passed with `GOMAXPROCS=1`, `GOMEMLIMIT=450MiB`, and persistent Go caches. `git diff --check` passed; no dependency or license manifest changed.
+- Windows artifact: `dist/pornaul-v0.5.14.1-universal-clipboard-windows-amd64.exe`, 42,688,512 bytes, SHA-256 `37c5cc46052467402d62c49f0bd0965a3111a04b082dfedc6395cf52ce6de690`. PE inspection confirms PE32+ AMD64 and CUI subsystem; only `kernel32.dll` is statically imported, while existing native clipboard integration dynamically loads Windows' `user32.dll`. This is a cross-build only, not physical Windows runtime evidence. It is ignored by Git and does not replace prior binaries.
+- The environment's Wayland native clipboard round-trip passed and restored the pre-test value. Race Detector and `go vet` were not run because this stage introduced no concurrent core state or network worker. The local Linux build output and Go temporary build directory are task-owned; remove the temporary directory after final review, but keep the requested Windows EXE.
+- Details and final verification results are in `docs/universal-clipboard-v0.5.14.1.md`. The prior v0.5.14 connectivity limitations remain: DCUtR is a release blocker, physical Windows runtime is unverified, and the WAN result is not a general NAT/CGNAT claim.
+
+## Previous v0.5.14 validation checkpoint
 
 ## Current checkout and v0.5.14 validation
 

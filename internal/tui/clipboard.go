@@ -6,11 +6,16 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 )
 
 const clipboardTimeout = 4 * time.Second
+
+// OSC 52 limits vary by terminal. Keep this path conservative and direct larger
+// invitation payloads to the exact, non-overwriting file export instead.
+const osc52ClipboardMaxBytes = 8 << 10
 
 type clipboardBackend interface {
 	name() string
@@ -103,4 +108,17 @@ func pasteClipboardCmd(ctx context.Context, service clipboardService, requestID 
 		value, err := service.Paste(ctx)
 		return clipboardPasteResultMsg{text: value, err: err, requestID: requestID}
 	}
+}
+
+func validateOSC52Payload(value string) error {
+	if value == "" {
+		return errors.New("clipboard content is empty")
+	}
+	if !utf8.ValidString(value) {
+		return errors.New("clipboard content is not valid UTF-8")
+	}
+	if len(value) > osc52ClipboardMaxBytes {
+		return fmt.Errorf("payload is %d bytes; OSC 52 is limited to %d bytes here, use file export", len(value), osc52ClipboardMaxBytes)
+	}
+	return nil
 }

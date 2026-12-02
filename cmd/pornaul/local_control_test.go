@@ -55,6 +55,71 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	}
 }
 
+func TestReadAutomationInputFromStdinPreservesLongUTF8AndFramingNewline(t *testing.T) {
+	value := "invitation-雪-" + strings.Repeat("x", 24<<10)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = reader
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+		_ = reader.Close()
+	})
+	if _, err := writer.WriteString(value + "\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readAutomationInput("-", nil)
+	if err != nil || got != value {
+		t.Fatalf("stdin token changed: equal=%t bytes=%d/%d err=%v", got == value, len(got), len(value), err)
+	}
+}
+
+func TestReadAutomationInputRejectsMultipleLineEndingsWithoutNormalizing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "invite.txt")
+	if err := os.WriteFile(path, []byte("signed-token\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAutomationInput(path, nil); err == nil {
+		t.Fatal("multiple line endings were silently normalized")
+	}
+}
+
+func TestAutomationRawOutputWritesCompleteTokenToStdout(t *testing.T) {
+	token := "prnlconnect://session/v2/candidate-update/" + strings.Repeat("A", 4096)
+	path := filepath.Join(t.TempDir(), "captured-stdout.txt")
+	stdout, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = stdout
+	response := localapi.Response{OK: true, Data: map[string]any{"token": token}}
+	prepareErr := prepareAutomationToken(&response, automationOptions{output: "-"})
+	printAutomationResponse(response, automationOptions{output: "-", json: true}, "invite")
+	os.Stdout = oldStdout
+	if err := stdout.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if prepareErr != nil {
+		t.Fatal(prepareErr)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != token+"\n" {
+		t.Fatalf("raw output was truncated or transformed: got %d bytes, want %d", len(got), len(token)+1)
+	}
+	if strings.Contains(strings.TrimSpace(string(got)), "\n") {
+		t.Fatal("raw URI output contains an unexpected line break")
+	}
+}
+
 func TestNATProfileIsAvailableThroughLocalControlAndDiagnostics(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

@@ -89,6 +89,12 @@ type interactiveInviteCore interface {
 	StartInteractiveSession(context.Context, string) (invite.InteractiveSession, error)
 	CancelInteractiveSession(string) bool
 }
+type interactiveCandidateUpdateApplier interface {
+	ApplyInteractiveCandidateUpdateV2(string) (invite.InteractiveSession, error)
+}
+type interactiveCandidateUpdateCreator interface {
+	RefreshInteractiveSessionV2(context.Context, string) (string, invite.InteractiveSession, error)
+}
 type interactiveInviteContextCore interface {
 	CreateInteractiveInviteContext(context.Context) (string, invite.InteractiveSession, error)
 	AcceptInteractiveInviteContext(context.Context, string) (string, invite.InteractiveSession, error)
@@ -137,6 +143,11 @@ type interactiveSessionResultMsg struct {
 type inviteExportResultMsg struct {
 	path string
 	err  error
+}
+type inviteImportResultMsg struct {
+	path  string
+	token string
+	err   error
 }
 type inviteCreateResultMsg struct {
 	operation string
@@ -250,6 +261,9 @@ type model struct {
 	lastInvitationToken         string
 	showInvitationToken         bool
 	invitationTokenOffset       int
+	showClipboardActions        bool
+	clipboardActionValue        string
+	clipboardActionInvitation   bool
 }
 
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
@@ -327,7 +341,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clipboardPasteResultMsg:
 		if m.commandMode && msg.requestID == m.pasteRequestID {
 			if msg.err != nil {
-				m.addOutput(errorStyle.Render("Paste failed: " + msg.err.Error()))
+				m.addOutput(errorStyle.Render("Application clipboard read failed: " + msg.err.Error() + ". You can paste through the terminal shortcut, use invite import <path>, or use --input - in the Automation CLI."))
 			} else {
 				m.input.Insert(msg.text)
 			}
@@ -335,17 +349,43 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case clipboardCopyResultMsg:
 		if msg.err != nil {
+			m.clipboardActionValue = msg.address
+			m.clipboardActionInvitation = msg.invitation
+			m.showClipboardActions = true
 			if msg.invitation {
-				m.addOutput(warningStyle.Render("Clipboard unavailable: " + msg.err.Error() + ". The latest invitation remains in memory; use invite show latest or invite export latest <path>."))
+				m.addOutput(warningStyle.Render("System clipboard copy failed: " + msg.err.Error() + ". The invitation was not printed; choose a fallback."))
 			} else {
-				m.addOutput(errorStyle.Render("Copy failed: " + msg.err.Error()))
+				m.addOutput(errorStyle.Render("Copy failed: " + msg.err.Error() + ". Choose a fallback or close the options."))
 			}
+		} else if msg.invitation && strings.HasPrefix(msg.address, config.ConnectURIScheme+"://invite/v1/") {
+			m.addOutput(connectedStyle.Render("Connect Link copied and verified via " + msg.method + "."))
+			m.showClipboardActions = false
+		} else if msg.invitation {
+			m.addOutput(connectedStyle.Render("Invitation copied and verified via " + msg.method + "."))
+			m.showClipboardActions = false
 		} else if strings.HasPrefix(msg.address, config.ConnectURIScheme+":") {
 			m.addOutput(connectedStyle.Render("Connect Link copied to system clipboard via " + msg.method + "."))
+			m.showClipboardActions = false
 		} else {
 			m.addOutput(connectedStyle.Render("Copied to system clipboard via " + msg.method + ": " + msg.address))
+			m.showClipboardActions = false
 		}
 		return m, nil
+	case inviteImportResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Invitation import failed: " + msg.err.Error()))
+			return m, nil
+		}
+		command, err := invitationCommandForToken(msg.token)
+		if err != nil {
+			m.addOutput(errorStyle.Render("Invitation import failed: " + err.Error()))
+			return m, nil
+		}
+		m.addOutput("Invitation loaded from " + msg.path + "; processing through the existing invite workflow.")
+		m.commandMode = false
+		m.pasteRequestID++
+		m.input.Set(command + " " + msg.token)
+		return m, m.submit()
 	case inviteExportResultMsg:
 		if msg.err != nil {
 			m.addOutput(errorStyle.Render("Invitation export failed: " + msg.err.Error()))
@@ -437,6 +477,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastInvitationToken = msg.token
 			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
 		}
+		if msg.operation == "candidate-update" {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Signed candidate update created · sequence %d · session %s", msg.session.CandidateSequence, msg.session.ID)))
+			m.addOutput(warningStyle.Render("Deliver this update through the existing out-of-band channel; the original Invite/Accept transcript is unchanged."))
+			m.lastInvitationToken = msg.token
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+		}
 		if msg.operation == "accept" {
 			m.addOutput(connectedStyle.Render(fmt.Sprintf("Invite accepted · %s · %d signed candidates · session %s · candidate available for up to %s", shortID(peer.ID(msg.session.PeerID)), msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil))))
 			m.addOutput(warningStyle.Render("No network request was made. Send this Accept to the Invite initiator."))
@@ -518,6 +564,8 @@ func (m model) View() tea.View {
 		lines = append(lines, m.renderAdvancedInviteReview(width)...)
 	case m.pendingInteractiveConfirm != nil:
 		lines = append(lines, m.renderInteractiveConfirmReview(width)...)
+	case m.showClipboardActions:
+		lines = append(lines, m.renderClipboardActions(width)...)
 	case m.showInvitationToken:
 		lines = append(lines, m.renderInvitationToken(width)...)
 	case m.detailPeer != "":
@@ -547,7 +595,7 @@ func (m model) View() tea.View {
 	if !m.showInvitationToken && m.activeTab != tabOverview {
 		lines = append(lines, m.renderOutput(width)...)
 	}
-	if m.commandMode && !m.showInvitationToken {
+	if m.commandMode && !m.showInvitationToken && !m.showClipboardActions {
 		lines = append(lines, inputStyle.Width(width).Render(m.renderInput(width)))
 	}
 	lines = append(lines, m.renderFooter(width))
@@ -566,6 +614,52 @@ func (m model) View() tea.View {
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
+	if m.showClipboardActions {
+		switch strings.ToLower(key.Text) {
+		case "c":
+			value, invitation := m.clipboardActionValue, m.clipboardActionInvitation
+			m.showClipboardActions = false
+			if invitation {
+				return *m, copyInvitationClipboardCmd(m.ctx, m.clipboard, value)
+			}
+			return *m, copyClipboardCmd(m.ctx, m.clipboard, value)
+		case "o":
+			if err := validateOSC52Payload(m.clipboardActionValue); err != nil {
+				m.addOutput(errorStyle.Render("OSC 52 is unavailable for this value: " + err.Error()))
+				return *m, nil
+			}
+			value, invitation := m.clipboardActionValue, m.clipboardActionInvitation
+			m.showClipboardActions = false
+			if invitation {
+				m.addOutput(warningStyle.Render("OSC 52 request queued. The terminal cannot confirm clipboard contents; paste to verify. If it fails, export the invitation to a file."))
+			} else {
+				m.addOutput(warningStyle.Render("OSC 52 request queued. The terminal cannot confirm clipboard contents; paste to verify."))
+			}
+			return *m, tea.SetClipboard(value)
+		case "f":
+			if m.clipboardActionInvitation && m.lastInvitationToken != "" {
+				m.showClipboardActions = false
+				m.commandMode = true
+				m.input.Set("invite export latest ")
+				m.addOutput("Enter a new destination path. Existing files will not be overwritten.")
+				return *m, nil
+			}
+		case "v":
+			if m.clipboardActionInvitation {
+				m.showClipboardActions = false
+				m.showInvitationToken = true
+				m.invitationTokenOffset = 0
+				return *m, nil
+			}
+		case "escape":
+			m.showClipboardActions = false
+			return *m, nil
+		}
+		if key.Code == tea.KeyEscape {
+			m.showClipboardActions = false
+		}
+		return *m, nil
+	}
 	if m.showInvitationToken {
 		switch key.Code {
 		case tea.KeyEscape, tea.KeyEnter:
@@ -579,6 +673,15 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.invitationTokenOffset = max(0, m.invitationTokenOffset-m.invitationTokenPageSize())
 		case tea.KeyPgDown:
 			m.invitationTokenOffset = min(m.invitationTokenOffset+m.invitationTokenPageSize(), m.invitationTokenMaxOffset())
+		}
+		if strings.EqualFold(key.Text, "y") {
+			m.showInvitationToken = false
+			m.openClipboardActions(m.lastInvitationToken, true)
+		} else if strings.EqualFold(key.Text, "f") {
+			m.showInvitationToken = false
+			m.commandMode = true
+			m.input.Set("invite export latest ")
+			m.addOutput("Enter a new destination path. Existing files will not be overwritten.")
 		}
 		return *m, nil
 	}
@@ -817,8 +920,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.addOutput(errorStyle.Render("Cannot create connect link: " + err.Error()))
 				return *m, nil
 			}
-			m.addOutput("Copying PRNL Connect link…")
-			return *m, copyClipboardCmd(m.ctx, m.clipboard, link)
+			m.lastInvitationToken = link
+			m.addOutput("PRNL Connect link prepared; choose Copy, Export, or View.")
+			m.openClipboardActions(link, true)
+			return *m, nil
 		}
 		if m.activeTab == tabOverview && m.status.Mode == "bootstrap" && len(m.status.ListenAddresses) > 0 {
 			address := m.status.ListenAddresses[clamp(m.selectedAddress, 0, len(m.status.ListenAddresses)-1)]
@@ -828,6 +933,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.activeTab == tabOverview && m.status.Relay.Diagnostic && m.status.Relay.ForcedAddress != "" {
 			m.addOutput("Copying diagnostic relay path…")
 			return *m, copyClipboardCmd(m.ctx, m.clipboard, m.status.Relay.ForcedAddress)
+		}
+		if m.lastInvitationToken != "" {
+			m.openClipboardActions(m.lastInvitationToken, true)
 		}
 	case strings.EqualFold(key.Text, "m"):
 		m.returnToMenu = true
@@ -918,8 +1026,14 @@ func (m *model) submit() tea.Cmd {
 	command := strings.ToLower(parts[0])
 	args := parts[1:]
 	if command != "clear" {
-		if len(args) == 1 && isInvitationToken(args[0]) && (command == "connect" || command == "accept" || command == "confirm" || command == "connect-session") {
-			m.addOutput(mutedStyle.Render("› " + command + " <invitation token redacted>"))
+		redacted := len(args) == 1 && isInvitationToken(args[0]) && (command == "connect" || command == "accept" || command == "confirm" || command == "connect-session")
+		redacted = redacted || command == "session" && len(args) == 2 && strings.EqualFold(args[0], "update") && isInvitationToken(args[1])
+		if redacted {
+			if command == "session" {
+				m.addOutput(mutedStyle.Render("› session update <invitation token redacted>"))
+			} else {
+				m.addOutput(mutedStyle.Render("› " + command + " <invitation token redacted>"))
+			}
 		} else {
 			m.addOutput(mutedStyle.Render("› ") + line)
 		}
@@ -931,8 +1045,8 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all> · Peer numbers stay stable for this session.")
-		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive] · invite show latest · invite export latest <path>")
-		m.addOutput("accept <interactive-invite> · confirm <interactive-accept> · connect-session <confirm-token> · session status/start/cancel/refresh")
+		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive] · invite import <path> · invite show latest · invite export latest <path>")
+		m.addOutput("accept <interactive-invite> · confirm <interactive-accept> · connect-session <confirm-token> · session update <candidate-update> · status/start/cancel/refresh")
 		m.addOutput("coordinate <number|peer-id> · stun <peer|external> · network import/export · dht · clear · exit")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
@@ -1117,6 +1231,31 @@ func (m *model) submit() tea.Cmd {
 		m.pendingInteractiveConfirm = &interactiveConfirmReview{raw: args[0], value: value, session: session}
 		return nil
 	case "session":
+		if len(args) == 2 && strings.EqualFold(args[0], "refresh") {
+			api, ok := m.core.(interactiveCandidateUpdateCreator)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support signed Interactive Invite candidate refresh."))
+				return nil
+			}
+			m.addOutput("Refreshing signed candidates for the existing Interactive Invite v2 session…")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+				defer cancel()
+				token, session, err := api.RefreshInteractiveSessionV2(ctx, args[1])
+				return inviteCreateResultMsg{operation: "candidate-update", token: token, session: session, err: err}
+			}
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "update") {
+			api, ok := m.core.(interactiveCandidateUpdateApplier)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite candidate updates."))
+				return nil
+			}
+			return func() tea.Msg {
+				session, err := api.ApplyInteractiveCandidateUpdateV2(args[1])
+				return interactiveSessionResultMsg{session: session, err: err}
+			}
+		}
 		if len(args) == 1 && strings.EqualFold(args[0], "status") {
 			m.refresh()
 			if len(m.status.InteractiveSessions) == 0 {
@@ -1167,7 +1306,7 @@ func (m *model) submit() tea.Cmd {
 				return inviteCreateResultMsg{operation: "refresh", token: uri, session: session, err: err}
 			}
 		}
-		m.addOutput(errorStyle.Render("Usage: session status | session start <id> | session cancel <id> | session refresh"))
+		m.addOutput(errorStyle.Render("Usage: session status | session start <id> | session cancel <id> | session refresh [<v2-session-id>]"))
 		return nil
 	case "stun":
 		if len(args) == 1 && strings.EqualFold(args[0], "external") {
@@ -1254,11 +1393,26 @@ func (m *model) submit() tea.Cmd {
 			return entryResultMsg{address: address, err: fmt.Errorf("all invitation endpoints failed: %s", strings.Join(failures, "; "))}
 		}
 	case "invite":
+		if len(args) >= 2 && strings.EqualFold(args[0], "import") {
+			path := strings.TrimSpace(strings.Join(args[1:], " "))
+			if len(path) >= 2 && (path[0] == '"' && path[len(path)-1] == '"' || path[0] == '\'' && path[len(path)-1] == '\'') {
+				path = path[1 : len(path)-1]
+			}
+			if path == "" {
+				m.addOutput(errorStyle.Render("Usage: invite import <path>"))
+				return nil
+			}
+			return func() tea.Msg {
+				token, err := readInvitationTokenFile(path)
+				return inviteImportResultMsg{path: path, token: token, err: err}
+			}
+		}
 		if len(args) == 2 && strings.EqualFold(args[0], "show") && strings.EqualFold(args[1], "latest") {
 			if m.lastInvitationToken == "" {
 				m.addOutput(errorStyle.Render("No invitation token has been created in this session."))
 				return nil
 			}
+			m.showClipboardActions = false
 			m.showInvitationToken = true
 			m.invitationTokenOffset = 0
 			return nil
@@ -1570,7 +1724,7 @@ func advancedInviteSummary(value config.AdvancedInvite) []string {
 
 func isInvitationToken(value string) bool {
 	lower := strings.ToLower(value)
-	return strings.HasPrefix(lower, config.ConnectURIScheme+"://invite/") || strings.HasPrefix(lower, "prnlconnect://session/v1/")
+	return strings.HasPrefix(lower, config.ConnectURIScheme+"://invite/") || strings.HasPrefix(lower, "prnlconnect://session/v1/") || strings.HasPrefix(lower, "prnlconnect://session/v2/")
 }
 
 func sessionErrorSuffix(value string) string {
@@ -2903,7 +3057,7 @@ func (m model) renderSettings(width int) []string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       session status · session refresh · session cancel <id>", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
 	}
@@ -2919,6 +3073,12 @@ func (m model) renderFooter(width int) string {
 		hints = "Advanced Invite review · Y/Enter accept and dial · N/Esc cancel"
 	} else if m.pendingInteractiveConfirm != nil {
 		hints = "Interactive Confirm review · Y/Enter authorize bounded checks · N/Esc cancel"
+	} else if m.showClipboardActions {
+		if m.clipboardActionInvitation {
+			hints = "C verified copy · O OSC 52 (unconfirmed) · F export · V view · Esc close"
+		} else {
+			hints = "C verified copy · O OSC 52 (unconfirmed) · Esc close"
+		}
 	} else if m.commandMode {
 		hints = "Enter run · Esc cancel · ←/→ cursor · Backspace/Delete edit · Ctrl+Shift+V or Ctrl+V paste"
 	} else if m.activeTab == tabPeers {
@@ -3179,9 +3339,45 @@ func (m model) renderInvitationToken(width int) []string {
 	lines := []string{
 		headingStyle.Render("LATEST INVITATION TOKEN"),
 		warningStyle.Render("This token is shown only because you requested it. Terminal scrollback may retain visible text."),
-		mutedStyle.Render(fmt.Sprintf("Lines %d–%d of %d · PgUp/PgDn or ↑/↓ to scroll · Enter/Esc to close", start+1, end, len(chunks))),
+		mutedStyle.Render(fmt.Sprintf("Lines %d–%d of %d · PgUp/PgDn or ↑/↓ to scroll · Y options · F export · Enter/Esc close", start+1, end, len(chunks))),
 	}
 	lines = append(lines, chunks[start:end]...)
+	return lines
+}
+
+func (m *model) openClipboardActions(value string, invitation bool) {
+	if value == "" {
+		return
+	}
+	m.clipboardActionValue = value
+	m.clipboardActionInvitation = invitation
+	m.showClipboardActions = true
+	m.commandMode = false
+}
+
+func (m model) renderClipboardActions(width int) []string {
+	title := "CLIPBOARD OPTIONS"
+	lines := []string{headingStyle.Render(title)}
+	if m.clipboardActionInvitation {
+		lines = append(lines,
+			"C  Retry verified system clipboard copy",
+			fmt.Sprintf("O  Send the complete value via terminal OSC 52 (unconfirmed; max %d bytes)", osc52ClipboardMaxBytes),
+			"F  Export latest invitation to a new file (never overwrite)",
+			"V  View full latest invitation",
+			mutedStyle.Render("No invitation text is displayed or logged unless you choose View."),
+		)
+	} else {
+		lines = append(lines,
+			"C  Retry verified system clipboard copy",
+			fmt.Sprintf("O  Send the complete value via terminal OSC 52 (unconfirmed; max %d bytes)", osc52ClipboardMaxBytes),
+		)
+	}
+	lines = append(lines, mutedStyle.Render("Esc  Close options"))
+	for i := range lines {
+		if lipgloss.Width(lines[i]) > width {
+			lines[i] = truncateStyled(lines[i], width)
+		}
+	}
 	return lines
 }
 

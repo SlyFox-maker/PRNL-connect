@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.14.1 — Universal Clipboard & Invite UX (research candidate)
+
+- Update the displayed application version to `0.5.14.1`.
+- Keep native clipboard backends for Windows Unicode clipboard, Linux Wayland, and Linux X11. Report native copy success only after an exact clipboard readback.
+- Add an explicit OSC 52 copy option for compatible terminals. The request is never reported as confirmed because terminals do not acknowledge clipboard writes; reject invalid UTF-8 or payloads over the conservative 8 KiB limit and offer file export instead.
+- Add TUI invitation actions to copy, export to a new file, or view the complete latest URI. Keep token contents out of ordinary TUI output and show them only after an explicit View action.
+- Add bounded UTF-8 file import through the TUI and route Advanced Invite, Interactive Invite v1/v2, Accept, Confirm, and Candidate Update through their existing validation/review workflows. A v2 session can emit a signed Candidate Update through `session refresh <session-id>`. Remove at most one final CRLF/LF framing sequence; reject wrapped or malformed content instead of normalizing it.
+- Preserve complete Automation CLI stdin/file input and raw stdout output without appending status or JSON to a raw token stream. File export continues to use exclusive creation and restrictive permissions where supported.
+- Add no dependency and make no Connectivity Core, invite schema, or network-mechanism changes. Termius, tmux/SSH, and physical Windows clipboard behavior remain runtime-dependent and are not claimed as verified.
+- See [Universal Clipboard & Invite UX](docs/universal-clipboard-v0.5.14.1.md).
+
 ## v0.5.13.6 — NAT Behavior Profiling (research candidate)
 
 - Add a bounded, in-memory IPv4/IPv6 NAT behavior profile from existing Identify, peer-assisted, Distributed STUN, External STUN, AutoNAT, port-mapping, direct-connection, candidate, and network/socket-generation evidence. No independent probe worker or dependency is added.

@@ -1,8 +1,8 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.13.6 is a local NAT behavior profiling research candidate. It summarizes bounded observations already collected by the existing connectivity core; it does not create an independent probe stack or claim universal NAT classification. The profile is local and ephemeral, filtering behavior and asymmetric reachability remain Unknown without controlled evidence, and old samples do not become fresh again. This is not a production release. The v0.5.14 final validation report records the automated checks and a limited Arch↔Pornaul VM Direct QUIC/restart-recovery run; it does not generalize to NAT/CGNAT and leaves DCUtR as a release blocker. See the [v0.5.14 Connectivity Core validation report](docs/connectivity-final-validation-v0.5.14.md), [NAT Behavior Profiling report](docs/nat-behavior-profiling-v0.5.13.6.md), and the prior [PCP stage report](docs/pcp-v0.5.13.5.md).
+PRNL CONNECT v0.5.14.1 is a local research candidate focused on universal clipboard and invitation workflows. It builds on the v0.5.14 connectivity validation checkpoint and does not change the connectivity core, invite wire formats, or network mechanisms. Native clipboard writes are verified by reading the value back; OSC 52 is an explicit, unconfirmed terminal request with a conservative payload limit; create-only file export and Automation CLI raw output provide fallbacks. This is not a production release. The prior v0.5.14 connectivity report records a limited Arch↔Pornaul VM Direct QUIC/restart-recovery run, does not generalize to NAT/CGNAT, and leaves DCUtR as a release blocker. See the [Universal Clipboard & Invite UX report](docs/universal-clipboard-v0.5.14.1.md), [v0.5.14 Connectivity Core validation report](docs/connectivity-final-validation-v0.5.14.md), and [NAT Behavior Profiling report](docs/nat-behavior-profiling-v0.5.13.6.md).
 
-The accepted v0.5.13.6 checkpoint is on `main`; the current local validation work is on `feature/connectivity-final-validation`. NAT profiling reuses the existing Reachability Manager, Candidate Collector, Recovery diagnostics, Control Protocol observations, STUN state, and port-mapping snapshot; it adds no dependency or background probing worker.
+The accepted v0.5.14 checkpoint is `c1a0bff8354ce28bec67ca92f64398357584d47f`. The current local stage is `feature/universal-clipboard-invite-ux`; it adds no dependency and leaves connectivity behavior unchanged.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -65,7 +65,7 @@ go build -o pornaul.exe ./cmd/pornaul
 ./pornaul.exe
 ```
 
-Portable Windows test builds with CGO_ENABLED=0 are placed in dist/. The v0.5.13.4.3 Windows amd64 research candidate is available as dist/pornaul-v0.5.13.4.3-windows-amd64.exe; its checksum and validation limits are in the stage report. Windows arm64 was not built. These are console executables and do not require Go or third-party runtime DLLs. Physical Windows keyboard, clipboard, profile-lock, and network behavior still needs tester confirmation. See [Windows portable testing](docs/windows-portable-testing.md). Do not distribute this research candidate as a release.
+The v0.5.14.1 portable Windows amd64 research build is `dist/pornaul-v0.5.14.1-universal-clipboard-windows-amd64.exe` (42,688,512 bytes; SHA-256 `37c5cc46052467402d62c49f0bd0965a3111a04b082dfedc6395cf52ce6de690`). It is a `CGO_ENABLED=0` console cross-build and imports Windows system libraries only; physical Windows keyboard and clipboard behavior remain unverified. Older binaries remain unchanged. See [Windows portable testing](docs/windows-portable-testing.md). Do not distribute this research candidate as a release.
 
 ## Startup wizard
 
@@ -103,6 +103,8 @@ Every running named profile exposes a local-only control endpoint: a private Uni
 ./pornaul invite accept --profile peer-b --input invite.txt --output accept.txt
 ./pornaul invite connect --profile lab --input accept.txt --output candidate-update.txt
 ./pornaul invite update --profile peer-b --input candidate-update.txt
+# Alternative: refresh candidates for an existing v2 session.
+./pornaul session refresh <V2_SESSION_ID> --profile lab --output fresh-update.txt
 ./pornaul wait peer-connected <PEER_ID> --profile lab --timeout 2m
 ./pornaul diagnostics --profile lab --json
 ./pornaul events --profile lab --json
@@ -111,7 +113,9 @@ Every running named profile exposes a local-only control endpoint: a private Uni
 
 `--input -` reads a complete invitation from stdin. `--output -` writes the complete token to stdout; file export creates a new file and refuses to overwrite an existing one. Use `invite create v1` for the existing v1 format. `invite accept` recognizes v1 and v2; `invite connect` accepts a v2 Accept, candidate update, or legacy v1 Confirm. JSON responses include full errors and a request ID; exit codes are 0 success, 2 usage, 3 daemon unavailable, 4 operation failure, and 5 timeout. `daemon start` is foreground so service managers or a terminal can own its process lifetime. See the stage report for full commands and examples.
 
-If system clipboard access is unavailable, generated invitations remain in memory for the current process. Run `invite show latest` to open a scrollable full-token view only when requested (`PgUp`/`PgDn` or arrow keys; `Esc` closes it), or `invite export latest <path>` to create a new text file without overwriting an existing one. This supports SSH sessions where a system clipboard backend is unavailable.
+For the latest invitation, press `Y` to open **Copy / Export / View** actions. `C` retries native clipboard copy and reports success only after exact readback; `O` sends a bounded OSC 52 request but clearly reports that the terminal cannot confirm it; `F` prompts for a new, non-overwriting file path; `V` displays the complete URI only on request. Native copy failure opens the same fallback menu. Wayland uses `wl-copy`/`wl-paste`; X11 uses `xclip` or `xsel`; Windows uses the native Unicode clipboard. In an SSH session, OSC 52 may work if the client and any multiplexer forward it, but file export or Automation CLI remains the dependable fallback. Use `invite import <path>` to load a full token into the existing TUI review flow. Ctrl+Shift+V/Ctrl+V requests system clipboard paste in active text fields; normal terminal bracketed paste is also accepted.
+
+Automation CLI supports file and stdin import plus file and raw stdout export. For example, `invite create --output invite.txt` writes a new file without overwriting one, `invite accept --input invite.txt --output accept.txt` reads and writes complete tokens, and `--input -` / `--output -` connect the CLI to scripts or pipes without adding JSON/status text to the raw token stream. See [Universal Clipboard & Invite UX](docs/universal-clipboard-v0.5.14.1.md) for complete examples and SSH terminal limits.
 
 For automatic startup, place `network.json` in one of these locations (checked in this order): the selected profile directory, the `default` profile directory, the application config directory, beside the executable, or the current working directory. On Linux the shared config location is `~/.config/pornaul/network.json`; on Windows it is `%APPDATA%\pornaul\network.json`. A valid invitation with no saved profile creates profile `default` and uses an OS-assigned listening port. The wizard can also import a file by its path. One-off command-line launches without `-profile` do not replace the selected profile. Legacy unnamed settings are left on disk but are not automatically started.
 

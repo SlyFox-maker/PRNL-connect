@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/config"
@@ -608,9 +610,20 @@ func readAutomationInput(input string, positional []string) (string, error) {
 	if len(data) > invite.InteractiveSessionMaxBytes {
 		return "", fmt.Errorf("input token exceeds %d bytes", invite.InteractiveSessionMaxBytes)
 	}
-	value := strings.TrimSpace(string(data))
+	if !utf8.Valid(data) {
+		return "", errors.New("input token is not valid UTF-8")
+	}
+	if bytes.HasSuffix(data, []byte("\r\n")) {
+		data = bytes.TrimSuffix(data, []byte("\r\n"))
+	} else {
+		data = bytes.TrimSuffix(data, []byte("\n"))
+	}
+	value := string(data)
 	if value == "" {
 		return "", errors.New("input token is empty")
+	}
+	if strings.TrimSpace(value) != value || strings.ContainsAny(value, "\r\n") {
+		return "", errors.New("input must contain one complete token on a single line")
 	}
 	return value, nil
 }
@@ -646,6 +659,15 @@ func writeTokenExclusive(path, token string) error {
 }
 
 func printAutomationResponse(response localapi.Response, options automationOptions, command string) {
+	if options.output == "-" {
+		if data, ok := response.Data.(map[string]any); ok && data["written_to"] == "stdout" {
+			// --output - is a raw-token channel; do not append status or JSON to it.
+			if !response.OK {
+				fmt.Fprintf(os.Stderr, "%s: %s\n", response.Code, response.Error)
+			}
+			return
+		}
+	}
 	if options.json {
 		data, err := json.MarshalIndent(response, "", "  ")
 		if err == nil {

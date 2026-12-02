@@ -63,6 +63,17 @@ type interactiveInviteFakeCore struct {
 	cancelled     []string
 }
 
+type candidateUpdateFakeCore struct {
+	*fakeCore
+	token        string
+	refreshedIDs []string
+}
+
+func (f *candidateUpdateFakeCore) RefreshInteractiveSessionV2(_ context.Context, id string) (string, invite.InteractiveSession, error) {
+	f.refreshedIDs = append(f.refreshedIDs, id)
+	return f.token, invite.InteractiveSession{ID: id, CandidateSequence: 2, State: "awaiting candidate update delivery"}, nil
+}
+
 func (f *interactiveInviteFakeCore) CreateInteractiveInvite() (string, invite.InteractiveSession, error) {
 	return f.inviteURI, invite.InteractiveSession{ID: "session-01", PeerID: testPeerIDString(f), State: "awaiting accept", CandidateCount: 2, ExpiresAt: time.Now().Add(time.Minute)}, nil
 }
@@ -1226,7 +1237,8 @@ func TestInvitationClipboardFailureOffersExplicitFallbackWithoutPrintingToken(t 
 	updated, _ := m.Update(clipboardCopyResultMsg{address: token, invitation: true, err: errors.New("no clipboard")})
 	m = updated.(model)
 	output := strings.Join(m.output, "\n")
-	if !strings.Contains(output, "invite show latest") || !strings.Contains(output, "invite export latest") || strings.Contains(output, token) {
+	view := m.View().Content
+	if !m.showClipboardActions || !strings.Contains(output, "System clipboard copy failed") || !strings.Contains(view, "OSC 52") || !strings.Contains(view, "Export latest invitation") || !strings.Contains(view, "View full latest invitation") || strings.Contains(output, token) || strings.Contains(view, token) {
 		t.Fatalf("clipboard fallback was missing or exposed the token automatically: %v", m.output)
 	}
 	m.input.Set("invite show latest")

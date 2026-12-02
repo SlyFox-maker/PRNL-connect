@@ -187,7 +187,7 @@ func (m *wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if msg.err != nil {
-			m.message = "Paste failed: " + msg.err.Error()
+			m.message = "Clipboard read failed: " + msg.err.Error() + ". Use the terminal's paste shortcut or enter a path to network.json."
 		} else {
 			m.insertText(msg.text)
 		}
