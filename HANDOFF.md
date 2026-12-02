@@ -1,12 +1,13 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-01 for the Windows v0.5.13.4.3 Cross-Platform Connectivity & Invite UX stage.
+Updated 2026-12-02 for the v0.5.13.4.3 checkpoint audit and the upcoming v0.5.13.4.4 Connection UX & Automation CLI stage.
 
 ## Checkout and stage
 
 - Branch: feature/v0.5.13.4.3-cross-platform-connectivity-invite-ux.
 - Stage implementation and local validation commit: cf42497791e1e5decc3f4f07f3dade425bf72048.
-- The stage is a research candidate, not a production release. No push, merge, tag, or release was performed.
+- Final transferred branch revision reviewed for this checkpoint: 4c4432c46dd56c27a57f62fa321a38cdaa5ce444.
+- The stage is a research candidate, not a production release. The user authorized a checkpoint-only fast-forward merge and push for v0.5.13.4.3; no tag or release is authorized.
 - The detailed evidence and limitations are in docs/cross-platform-connectivity-v0.5.13.4.3.md.
 - PCP and later roadmap stages have not started.
 
@@ -23,6 +24,8 @@ The existing connectivity mechanisms include AutoNAT, Circuit Relay v2/AutoRelay
 Commit cf42497 contains the cross-platform fixes and Invite UX work: live QUIC shared-socket provenance checks; mDNS transport filtering; Interactive Invite Accept timestamps taken after collection; candidate freshness checks before each dial round; explicit Confirm-started checks; yielding of same-peer Recovery attempts; filtering of private Control hints; opt-in mDNS LAN hints; and token show/export commands with create-only export behavior.
 
 The commit also fixes Windows-specific TUI compilation/test issues and isolates config tests by setting both APPDATA and XDG_CONFIG_HOME to test-owned temporary directories. The dependency notice and license for the exact miekg/dns version are included.
+
+The final TUI commit makes full command diagnostics scrollable and wraps long lines on Overview. The transferred Windows test record predates that rendering change; the final branch revision passed the Linux full suite, focused Race Detector coverage for Interactive/Recovery and mDNS-hint concurrency, and `go vet`, as recorded in the stage report.
 
 ## Local validation and artifact
 
@@ -43,6 +46,8 @@ In the current bounded run, Windows Reachability was Unknown and default Advance
 
 The VM accepted and verified fresh Windows Advanced Invite claims after explicit approval, but the initial connection failed; bounded Recovery continued and later reported libp2p dial backoff. No authenticated connection, Control sync, Ping, or confirmed reachability was established. The TUI truncated the full dial error, so no root cause is claimed. Reverse Invite and Interactive Invite were not completed in this continuation.
 
+The audit found no final successful Windows↔Pornaul VM Interactive Invite WAN run in this checkout. The earlier Arch↔Pornaul VM result belongs to v0.5.13.4.2 and is not evidence for this platform pair. This missing result is documented; it was not recreated during the checkpoint review.
+
 VPS2 was not accessed. Russian STUN providers were denied. No firewall, route, adapter, or router settings were changed. Do not infer general NAT/CGNAT behavior from these observations.
 
 ## SSH and task cleanup
@@ -57,4 +62,4 @@ An initial Windows package test set XDG_CONFIG_HOME but not APPDATA. Windows Go 
 
 ## Boundaries and next work
 
-Keep research-access.local.md and research-vps2.local.md ignored and out of reports, source, commits, and publications. Use only the Pornaul VM after SSH is locally unlocked. Do not use VPS2, PCP, firewall/router changes, Russian STUN providers, push, merge, or release. After unlocking SSH, finish the reverse Invite and Interactive Invite paths if still requested, check task-owned remote temp cleanup, and update this handoff with measured results.
+Keep research-access.local.md and research-vps2.local.md ignored and out of reports, source, commits, and publications. Do not use VPS2, PCP, firewall/router changes, or Russian STUN providers. The v0.5.13.4.3 checkpoint may be merged and pushed under the user's latest instruction; v0.5.13.4.4 work must remain local unless separately authorized. The Windows↔Pornaul VM Interactive Invite result is absent from the available WAN evidence and was not repeated during the checkpoint audit.

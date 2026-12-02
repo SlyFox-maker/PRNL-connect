@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+LICENSES/github.com/libp2p/zeroconf/v2@v2.2.0/LICENSE whitespace=-blank-at-eol,-blank-at-eof
+LICENSES/github.com/miekg/dns@v1.1.73/LICENSE whitespace=-blank-at-eol,-blank-at-eof

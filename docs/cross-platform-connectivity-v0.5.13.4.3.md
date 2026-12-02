@@ -56,7 +56,7 @@ LAN hints are held in memory, rechecked against current interfaces when used, an
 
 The Windows environment uses Go 1.27.4 windows/amd64; go.mod declares Go 1.26.0 and has no toolchain directive. Git 2.54.0 and native Windows OpenSSH are available. Persistent caches are GOPATH %USERPROFILE%/go, GOCACHE %LOCALAPPDATA%/go-build, and GOMODCACHE %USERPROFILE%/go/pkg/mod. All Go work reused these locations. Builds and tests were run sequentially with GOMAXPROCS=1, GOMEMLIMIT=450MiB, and package parallelism 1. C: remained above the 5 GB minimum, with about 11 GB free after builds; available RAM was constrained to roughly 0.5–0.8 GB during the heaviest work.
 
-The full Windows suite passed with go test -p 1 ./... after Windows profile-isolation and platform-specific test fixes. The command package was rerun after the version update and passed. The test helpers set both APPDATA and XDG_CONFIG_HOME to a test-owned temporary directory. No runtime behavior was changed after this validation.
+The full Windows suite passed with go test -p 1 ./... after Windows profile-isolation and platform-specific test fixes. The command package was rerun after the version update and passed. The test helpers set both APPDATA and XDG_CONFIG_HOME to a test-owned temporary directory. A later source commit added scrollable full command-output rendering to the TUI; the final branch revision is covered by the Linux validation below, but was not rerun on a Windows runtime.
 
 Standard go vet -p 1 ./... reports two unsafeptr warnings in internal/tui/clipboard_windows.go, where Win32 GlobalLock returns unmanaged memory through uintptr. The remaining analyzers pass with go vet -p 1 -unsafeptr=false ./.... The Windows Race Detector was not run because no C compiler is installed.
 
@@ -86,3 +86,16 @@ An initial Windows package test run set XDG_CONFIG_HOME but not APPDATA. Windows
 - The user's prior Windows/Russia and Arch/VM observations remain path-specific and do not establish general behavior.
 - The reported one-hour cold-start recovery case, long-term recovery, and physical Windows/Russia behavior remain unverified by this stage.
 - PCP, firewall/router changes, VPS2, and Russian STUN providers remain out of scope.
+
+## Final checkpoint audit — 2026-12-02
+
+The transferred branch was reviewed against `e14c0f660e470c19e1ea52d28c672d87e287256c`. It contains the implementation and documentation commits from this stage and the final TUI diagnostics rendering fix at `4c4432c46dd56c27a57f62fa321a38cdaa5ce444`. The worktree was clean before this audit. The TUI fix keeps all command output in the Overview scroll area and hard-wraps long diagnostic lines instead of truncating them.
+
+On that final source revision, the following checks passed on Linux with the persistent Go caches and constrained parallelism:
+
+- `GOMAXPROCS=1 GOMEMLIMIT=450MiB go test -p 1 -count=1 -timeout 600s ./...`
+- `GOMAXPROCS=1 GOMEMLIMIT=450MiB go test -race -p 1 ./internal/node -run 'Test(InteractiveCheckCancelsRecoveryDialForSamePeer|LANDiscoveryFiltersToPrivateAddressesOnLocalSubnets|LANDiscoveryRejectsPeersWithoutMatchingLocalSubnet|ExpiredLANHintIsRemovedBeforeRecoveryDial)$' -count=1 -timeout 180s`
+- `GOMAXPROCS=1 GOMEMLIMIT=450MiB go vet -p 1 ./...`
+- `git diff --check`
+
+The latest successful Windows-to-Pornaul-VM Interactive Invite WAN result is **not present** in the transferred documentation. The current v0.5.13.4.3 VM attempt accepted the Windows-signed candidate but did not establish an authenticated connection, Control synchronization, or Ping; the report says the reverse direction and Interactive Invite were not completed. The separate v0.5.13.4.2 Arch-to-VM and VM-to-Arch Interactive Invite successes are not Windows-to-VM evidence. No WAN experiment was repeated during this audit, and no result is inferred.
