@@ -1,7 +1,7 @@
 # Renderer snapshot · synthetic 100-peer fixture · paged view
 PRNL CONNECT  v0.5.14.2.1
 LOCAL · bprfPr5
- Overview    Peers    Routes    DHT    Events    Topology    Settings 
+ Overview    Peers    Routes    DHT    Events    Topology    Settings
 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 NETWORK TOPOLOGY · YOU centered ·   100 known · 100 connected · local view · ↑/↓ to page
 

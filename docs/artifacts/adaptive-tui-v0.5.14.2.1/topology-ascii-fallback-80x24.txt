@@ -1,7 +1,7 @@
 # Renderer snapshot · synthetic one-peer fixture · PRNL_TUI_ASCII=1
 PRNL CONNECT  v0.5.14.2.1
 LOCAL · mmrQvmH
- Overview    Peers    Routes    DHT    Events    Topology    Settings 
+ Overview    Peers    Routes    DHT    Events    Topology    Settings
 ─────────────────────────────────────────────────────────────────────────────
 NETWORK TOPOLOGY · YOU at center
   .---.                                                                  .-.

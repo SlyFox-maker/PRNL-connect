@@ -1,7 +1,7 @@
 # Renderer snapshot · synthetic 1-peer fixture · 80x24
 PRNL CONNECT  v0.5.14.2.1
 LOCAL · Pv45pF4
- Overview    Peers    Routes    DHT    Events    Topology    Settings 
+ Overview    Peers    Routes    DHT    Events    Topology    Settings
 ─────────────────────────────────────────────────────────────────────────────
 NETWORK TOPOLOGY · YOU at center
   .---.                                                                  .-.

@@ -1,7 +1,7 @@
 # Renderer snapshot · synthetic direct peer · selected details
 PRNL CONNECT  v0.5.14.2.1
 LOCAL · GLovkGH
- Overview    Peers    Routes    DHT    Events    Topology    Settings 
+ Overview    Peers    Routes    DHT    Events    Topology    Settings
 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 NETWORK TOPOLOGY · YOU centered ·   3 known · 3 connected · local view
 

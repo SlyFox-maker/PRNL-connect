@@ -1,7 +1,7 @@
 # Renderer snapshot · actual local relay Core Snapshot; transient Peer IDs anonymized
 PRNL CONNECT  v0.5.14.2.1
 LOCAL · W7BoEWR
- Overview    Peers    Routes    DHT    Events    Topology    Settings 
+ Overview    Peers    Routes    DHT    Events    Topology    Settings
 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 NETWORK TOPOLOGY · YOU centered ·   2 known · 2 connected · local view
 

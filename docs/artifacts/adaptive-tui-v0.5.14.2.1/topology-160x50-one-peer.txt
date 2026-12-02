@@ -1,7 +1,7 @@
 # Renderer snapshot · synthetic 1-peer fixture · 160x50
 PRNL CONNECT  v0.5.14.2.1
 LOCAL · wgDNNe6
- Overview    Peers    Routes    DHT    Events    Topology    Settings 
+ Overview    Peers    Routes    DHT    Events    Topology    Settings
 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 NETWORK TOPOLOGY · YOU centered ·   1 known · 1 connected · local view
 
