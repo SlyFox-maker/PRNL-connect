@@ -3,6 +3,7 @@ package identity
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -33,7 +34,10 @@ func TestLoadOrCreatePersistsPeerID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0077 != 0 {
+	// Windows does not expose Unix permission bits through os.FileMode. The
+	// identity is created with restrictive mode arguments and inherits the ACL
+	// of its parent directory there.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		t.Fatalf("identity permissions are too broad: %v", info.Mode().Perm())
 	}
 }

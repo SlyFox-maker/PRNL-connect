@@ -140,7 +140,7 @@ func TestCLIParseKeepsV2InvitationAsEphemeralRuntimeInput(t *testing.T) {
 }
 
 func TestSaveLastRunNeverPersistsAdvancedInviteEnvelope(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	key, _, err := crypto.GenerateEd25519Key(nil)
 	if err != nil {
 		t.Fatal(err)

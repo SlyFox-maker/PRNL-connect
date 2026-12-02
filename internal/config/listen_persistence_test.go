@@ -86,7 +86,7 @@ func TestPreferredPortsAreConsumedOnceForRepeatedFamilyListeners(t *testing.T) {
 }
 
 func TestProfilePersistsPreferredUDPListenAddresses(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	want := []string{"/ip4/0.0.0.0/udp/49152/quic-v1"}
 	cfg := Config{
 		Profile: "stable", IdentityPath: "/profile/stable/identity.key",
@@ -106,7 +106,7 @@ func TestProfilePersistsPreferredUDPListenAddresses(t *testing.T) {
 }
 
 func TestParseExplicitProfileRestoresSavedUDPPortUnlessListenIsOverridden(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	profile := Config{
 		Profile: "portable-peer", IdentityPath: "/profile/portable-peer/identity.key",
 		ListenAddresses: []string{

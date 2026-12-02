@@ -34,7 +34,7 @@ func TestLANDiscoveryFiltersToPrivateAddressesOnLocalSubnets(t *testing.T) {
 		ma.StringCast("/ip4/8.8.8.8/udp/42004/quic-v1"),
 		ma.StringCast("/ip4/127.0.0.1/tcp/42005"),
 		ma.StringCast("/ip4/192.168.40.24/tcp/42006/p2p/" + otherID.String()),
-		ma.StringCast("/ip4/192.168.40.25/udp/42007/udp"),
+		ma.StringCast("/ip4/192.168.40.25/udp/42007"),
 	}}
 	prefixes := []netip.Prefix{netip.MustParsePrefix("192.168.40.0/24"), netip.MustParsePrefix("fd12:3456::/64")}
 	got := filterLANPeerAddresses(info, prefixes)

@@ -565,7 +565,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
 	if m.showInvitationToken {
 		switch key.Code {
-		case tea.KeyEscape, tea.KeyEnter, tea.KeyReturn:
+		case tea.KeyEscape, tea.KeyEnter:
 			m.showInvitationToken = false
 			m.invitationTokenOffset = 0
 		case tea.KeyUp:

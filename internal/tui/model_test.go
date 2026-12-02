@@ -22,6 +22,13 @@ import (
 	"github.com/pornaul/pornaul/internal/portmapping"
 )
 
+func setTestUserConfigDir(t *testing.T) {
+	t.Helper()
+	configDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("APPDATA", configDir)
+}
+
 type fakeCore struct {
 	snapshot    node.Snapshot
 	events      chan node.Event
@@ -731,10 +738,10 @@ func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
 		t.Fatal("Confirm token was not retained for explicit show/export fallback")
 	}
 	batch, ok := followup().(tea.BatchMsg)
-	if !ok || len(batch.Cmds) != 2 {
+	if !ok || len(batch) != 2 {
 		t.Fatalf("Confirm did not schedule clipboard delivery and initiator checks: %#v", batch)
 	}
-	for _, command := range batch.Cmds {
+	for _, command := range batch {
 		command()
 	}
 	if len(core.confirmed) != 1 || !slices.Equal(core.startSessions, []string{"session-01"}) {
@@ -1445,7 +1452,7 @@ func TestWizardOffersPreviousConfiguration(t *testing.T) {
 }
 
 func TestWizardLoadsNamedProfile(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	previous := config.Config{Profile: "alpha", Bootstrap: true, ListenAddresses: []string{"/ip4/0.0.0.0/tcp/4201"}, IdentityPath: "ignored"}
 	if err := config.SaveLastRun(previous); err != nil {
 		t.Fatal(err)
@@ -1510,7 +1517,7 @@ func TestWizardImportsPortableNetworkInvitation(t *testing.T) {
 }
 
 func TestTUIImportsAndExportsNetworkInvitation(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	entry := "/ip4/203.0.113.9/tcp/4001/p2p/" + testPeerID(t).String()
 	path := filepath.Join(t.TempDir(), "join-network.json")
 	if err := config.WriteNetworkConfig(path, config.DefaultNetworkConfig([]string{entry})); err != nil {

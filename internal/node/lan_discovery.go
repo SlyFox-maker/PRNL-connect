@@ -84,7 +84,7 @@ func filterLANPeerAddresses(info peer.AddrInfo, prefixes []netip.Prefix) []ma.Mu
 			}
 		}
 		transport := transportFor(address)
-		if transport != "quic-v1" && transport != "tcp" {
+		if transport != tcpTransport && transport != "libp2p-quic-v1" {
 			continue
 		}
 		if value, err := address.ValueForProtocol(ma.P_P2P); err == nil {

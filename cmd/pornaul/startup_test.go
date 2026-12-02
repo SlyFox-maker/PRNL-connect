@@ -11,8 +11,15 @@ import (
 
 const startupTestPeerID = "12D3KooWJ5Hh5N5hYkmjSb2yQx4NK5XGt4sZ1Y5y1Y9Jx6t6g4xV"
 
+func setTestUserConfigDir(t *testing.T) {
+	t.Helper()
+	configDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("APPDATA", configDir)
+}
+
 func TestNoArgumentStartupUsesPortableNetworkAndAutomaticPort(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	path, err := config.NetworkConfigPath()
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +42,7 @@ func TestNoArgumentStartupUsesPortableNetworkAndAutomaticPort(t *testing.T) {
 }
 
 func TestNoArgumentStartupFindsDefaultProfileInvitation(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	path, err := config.NetworkConfigPathFor("default")
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +61,7 @@ func TestNoArgumentStartupFindsDefaultProfileInvitation(t *testing.T) {
 }
 
 func TestNoArgumentStartupRestoresActiveProfileWithoutChangingIdentity(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	want := config.Config{
 		Profile: "peer-a", IdentityPath: "/stable/profile/identity.key",
 		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, NetworkID: config.NetworkID,
@@ -75,7 +82,7 @@ func TestNoArgumentStartupRestoresActiveProfileWithoutChangingIdentity(t *testin
 }
 
 func TestNoArgumentStartupRequestsWizardWhenNoLocalOrNetworkConfig(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	_, configured, err := resolveNoArgumentStartup()
 	if err != nil || configured {
 		t.Fatalf("empty first run: configured=%t err=%v", configured, err)

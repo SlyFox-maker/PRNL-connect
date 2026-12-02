@@ -79,7 +79,7 @@ func TestParsePortMappingModeCanBeDisabledExplicitly(t *testing.T) {
 }
 
 func TestLegacyProfileWithoutExternalSTUNFieldsRemainsCompatible(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	if err := SaveLastRun(Config{
 		Profile: "legacy", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
 		IdentityPath: "/profiles/legacy/identity.key", NetworkID: NetworkID,

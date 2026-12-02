@@ -7,7 +7,7 @@ import (
 )
 
 func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	first := Config{
 		Profile: "peer-a", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
 		IdentityPath: "/profile/peer-a/identity.key", NetworkID: NetworkID,
@@ -38,7 +38,7 @@ func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
 }
 
 func TestUnprofiledSettingsDoNotReplaceActiveProfile(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	profile := Config{
 		Profile: "stable", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
 		IdentityPath: "/profile/stable/identity.key", NetworkID: NetworkID,
@@ -63,7 +63,7 @@ func TestUnprofiledSettingsDoNotReplaceActiveProfile(t *testing.T) {
 }
 
 func TestLegacyUnprofiledSettingsAreNotAutoStarted(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setTestUserConfigDir(t)
 	legacy := Config{
 		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/5432"},
 		IdentityPath:    "/tmp/pornaul-nav-smoke.key",

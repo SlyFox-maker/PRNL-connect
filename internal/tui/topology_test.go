@@ -720,6 +720,8 @@ func TestTopologyYOffersManualPublicInvitationAndKeepsItUnverified(t *testing.T)
 	if !ok || result.err != nil {
 		t.Fatalf("manual invitation clipboard result = %#v", result)
 	}
+	updated, _ := m.Update(result)
+	m = updated.(model)
 	parsed, err := config.ParseConnectURI(clipboard.value)
 	if err != nil || parsed.PeerID != localID || len(parsed.Addresses) != 2 {
 		t.Fatalf("copied manual invitation = %#v, %v", parsed, err)
@@ -728,8 +730,15 @@ func TestTopologyYOffersManualPublicInvitationAndKeepsItUnverified(t *testing.T)
 		t.Fatal("manual endpoint hints were incorrectly promoted into local reachability Snapshot")
 	}
 	output := strings.Join(m.output, "\n")
-	if !strings.Contains(output, "Unverified") || !strings.Contains(strings.Join(m.renderOutput(60), ""), clipboard.value) {
-		t.Fatal("manual invitation was not clearly marked Unverified or fully available in wrapped output")
+	if !strings.Contains(output, "Unverified") || !strings.Contains(output, "Connect Link copied") || m.lastInvitationToken != clipboard.value || strings.Contains(output, clipboard.value) {
+		t.Fatal("manual invitation was not marked Unverified, retained for explicit review, or kept out of automatic output")
+	}
+	m.input.Set("invite show latest")
+	if cmd := m.submit(); cmd != nil {
+		t.Fatal("explicit invitation display unexpectedly started an async operation")
+	}
+	if !m.showInvitationToken || strings.Join(m.invitationTokenChunks(60), "") != clipboard.value {
+		t.Fatal("explicit invitation view did not expose the complete wrapped Connect Link")
 	}
 }
 
