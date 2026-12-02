@@ -1,6 +1,6 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 for v0.5.13.4.4 Connection UX & Automation CLI.
+Updated 2026-12-02 after v0.5.13.4.4 WAN validation.
 
 ## Checkout and stage
 
@@ -8,7 +8,11 @@ Updated 2026-12-02 for v0.5.13.4.4 Connection UX & Automation CLI.
 - Base checkpoint: v0.5.13.4.3 at `8f98810c42d90381746a3fbf6e2160aec8e0909b`, already fast-forwarded to local and remote `main`.
 - The previous `.4.4` branch had no unique commits; it was advanced from `e14c0f6` to the `.4.3` checkpoint before implementation, preserving project history.
 - `.4.3` evidence is in `docs/cross-platform-connectivity-v0.5.13.4.3.md`. The audit found no successful Windows↔Pornaul VM Interactive Invite WAN result. That result was not re-tested during checkpointing.
-- `.4.4` changes are local and remain uncommitted until the stage gate completes. No merge, push, release, PCP, or later roadmap stage is authorized.
+- `.4.4` WAN validation used clean temporary profiles on Arch Linux and Pornaul VM only. Both initiation directions completed Direct QUIC, Control validation, and Ping without Relay or port mapping. Details, manual exchange counts, STUN request counts, limitations, and confirmed defects are in `docs/connection-ux-v0.5.13.4.4.md`.
+- A confirmed config bug dropped the saved port-mapping policy on named-profile startup; it is fixed and covered by regression tests. A confirmed CLI bug dropped a signed candidate update returned with a failed connectivity check; the handler now preserves it, `--output FILE` exports it, and JSON without an explicit output redacts token contents.
+- Scenario A (Arch initiated) used 9 out-of-band files: Invite, Accept, and 7 signed update deliveries before Direct QUIC connected. Scenario B (VM initiated) used only Invite and Accept. Candidate sequence stayed monotonic in the existing session and stale timestamps were never extended. A post-connect peer-assisted response was rejected and remains unexplained; this triggered the explicit external-STUN fallback path.
+- Final full Go suite passed after runtime changes with `GOMAXPROCS=1 GOMEMLIMIT=450MiB go test -p 1 ./...` (exit 0).
+- Local commits only are authorized. Do not merge, push, publish, use VPS2, query Russian STUN, or begin PCP or a later stage.
 - Detailed implementation, validation, and limitations are in `docs/connection-ux-v0.5.13.4.4.md`.
 
 ## Architecture baseline
@@ -23,7 +27,7 @@ Connectivity mechanisms include AutoNAT, Circuit Relay v2/AutoRelay policy, DCUt
 
 The transferred branch changes were reviewed against `e14c0f6`, then checkpointed by commit `8f98810c42d90381746a3fbf6e2160aec8e0909b` and fast-forwarded to `main`. The audit preserved the user-supplied Windows↔Arch WAN evidence and noted its boundaries. The available report has no successful Windows↔Pornaul VM Interactive Invite run; the recorded VM attempt failed before authenticated Control/Ping. No result was invented or repeated during checkpointing.
 
-## v0.5.13.4.4 implementation in progress
+## v0.5.13.4.4 implementation and WAN validation complete
 
 - Additive signed Interactive Invite v2: maximum 90-minute session, 20-minute manual-action windows, explicit responder Accept, distinct candidate expiry, unchanged 60-second connectivity window, transcript-bound signed updates, and replay protection. Invite v1 remains supported.
 - Profile-local IPC: Linux Unix Domain Socket and owner-only Windows Named Pipe. Automation commands call the existing Core and hold the existing identity lock; they do not create another host or Recovery worker.
@@ -31,8 +35,10 @@ The transferred branch changes were reviewed against `e14c0f6`, then checkpointe
 - Local diagnostics include local and signed remote candidate provenance/freshness, network and UDP socket generations, session stage/error/backoff and Control/Ping validation, plus actual endpoints for established connections. For a failed libp2p multi-address dial, the API does not identify the individual candidate attempted; the export reports the full candidate set and underlying error without asserting an exact failed endpoint.
 - IPC shutdown closes in-flight connections on cancellation and joins bounded request handlers before returning.
 - Tests use isolated temporary profile/config directories and loopback-only listeners with STUN, Relay, and router mapping disabled.
-- Implementation commit: `db1cefb239096264e1d6fc5a13572d94e0f343e4`; artifact/doc checkpoint: `51b421b`. Full `go test -p 1 ./...`, targeted Race Detector, `go vet -p 1 ./...`, and source diff checks passed. Linux amd64 static ELF and Windows amd64 portable EXE builds passed from the implementation commit. The PE import table lists `kernel32.dll`; go-winio lazily loads standard Windows system libraries for ACL operations. Windows EXE SHA-256: `a9d94e8ab7956fcb66e5a2a67771336c2291dfb973304cb503ce8236b0b78b1f`.
-- The current execution environment is Linux. Physical Windows Named Pipe runtime validation and Windows↔Pornaul VM WAN validation have not been performed. No `.4.4` WAN result is claimed. VPS2 was not used.
+- The v0.5.13.4.4 WAN validation is limited to Arch Linux↔Pornaul VM. Native Windows Named Pipe runtime and Windows↔Pornaul VM WAN validation remain open. VPS2 was not used.
+- The post-fix `go test -p 1 ./...` passed with limited parallelism. New focused coverage validates profile port-mapping persistence and candidate-update delivery/redaction across local IPC.
+- Code fix commit: `08a6287edd22295c1fa76fb177226cc73f1ddb1d` (`fix: preserve candidate updates and profile mapping policy`). A new portable Windows build from that code commit is `dist/pornaul-v0.5.13.4.4-windows-amd64-cli-fix.exe`, 30,104,064 bytes, SHA-256 `3e743153190240d9c3d3753f5b2dd7c2994bbd53368495320ff6a4289dbda8ad`. `file` and `llvm-readobj` confirm PE32+, AMD64, Windows console subsystem; the only statically listed import is `kernel32.dll`, a Windows system library. Built with `CGO_ENABLED=0`, `GOOS=windows`, `GOARCH=amd64`, `-p 1`, `-trimpath`, and stripped symbols. This is a Linux cross-build; it is not Windows runtime validation. The original `.4.4` EXE was not overwritten.
+- Code and documentation were committed locally only. No merge, push, or release was performed.
 
 ## Resource and access boundaries
 
