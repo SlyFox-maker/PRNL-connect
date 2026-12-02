@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	ansi "github.com/charmbracelet/x/ansi"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/config"
@@ -526,7 +527,9 @@ func (m model) View() tea.View {
 	default:
 		switch m.activeTab {
 		case tabOverview:
-			lines = append(lines, visibleDetail(m.renderOverview(width), m.overviewScroll, max(1, m.height-9))...)
+			overview := m.renderOverview(width)
+			overview = append(overview, m.renderAllOutput(width)...)
+			lines = append(lines, visibleDetail(overview, m.overviewScroll, max(1, m.height-9))...)
 		case tabPeers:
 			lines = append(lines, m.renderPeerTable(width)...)
 		case tabRoutes:
@@ -541,7 +544,7 @@ func (m model) View() tea.View {
 			lines = append(lines, m.renderSettings(width)...)
 		}
 	}
-	if !m.showInvitationToken {
+	if !m.showInvitationToken && m.activeTab != tabOverview {
 		lines = append(lines, m.renderOutput(width)...)
 	}
 	if m.commandMode && !m.showInvitationToken {
@@ -2900,7 +2903,7 @@ func (m model) renderSettings(width int) []string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       session status · session refresh · session cancel <id>", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       session status · session refresh · session cancel <id>", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
 	}
@@ -3186,13 +3189,20 @@ func (m model) renderOutput(width int) []string {
 	if len(m.output) == 0 {
 		return nil
 	}
-	lines := []string{headingStyle.Render("COMMAND OUTPUT")}
-	for _, line := range m.output[max(0, len(m.output)-8):] {
-		if strings.Contains(line, "prnlconnect://") && !strings.Contains(line, "\x1b[") {
-			lines = append(lines, wrapText(line, width)...)
-		} else {
-			lines = append(lines, truncateStyled(line, width))
-		}
+	return m.renderOutputEntries(width, m.output[max(0, len(m.output)-8):])
+}
+
+func (m model) renderAllOutput(width int) []string {
+	return m.renderOutputEntries(width, m.output)
+}
+
+func (m model) renderOutputEntries(width int, entries []string) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	lines := []string{headingStyle.Render("COMMAND OUTPUT · scroll Overview")}
+	for _, line := range entries {
+		lines = append(lines, strings.Split(ansi.Hardwrap(line, width, true), "\n")...)
 	}
 	return lines
 }

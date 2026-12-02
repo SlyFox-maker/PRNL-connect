@@ -1651,3 +1651,37 @@ func TestExternalProviderSummaryShowsPolicyGroups(t *testing.T) {
 		t.Fatalf("provider summary did not reflect custom/Russian policy: %q", allowed)
 	}
 }
+
+func TestCommandOutputWrapsAndScrollsFullDiagnostics(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "test")
+	m.activeTab = tabOverview
+	m.width, m.height = 36, 14
+	diagnostic := "dial failure: " + strings.Repeat("candidate-no-route/", 12) + "context deadline exceeded"
+	m.addOutput(errorStyle.Render(diagnostic))
+
+	width := m.width - 2
+	rendered := m.renderAllOutput(width)
+	plain := make([]string, len(rendered))
+	for i, line := range rendered {
+		plain[i] = ansiEscapePattern.ReplaceAllString(line, "")
+		if got := lipgloss.Width(line); got > width {
+			t.Errorf("command output line %d has width %d, exceeds %d", i+1, got, width)
+		}
+	}
+	if got := strings.ReplaceAll(strings.Join(plain[1:], "\n"), "\n", ""); got != diagnostic {
+		t.Fatalf("wrapped command output lost diagnostic text: %q", got)
+	}
+
+	overviewLineCount := len(m.renderOverview(width))
+	m.overviewScroll = overviewLineCount
+	view := ansiEscapePattern.ReplaceAllString(m.View().Content, "")
+	if !strings.Contains(view, "dial failure:") {
+		t.Fatalf("Overview scroll did not expose the beginning of the diagnostic:\n%s", view)
+	}
+
+	m.overviewScroll = overviewLineCount + len(rendered)
+	view = ansiEscapePattern.ReplaceAllString(m.View().Content, "")
+	if !strings.Contains(view, "context deadline exceeded") {
+		t.Fatalf("Overview scroll did not expose the end of the diagnostic:\n%s", view)
+	}
+}
