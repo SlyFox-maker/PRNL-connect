@@ -70,6 +70,7 @@ func (n *Node) refreshCoordinationCandidates() {
 		}
 		candidate, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, coordination.SourceLocal, 50, socketID, 1, policy)
 		if err == nil {
+			candidate.NetworkGeneration = networkGeneration
 			candidates = append(candidates, candidate)
 			addrs[candidate.Address] = struct{}{}
 		} else {
@@ -110,6 +111,7 @@ func (n *Node) refreshCoordinationCandidates() {
 		}
 		candidate, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, source, 70, socketID, 1, policy)
 		if err == nil {
+			candidate.NetworkGeneration = networkGeneration
 			if source == coordination.SourceVerified {
 				candidate.Verification = "verified"
 			}
@@ -155,6 +157,7 @@ func (n *Node) refreshCoordinationCandidates() {
 		}
 		candidate.TTLMillis = uint32(remaining / time.Millisecond)
 		candidate.ObservedAt = observation.LastObserved
+		candidate.NetworkGeneration = observation.NetworkGeneration
 		if _, exists := addrs[candidate.Address]; !exists {
 			candidates = append(candidates, candidate)
 			addrs[candidate.Address] = struct{}{}
@@ -184,6 +187,7 @@ func (n *Node) refreshCoordinationCandidates() {
 			}
 			candidate.TTLMillis = uint32(remaining / time.Millisecond)
 			candidate.ObservedAt = observation.Checked
+			candidate.NetworkGeneration = observation.NetworkGeneration
 			candidates = append(candidates, candidate)
 		} else {
 			rejectedCount++

@@ -259,7 +259,12 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 		}
 		return invite.AdvancedInvite{}, errors.New("no eligible public candidate: no fresh public AutoNAT confirmation, public Identify/STUN observation, active finite mapping, literal public listener, or confirmed relay reservation is available")
 	}
-	candidates = rankInviteCandidates(candidates)
+	preferredFamily := ""
+	if n.natProfiler != nil {
+		profile := n.natProfiler.snapshot(now, networkGeneration, nil, nil)
+		preferredFamily = preferredDirectInboundFamily(profile)
+	}
+	candidates = rankInviteCandidatesWithFamily(candidates, preferredFamily)
 	state := n.control.LocalState()
 	key := n.host.Peerstore().PrivKey(n.host.ID())
 	if key == nil {
@@ -314,11 +319,15 @@ func (n *Node) refreshPeerAssistedObservations(parent context.Context) {
 		observation, conn, err := n.control.ObserveEndpoint(ctx, id)
 		cancel()
 		if err != nil {
-			n.emit(Event{Kind: "peer-assisted-request-failed", PeerID: id, Err: err})
+			reason := peerAssistedControlFailureCode(err)
+			if n.natProfiler != nil {
+				n.natProfiler.recordPeerAssisted(false, id.String(), "control-response", reason, time.Now())
+			}
+			n.emit(Event{Kind: "peer-assisted-request-failed", PeerID: id, ConnectionDetail: reason, Err: err})
 			continue
 		}
-		if !n.acceptPeerAssistedObservation(observation, conn) {
-			n.emit(Event{Kind: "peer-assisted-response-rejected", PeerID: id, Err: errors.New("peer-assisted response failed validation")})
+		if reason := n.acceptPeerAssistedObservationReason(observation, conn); reason != "" {
+			n.emit(Event{Kind: "peer-assisted-response-rejected", PeerID: id, ConnectionDetail: reason, Err: fmt.Errorf("peer-assisted response rejected: %s", reason)})
 			continue
 		}
 		n.emit(Event{Kind: "peer-assisted-response", PeerID: id, Connections: n.ConnectionCount()})
@@ -327,48 +336,125 @@ func (n *Node) refreshPeerAssistedObservations(parent context.Context) {
 }
 
 func (n *Node) acceptPeerAssistedObservation(observation control.EndpointObservation, conn network.Conn) bool {
-	if n == nil || conn == nil || conn.IsClosed() || conn.RemotePeer().String() != observation.ObserverPeerID || observation.SubjectPeerID != n.host.ID().String() || observation.ConnectionType != "direct" || transportFor(conn.RemoteMultiaddr()) == "libp2p-relay-v2" {
-		return false
+	return n.acceptPeerAssistedObservationReason(observation, conn) == ""
+}
+
+func (n *Node) acceptPeerAssistedObservationReason(observation control.EndpointObservation, conn network.Conn) string {
+	reject := func(reason string) string {
+		if n != nil && n.natProfiler != nil {
+			peerID := observation.ObserverPeerID
+			n.natProfiler.recordPeerAssisted(false, peerID, "local-validation", reason, time.Now())
+		}
+		return reason
+	}
+	if n == nil || n.host == nil {
+		return "local_node_unavailable"
+	}
+	if conn == nil {
+		return reject("connection_missing")
+	}
+	if conn.IsClosed() {
+		return reject("connection_closed")
+	}
+	if conn.RemotePeer().String() != observation.ObserverPeerID {
+		return reject("observer_peer_id_mismatch")
+	}
+	if observation.SubjectPeerID != n.host.ID().String() {
+		return reject("subject_peer_id_mismatch")
+	}
+	if observation.ConnectionType != "direct" || transportFor(conn.RemoteMultiaddr()) == "libp2p-relay-v2" {
+		return reject("connection_not_direct")
 	}
 	now := time.Now()
-	if observation.ObservedAt.IsZero() || observation.ObservedAt.After(now.Add(inviteClockSkew)) || now.Sub(observation.ObservedAt) > peerAssistedCandidateTTL {
-		return false
+	if observation.ObservedAt.IsZero() {
+		return reject("observed_at_missing")
+	}
+	if observation.ObservedAt.After(now.Add(inviteClockSkew)) {
+		return reject("observed_at_in_future")
+	}
+	if now.Sub(observation.ObservedAt) > peerAssistedCandidateTTL {
+		return reject("observation_expired")
 	}
 	address, err := multiaddr.NewMultiaddr(observation.ObservedMultiaddr)
-	if err != nil || transportFor(address) != "libp2p-"+observation.Transport || inviteFamily(address) != observation.AddressFamily {
-		return false
+	if err != nil {
+		return reject("observed_multiaddress_invalid")
+	}
+	if transportFor(address) != "libp2p-"+observation.Transport {
+		return reject("transport_mismatch")
+	}
+	if inviteFamily(address) != observation.AddressFamily {
+		return reject("address_family_mismatch")
 	}
 	localDirection := conn.Stat().Direction
 	observerDirection := observation.ConnectionDirection
 	if localDirection == network.DirInbound && observerDirection != "outbound" || localDirection == network.DirOutbound && observerDirection != "inbound" {
-		return false
+		return reject("connection_direction_mismatch")
 	}
 	localAddress := conn.LocalMultiaddr()
 	if inviteFamily(localAddress) != observation.AddressFamily {
-		return false
+		return reject("local_connection_family_mismatch")
 	}
 	socketID := ""
 	var socketGeneration uint64
 	switch observation.Transport {
 	case "tcp":
 		if localDirection != network.DirInbound || !n.matchesTCPListener(localAddress) {
-			return false
+			return reject("tcp_observation_not_on_inbound_listener")
+		}
+		socketID, socketGeneration = n.identifyTCPSocket(localAddress)
+		if socketID == "" || socketGeneration == 0 {
+			return reject("tcp_listener_provenance_missing")
 		}
 	case "quic-v1":
 		socketID, socketGeneration = n.identifySocket(localAddress)
 		if socketID == "" || socketGeneration == 0 {
-			return false
+			return reject("quic_shared_socket_provenance_missing")
 		}
 	default:
-		return false
+		return reject("transport_unsupported")
 	}
-	changed := n.reachability.observePeerAssisted(address, conn.RemotePeer(), "libp2p-"+observation.Transport, socketID, socketGeneration, observation.ObservedAt)
+	remoteAddress := conn.RemoteMultiaddr()
+	changed := n.reachability.observeOnSocketWithEvidence(address, conn.RemotePeer(), "libp2p-"+observation.Transport, socketID, socketGeneration,
+		"peer-assisted", remoteAddress.String(), observation.ConnectionDirection, observation.ObservedAt)
+	if n.natProfiler != nil {
+		generation := n.reachability.snapshot(now).NetworkGeneration
+		n.natProfiler.recordMapping("peer-assisted", address.String(), remoteAddress.String(), "libp2p-"+observation.Transport,
+			socketID, socketGeneration, generation, observation.ObservedAt)
+		n.natProfiler.recordPeerAssisted(true, conn.RemotePeer().String(), "local-validation", "", now)
+	}
 	if changed {
 		n.publishReachability()
 	} else {
 		n.refreshCoordinationCandidates()
 	}
-	return true
+	return ""
+}
+
+func peerAssistedControlFailureCode(err error) string {
+	if err == nil {
+		return "unknown_control_failure"
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "request id") || strings.Contains(message, "mismatched"):
+		return "request_or_identity_mismatch"
+	case strings.Contains(message, "timestamp") || strings.Contains(message, "stale"):
+		return "response_timestamp_invalid"
+	case strings.Contains(message, "transport"):
+		return "response_transport_invalid"
+	case strings.Contains(message, "multiaddress") || strings.Contains(message, "endpoint"):
+		return "response_endpoint_invalid"
+	case strings.Contains(message, "rate limit"):
+		return "request_rate_limited"
+	case strings.Contains(message, "direct connection"):
+		return "no_authenticated_direct_connection"
+	case strings.Contains(message, "stream"):
+		return "control_stream_failure"
+	case strings.Contains(message, "context deadline") || strings.Contains(message, "timeout"):
+		return "request_timeout"
+	default:
+		return "control_observation_request_failed"
+	}
 }
 
 func (n *Node) matchesTCPListener(local multiaddr.Multiaddr) bool {
@@ -391,6 +477,21 @@ func (n *Node) matchesTCPListener(local multiaddr.Multiaddr) bool {
 		}
 	}
 	return false
+}
+
+func (n *Node) identifyTCPSocket(local multiaddr.Multiaddr) (string, uint64) {
+	if !n.matchesTCPListener(local) {
+		return "", 0
+	}
+	port, err := local.ValueForProtocol(multiaddr.P_TCP)
+	if err != nil {
+		return "", 0
+	}
+	family := inviteFamily(local)
+	if family != "ipv4" && family != "ipv6" {
+		return "", 0
+	}
+	return fmt.Sprintf("tcp-listener-%s-%s", family, port), 1
 }
 
 func addressIP(address multiaddr.Multiaddr) (netip.Addr, bool) {
@@ -610,15 +711,27 @@ func inviteCandidateRank(candidate invite.InviteCandidate) int {
 }
 
 func rankInviteCandidates(candidates []invite.InviteCandidate) []invite.InviteCandidate {
-	sort.Slice(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
+	return rankInviteCandidatesWithFamily(candidates, "")
+}
+
+// rankInviteCandidatesWithFamily uses only authenticated inbound direct
+// connection history as a tie-breaker. Candidate source trust remains primary,
+// and the preference never turns an unverified endpoint into a verified one.
+func rankInviteCandidatesWithFamily(candidates []invite.InviteCandidate, preferredFamily string) []invite.InviteCandidate {
+	less := func(a, b invite.InviteCandidate) bool {
 		if inviteCandidateRank(a) != inviteCandidateRank(b) {
 			return inviteCandidateRank(a) < inviteCandidateRank(b)
+		}
+		if preferredFamily != "" && (a.Family == preferredFamily) != (b.Family == preferredFamily) {
+			return a.Family == preferredFamily
 		}
 		if a.ObservedAt != b.ObservedAt {
 			return a.ObservedAt > b.ObservedAt
 		}
 		return a.Multiaddr < b.Multiaddr
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return less(candidates[i], candidates[j])
 	})
 	if len(candidates) <= invite.AdvancedInviteMaxCandidates {
 		return candidates
@@ -645,19 +758,10 @@ func rankInviteCandidates(candidates []invite.InviteCandidate) []invite.InviteCa
 		}
 	}
 	slices.SortFunc(selected, func(a, b invite.InviteCandidate) int {
-		if inviteCandidateRank(a) != inviteCandidateRank(b) {
-			return inviteCandidateRank(a) - inviteCandidateRank(b)
-		}
-		if a.ObservedAt != b.ObservedAt {
-			if a.ObservedAt > b.ObservedAt {
-				return -1
-			}
-			return 1
-		}
-		if a.Multiaddr < b.Multiaddr {
+		if less(a, b) {
 			return -1
 		}
-		if a.Multiaddr > b.Multiaddr {
+		if less(b, a) {
 			return 1
 		}
 		return 0

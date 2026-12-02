@@ -1,8 +1,8 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.13.5 is a local PCP support research candidate. It extends the existing automatic mapping lifecycle with conservative PCP v2 discovery and finite MAP leases while retaining NAT-PMP and UPnP fallback. PCP remains gated by a successful ANNOUNCE to the OS-selected gateway; mapped endpoints remain unverified. This is not a production release. See the [PCP stage report](docs/pcp-v0.5.13.5.md), [Automatic Port Mapping Research](docs/automatic-port-mapping-research.md), and the prior [v0.5.13.4.4 report](docs/connection-ux-v0.5.13.4.4.md).
+PRNL CONNECT v0.5.13.6 is a local NAT behavior profiling research candidate. It summarizes bounded observations already collected by the existing connectivity core; it does not create an independent probe stack or claim universal NAT classification. The profile is local and ephemeral, filtering behavior and asymmetric reachability remain Unknown without controlled evidence, and old samples do not become fresh again. This is not a production release. See the [NAT Behavior Profiling report](docs/nat-behavior-profiling-v0.5.13.6.md) and the prior [PCP stage report](docs/pcp-v0.5.13.5.md).
 
-The active development branch is `feature/pcp-support`, created from the accepted v0.5.13.4.4 checkpoint on `main`. PCP research and implementation are limited to the existing mapping manager; the stage does not add a second port-mapping subsystem.
+The active development branch is `feature/nat-behavior-profiling`, created from the accepted v0.5.13.5 checkpoint on `main`. NAT profiling reuses the existing Reachability Manager, Candidate Collector, Recovery diagnostics, Control Protocol observations, STUN state, and port-mapping snapshot; it adds no dependency or background probing worker.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -29,6 +29,17 @@ Connection coordination runs automatically from Recovery after ordinary dialing 
 In research builds, Automatic Port Mapping is enabled on application startup without a per-launch prompt. The application can request finite PCP, UPnP, or NAT-PMP mappings only for active PRNL IPv4 TCP and UDP/QUIC listeners. PCP is attempted only after a valid PCP v2 ANNOUNCE response; the protocol order is PCP, NAT-PMP, then UPnP. Unsupported gateways and rejected mappings do not stop the node. PRNL does not change the system firewall, enable DMZ, or request permanent leases. Use `-port-mapping disabled` to suppress all mapping discovery and requests.
 
 A router's accepted mapping is displayed as `mapped · unverified`; AutoNAT must independently confirm inbound reachability. Mapping support and WAN/NAT behavior have not been validated across real routers, double NAT, or CGNAT. This default is temporary for research builds; explicit per-profile settings and consent for public distribution remain future work. See [Automatic Port Mapping Research](docs/automatic-port-mapping-research.md).
+
+### Local NAT behavior diagnostics
+
+The profile is available from the profile-local Automation CLI and inside `diagnostics --json`:
+
+```sh
+./pornaul nat-profile --profile lab --json
+./pornaul diagnostics --profile lab --json
+```
+
+Mapping observations are grouped by IP family, transport, active socket identity, and network generation. Current classification uses only globally routable endpoints observed within the last ten minutes; older or prior-generation samples remain marked as history. Mapping labels are low-confidence evidence, not a protocol-level NAT certification. Filtering and asymmetric accessibility remain `unknown` because passive observations cannot distinguish failed inbound checks or filtering behavior. No probe is sent by `nat-profile`; the command is read-only. The profiler never changes candidate expiry, and a candidate's signed original TTL remains authoritative. A later observed endpoint change may recommend refreshing a candidate before use. See the [stage report](docs/nat-behavior-profiling-v0.5.13.6.md) for evidence limits and validation status.
 
 No extra system package is required to build or run the core. Linux clipboard integration is optional: install `wl-clipboard` for Wayland (`wl-copy`, `wl-paste`) or `xclip`/`xsel` for X11. Windows uses the native clipboard.
 

@@ -38,7 +38,7 @@ type automationOptions struct {
 
 func isAutomationCommand(value string) bool {
 	switch value {
-	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "events", "stun":
+	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "nat-profile", "events", "stun":
 		return true
 	default:
 		return false
@@ -206,6 +206,11 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			return ok(map[string]any{"token": token, "session": session})
 		case "diagnostics":
 			return ok(buildDiagnosticExport(core))
+		case "nat-profile":
+			if len(args) != 0 {
+				return failure("usage", errors.New("nat-profile does not accept arguments"))
+			}
+			return ok(core.Snapshot().NATProfile)
 		case "events":
 			limit, err := parseEventLimit(args)
 			if err != nil {
@@ -265,17 +270,18 @@ func parseEventLimit(args []string) (int, error) {
 }
 
 type candidateDiagnostic struct {
-	PeerID           string    `json:"peer_id"`
-	Address          string    `json:"multiaddress"`
-	Transport        string    `json:"transport"`
-	Family           string    `json:"family"`
-	Source           string    `json:"source"`
-	Verification     string    `json:"verification"`
-	ObservedAt       time.Time `json:"observed_at"`
-	Age              string    `json:"age"`
-	RemainingTTL     string    `json:"remaining_ttl"`
-	SocketID         string    `json:"socket_id,omitempty"`
-	SocketGeneration uint64    `json:"socket_generation,omitempty"`
+	PeerID            string    `json:"peer_id"`
+	Address           string    `json:"multiaddress"`
+	Transport         string    `json:"transport"`
+	Family            string    `json:"family"`
+	Source            string    `json:"source"`
+	Verification      string    `json:"verification"`
+	ObservedAt        time.Time `json:"observed_at"`
+	Age               string    `json:"age"`
+	RemainingTTL      string    `json:"remaining_ttl"`
+	NetworkGeneration uint64    `json:"network_generation,omitempty"`
+	SocketID          string    `json:"socket_id,omitempty"`
+	SocketGeneration  uint64    `json:"socket_generation,omitempty"`
 }
 
 type interactiveCandidateDiagnostic struct {
@@ -310,7 +316,7 @@ func buildDiagnosticExport(core *node.Node) map[string]any {
 		diagnostics = append(diagnostics, candidateDiagnostic{PeerID: candidate.PeerID, Address: candidate.Address,
 			Transport: candidate.Transport, Family: candidate.Family, Source: string(candidate.Source),
 			Verification: candidate.Verification, ObservedAt: candidate.ObservedAt, Age: now.Sub(candidate.ObservedAt).Round(time.Millisecond).String(),
-			RemainingTTL: remaining.String(), SocketID: candidate.SocketID, SocketGeneration: candidate.SocketGeneration})
+			RemainingTTL: remaining.String(), NetworkGeneration: candidate.NetworkGeneration, SocketID: candidate.SocketID, SocketGeneration: candidate.SocketGeneration})
 	}
 	interactiveCandidates := core.InteractiveCandidateSnapshot(now)
 	interactiveDiagnostics := make([]interactiveCandidateDiagnostic, 0, len(interactiveCandidates))
@@ -326,7 +332,7 @@ func buildDiagnosticExport(core *node.Node) map[string]any {
 			ObservedAt: candidate.ObservedAt, ExpiresAt: candidate.ExpiresAt, Age: age.String(), RemainingTTL: remaining.String(),
 			Sequence: candidate.Sequence, NetworkGeneration: candidate.NetworkGeneration, SocketGeneration: candidate.SocketGeneration})
 	}
-	return map[string]any{"schema_version": 1, "generated_at": now, "reachability_claims_are_not_proof": true, "snapshot": snapshot,
+	return map[string]any{"schema_version": 1, "generated_at": now, "reachability_claims_are_not_proof": true, "snapshot": snapshot, "nat_profile": snapshot.NATProfile,
 		"candidates": diagnostics, "interactive_candidates": interactiveDiagnostics, "events": core.RecentEvents(200)}
 }
 
@@ -568,7 +574,7 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 		return "status", nil, nil
 	case "daemon.stop":
 		return "daemon.stop", nil, nil
-	case "peers", "connections", "diagnostics", "events":
+	case "peers", "connections", "diagnostics", "nat-profile", "events":
 		return command, args, nil
 	case "connect", "disconnect", "ping":
 		return command, args, nil

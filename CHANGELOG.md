@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.13.6 — NAT Behavior Profiling (research candidate)
+
+- Add a bounded, in-memory IPv4/IPv6 NAT behavior profile from existing Identify, peer-assisted, Distributed STUN, External STUN, AutoNAT, port-mapping, direct-connection, candidate, and network/socket-generation evidence. No independent probe worker or dependency is added.
+- Update the displayed application and Control Protocol version string to `0.5.13.6`.
+- Classify mapping behavior only when current observations on the same socket contain a comparable destination matrix. Mark confidence low and retain `unknown` where evidence is incomplete; filtering and asymmetric accessibility remain `unknown` because the existing passive evidence cannot prove those properties.
+- Retain up to 128 mapping samples and 32 recent peer-assisted failures. Samples older than 10 minutes, future-dated samples, and samples from a previous network generation remain visible as history but do not contribute to current mapping classification.
+- Add read-only `nat-profile --json` to the profile-local Automation CLI and expose the same summary under `diagnostics --json`. The profile is not persisted, broadcast, or added to Registry or Control State.
+- Report candidate freshness against its original expiry, local network generation, socket provenance, and later endpoint changes. Never extend TTL or treat an expired candidate as fresh. Use authenticated successful inbound-direct family only as an invite-candidate tie-break after source trust; preserve the existing Recovery and libp2p backoff policy.
+- Replace generic peer-assisted response rejection events with bounded structured validation reasons while retaining all identity, direct-connection, timestamp, transport, family, and socket-provenance checks.
+- Local tests cover conservative classification, sample expiry, generation changes, freshness, bounded histories, local API diagnostics, and candidate-ranking behavior. WAN validation, including the previously observed `peer-assisted-response-rejected`, remains pending; see [NAT Behavior Profiling](docs/nat-behavior-profiling-v0.5.13.6.md).
+
 ## v0.5.13.5 — PCP Support (research candidate)
 
 - Extend the existing `internal/portmapping` automatic mapper with a small standard-library PCP v2 ANNOUNCE/MAP implementation; add no Go dependency or independent mapping manager.

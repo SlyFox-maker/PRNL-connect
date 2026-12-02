@@ -57,19 +57,20 @@ const (
 // Candidate is a bounded dial hint. Its verification field is descriptive and
 // never replaces libp2p authentication of a resulting connection.
 type Candidate struct {
-	PeerID           string          `json:"peer_id"`
-	Transport        string          `json:"transport"`
-	Address          string          `json:"multiaddress"`
-	Family           string          `json:"family"`
-	Source           CandidateSource `json:"source"`
-	Priority         uint8           `json:"priority"`
-	ObservedAt       time.Time       `json:"observed_at"`
-	TTLMillis        uint32          `json:"ttl_ms"`
-	Verification     string          `json:"verification"`
-	SocketID         string          `json:"socket_id,omitempty"`
-	SocketGeneration uint64          `json:"socket_generation,omitempty"`
-	ReceivedAt       time.Time       `json:"-"`
-	ExpiresAt        time.Time       `json:"-"`
+	PeerID            string          `json:"peer_id"`
+	Transport         string          `json:"transport"`
+	Address           string          `json:"multiaddress"`
+	Family            string          `json:"family"`
+	Source            CandidateSource `json:"source"`
+	Priority          uint8           `json:"priority"`
+	ObservedAt        time.Time       `json:"observed_at"`
+	TTLMillis         uint32          `json:"ttl_ms"`
+	Verification      string          `json:"verification"`
+	SocketID          string          `json:"socket_id,omitempty"`
+	SocketGeneration  uint64          `json:"socket_generation,omitempty"`
+	NetworkGeneration uint64          `json:"-"`
+	ReceivedAt        time.Time       `json:"-"`
+	ExpiresAt         time.Time       `json:"-"`
 }
 
 func ValidateCandidate(candidate Candidate, expected peer.ID, allowLocal bool) error {

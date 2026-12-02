@@ -57,7 +57,21 @@ func (n *Node) runReachability(sub event.Subscription) {
 				if value.Conn != nil && value.Peer == value.Conn.RemotePeer() {
 					transport := transportFor(value.Conn.LocalMultiaddr())
 					socketID, generation := n.identifySocket(value.Conn.LocalMultiaddr())
-					changed = n.reachability.observeOnSocket(value.ObservedAddr, value.Peer, transport, socketID, generation, time.Now())
+					if transport == "libp2p-tcp" {
+						socketID, generation = n.identifyTCPSocket(value.Conn.LocalMultiaddr())
+					}
+					now := time.Now()
+					direction := "unknown"
+					if value.Conn.Stat().Direction == network.DirInbound {
+						direction = "inbound"
+					} else if value.Conn.Stat().Direction == network.DirOutbound {
+						direction = "outbound"
+					}
+					destination := value.Conn.RemoteMultiaddr().String()
+					changed = n.reachability.observeOnSocketWithEvidence(value.ObservedAddr, value.Peer, transport, socketID, generation, "identify", destination, direction, now)
+					if n.natProfiler != nil && transport != "libp2p-relay-v2" {
+						n.natProfiler.recordMapping("identify", value.ObservedAddr.String(), destination, transport, socketID, generation, n.reachability.snapshot(now).NetworkGeneration, now)
+					}
 					if !changed {
 						// A duplicate observation refreshes its age without emitting a
 						// duplicate event; refresh candidate expiry from that timestamp.

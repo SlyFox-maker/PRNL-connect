@@ -39,6 +39,7 @@ type ExternalSTUNPolicy struct {
 
 type ExternalSTUNObservation struct {
 	Provider          string
+	ProbeTarget       string
 	Endpoint          string
 	SocketID          string
 	SocketGeneration  uint64
@@ -450,6 +451,7 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 				continue
 			}
 			noteExternalObservation := n.makeExternalObservation(provider.address, mapped, rtt, socketIndex, generation)
+			noteExternalObservation.ProbeTarget = target.String()
 			if noteExternalObservation.Status != "observed · unverified" {
 				n.noteProviderFailure(provider.address, time.Now())
 				failures = append(failures, provider.address+": mapped endpoint is not globally routable")
@@ -460,6 +462,10 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 			delete(n.externalSTUN.providerNext, provider.address)
 			n.externalSTUN.providerOK[provider.address] = time.Now()
 			n.externalSTUN.mu.Unlock()
+			if n.natProfiler != nil {
+				n.natProfiler.recordMapping("external-stun", noteExternalObservation.Endpoint, noteExternalObservation.ProbeTarget, "udp",
+					noteExternalObservation.SocketID, noteExternalObservation.SocketGeneration, noteExternalObservation.NetworkGeneration, noteExternalObservation.Checked)
+			}
 			socketDone[socketIndex] = true
 		}
 	}

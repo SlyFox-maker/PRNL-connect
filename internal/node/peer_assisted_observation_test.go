@@ -25,7 +25,7 @@ func startObservationTestNode(t *testing.T, listen string) *Node {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	n := &Node{host: h, ctx: ctx, cancel: cancel, events: make(chan Event, 32), syncQueue: make(chan syncRequest, 32), reachability: newReachabilityManager()}
+	n := &Node{host: h, ctx: ctx, cancel: cancel, events: make(chan Event, 32), syncQueue: make(chan syncRequest, 32), reachability: newReachabilityManager(), natProfiler: newNATBehaviorProfiler()}
 	n.control = control.New(h, "test", []string{"peer"})
 	for _, address := range h.Network().ListenAddresses() {
 		if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
@@ -169,6 +169,35 @@ func TestPeerAssistedQUICObservationRequiresCurrentSharedSocket(t *testing.T) {
 	}
 	if !b.acceptPeerAssistedObservation(observation, conn) {
 		t.Fatalf("current shared QUIC socket observation was rejected: %+v", observation)
+	}
+	now := time.Now()
+	validationCases := []struct {
+		name   string
+		mutate func(*control.EndpointObservation)
+		want   string
+	}{
+		{name: "observer identity", mutate: func(value *control.EndpointObservation) { value.ObserverPeerID = b.PeerID() }, want: "observer_peer_id_mismatch"},
+		{name: "subject identity", mutate: func(value *control.EndpointObservation) { value.SubjectPeerID = a.PeerID() }, want: "subject_peer_id_mismatch"},
+		{name: "future timestamp", mutate: func(value *control.EndpointObservation) { value.ObservedAt = now.Add(3 * time.Minute) }, want: "observed_at_in_future"},
+		{name: "expired timestamp", mutate: func(value *control.EndpointObservation) {
+			value.ObservedAt = now.Add(-peerAssistedCandidateTTL - time.Second)
+		}, want: "observation_expired"},
+		{name: "invalid endpoint", mutate: func(value *control.EndpointObservation) { value.ObservedMultiaddr = "not-a-multiaddress" }, want: "observed_multiaddress_invalid"},
+		{name: "transport mismatch", mutate: func(value *control.EndpointObservation) { value.Transport = "tcp" }, want: "transport_mismatch"},
+		{name: "family mismatch", mutate: func(value *control.EndpointObservation) { value.AddressFamily = "ipv6" }, want: "address_family_mismatch"},
+		{name: "direction mismatch", mutate: func(value *control.EndpointObservation) { value.ConnectionDirection = "inbound" }, want: "connection_direction_mismatch"},
+	}
+	for _, test := range validationCases {
+		t.Run("peer-assisted rejection/"+test.name, func(t *testing.T) {
+			mutated := observation
+			test.mutate(&mutated)
+			if got := b.acceptPeerAssistedObservationReason(mutated, conn); got != test.want {
+				t.Fatalf("rejection reason = %q, want %q", got, test.want)
+			}
+		})
+	}
+	if b.natProfiler.snapshot(now, 0, nil, nil).PeerAssisted.FailureCounts["transport_mismatch"] != 1 {
+		t.Fatal("peer-assisted validation failures were not exposed to local diagnostics")
 	}
 	items := b.reachability.snapshot(time.Now()).Observed
 	if len(items) == 0 || items[0].Transport != "libp2p-quic-v1" || items[0].SocketID == "" || items[0].SocketGeneration == 0 {

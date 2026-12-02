@@ -31,16 +31,18 @@ type AddressReachability struct {
 // remains unverified and may only be used as a bounded coordination hint
 // after transport, socket, and freshness checks.
 type ObservedExternalAddress struct {
-	Address           string
-	SourcePeerID      string
-	Provenance        string
-	Scope             string
-	Status            string
-	LastObserved      time.Time
-	Transport         string
-	SocketID          string
-	SocketGeneration  uint64
-	NetworkGeneration uint64
+	Address             string
+	SourcePeerID        string
+	Provenance          string
+	Destination         string
+	ConnectionDirection string
+	Scope               string
+	Status              string
+	LastObserved        time.Time
+	Transport           string
+	SocketID            string
+	SocketGeneration    uint64
+	NetworkGeneration   uint64
 }
 
 // ReachabilitySnapshot is a copy of local observations at one point in time.
@@ -123,6 +125,10 @@ func (m *reachabilityManager) observePeerAssisted(address multiaddr.Multiaddr, s
 }
 
 func (m *reachabilityManager) observeOnSocketWithProvenance(address multiaddr.Multiaddr, source peer.ID, transport, socketID string, generation uint64, provenance string, at time.Time) bool {
+	return m.observeOnSocketWithEvidence(address, source, transport, socketID, generation, provenance, "", "", at)
+}
+
+func (m *reachabilityManager) observeOnSocketWithEvidence(address multiaddr.Multiaddr, source peer.ID, transport, socketID string, generation uint64, provenance, destination, direction string, at time.Time) bool {
 	if address == nil || source == "" {
 		return false
 	}
@@ -131,9 +137,11 @@ func (m *reachabilityManager) observeOnSocketWithProvenance(address multiaddr.Mu
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if existing, ok := m.observed[key]; ok {
-		changed := existing.NetworkGeneration != m.networkGeneration || existing.Provenance != provenance || existing.Transport != transport || existing.SocketID != socketID || existing.SocketGeneration != generation
+		changed := existing.NetworkGeneration != m.networkGeneration || existing.Provenance != provenance || existing.Transport != transport || existing.SocketID != socketID || existing.SocketGeneration != generation || existing.Destination != destination || existing.ConnectionDirection != direction
 		existing.LastObserved = at
 		existing.Provenance = provenance
+		existing.Destination = destination
+		existing.ConnectionDirection = direction
 		existing.Transport = transport
 		existing.SocketID = socketID
 		existing.SocketGeneration = generation
@@ -152,7 +160,7 @@ func (m *reachabilityManager) observeOnSocketWithProvenance(address multiaddr.Mu
 		delete(m.observed, oldestKey)
 	}
 	m.observed[key] = ObservedExternalAddress{
-		Address: raw, SourcePeerID: source.String(), Provenance: provenance, Scope: observedScope(address),
+		Address: raw, SourcePeerID: source.String(), Provenance: provenance, Destination: destination, ConnectionDirection: direction, Scope: observedScope(address),
 		Status: "observed · unconfirmed", LastObserved: at, Transport: transport,
 		SocketID: socketID, SocketGeneration: generation, NetworkGeneration: m.networkGeneration,
 	}

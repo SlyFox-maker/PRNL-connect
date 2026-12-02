@@ -148,3 +148,24 @@ func TestAdvancedInviteCandidateRankingIsDeterministicAndDiverse(t *testing.T) {
 		t.Fatalf("candidate cap lost useful family/transport diversity: families=%v transports=%v", families, transports)
 	}
 }
+
+func TestAdvancedInviteFamilyPreferenceIsOnlyATrustTieBreaker(t *testing.T) {
+	candidates := []invite.InviteCandidate{
+		{Multiaddr: "identify-v4", Family: "ipv4", Source: "identify", ObservedAt: 20},
+		{Multiaddr: "identify-v6", Family: "ipv6", Source: "identify", ObservedAt: 10},
+		{Multiaddr: "autonat-v6", Family: "ipv6", Source: "autonat", Claim: "confirmed-for-address", ObservedAt: 1},
+	}
+
+	ranked := rankInviteCandidatesWithFamily(slices.Clone(candidates), "ipv6")
+	if ranked[0].Multiaddr != "autonat-v6" {
+		t.Fatalf("family preference outranked a more trusted source: %+v", ranked)
+	}
+	if ranked[1].Multiaddr != "identify-v6" || ranked[2].Multiaddr != "identify-v4" {
+		t.Fatalf("authenticated inbound family was not used as a same-trust tie-breaker: %+v", ranked)
+	}
+
+	withoutPreference := rankInviteCandidatesWithFamily(slices.Clone(candidates), "")
+	if withoutPreference[0].Multiaddr != "autonat-v6" || withoutPreference[1].Multiaddr != "identify-v4" {
+		t.Fatalf("default source/freshness ordering changed: %+v", withoutPreference)
+	}
+}

@@ -216,6 +216,7 @@ type Snapshot struct {
 	HolePunch                 HolePunchSnapshot
 	STUN                      STUNSnapshot
 	ExternalSTUN              ExternalSTUNSnapshot
+	NATProfile                NATBehaviorProfile
 	PortMapping               portmapping.Snapshot
 	STUNDiagnostic            bool
 	Coordination              []coordination.Session
@@ -310,6 +311,7 @@ type Node struct {
 	lanDiscovery         mdns.Service
 	portMapping          *portmapping.Manager
 	externalSTUN         *externalSTUNState
+	natProfiler          *natBehaviorProfiler
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -562,6 +564,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		discoveryWake:        make(chan struct{}, 1),
 		relayPolicyWake:      make(chan struct{}, 1),
 		reachability:         newReachabilityManager(),
+		natProfiler:          newNATBehaviorProfiler(),
 		networkMonitor:       newNetworkChangeMonitor(nil),
 		dialSem:              make(chan struct{}, 2),
 		relayLimits:          limits,
@@ -976,10 +979,15 @@ func (n *Node) Snapshot() Snapshot {
 		statuses = append(statuses, status)
 	}
 	coordinationSessions := n.coordination.Snapshot()
+	natProfile := NATBehaviorProfile{NetworkGeneration: reachability.NetworkGeneration, IPv4: emptyNATFamily("ipv4"), IPv6: emptyNATFamily("ipv6")}
+	if n.natProfiler != nil {
+		natProfile = n.natProfiler.snapshot(time.Now(), reachability.NetworkGeneration, n.CandidateSnapshot(time.Now()), n.InteractiveCandidateSnapshot(time.Now()))
+	}
 	portMappingStatus := portmapping.Snapshot{Mode: "disabled", GatewayStatus: "disabled"}
 	if n.portMapping != nil {
 		portMappingStatus = n.portMapping.Snapshot()
 	}
+	enrichNATBehaviorProfile(&natProfile, reachability, portMappingStatus)
 	coordinatorCount := 0
 	for _, id := range n.host.Network().Peers() {
 		state, ok := n.control.RemoteState(id)
@@ -1016,6 +1024,7 @@ func (n *Node) Snapshot() Snapshot {
 		HolePunch:                 n.holePunch.snapshot(),
 		STUN:                      n.stunSnapshot(),
 		ExternalSTUN:              n.externalSTUN.snapshot(time.Now(), reachability.NetworkGeneration),
+		NATProfile:                natProfile,
 		PortMapping:               portMappingStatus,
 		STUNDiagnostic:            n.stunDiagnostic,
 		Coordination:              coordinationSessions,
@@ -1357,6 +1366,9 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		connectionDetail = connectionCloseDetail(connection, time.Now())
 	}
 	if kind == "connected" {
+		if n.natProfiler != nil {
+			n.natProfiler.recordDirectConnection(connection, n.reachability.snapshot(time.Now()).NetworkGeneration, time.Now())
+		}
 		// A libp2p connection is identity-authenticated; stop any external
 		// fallback work and let the internal observation mechanisms take over.
 		if n.externalSTUN != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/localapi"
+	"github.com/pornaul/pornaul/internal/node"
 )
 
 func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
@@ -37,6 +38,9 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	if _, _, err := mapAutomationCommand("invite", []string{"surprise"}); err == nil {
 		t.Fatal("unknown invite command was accepted")
 	}
+	if command, args, err := mapAutomationCommand("nat-profile", nil); err != nil || command != "nat-profile" || len(args) != 0 {
+		t.Fatalf("NAT profile command mapping: command=%q args=%v err=%v", command, args, err)
+	}
 	if _, err := parseEventLimit([]string{"12oops"}); err == nil {
 		t.Fatal("event limit with trailing non-numeric data was accepted")
 	}
@@ -48,6 +52,32 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	}
 	if localapi.MaxRequestTimeout != 5*time.Minute {
 		t.Fatalf("unexpected bounded IPC maximum: %s", localapi.MaxRequestTimeout)
+	}
+}
+
+func TestNATProfileIsAvailableThroughLocalControlAndDiagnostics(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	key, _ := cliNodeKey(t)
+	core, err := node.StartWithOptions(ctx, key, node.Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		RelayMode: "disabled", STUNMode: "disabled", PortMappingMode: "disabled", DisableHolePunching: true, Version: version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	response := automationHandler(core, nil)(ctx, localapi.Request{Command: "nat-profile"})
+	if !response.OK {
+		t.Fatalf("local NAT profile API failed: %+v", response)
+	}
+	if _, ok := response.Data.(node.NATBehaviorProfile); !ok {
+		t.Fatalf("local API returned unexpected NAT profile type %T", response.Data)
+	}
+	encoded, err := json.Marshal(buildDiagnosticExport(core))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"nat_profile"`) || !strings.Contains(string(encoded), `"filtering_behavior":"unknown"`) {
+		t.Fatalf("structured diagnostics omitted conservative NAT profiling: %s", encoded)
 	}
 }
 

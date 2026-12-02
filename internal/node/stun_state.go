@@ -22,6 +22,7 @@ const stunObservationTTL = 10 * time.Minute
 
 type STUNObservation struct {
 	Provider          string
+	ProbeTarget       string
 	Endpoint          string
 	SocketID          string
 	SocketGeneration  uint64
@@ -340,7 +341,7 @@ func (n *Node) ProbeSTUNPeer(ctx context.Context, id peer.ID) (STUNObservation, 
 			lastErr = fmt.Errorf("probe %s: %w", target, probeErr)
 			continue
 		}
-		observation := STUNObservation{Provider: id.String(), Endpoint: stunservice.EndpointString(mapped), SocketID: n.stunSocketID(socket), SocketGeneration: 1, NetworkGeneration: networkGeneration, Checked: time.Now(), RTT: rtt, Status: "diagnostic · observed, unverified"}
+		observation := STUNObservation{Provider: id.String(), ProbeTarget: target.String(), Endpoint: stunservice.EndpointString(mapped), SocketID: n.stunSocketID(socket), SocketGeneration: 1, NetworkGeneration: networkGeneration, Checked: time.Now(), RTT: rtt, Status: "diagnostic · observed, unverified"}
 		if n.networkMonitor != nil && n.networkMonitor.Snapshot().Generation != networkGeneration {
 			observation.Status = "stale · unverified"
 		}
@@ -359,6 +360,10 @@ func (n *Node) ProbeSTUNPeer(ctx context.Context, id peer.ID) (STUNObservation, 
 		}
 		n.stunUpdated = observation.Checked
 		n.stunMu.Unlock()
+		if n.natProfiler != nil {
+			n.natProfiler.recordMapping("distributed-stun-diagnostic", observation.Endpoint, observation.ProbeTarget, "udp",
+				observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, observation.Checked)
+		}
 		n.emit(Event{Kind: "stun-diagnostic-probe-succeeded", PeerID: id, RTT: rtt, Connections: n.ConnectionCount()})
 		return observation, nil
 	}
@@ -412,7 +417,7 @@ func (n *Node) runSTUNProbes() {
 			ctx, cancel := context.WithTimeout(n.ctx, 4*time.Second)
 			mapped, rtt, err := n.stun.Probe(ctx, local, remote)
 			cancel()
-			observation := STUNObservation{Provider: probe.peer.String(), Endpoint: probe.candidate, SocketID: n.stunSocketID(local), SocketGeneration: 1, NetworkGeneration: probe.networkGeneration, Checked: time.Now(), RTT: rtt, Status: "observed · unverified"}
+			observation := STUNObservation{Provider: probe.peer.String(), ProbeTarget: probe.candidate, Endpoint: probe.candidate, SocketID: n.stunSocketID(local), SocketGeneration: 1, NetworkGeneration: probe.networkGeneration, Checked: time.Now(), RTT: rtt, Status: "observed · unverified"}
 			kind := "stun-probe-succeeded"
 			if err != nil {
 				observation.Status = "failed"
@@ -420,6 +425,10 @@ func (n *Node) runSTUNProbes() {
 				kind = "stun-probe-failed"
 			} else {
 				observation.Endpoint = mapped.String()
+				if n.natProfiler != nil {
+					n.natProfiler.recordMapping("distributed-stun", observation.Endpoint, observation.ProbeTarget, "udp",
+						observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, observation.Checked)
+				}
 			}
 			if n.networkMonitor != nil && n.networkMonitor.Snapshot().Generation != probe.networkGeneration {
 				observation.Status = "stale · unverified"

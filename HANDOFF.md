@@ -1,15 +1,15 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 during v0.5.13.5 PCP Support.
+Updated 2026-12-02 during v0.5.13.6 NAT Behavior Profiling.
 
 ## Checkout and stage
 
-- Current branch: `feature/pcp-support`.
-- Accepted v0.5.13.4.4 checkpoint is in local and remote `main` at `3c818556c4b6b6c7d5d2872e3f5f06c58e08595f`; the current feature branch starts from this revision.
+- Current branch: `feature/nat-behavior-profiling`.
+- Accepted v0.5.13.5 checkpoint is in local and remote `main` at `6fd86bb1853fd6bebc90c65f90041d955ee2e9dd`; the current feature branch starts from this revision.
 - The previous `.4.4` branch had no unique commits; it was advanced from `e14c0f6` to the `.4.3` checkpoint before implementation, preserving project history.
 - `.4.3` evidence is in `docs/cross-platform-connectivity-v0.5.13.4.3.md`. The audit found no successful Windows↔Pornaul VM Interactive Invite WAN result. That result was not re-tested during checkpointing.
 - `.4.4` WAN validation used clean temporary profiles on Arch Linux and Pornaul VM only. Both initiation directions completed Direct QUIC, Control validation, and Ping without Relay or port mapping. Details, manual exchange counts, STUN request counts, limitations, and confirmed defects are in `docs/connection-ux-v0.5.13.4.4.md`.
-- Open items carried forward: native Windows runtime and Windows↔VM WAN validation remain unverified. The post-connect `peer-assisted-response-rejected` validation failure remains unexplained and is reserved for NAT Behavior Profiling; no security validation was relaxed.
+- Open items carried forward: native Windows runtime and Windows↔VM WAN validation remain unverified. The earlier post-connect `peer-assisted-response-rejected` event cannot be reconstructed because the old event had no validation detail; v0.5.13.6 now records stable local rejection reasons without relaxing security validation.
 - A confirmed config bug dropped the saved port-mapping policy on named-profile startup; it is fixed and covered by regression tests. A confirmed CLI bug dropped a signed candidate update returned with a failed connectivity check; the handler now preserves it, `--output FILE` exports it, and JSON without an explicit output redacts token contents.
 - WAN runs used the Linux binary after the port-mapping persistence fix but before the candidate-update export fix. The latter did not change the network core; its failed-response/export path was verified through a post-fix local IPC integration test, so the full WAN run was not repeated.
 - Scenario A (Arch initiated) used 9 out-of-band files: Invite, Accept, and 7 signed update deliveries before Direct QUIC connected. Scenario B (VM initiated) used only Invite and Accept. Candidate sequence stayed monotonic in the existing session and stale timestamps were never extended. A post-connect peer-assisted response was rejected and remains unexplained; this triggered the explicit external-STUN fallback path.
@@ -17,7 +17,10 @@ Updated 2026-12-02 during v0.5.13.5 PCP Support.
 - PCP capability probes were limited to the OS-selected default gateway on Arch Linux and Pornaul VM. Arch refused PCP UDP/5351; the VM returned an 8-byte NAT-PMP unsupported-version response to PCP v2 ANNOUNCE. No real PCP MAP request was made. No VPS2, Russian STUN, or manual network configuration was used.
 - v0.5.13.5 reuses `internal/portmapping` and keeps the existing policy. PCP v2 ANNOUNCE gates PCP MAP; active PRNL IPv4 TCP/UDP listener leases are finite, at most two hours, renewed and removed through the existing manager. Fallback order is PCP → NAT-PMP → UPnP. `-port-mapping disabled` skips the manager and all mapping protocol discovery.
 - The stage report is `docs/pcp-v0.5.13.5.md`. Final checks passed: full Go suite with `-p 1`, targeted port-mapping Race Detector, `go vet -p 1 ./...`, Linux amd64 and Windows amd64 `CGO_ENABLED=0` cross-builds, and `git diff --check`. Automated PCP MAP tests use fake protocol responses only; Windows runtime remains untested.
-- Local commits only are authorized. Do not merge, push, publish, use VPS2, query Russian STUN, or begin NAT Behavior Profiling.
+- v0.5.13.6 adds a local, in-memory bounded profiler and read-only `nat-profile --json`. Current mapping classification requires public endpoints, a matching socket/network generation, a comparable destination matrix, and samples no older than ten minutes. Filtering and asymmetric accessibility remain Unknown. Candidates retain original expiry; profiling may suggest refresh but never extends freshness. Profiling is not propagated through Control, DHT, Registry, or persisted profiles.
+- v0.5.13.6 adds a bounded, local NAT behavior profile and reason-coded peer-assisted rejection diagnostics. Focused tests, the full Go suite, targeted Race Detector checks, vet, and Linux/Windows amd64 cross-builds passed. A bounded WAN run used fresh temporary profiles on Arch and Pornaul VM in both invitation directions. Both direct IPv4 QUIC attempts failed with libp2p UDP no-activity/no-active-dial errors; AutoNAT remained Unknown, no Relay or port mapping was used, and peer-assisted observations were not exercised. NAT mapping/filtering class and the old peer-assisted rejection remain unresolved. See `docs/nat-behavior-profiling-v0.5.13.6.md` for exact evidence and boundaries.
+- The VM SSH parameters are recorded only in the ignored local file `research-pornaul-vm.local.md`; it is not a tracked project file. v0.5.13.6 task-owned test processes were stopped. Do not use VPS2 or Russian STUN.
+- Local commits only are authorized for v0.5.13.6. Do not merge, push, publish, use VPS2, query Russian STUN, or begin v0.5.14.
 - Detailed implementation, validation, and limitations are in `docs/connection-ux-v0.5.13.4.4.md`.
 
 ## Architecture baseline
