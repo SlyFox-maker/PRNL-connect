@@ -31,7 +31,7 @@ The transferred branch changes were reviewed against `e14c0f6`, then checkpointe
 - Local diagnostics include local and signed remote candidate provenance/freshness, network and UDP socket generations, session stage/error/backoff and Control/Ping validation, plus actual endpoints for established connections. For a failed libp2p multi-address dial, the API does not identify the individual candidate attempted; the export reports the full candidate set and underlying error without asserting an exact failed endpoint.
 - IPC shutdown closes in-flight connections on cancellation and joins bounded request handlers before returning.
 - Tests use isolated temporary profile/config directories and loopback-only listeners with STUN, Relay, and router mapping disabled.
-- Full `go test -p 1 ./...`, targeted Race Detector, `go vet -p 1 ./...`, and final source diff checks passed. Linux/Windows portable builds and final PE inspection are being finalized from the validated source.
+- Implementation commit: `db1cefb239096264e1d6fc5a13572d94e0f343e4`. Full `go test -p 1 ./...`, targeted Race Detector, `go vet -p 1 ./...`, and source diff checks passed. Linux amd64 static ELF and Windows amd64 portable EXE builds passed from that commit. Windows EXE SHA-256: `a9d94e8ab7956fcb66e5a2a67771336c2291dfb973304cb503ce8236b0b78b1f`.
 - The current execution environment is Linux. Physical Windows Named Pipe runtime validation and Windows↔Pornaul VM WAN validation have not been performed. No `.4.4` WAN result is claimed. VPS2 was not used.
 
 ## Resource and access boundaries

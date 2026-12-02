@@ -1,6 +1,6 @@
 # v0.5.13.4.4 — Connection UX & Automation CLI
 
-Status: implementation and local validation in progress on `feature/connection-ux-automation-cli`, based on the v0.5.13.4.3 checkpoint. This research candidate is not a production release. VPS2, PCP, Russian external STUN, merge, push, and release are out of scope.
+Status: implementation and local automated validation complete on `feature/connection-ux-automation-cli`, based on the v0.5.13.4.3 checkpoint. Native Windows runtime and Windows↔Pornaul VM WAN validation remain open. This research candidate is not a production release. VPS2, PCP, Russian external STUN, merge, push, and release are out of scope.
 
 ## Scope
 
@@ -52,7 +52,8 @@ Validation completed so far:
 - `GOMAXPROCS=1 GOMEMLIMIT=450MiB go vet -p 1 ./...` passed. `git diff --check` reports one warning only: the exact upstream `go-winio` MIT license ends with a blank line. Its copy matches the module-cache file byte-for-byte; all source and documentation pass `git diff --check` when that verbatim license file is excluded. The `x/sys` license copy also matches its exact module-cache file.
 - CLI lifecycle test runs `daemon start --profile`, `status --profile --json`, and `daemon stop --profile` without a PTY. It verifies the second identity lock is rejected and the profile lock is released after shutdown.
 - IPC shutdown test confirms context cancellation closes an in-flight local connection and `Serve` waits for its handler before returning. Rolling rate limit, strict event limit parsing, minimum representable timeout, and local/remote Interactive v2 candidate provenance checks pass.
-- Linux amd64 and Windows amd64 portable builds are being finalized from the validated source; artifact metadata will be appended after PE inspection.
+- Linux amd64 and Windows amd64 portable builds succeeded from source commit `db1cefb239096264e1d6fc5a13572d94e0f343e4`, with `CGO_ENABLED=0`, `-p 1`, `-trimpath`, and `-buildvcs=false`. The Linux ELF was statically linked; its temporary verification copy was removed after inspection.
+- Windows artifact: `dist/pornaul-v0.5.13.4.4-windows-amd64.exe`, 42,451,456 bytes, SHA-256 `a9d94e8ab7956fcb66e5a2a67771336c2291dfb973304cb503ce8236b0b78b1f`. `file` and LLVM inspection confirmed PE32+, AMD64, Windows CUI (console), with `kernel32.dll` as the sole imported DLL. This was a cross-build from Linux; native Windows runtime behavior remains unverified.
 
 The full suite, targeted Race Detector, vet, and source diff checks passed. No `.4.4` real WAN result is claimed. The current execution host is Linux, so native Windows Named Pipe runtime and Windows↔Pornaul VM validation were not performed. The `.4.3` checkpoint audit found the Windows↔Pornaul VM Interactive Invite attempt had failed before Control/Ping and did not repeat it. VPS2 has not been used for this stage.
 
