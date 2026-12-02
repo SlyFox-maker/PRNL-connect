@@ -24,6 +24,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/discovery/mdns"
 	routingdiscovery "github.com/libp2p/go-libp2p/p2p/discovery/routing"
 	"github.com/libp2p/go-libp2p/p2p/host/autorelay"
 	basichost "github.com/libp2p/go-libp2p/p2p/host/basic"
@@ -76,6 +77,7 @@ type Options struct {
 	HolePunchLocalTest  bool
 	STUNMode            string
 	ExternalSTUN        ExternalSTUNPolicy
+	EnableLANDiscovery  bool
 }
 
 // Event describes a connection or discovery event for the CLI or a future local API.
@@ -228,6 +230,7 @@ type Node struct {
 	reachability         *reachabilityManager
 	recoveryMu           sync.Mutex
 	retries              map[peer.ID]retryState
+	recoveryCancels      map[peer.ID]context.CancelFunc
 	coordinationNegative map[string]coordinatorRejectionState
 	recoveryPolicy       *recoveryAddressPolicy
 	recoveryStatus       RecoveryStatus
@@ -263,6 +266,9 @@ type Node struct {
 	interactiveMu        sync.Mutex
 	interactiveSessions  map[string]*interactiveSessionEntry
 	interactiveStarted   map[string]time.Time
+	lanHintsMu           sync.Mutex
+	lanHints             map[peer.ID]lanRecoveryHint
+	lanDiscovery         mdns.Service
 	portMapping          *portmapping.Manager
 	externalSTUN         *externalSTUNState
 }
@@ -507,10 +513,12 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		lastActivity:         make(map[peer.ID]time.Time),
 		latencies:            make(map[peer.ID]time.Duration),
 		retries:              make(map[peer.ID]retryState),
+		recoveryCancels:      make(map[peer.ID]context.CancelFunc),
 		coordinationNegative: make(map[string]coordinatorRejectionState),
 		recoveryPolicy:       recoveryPolicy,
 		interactiveSessions:  make(map[string]*interactiveSessionEntry),
 		interactiveStarted:   make(map[string]time.Time),
+		lanHints:             make(map[peer.ID]lanRecoveryHint),
 		recoveryWake:         make(chan struct{}, 1),
 		discoveryWake:        make(chan struct{}, 1),
 		relayPolicyWake:      make(chan struct{}, 1),
@@ -720,6 +728,16 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	if n.portMapping != nil {
 		n.workers.Add(1)
 		go n.runPortMappingEvents()
+	}
+	if options.EnableLANDiscovery {
+		service := mdns.NewMdnsService(n.host, lanDiscoveryServiceName, lanDiscoveryNotifee{node: n})
+		if err := service.Start(); err != nil {
+			n.emit(Event{Kind: "lan-discovery-start-failed", Err: err})
+			_ = service.Close()
+		} else {
+			n.lanDiscovery = service
+			n.emit(Event{Kind: "lan-discovery-started"})
+		}
 	}
 	return n, nil
 }
@@ -1121,8 +1139,11 @@ func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explici
 			break
 		}
 	}
-	if !explicit && !foundRecord {
-		return fmt.Errorf("no local peer record for %s; refresh it through DHT or add an entry point", id)
+	if !explicit {
+		info.Addrs = append(info.Addrs, n.localLANAddresses(id, time.Now())...)
+		if !foundRecord && len(info.Addrs) == 0 {
+			return fmt.Errorf("no local peer record or fresh LAN hint for %s; refresh it through DHT or add an entry point", id)
+		}
 	}
 	info.Addrs = uniqueMultiaddrs(info.Addrs)
 	if len(info.Addrs) == 0 {
@@ -1186,6 +1207,11 @@ func (n *Node) Close() error {
 	n.closeOnce.Do(func() {
 		n.cancel()
 		n.workers.Wait()
+		if n.lanDiscovery != nil {
+			if err := n.lanDiscovery.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close LAN discovery: %w", err))
+			}
+		}
 		if n.externalSTUN != nil {
 			n.externalSTUN.wait()
 		}

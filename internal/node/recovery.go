@@ -241,7 +241,7 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 	n.recoveryMu.Unlock()
 	for _, record := range n.registry.peerSnapshot() {
 		id, err := peer.Decode(record.PeerID)
-		if err != nil || id == n.host.ID() {
+		if err != nil || id == n.host.ID() || n.interactivePeerChecking(id) {
 			continue
 		}
 		addrs := n.recoveryAddresses(record, now)
@@ -267,6 +267,20 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 			}
 		}
 		candidates = append(candidates, makeRecoveryCandidate(record, id, addrs, relayPath, retryStates[id], now))
+	}
+	for _, local := range n.lanRecoveryCandidates(now) {
+		merged := false
+		for index := range candidates {
+			if candidates[index].id != local.id {
+				continue
+			}
+			candidates[index].info.Addrs = uniqueMultiaddrs(append(candidates[index].info.Addrs, local.info.Addrs...))
+			merged = true
+			break
+		}
+		if !merged {
+			candidates = append(candidates, local)
+		}
 	}
 	if n.dhtRoutingReady() {
 		lookupTimes := make(map[string]time.Time, len(cold))
@@ -677,7 +691,7 @@ func (n *Node) runRecovery() {
 				}
 				continue
 			}
-			if chosen == nil {
+			if chosen == nil && !n.interactivePeerChecking(candidate.id) {
 				chosen = candidate
 			}
 		}
@@ -722,6 +736,12 @@ func (n *Node) runRecovery() {
 			n.retries[chosen.id] = state
 			n.recoveryMu.Unlock()
 			ctx, cancel := context.WithTimeout(n.ctx, recoveryAttemptTimeout)
+			n.recoveryMu.Lock()
+			n.recoveryCancels[chosen.id] = cancel
+			n.recoveryMu.Unlock()
+			if n.interactivePeerChecking(chosen.id) {
+				cancel()
+			}
 			strategy, transport, _, err := n.connectAutomatically(ctx, chosen.id)
 			cancel()
 			// Libp2p may complete a concurrent dial while this recovery dial
@@ -731,9 +751,17 @@ func (n *Node) runRecovery() {
 				err = nil
 			}
 			n.recoveryMu.Lock()
+			delete(n.recoveryCancels, chosen.id)
 			peerState := n.retries[chosen.id]
 			peerState.currentStrategy = ""
 			peerState.coordinationSession = ""
+			if err != nil && errors.Is(err, context.Canceled) && n.interactivePeerChecking(chosen.id) && n.ctx.Err() == nil {
+				peerState.next = time.Time{}
+				n.retries[chosen.id] = peerState
+				n.recoveryStatus.State = "interactive checks active"
+				n.recoveryMu.Unlock()
+				continue
+			}
 			if err == nil {
 				peerState.failures = 0
 				peerState.next = time.Time{}

@@ -125,6 +125,16 @@ func TestInteractiveInviteRoundTripConnectsTwoNodesWithoutCoordinator(t *testing
 			if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
 				t.Fatal("session did not establish authenticated direct connections")
 			}
+			if test.transport == "libp2p-quic-v1" {
+				connections := a.host.Network().ConnsToPeer(idB)
+				if len(connections) == 0 {
+					t.Fatal("QUIC direct connection disappeared before socket provenance check")
+				}
+				socketID, generation := a.identifySocket(connections[0].LocalMultiaddr())
+				if socketID == "" || generation != 1 {
+					t.Fatalf("direct QUIC local UDP socket did not match the shared STUN socket: local=%s socket=%q generation=%d", connections[0].LocalMultiaddr(), socketID, generation)
+				}
+			}
 			if a.host.Network().Connectedness(idB) != network.Connected || b.host.Network().Connectedness(idA) != network.Connected {
 				t.Fatal("direct libp2p neighbor state was not updated")
 			}
@@ -339,6 +349,83 @@ func TestInteractiveDirectFailureRetainsExistingRelayConnection(t *testing.T) {
 }
 
 type inviteSessionView struct{ state, transport string }
+
+func TestInteractiveCandidateFreshnessRequiresResidualAttemptWindow(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	candidate := func(expires time.Time) invite.InviteCandidate {
+		return invite.InviteCandidate{ExpiresAt: expires.UnixMilli()}
+	}
+	state := invite.InteractiveCandidateState{Candidates: []invite.InviteCandidate{candidate(now.Add(interactiveCandidateMinTTL - time.Millisecond))}}
+	if interactiveCandidatesHaveMinTTL(state, now, interactiveCandidateMinTTL) {
+		t.Fatal("candidate below the required residual lifetime was treated as fresh")
+	}
+	state.Candidates = append(state.Candidates, candidate(now.Add(interactiveCandidateMinTTL)))
+	if !interactiveCandidatesHaveMinTTL(state, now, interactiveCandidateMinTTL) {
+		t.Fatal("candidate at the minimum residual lifetime was treated as stale")
+	}
+	state.Candidates = append(state.Candidates, candidate(now.Add(2*interactiveCandidateMinTTL)))
+	if got := latestCandidateFreshUntil(state); !got.Equal(now.Add(2 * interactiveCandidateMinTTL)) {
+		t.Fatalf("candidate freshness display = %s, want the last usable candidate expiry", got)
+	}
+}
+
+func TestInteractiveSessionRefreshCreatesFreshSignedSession(t *testing.T) {
+	key, _ := newInteractiveNodeKey(t)
+	n, err := StartWithOptions(context.Background(), key, Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RelayDiagnostic: true,
+		STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true, Version: "v0.5.13.4.3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	firstURI, firstView, err := n.CreateInteractiveInvite()
+	if err != nil {
+		t.Fatalf("create initial Invite: %v", err)
+	}
+	first, err := invite.ParseInteractiveInviteURI(firstURI, time.Now())
+	if err != nil {
+		t.Fatalf("parse initial Invite: %v", err)
+	}
+
+	refreshedURI, refreshedView, err := n.RefreshInteractiveInvite()
+	if err != nil {
+		t.Fatalf("refresh Invite candidates: %v", err)
+	}
+	refreshed, err := invite.ParseInteractiveInviteURI(refreshedURI, time.Now())
+	if err != nil {
+		t.Fatalf("parse refreshed Invite: %v", err)
+	}
+	if firstView.ID != first.SessionID || refreshedView.ID != refreshed.SessionID {
+		t.Fatal("session views do not match their signed Invite IDs")
+	}
+	if first.SessionID == refreshed.SessionID || firstURI == refreshedURI {
+		t.Fatal("refresh reused the old session identity or signed token")
+	}
+	if !interactiveCandidatesHaveMinTTL(refreshed.State, time.Now(), interactiveCandidateMinTTL) {
+		t.Fatal("refreshed Invite did not contain a candidate with enough remaining lifetime")
+	}
+	firstAgain, err := invite.ParseInteractiveInviteURI(firstURI, time.Now())
+	if err != nil || !sameInteractiveInvite(first, firstAgain) {
+		t.Fatalf("refresh mutated the original signed transcript: err=%v", err)
+	}
+}
+
+func TestInteractiveCheckCancelsRecoveryDialForSamePeer(t *testing.T) {
+	id := peer.ID("peer-with-recovery-dial")
+	ctx, cancel := context.WithCancel(context.Background())
+	n := &Node{
+		recoveryCancels: map[peer.ID]context.CancelFunc{id: cancel},
+		interactiveSessions: map[string]*interactiveSessionEntry{
+			"session": {view: invite.InteractiveSession{PeerID: id.String(), State: "checking direct candidates"}},
+		},
+	}
+	n.cancelRecoveryForInteractivePeer(id)
+	if !errors.Is(ctx.Err(), context.Canceled) || !n.interactivePeerChecking(id) {
+		t.Fatal("Interactive checks did not cancel and take priority over Recovery for the same peer")
+	}
+}
 
 func newInteractiveNodeKey(t *testing.T) (libcrypto.PrivKey, peer.ID) {
 	t.Helper()

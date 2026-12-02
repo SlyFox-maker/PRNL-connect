@@ -196,6 +196,7 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 			Version:             version,
 			STUNMode:            cfg.STUNMode,
 			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders},
+			EnableLANDiscovery:  cfg.EnableLANDiscovery,
 			STUNDiagnostic:      cfg.STUNDiagnostic,
 			RegistryPath:        registryPath,
 			Relay:               cfg.Relay,
@@ -411,6 +412,7 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 		}
 	}()
 	active := 0
+	latestInvitationToken := ""
 	start := func(action string, work func() (invite.InteractiveSession, error)) {
 		if active >= 2 {
 			fmt.Fprintln(output, "Interactive attempt concurrency limit reached; wait or cancel a session.")
@@ -455,7 +457,8 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 			}
 			switch strings.ToLower(args[0]) {
 			case "help":
-				fmt.Fprintln(output, "status | ping <Peer-ID> | invite v2 | invite interactive | accept <Invite-URI> | confirm <Accept-URI> | connect-session <Confirm-URI>")
+				fmt.Fprintln(output, "status | ping <Peer-ID> | invite v2 | invite interactive | invite show latest | invite export latest <path>")
+				fmt.Fprintln(output, "accept <Invite-URI> | confirm <Accept-URI> | connect-session <Confirm-URI>")
 				fmt.Fprintln(output, "stun external (one-shot user-enabled request) | session status | session start <id> | session cancel <id> | session refresh | exit")
 			case "status":
 				if len(args) != 1 {
@@ -513,6 +516,28 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 					fmt.Fprintf(output, "Observed-unverified endpoint: %s · %s · RTT=%s · expires=%s\n", observation.Provider, observation.Endpoint, observation.RTT, observation.ExpiresAt.Format(time.RFC3339))
 				}
 			case "invite":
+				if len(args) == 3 && strings.EqualFold(args[1], "show") && strings.EqualFold(args[2], "latest") {
+					if latestInvitationToken == "" {
+						fmt.Fprintln(output, "No invitation token has been created in this session.")
+					} else {
+						fmt.Fprintln(output, latestInvitationToken)
+					}
+					continue
+				}
+				if len(args) >= 4 && strings.EqualFold(args[1], "export") && strings.EqualFold(args[2], "latest") {
+					path := strings.TrimSpace(strings.Join(args[3:], " "))
+					if len(path) >= 2 && (path[0] == '"' && path[len(path)-1] == '"' || path[0] == '\'' && path[len(path)-1] == '\'') {
+						path = path[1 : len(path)-1]
+					}
+					if latestInvitationToken == "" {
+						fmt.Fprintln(output, "No invitation token is available to export.")
+					} else if err := invite.WriteTokenFile(path, latestInvitationToken); err != nil {
+						fmt.Fprintln(output, "Invitation export failed:", err)
+					} else {
+						fmt.Fprintln(output, "Latest invitation exported to", path)
+					}
+					continue
+				}
 				if len(args) == 2 && strings.EqualFold(args[1], "v2") {
 					value, err := core.CreateAdvancedInviteContext(ctx)
 					if err != nil {
@@ -526,6 +551,7 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 					}
 					fmt.Fprintf(output, "Advanced Invite · %d candidate(s) · claims are not reachability proof\n", len(value.Candidates))
 					printInviteCandidates(output, value.Candidates)
+					latestInvitationToken = token
 					fmt.Fprintf(output, "PRNLCONNECT_URI=%s\n", token)
 					continue
 				}
@@ -547,10 +573,11 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 					fmt.Fprintln(output, "Interactive Invite failed:", err)
 					continue
 				}
-				fmt.Fprintf(output, "Interactive Invite ready · session=%s · candidates=%d · session %s · earliest candidate %s\n", session.ID, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil))
+				fmt.Fprintf(output, "Interactive Invite ready · session=%s · candidates=%d · session %s · candidates available for up to %s\n", session.ID, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil))
 				if value, parseErr := invite.ParseInteractiveInviteURI(token, time.Now()); parseErr == nil {
 					printInviteCandidates(output, value.State.Candidates)
 				}
+				latestInvitationToken = token
 				fmt.Fprintf(output, "INTERACTIVE_INVITE_URI=%s\n", token)
 			case "accept":
 				if len(args) != 2 {
@@ -571,6 +598,7 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 					fmt.Fprintln(output, "Interactive Invite rejected:", err)
 					continue
 				}
+				latestInvitationToken = token
 				fmt.Fprintf(output, "Interactive Invite accepted · no dial started\nINTERACTIVE_ACCEPT_URI=%s\n", token)
 				fmt.Fprintf(output, "Session %s · peer=%s · candidates=%d\n", session.ID, session.PeerID, session.CandidateCount)
 			case "confirm":
@@ -583,8 +611,11 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 					fmt.Fprintln(output, "Interactive Accept rejected:", err)
 					continue
 				}
-				fmt.Fprintf(output, "Confirm ready · deliver before starting either side\nINTERACTIVE_CONFIRM_URI=%s\n", token)
-				fmt.Fprintf(output, "Then run: session start %s\n", session.ID)
+				latestInvitationToken = token
+				fmt.Fprintf(output, "Confirm ready · initiator checks are starting while you deliver this token\nINTERACTIVE_CONFIRM_URI=%s\n", token)
+				fmt.Fprintln(output, "The responder must review the Confirm and explicitly run connect-session.")
+				id := session.ID
+				start("start", func() (invite.InteractiveSession, error) { return core.StartInteractiveSession(ctx, id) })
 			case "connect-session":
 				if len(args) != 2 {
 					fmt.Fprintln(output, "Usage: connect-session <interactive-Confirm-URI>")
@@ -601,7 +632,7 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 			case "session":
 				if len(args) == 2 && strings.EqualFold(args[1], "status") {
 					for _, session := range core.Snapshot().InteractiveSessions {
-						fmt.Fprintf(output, "%s · %s · %s · %d candidates · session %s · earliest candidate %s%s\n", session.ID, session.PeerID, session.State, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil), headlessSessionError(session.LastError))
+						fmt.Fprintf(output, "%s · %s · %s · %d candidates · session %s · candidates available for up to %s%s\n", session.ID, session.PeerID, session.State, session.CandidateCount, remaining(session.ExpiresAt), remaining(session.CandidateFreshUntil), headlessSessionError(session.LastError))
 					}
 					continue
 				}
@@ -611,6 +642,7 @@ func runHeadlessCommands(ctx context.Context, core *node.Node, input io.Reader, 
 						fmt.Fprintln(output, "Candidate refresh failed:", err)
 						continue
 					}
+					latestInvitationToken = token
 					fmt.Fprintf(output, "Fresh Invite · session=%s · candidates=%d\nINTERACTIVE_INVITE_URI=%s\n", session.ID, session.CandidateCount, token)
 					continue
 				}

@@ -24,6 +24,19 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian {
 		t.Fatalf("external STUN must be disabled by default: %+v", cfg)
 	}
+	if cfg.EnableLANDiscovery {
+		t.Fatal("LAN discovery must be opt-in")
+	}
+}
+
+func TestParseLANDiscoveryIsExplicitlyEnabled(t *testing.T) {
+	cfg, err := Parse([]string{"-lan-discovery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.EnableLANDiscovery {
+		t.Fatal("-lan-discovery did not enable local peer discovery")
+	}
 }
 
 func TestParseExternalSTUNPolicyAndProviders(t *testing.T) {

@@ -19,6 +19,11 @@ last-run.json
 active-profile.json
 *.lock
 
+# Local research access instructions; these files contain credentials.
+research-*.local.md
+research-access.local.md
+research-vps2.local.md
+
 # Build and test artifacts
 /pornaul
 /pornaul.exe

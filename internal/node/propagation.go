@@ -249,6 +249,11 @@ func shareableHintAddressesWithPolicy(addresses []string, allowDiagnosticLoopbac
 				if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsLoopback() && !allowDiagnosticLoopback {
 					continue
 				}
+				if !netpolicy.IsPublicMultiaddr(addr) && !(allowDiagnosticLoopback && ip.IsLoopback()) {
+					continue
+				}
+			} else if !netpolicy.IsPublicMultiaddr(addr) {
+				continue
 			}
 			direct = append(direct, raw)
 		}

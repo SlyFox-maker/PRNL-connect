@@ -21,10 +21,11 @@ const (
 	interactiveSessionLimit      = 32
 	interactiveSessionsPerPeer   = 4
 	interactiveTerminalRetention = 5 * time.Minute
-	interactiveAttemptWindow     = 28 * time.Second
+	interactiveAttemptWindow     = 60 * time.Second
 	interactiveDialTimeout       = 7 * time.Second
-	interactiveDialRounds        = 3
+	interactiveDialRounds        = 6
 	interactiveCandidateTTL      = 2 * time.Minute
+	interactiveCandidateMinTTL   = 65 * time.Second
 )
 
 type interactiveSessionEntry struct {
@@ -54,6 +55,9 @@ func (n *Node) CreateInteractiveInviteContext(ctx context.Context) (string, invi
 	now := time.Now()
 	var value invite.InteractiveInvite
 	if err == nil {
+		if !inviteCandidatesHaveMinTTL(advanced.Candidates, now, interactiveCandidateMinTTL) {
+			return "", invite.InteractiveSession{}, errors.New("candidate collection did not return an endpoint fresh for the next connectivity window; retry Invite after local candidate refresh")
+		}
 		// Candidate refresh may make bounded Control Protocol requests. Start the
 		// interactive session lifetime after that work so it cannot exceed the
 		// Advanced Invite's remaining lifetime.
@@ -71,7 +75,7 @@ func (n *Node) CreateInteractiveInviteContext(ctx context.Context) (string, invi
 	}
 	view := invite.InteractiveSession{ID: value.SessionID, PeerID: value.State.PeerID, Direction: "initiator", State: "awaiting accept",
 		CandidateCount: len(value.State.Candidates), IssuedAt: time.UnixMilli(value.IssuedAt), ExpiresAt: time.UnixMilli(value.ExpiresAt),
-		CandidateFreshUntil: interactiveCandidateFreshUntil(value.State), UpdatedAt: now}
+		CandidateFreshUntil: latestCandidateFreshUntil(value.State), UpdatedAt: now}
 	if err := n.storeInteractiveEntry(value.SessionID, &interactiveSessionEntry{view: view, invite: value}, now); err != nil {
 		return "", invite.InteractiveSession{}, err
 	}
@@ -109,6 +113,9 @@ func (n *Node) AcceptInteractiveInviteContext(ctx context.Context, raw string) (
 	if value.State.Diagnostic && !n.relayDiagnostic {
 		return "", invite.InteractiveSession{}, errors.New("this Invite contains loopback-only test candidates; start with -relay-diagnostic to accept a local test")
 	}
+	if !interactiveCandidatesHaveMinTTL(value.State, now, interactiveCandidateMinTTL) {
+		return "", invite.InteractiveSession{}, errors.New("the Invite candidates are too close to expiry; request a fresh Invite before accepting")
+	}
 	n.interactiveMu.Lock()
 	n.pruneInteractiveLocked(now)
 	if entry := n.interactiveSessions[value.SessionID]; entry != nil {
@@ -141,6 +148,18 @@ func (n *Node) AcceptInteractiveInviteContext(ctx context.Context, raw string) (
 			return "", invite.InteractiveSession{}, errors.New("local candidates expire before this Invite session; create a fresh Invite")
 		}
 	}
+	// Candidate collection can wait for bounded peer-assisted observation. Use
+	// the actual signing time so the Accept envelope never starts stale.
+	now = time.Now()
+	if err := ctx.Err(); err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	if !interactiveCandidatesHaveMinTTL(value.State, now, interactiveCandidateMinTTL) {
+		return "", invite.InteractiveSession{}, errors.New("the Invite candidates expired during local refresh; request a fresh Invite")
+	}
+	if !interactiveCandidatesHaveMinTTL(state, now, interactiveCandidateMinTTL) {
+		return "", invite.InteractiveSession{}, errors.New("local candidate refresh did not return an endpoint fresh for the next connectivity window")
+	}
 	key := n.host.Peerstore().PrivKey(n.host.ID())
 	answer, err := invite.NewInteractiveAccept(key, value, state, now)
 	if err != nil {
@@ -152,7 +171,7 @@ func (n *Node) AcceptInteractiveInviteContext(ctx context.Context, raw string) (
 	}
 	view := invite.InteractiveSession{ID: value.SessionID, PeerID: value.State.PeerID, Direction: "responder", State: "awaiting confirm",
 		CandidateCount: len(value.State.Candidates) + len(answer.State.Candidates), IssuedAt: time.UnixMilli(value.IssuedAt), ExpiresAt: time.UnixMilli(answer.ExpiresAt),
-		CandidateFreshUntil: earlierCandidateFreshUntil(value.State, answer.State), UpdatedAt: now}
+		CandidateFreshUntil: latestCandidateFreshUntil(value.State, answer.State), UpdatedAt: now}
 	entry := &interactiveSessionEntry{view: view, invite: value, accept: &answer, acceptURI: uri}
 	n.interactiveMu.Lock()
 	if existing := n.interactiveSessions[value.SessionID]; existing != nil {
@@ -185,6 +204,14 @@ func (n *Node) ConfirmInteractiveAccept(raw string) (string, invite.InteractiveS
 	}
 	original := entry.invite
 	if entry.confirm != nil {
+		if entry.accept == nil || !sameInteractiveAccept(*entry.accept, answer, original) {
+			n.interactiveMu.Unlock()
+			return "", invite.InteractiveSession{}, errors.New("session ID was already confirmed with a different Accept")
+		}
+		if !interactiveCandidatesHaveMinTTL(original.State, time.Now(), interactiveCandidateMinTTL) || !interactiveCandidatesHaveMinTTL(answer.State, time.Now(), interactiveCandidateMinTTL) {
+			n.interactiveMu.Unlock()
+			return "", invite.InteractiveSession{}, errors.New("signed candidates have too little time remaining; restart the Invite/Accept exchange with fresh candidates")
+		}
 		uri, view := entry.confirmURI, entry.view
 		n.interactiveMu.Unlock()
 		return uri, view, nil
@@ -193,8 +220,12 @@ func (n *Node) ConfirmInteractiveAccept(raw string) (string, invite.InteractiveS
 	if err := invite.VerifyInteractiveAccept(answer, original, time.Now()); err != nil {
 		return "", invite.InteractiveSession{}, err
 	}
+	now := time.Now()
+	if !interactiveCandidatesHaveMinTTL(original.State, now, interactiveCandidateMinTTL) || !interactiveCandidatesHaveMinTTL(answer.State, now, interactiveCandidateMinTTL) {
+		return "", invite.InteractiveSession{}, errors.New("signed candidates have too little time remaining; restart the Invite/Accept exchange with fresh candidates")
+	}
 	key := n.host.Peerstore().PrivKey(n.host.ID())
-	confirm, err := invite.NewInteractiveConfirm(key, original, answer, time.Now())
+	confirm, err := invite.NewInteractiveConfirm(key, original, answer, now)
 	if err != nil {
 		return "", invite.InteractiveSession{}, err
 	}
@@ -214,7 +245,7 @@ func (n *Node) ConfirmInteractiveAccept(raw string) (string, invite.InteractiveS
 	entry.view.State = "ready to connect"
 	entry.view.PeerID = answer.Responder
 	entry.view.CandidateCount = len(original.State.Candidates) + len(answer.State.Candidates)
-	entry.view.CandidateFreshUntil = earlierCandidateFreshUntil(original.State, answer.State)
+	entry.view.CandidateFreshUntil = latestCandidateFreshUntil(original.State, answer.State)
 	entry.view.ExpiresAt = time.UnixMilli(confirm.ExpiresAt)
 	entry.view.UpdatedAt = time.Now()
 	view := entry.view
@@ -234,6 +265,9 @@ func (n *Node) ReviewInteractiveConfirm(raw string) (invite.InteractiveConfirm, 
 	if value.Initiator == n.host.ID().String() {
 		return value, invite.InteractiveSession{}, errors.New("this node created the Confirm; use the issued local session instead")
 	}
+	if !interactiveCandidatesHaveMinTTL(value.Invite.State, now, interactiveCandidateMinTTL) || !interactiveCandidatesHaveMinTTL(value.Accept.State, now, interactiveCandidateMinTTL) {
+		return value, invite.InteractiveSession{}, errors.New("Confirm candidates have too little time remaining; request a fresh Invite/Accept exchange")
+	}
 	return n.recordReviewedConfirm(value, now)
 }
 
@@ -247,6 +281,9 @@ func (n *Node) recordReviewedConfirm(value invite.InteractiveConfirm, now time.T
 	}
 	if len(remoteState.Candidates) == 0 {
 		return value, invite.InteractiveSession{}, errors.New("Confirm contains no candidates")
+	}
+	if !interactiveCandidatesHaveMinTTL(value.Invite.State, now, interactiveCandidateMinTTL) || !interactiveCandidatesHaveMinTTL(value.Accept.State, now, interactiveCandidateMinTTL) {
+		return value, invite.InteractiveSession{}, errors.New("Confirm candidates have too little time remaining; request a fresh Invite/Accept exchange")
 	}
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
@@ -276,7 +313,7 @@ func (n *Node) recordReviewedConfirm(value invite.InteractiveConfirm, now time.T
 	}
 	view := invite.InteractiveSession{ID: value.SessionID, PeerID: value.Initiator, Direction: "responder", State: "awaiting local confirmation",
 		CandidateCount: len(value.Invite.State.Candidates) + len(value.Accept.State.Candidates), IssuedAt: time.UnixMilli(value.IssuedAt),
-		ExpiresAt: time.UnixMilli(value.ExpiresAt), CandidateFreshUntil: earlierCandidateFreshUntil(value.Invite.State, value.Accept.State), UpdatedAt: now}
+		ExpiresAt: time.UnixMilli(value.ExpiresAt), CandidateFreshUntil: latestCandidateFreshUntil(value.Invite.State, value.Accept.State), UpdatedAt: now}
 	copyValue := value
 	n.interactiveSessions[value.SessionID] = &interactiveSessionEntry{view: view, invite: value.Invite, accept: &value.Accept, confirm: &copyValue}
 	return value, view, nil
@@ -357,6 +394,15 @@ func (n *Node) StartInteractiveConnection(ctx context.Context, raw string) (invi
 		n.emitInteractive("interactive-candidates-stale", current, errors.New(current.LastError))
 		return current, errors.New("local network changed; create a fresh Invite and Accept")
 	}
+	if !interactiveCandidatesHaveMinTTL(localState, time.Now(), interactiveCandidateMinTTL) || !interactiveCandidatesHaveMinTTL(remoteState, time.Now(), interactiveCandidateMinTTL) {
+		entry.view.State = "waiting for fresh candidates"
+		entry.view.LastError = "signed candidates do not have enough remaining lifetime for bounded connectivity checks"
+		entry.view.UpdatedAt = time.Now()
+		current := entry.view
+		n.interactiveMu.Unlock()
+		n.emitInteractive("interactive-candidates-stale", current, errors.New(current.LastError))
+		return current, errors.New("signed candidates are too close to expiry; restart the Invite/Accept exchange")
+	}
 	if entry.cancel != nil {
 		entry.cancel()
 	}
@@ -368,12 +414,15 @@ func (n *Node) StartInteractiveConnection(ctx context.Context, raw string) (invi
 	entry.view.LastError = ""
 	entry.view.UpdatedAt = time.Now()
 	entry.view.CandidateCount = len(value.Invite.State.Candidates) + len(value.Accept.State.Candidates)
-	entry.view.CandidateFreshUntil = earlierCandidateFreshUntil(value.Invite.State, value.Accept.State)
+	entry.view.CandidateFreshUntil = latestCandidateFreshUntil(value.Invite.State, value.Accept.State)
 	n.interactiveStarted[value.SessionID] = time.UnixMilli(value.ExpiresAt)
 	current := entry.view
 	n.interactiveMu.Unlock()
+	if target, err := peer.Decode(remoteState.PeerID); err == nil {
+		n.cancelRecoveryForInteractivePeer(target)
+	}
 	n.emitInteractive("interactive-connectivity-started", current, nil)
-	defer func() { stopNodeCancel(); cancel() }()
+	defer func() { stopNodeCancel(); cancel(); n.wakeRecovery() }()
 
 	target, err := peer.Decode(remoteState.PeerID)
 	if err != nil || target == n.host.ID() {
@@ -402,6 +451,11 @@ func (n *Node) StartInteractiveConnection(ctx context.Context, raw string) (invi
 		if localState.NetworkEpoch != 0 && n.reachability.snapshot(time.Now()).NetworkGeneration != localState.NetworkEpoch {
 			lastErr = errors.New("local network generation changed during the interactive session")
 			return n.finishInteractive(value.SessionID, "waiting for fresh candidates", lastErr)
+		}
+		directAddresses, relayAddresses = interactiveAddresses(remoteState, target, time.Now())
+		if len(directAddresses) == 0 {
+			lastErr = errors.New("peer candidates expired during bounded connectivity checks; request a fresh Invite")
+			break
 		}
 		if n.host.Network().Connectedness(target) == network.Connected && n.connectionCounts(target).direct > 0 {
 			return n.finishInteractive(value.SessionID, "connected direct", nil)
@@ -691,6 +745,32 @@ func (n *Node) interactiveSession(id string) invite.InteractiveSession {
 	return invite.InteractiveSession{}
 }
 
+func (n *Node) interactivePeerChecking(id peer.ID) bool {
+	if n == nil || id == "" {
+		return false
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	for _, entry := range n.interactiveSessions {
+		if entry.view.PeerID == id.String() && entry.view.State == "checking direct candidates" {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) cancelRecoveryForInteractivePeer(id peer.ID) {
+	if n == nil || id == "" {
+		return
+	}
+	n.recoveryMu.Lock()
+	cancel := n.recoveryCancels[id]
+	n.recoveryMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (n *Node) updateInteractiveAttempt(id string, attempt int) {
 	n.interactiveMu.Lock()
 	if entry := n.interactiveSessions[id]; entry != nil {
@@ -827,26 +907,42 @@ func interactiveCandidatesFresh(state invite.InteractiveCandidateState, now time
 	return false
 }
 
-func interactiveCandidateFreshUntil(state invite.InteractiveCandidateState) time.Time {
-	var earliest time.Time
-	for _, candidate := range state.Candidates {
-		expires := time.UnixMilli(candidate.ExpiresAt)
-		if earliest.IsZero() || expires.Before(earliest) {
-			earliest = expires
-		}
-	}
-	return earliest
+func interactiveCandidatesHaveMinTTL(state invite.InteractiveCandidateState, now time.Time, minimum time.Duration) bool {
+	return inviteCandidatesHaveMinTTL(state.Candidates, now, minimum)
 }
 
-func earlierCandidateFreshUntil(states ...invite.InteractiveCandidateState) time.Time {
-	var earliest time.Time
-	for _, state := range states {
-		candidateExpiry := interactiveCandidateFreshUntil(state)
-		if !candidateExpiry.IsZero() && (earliest.IsZero() || candidateExpiry.Before(earliest)) {
-			earliest = candidateExpiry
+func inviteCandidatesHaveMinTTL(candidates []invite.InviteCandidate, now time.Time, minimum time.Duration) bool {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	for _, candidate := range candidates {
+		if time.UnixMilli(candidate.ExpiresAt).Sub(now) >= minimum {
+			return true
 		}
 	}
-	return earliest
+	return false
+}
+
+func interactiveCandidateFreshUntil(state invite.InteractiveCandidateState) time.Time {
+	var latest time.Time
+	for _, candidate := range state.Candidates {
+		expires := time.UnixMilli(candidate.ExpiresAt)
+		if latest.IsZero() || expires.After(latest) {
+			latest = expires
+		}
+	}
+	return latest
+}
+
+func latestCandidateFreshUntil(states ...invite.InteractiveCandidateState) time.Time {
+	var latest time.Time
+	for _, state := range states {
+		candidateExpiry := interactiveCandidateFreshUntil(state)
+		if !candidateExpiry.IsZero() && (latest.IsZero() || candidateExpiry.After(latest)) {
+			latest = candidateExpiry
+		}
+	}
+	return latest
 }
 
 func (n *Node) dialInteractiveAddresses(ctx context.Context, target peer.ID, addresses []ma.Multiaddr, forceDirect bool) error {

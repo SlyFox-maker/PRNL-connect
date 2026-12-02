@@ -66,9 +66,10 @@ func (systemClipboard) Paste(ctx context.Context) (string, error) {
 }
 
 type clipboardCopyResultMsg struct {
-	address string
-	method  string
-	err     error
+	address    string
+	method     string
+	invitation bool
+	err        error
 }
 
 type clipboardPasteResultMsg struct {
@@ -83,6 +84,15 @@ func copyClipboardCmd(ctx context.Context, service clipboardService, value strin
 		defer cancel()
 		method, err := service.Copy(ctx, value)
 		return clipboardCopyResultMsg{address: value, method: method, err: err}
+	}
+}
+
+func copyInvitationClipboardCmd(ctx context.Context, service clipboardService, value string) tea.Cmd {
+	copy := copyClipboardCmd(ctx, service, value)
+	return func() tea.Msg {
+		result := copy().(clipboardCopyResultMsg)
+		result.invitation = true
+		return result
 	}
 }
 

@@ -265,6 +265,16 @@ func TestExternalSTUNUsesSharedQUICSocketAndKeepsObservationUnverified(t *testin
 	if observation.ExpiresAt.Sub(observation.Checked) > externalSTUNCandidateTTL {
 		t.Fatalf("external observation TTL exceeded bound: %+v", observation)
 	}
+	matchedSharedSocket := false
+	for index := range n.stunLocalSockets {
+		if observation.SocketID == n.stunSocketID(index) {
+			matchedSharedSocket = true
+			break
+		}
+	}
+	if !matchedSharedSocket {
+		t.Fatalf("external STUN observation provenance does not identify a live shared QUIC socket: %+v", observation)
+	}
 	if snapshot.Requests != 1 {
 		t.Fatalf("queried another provider after obtaining a fresh endpoint: %d requests", snapshot.Requests)
 	}

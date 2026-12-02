@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -644,6 +645,9 @@ func TestInviteV2CreatesAndCopiesSignedURIWithoutLoggingIt(t *testing.T) {
 	}
 	updated, copyCmd := m.Update(result)
 	m = updated.(model)
+	if m.lastInvitationToken != link {
+		t.Fatal("Advanced Invite was not retained as the latest token")
+	}
 	if copyCmd == nil {
 		t.Fatal("Advanced Invite did not schedule clipboard copy after creation")
 	}
@@ -681,6 +685,9 @@ func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
 	}
 	updated, copyCmd := m.Update(created)
 	m = updated.(model)
+	if m.lastInvitationToken != core.inviteURI {
+		t.Fatal("Interactive Invite was not retained as the latest token")
+	}
 	if result, ok := copyCmd().(clipboardCopyResultMsg); !ok || result.err != nil || clipboard.value != core.inviteURI {
 		t.Fatalf("interactive Invite copy failed: %#v", result)
 	}
@@ -696,6 +703,9 @@ func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
 	}
 	updated, acceptCopyCmd := m.Update(accepted)
 	m = updated.(model)
+	if m.lastInvitationToken != core.acceptURI {
+		t.Fatal("Accept was not retained as the latest token")
+	}
 	if result, ok := acceptCopyCmd().(clipboardCopyResultMsg); !ok || result.err != nil || clipboard.value != core.acceptURI {
 		t.Fatalf("interactive Accept copy failed: %#v", result)
 	}
@@ -707,25 +717,28 @@ func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
 	}
 
 	m.input.Set("confirm " + core.acceptURI)
-	copyConfirm := m.submit()
-	if copyConfirm == nil {
+	confirmCmd := m.submit()
+	if confirmCmd == nil {
 		t.Fatal("initiator did not create a Confirm")
 	}
-	copyConfirm()
-	if len(core.confirmed) != 1 || len(core.started) != 0 {
-		t.Fatal("creating Confirm started a network operation before both parties could prepare")
+	prepared, ok := confirmCmd().(inviteCreateResultMsg)
+	if !ok || prepared.err != nil || prepared.operation != "confirm" {
+		t.Fatalf("Confirm preparation failed: %#v", prepared)
 	}
-
-	m.input.Set("session start session-01")
-	start := m.submit()
-	if start == nil {
-		t.Fatal("session start command was not accepted")
+	updated, followup := m.Update(prepared)
+	m = updated.(model)
+	if followup == nil || m.lastInvitationToken != core.confirmURI {
+		t.Fatal("Confirm token was not retained for explicit show/export fallback")
 	}
-	if result, ok := start().(interactiveSessionResultMsg); !ok || result.err != nil {
-		t.Fatalf("session start result = %#v", result)
+	batch, ok := followup().(tea.BatchMsg)
+	if !ok || len(batch.Cmds) != 2 {
+		t.Fatalf("Confirm did not schedule clipboard delivery and initiator checks: %#v", batch)
 	}
-	if !slices.Equal(core.startSessions, []string{"session-01"}) {
-		t.Fatalf("initiator start IDs = %v", core.startSessions)
+	for _, command := range batch.Cmds {
+		command()
+	}
+	if len(core.confirmed) != 1 || !slices.Equal(core.startSessions, []string{"session-01"}) {
+		t.Fatal("explicit Confirm did not start the initiator checks while preparing the responder token")
 	}
 
 	m.input.Set("connect-session " + core.confirmURI)
@@ -1196,6 +1209,68 @@ func TestClipboardFailureDoesNotClaimSuccess(t *testing.T) {
 	m = updated.(model)
 	if strings.Contains(strings.Join(m.output, "\n"), "Copied to system clipboard") || !strings.Contains(strings.Join(m.output, "\n"), "Copy failed") {
 		t.Fatalf("incorrect clipboard status: %v", m.output)
+	}
+}
+
+func TestInvitationClipboardFailureOffersExplicitFallbackWithoutPrintingToken(t *testing.T) {
+	token := "prnlconnect://session/v1/confirm/secret-token"
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.13.4.3")
+	m.lastInvitationToken = token
+	updated, _ := m.Update(clipboardCopyResultMsg{address: token, invitation: true, err: errors.New("no clipboard")})
+	m = updated.(model)
+	output := strings.Join(m.output, "\n")
+	if !strings.Contains(output, "invite show latest") || !strings.Contains(output, "invite export latest") || strings.Contains(output, token) {
+		t.Fatalf("clipboard fallback was missing or exposed the token automatically: %v", m.output)
+	}
+	m.input.Set("invite show latest")
+	if cmd := m.submit(); cmd != nil {
+		t.Fatal("explicit invitation display unexpectedly started an async operation")
+	}
+	if !m.showInvitationToken || strings.Join(m.invitationTokenChunks(12), "") != token {
+		t.Fatal("explicit show did not open a complete, scrollable invitation token view")
+	}
+	if !strings.Contains(m.View().Content, token[:12]) {
+		t.Fatal("invitation token view omitted its first visible segment")
+	}
+	sendKey(&m, press(tea.KeyPgDown, ""))
+	if m.invitationTokenOffset == 0 {
+		t.Fatal("invitation token view did not scroll to later segments")
+	}
+	sendKey(&m, press(tea.KeyEscape, ""))
+	if m.showInvitationToken {
+		t.Fatal("Escape did not close the invitation token view")
+	}
+}
+
+func TestInvitationExportCreatesNewFileAndNeverOverwrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "invite token.txt")
+	token := "prnlconnect://session/v1/accept/example"
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.13.4.3")
+	m.lastInvitationToken = token
+	m.input.Set("invite export latest \"" + path + "\"")
+	cmd := m.submit()
+	if cmd == nil {
+		t.Fatal("invitation export was not scheduled")
+	}
+	result, ok := cmd().(inviteExportResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("invitation export failed: %#v", result)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != token+"\n" {
+		t.Fatalf("exported invitation contents = %q", contents)
+	}
+	m.input.Set("invite export latest \"" + path + "\"")
+	second, ok := m.submit()().(inviteExportResultMsg)
+	if !ok || second.err == nil {
+		t.Fatalf("existing invitation file was overwritten: %#v", second)
+	}
+	contents, err = os.ReadFile(path)
+	if err != nil || string(contents) != token+"\n" {
+		t.Fatalf("existing invitation file changed: contents=%q err=%v", contents, err)
 	}
 }
 

@@ -303,8 +303,9 @@ func TestPublicRelayHintPreferredButLocalCircuitNotGossiped(t *testing.T) {
 	private := "/ip4/127.0.0.1/tcp/4001/p2p/" + relayID.String() + "/p2p-circuit/p2p/" + dest.String()
 	public := "/ip4/8.8.8.8/tcp/4001/p2p/" + relayID.String() + "/p2p-circuit/p2p/" + dest.String()
 	direct := "/ip4/10.0.0.2/tcp/4001/p2p/" + dest.String()
-	got := shareableHintAddresses([]string{direct, private, public})
-	if len(got) != 2 || got[0] != direct || got[1] != public {
+	ula := "/ip6/fd00::2/tcp/4001/p2p/" + dest.String()
+	got := shareableHintAddresses([]string{direct, ula, private, public})
+	if len(got) != 1 || got[0] != public {
 		t.Fatalf("incorrect relay hint selection: %v", got)
 	}
 }
@@ -319,7 +320,7 @@ func TestSharedHintsPreferRecentAuthenticatedPublicEndpointAndRejectLoopback(t *
 		LastSuccessfulAddresses: []SuccessfulPeerAddress{{Address: "/ip4/8.8.8.8/udp/43430/quic-v1", LastSuccessful: now}},
 	}
 	got := shareablePeerAddresses(record, now, false)
-	if len(got) != 2 || got[0] != "/ip4/8.8.8.8/udp/43430/quic-v1" || got[1] != "/ip4/10.0.0.2/tcp/4001" {
+	if len(got) != 1 || got[0] != "/ip4/8.8.8.8/udp/43430/quic-v1" {
 		t.Fatalf("unexpected shared address hints: %v", got)
 	}
 	record.LastSuccessfulAddresses[0].LastSuccessful = now.Add(-successfulAddressLifetime - time.Second)

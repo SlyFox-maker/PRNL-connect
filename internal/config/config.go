@@ -50,6 +50,7 @@ type Config struct {
 	ExternalSTUNAllowRussian    bool
 	ExternalSTUNDenyRussian     bool
 	ExternalSTUNProviders       []string
+	EnableLANDiscovery          bool
 }
 
 type listenFlag []string
@@ -110,6 +111,7 @@ func Parse(args []string) (Config, error) {
 	stunMode := flags.String("stun-mode", "auto", "Distributed STUN service policy: auto, enabled, or disabled")
 	stunDiagnostic := flags.Bool("stun-diagnostic", false, "allow one-shot STUN probes of explicitly selected connected peers for local testing")
 	externalSTUNMode := flags.String("external-stun-mode", "disabled", "External STUN fallback: disabled, auto, or manual")
+	lanDiscovery := flags.Bool("lan-discovery", false, "discover and connect to peers on matching private LAN subnets with mDNS")
 	externalSTUNAllowRussian := flags.Bool("external-stun-allow-russian", false, "explicitly allow Russian external STUN providers (off by default)")
 	externalSTUNDenyRussian := flags.Bool("external-stun-deny-russian", false, "prohibit Russian external STUN providers regardless of other settings")
 	var externalSTUNProviders stringListFlag
@@ -195,7 +197,7 @@ func Parse(args []string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid external STUN provider %q: %w", provider, err)
 		}
 	}
-	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders)}
+	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders), EnableLANDiscovery: *lanDiscovery}
 	if *profile != "" {
 		var explicitExternalMode, explicitRussianAllow, explicitRussianDeny, explicitExternalProviders bool
 		flags.Visit(func(f *flag.Flag) {

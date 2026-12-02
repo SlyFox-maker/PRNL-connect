@@ -133,6 +133,10 @@ type interactiveSessionResultMsg struct {
 	session invite.InteractiveSession
 	err     error
 }
+type inviteExportResultMsg struct {
+	path string
+	err  error
+}
 type inviteCreateResultMsg struct {
 	operation string
 	advanced  config.AdvancedInvite
@@ -242,6 +246,9 @@ type model struct {
 	bootstrapFailed             bool
 	pendingInvite               *config.AdvancedInvite
 	pendingInteractiveConfirm   *interactiveConfirmReview
+	lastInvitationToken         string
+	showInvitationToken         bool
+	invitationTokenOffset       int
 }
 
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
@@ -327,11 +334,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case clipboardCopyResultMsg:
 		if msg.err != nil {
-			m.addOutput(errorStyle.Render("Copy failed: " + msg.err.Error()))
+			if msg.invitation {
+				m.addOutput(warningStyle.Render("Clipboard unavailable: " + msg.err.Error() + ". The latest invitation remains in memory; use invite show latest or invite export latest <path>."))
+			} else {
+				m.addOutput(errorStyle.Render("Copy failed: " + msg.err.Error()))
+			}
 		} else if strings.HasPrefix(msg.address, config.ConnectURIScheme+":") {
 			m.addOutput(connectedStyle.Render("Connect Link copied to system clipboard via " + msg.method + "."))
 		} else {
 			m.addOutput(connectedStyle.Render("Copied to system clipboard via " + msg.method + ": " + msg.address))
+		}
+		return m, nil
+	case inviteExportResultMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Invitation export failed: " + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render("Latest invitation exported to " + msg.path + "."))
 		}
 		return m, nil
 	case networkEventMsg:
@@ -409,20 +427,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addOutput(strings.Join(advancedInviteSummary(msg.advanced), " · "))
 			m.addOutput(fmt.Sprintf("Advanced Invite size: %d bytes", len(link)))
 			m.addOutput(warningStyle.Render("Signed candidate claims do not prove reachability; sharing discloses the listed public endpoints."))
-			return m, copyClipboardCmd(m.ctx, m.clipboard, link)
+			m.lastInvitationToken = link
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, link)
 		}
 		if msg.operation == "interactive" {
-			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite created · %d fresh candidate(s) · session %s · earliest candidate %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil))))
-			m.addOutput(warningStyle.Render("The recipient receives signed candidate hints only; both sides must confirm before network activity."))
-			return m, copyClipboardCmd(m.ctx, m.clipboard, msg.token)
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite created · %d fresh candidate(s) · session %s · candidate available for up to %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil))))
+			m.addOutput(warningStyle.Render("The recipient receives signed candidate hints only. No dial starts until the initiator creates a Confirm."))
+			m.lastInvitationToken = msg.token
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
 		}
 		if msg.operation == "accept" {
-			m.addOutput(connectedStyle.Render(fmt.Sprintf("Invite accepted · %s · %d signed candidates · session %s · earliest candidate %s", shortID(peer.ID(msg.session.PeerID)), msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil))))
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Invite accepted · %s · %d signed candidates · session %s · candidate available for up to %s", shortID(peer.ID(msg.session.PeerID)), msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil))))
 			m.addOutput(warningStyle.Render("No network request was made. Send this Accept to the Invite initiator."))
+		} else if msg.operation == "confirm" {
+			m.lastInvitationToken = msg.token
+			m.addOutput(connectedStyle.Render("Confirm created; initiator checks are starting in the background."))
+			m.addOutput(warningStyle.Render("Deliver this Confirm to the responder. They must review it and explicitly approve connect-session."))
+			return m, tea.Batch(copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token), m.interactiveSessionStartCommand(msg.session.ID))
 		} else {
-			m.addOutput(fmt.Sprintf("Fresh Invite created · %d current candidate(s) · session %s · earliest candidate %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil)))
+			m.addOutput(fmt.Sprintf("Fresh Invite created · %d current candidate(s) · session %s · candidate available for up to %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt), remainingDuration(msg.session.CandidateFreshUntil)))
 		}
-		return m, copyClipboardCmd(m.ctx, m.clipboard, msg.token)
+		m.lastInvitationToken = msg.token
+		return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
 	case externalSTUNResultMsg:
 		if msg.err != nil {
 			m.addOutput(errorStyle.Render("External STUN failed: " + msg.err.Error()))
@@ -491,6 +517,8 @@ func (m model) View() tea.View {
 		lines = append(lines, m.renderAdvancedInviteReview(width)...)
 	case m.pendingInteractiveConfirm != nil:
 		lines = append(lines, m.renderInteractiveConfirmReview(width)...)
+	case m.showInvitationToken:
+		lines = append(lines, m.renderInvitationToken(width)...)
 	case m.detailPeer != "":
 		lines = append(lines, visibleDetail(m.renderPeerDetails(width, m.detailPeer), m.detailScroll, max(1, m.height-10))...)
 	case m.detailRoute != "":
@@ -513,8 +541,10 @@ func (m model) View() tea.View {
 			lines = append(lines, m.renderSettings(width)...)
 		}
 	}
-	lines = append(lines, m.renderOutput(width)...)
-	if m.commandMode {
+	if !m.showInvitationToken {
+		lines = append(lines, m.renderOutput(width)...)
+	}
+	if m.commandMode && !m.showInvitationToken {
 		lines = append(lines, inputStyle.Width(width).Render(m.renderInput(width)))
 	}
 	lines = append(lines, m.renderFooter(width))
@@ -533,6 +563,22 @@ func (m model) View() tea.View {
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
+	if m.showInvitationToken {
+		switch key.Code {
+		case tea.KeyEscape, tea.KeyEnter, tea.KeyReturn:
+			m.showInvitationToken = false
+			m.invitationTokenOffset = 0
+		case tea.KeyUp:
+			m.invitationTokenOffset = max(0, m.invitationTokenOffset-1)
+		case tea.KeyDown:
+			m.invitationTokenOffset = min(m.invitationTokenOffset+1, m.invitationTokenMaxOffset())
+		case tea.KeyPgUp:
+			m.invitationTokenOffset = max(0, m.invitationTokenOffset-m.invitationTokenPageSize())
+		case tea.KeyPgDown:
+			m.invitationTokenOffset = min(m.invitationTokenOffset+m.invitationTokenPageSize(), m.invitationTokenMaxOffset())
+		}
+		return *m, nil
+	}
 	if m.pendingInvite != nil {
 		if key.Code == tea.KeyEscape || strings.EqualFold(key.Text, "n") {
 			m.pendingInvite = nil
@@ -882,8 +928,9 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all> · Peer numbers stay stable for this session.")
-		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive] · accept <interactive-invite> · confirm <interactive-accept> · connect-session <confirm-token>")
-		m.addOutput("session status · session cancel <id> · session refresh · coordinate <number|peer-id> · stun <peer|external> · network import/export · dht · clear · exit")
+		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive] · invite show latest · invite export latest <path>")
+		m.addOutput("accept <interactive-invite> · confirm <interactive-accept> · connect-session <confirm-token> · session status/start/cancel/refresh")
+		m.addOutput("coordinate <number|peer-id> · stun <peer|external> · network import/export · dht · clear · exit")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
 		if len(args) != 0 {
@@ -1045,15 +1092,10 @@ func (m *model) submit() tea.Cmd {
 			m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
 			return nil
 		}
-		confirmURI, session, err := api.ConfirmInteractiveAccept(args[0])
-		if err != nil {
-			m.addOutput(errorStyle.Render("Interactive Accept rejected: " + err.Error()))
-			return nil
+		return func() tea.Msg {
+			confirmURI, session, err := api.ConfirmInteractiveAccept(args[0])
+			return inviteCreateResultMsg{operation: "confirm", token: confirmURI, session: session, err: err}
 		}
-		m.addOutput(connectedStyle.Render(fmt.Sprintf("Confirm created for %s · %d candidates", shortID(peer.ID(session.PeerID)), session.CandidateCount)))
-		m.addOutput(warningStyle.Render("Copy this Confirm to the responder. No network activity starts until both participants explicitly start the session."))
-		m.addOutput("After delivering the Confirm, run: session start " + session.ID)
-		return copyClipboardCmd(m.ctx, m.clipboard, confirmURI)
 	case "connect-session":
 		if len(args) != 1 {
 			m.addOutput(errorStyle.Render("Usage: connect-session <interactive-Confirm-URI>"))
@@ -1209,6 +1251,31 @@ func (m *model) submit() tea.Cmd {
 			return entryResultMsg{address: address, err: fmt.Errorf("all invitation endpoints failed: %s", strings.Join(failures, "; "))}
 		}
 	case "invite":
+		if len(args) == 2 && strings.EqualFold(args[0], "show") && strings.EqualFold(args[1], "latest") {
+			if m.lastInvitationToken == "" {
+				m.addOutput(errorStyle.Render("No invitation token has been created in this session."))
+				return nil
+			}
+			m.showInvitationToken = true
+			m.invitationTokenOffset = 0
+			return nil
+		}
+		if len(args) >= 3 && strings.EqualFold(args[0], "export") && strings.EqualFold(args[1], "latest") {
+			if m.lastInvitationToken == "" {
+				m.addOutput(errorStyle.Render("No invitation token is available to export."))
+				return nil
+			}
+			path := strings.TrimSpace(strings.Join(args[2:], " "))
+			if len(path) >= 2 && (path[0] == '"' && path[len(path)-1] == '"' || path[0] == '\'' && path[len(path)-1] == '\'') {
+				path = path[1 : len(path)-1]
+			}
+			if path == "" {
+				m.addOutput(errorStyle.Render("Usage: invite export latest <path>"))
+				return nil
+			}
+			token := m.lastInvitationToken
+			return func() tea.Msg { return inviteExportResultMsg{path: path, err: writeInvitationToken(path, token)} }
+		}
 		if len(args) <= 1 {
 			if len(args) == 1 && strings.EqualFold(args[0], "interactive") {
 				api, ok := m.core.(interactiveInviteCore)
@@ -1275,7 +1342,8 @@ func (m *model) submit() tea.Cmd {
 				return nil
 			}
 			m.addOutput("Standard v1 Connect Link prepared from current confirmed or relay entry points.")
-			return copyClipboardCmd(m.ctx, m.clipboard, link)
+			m.lastInvitationToken = link
+			return copyInvitationClipboardCmd(m.ctx, m.clipboard, link)
 		}
 		if len(args) != 3 {
 			m.addOutput(errorStyle.Render("Usage: invite [v1|v2] or invite <public-ip> <tcp-port|-> <quic-port|->"))
@@ -1287,8 +1355,9 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput(warningStyle.Render("Supplied endpoint hints are Unverified until a connection authenticates this Peer ID."))
-		m.addOutput("Connect Link (Unverified): " + link)
-		return copyClipboardCmd(m.ctx, m.clipboard, link)
+		m.addOutput("Manual Connect Link prepared. Copy or export it only after reviewing the unverified endpoint.")
+		m.lastInvitationToken = link
+		return copyInvitationClipboardCmd(m.ctx, m.clipboard, link)
 	case "network":
 		if len(args) < 1 || len(args) > 2 || (args[0] != "import" && args[0] != "export") {
 			m.addOutput(errorStyle.Render("Usage: network import [path] | network export [path]"))
@@ -1417,7 +1486,7 @@ func (m *model) interactiveConnectCommand(raw string) tea.Cmd {
 		if !ok {
 			return interactiveSessionResultMsg{err: errors.New("the active network core does not support Interactive Invite")}
 		}
-		ctx, cancel := context.WithTimeout(m.ctx, 35*time.Second)
+		ctx, cancel := context.WithTimeout(m.ctx, 65*time.Second)
 		defer cancel()
 		session, err := api.StartInteractiveConnection(ctx, raw)
 		return interactiveSessionResultMsg{session: session, err: err}
@@ -1430,7 +1499,7 @@ func (m *model) interactiveSessionStartCommand(id string) tea.Cmd {
 		if !ok {
 			return interactiveSessionResultMsg{err: errors.New("the active network core does not support Interactive Invite")}
 		}
-		ctx, cancel := context.WithTimeout(m.ctx, 35*time.Second)
+		ctx, cancel := context.WithTimeout(m.ctx, 65*time.Second)
 		defer cancel()
 		session, err := api.StartInteractiveSession(ctx, id)
 		return interactiveSessionResultMsg{session: session, err: err}
@@ -2831,7 +2900,7 @@ func (m model) renderSettings(width int) []string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       session status · session refresh · session cancel <id>", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", ":           Open manual command mode (connect or invite)", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       session status · session refresh · session cancel <id>", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
 	}
@@ -3069,6 +3138,48 @@ func connectionStatusStyle(connected bool) string {
 		return connectedStyle.Render("connected")
 	}
 	return disconnectedStyle.Render("disconnected")
+}
+
+func (m model) invitationTokenChunks(width int) []string {
+	width = max(1, width)
+	token := m.lastInvitationToken
+	if token == "" {
+		return nil
+	}
+	chunks := make([]string, 0, (len(token)+width-1)/width)
+	for len(token) > width {
+		chunks = append(chunks, token[:width])
+		token = token[width:]
+	}
+	if token != "" {
+		chunks = append(chunks, token)
+	}
+	return chunks
+}
+
+func (m model) invitationTokenPageSize() int { return max(1, m.height-11) }
+
+func (m model) invitationTokenMaxOffset() int {
+	width := max(16, m.width-2)
+	pageSize := m.invitationTokenPageSize()
+	return max(0, len(m.invitationTokenChunks(width))-pageSize)
+}
+
+func (m model) renderInvitationToken(width int) []string {
+	chunks := m.invitationTokenChunks(width)
+	if len(chunks) == 0 {
+		return []string{headingStyle.Render("LATEST INVITATION"), mutedStyle.Render("No token is available.")}
+	}
+	pageSize := m.invitationTokenPageSize()
+	start := min(max(0, m.invitationTokenOffset), max(0, len(chunks)-pageSize))
+	end := min(len(chunks), start+pageSize)
+	lines := []string{
+		headingStyle.Render("LATEST INVITATION TOKEN"),
+		warningStyle.Render("This token is shown only because you requested it. Terminal scrollback may retain visible text."),
+		mutedStyle.Render(fmt.Sprintf("Lines %d–%d of %d · PgUp/PgDn or ↑/↓ to scroll · Enter/Esc to close", start+1, end, len(chunks))),
+	}
+	lines = append(lines, chunks[start:end]...)
+	return lines
 }
 
 func (m model) renderOutput(width int) []string {
