@@ -13,6 +13,7 @@ import (
 type recentConfig struct {
 	ListenAddresses             []string `json:"listen_addresses"`
 	PreferredUDPListenAddresses []string `json:"preferred_udp_listen_addresses,omitempty"`
+	PortMappingMode             string   `json:"port_mapping_mode,omitempty"`
 	IdentityPath                string   `json:"identity_path"`
 	Bootstrap                   bool     `json:"bootstrap"`
 	BootstrapPeer               string   `json:"bootstrap_peer,omitempty"`
@@ -177,6 +178,7 @@ func loadRecentRun(path string) (*Config, error) {
 	cfg := Config{
 		ListenAddresses:             saved.ListenAddresses,
 		PreferredUDPListenAddresses: append([]string(nil), saved.PreferredUDPListenAddresses...),
+		PortMappingMode:             saved.PortMappingMode,
 		IdentityPath:                saved.IdentityPath,
 		Bootstrap:                   saved.Bootstrap,
 		BootstrapPeer:               saved.BootstrapPeer,
@@ -286,6 +288,7 @@ func saveRecentRun(path string, cfg Config) error {
 	data, err := json.MarshalIndent(recentConfig{
 		ListenAddresses:             cfg.ListenAddresses,
 		PreferredUDPListenAddresses: append([]string(nil), cfg.PreferredUDPListenAddresses...),
+		PortMappingMode:             cfg.PortMappingMode,
 		IdentityPath:                cfg.IdentityPath,
 		Bootstrap:                   cfg.Bootstrap,
 		BootstrapPeer:               cfg.BootstrapPeer,

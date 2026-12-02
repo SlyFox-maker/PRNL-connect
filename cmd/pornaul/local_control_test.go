@@ -102,6 +102,121 @@ func TestInviteFileExportIsCompleteAndDoesNotOverwrite(t *testing.T) {
 	}
 }
 
+func TestFailedInviteConnectCanExportCandidateUpdateWithoutLeakingIt(t *testing.T) {
+	const update = "prnlconnect://session/v2/candidate-update/signed-secret-payload"
+	path := filepath.Join(t.TempDir(), "candidate-update.txt")
+	response := localapi.Response{Version: localapi.ProtocolVersion, OK: false, Code: "invite_connect_failed",
+		Error: "candidate freshness expired", Data: map[string]any{"candidate_update": update,
+			"session": map[string]any{"id": "session-123", "state": "checking"}}}
+	if err := prepareAutomationToken(&response, automationOptions{output: path}); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil || string(contents) != update+"\n" {
+		t.Fatalf("candidate update was not exported completely: %q %v", contents, err)
+	}
+	if response.OK || response.Error != "candidate freshness expired" {
+		t.Fatalf("export changed failure status or diagnostic: %+v", response)
+	}
+	data, ok := response.Data.(map[string]any)
+	if !ok || data["written_to"] != path || data["session"].(map[string]any)["id"] != "session-123" {
+		t.Fatalf("response did not preserve safe session/export metadata: %#v", response.Data)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil || strings.Contains(string(encoded), update) {
+		t.Fatalf("exported update leaked into structured diagnostics: %s %v", encoded, err)
+	}
+}
+
+func TestFailedInviteConnectRedactsCandidateUpdateFromJSON(t *testing.T) {
+	const update = "prnlconnect://session/v2/candidate-update/signed-secret-payload"
+	response := localapi.Response{Version: localapi.ProtocolVersion, OK: false, Code: "invite_connect_failed",
+		Error: "candidate freshness expired", Data: map[string]any{"candidate_update": update,
+			"session": map[string]any{"id": "session-123", "state": "checking"}}}
+	if err := prepareAutomationToken(&response, automationOptions{json: true}); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil || strings.Contains(string(encoded), update) {
+		t.Fatalf("candidate update leaked when no explicit export was requested: %s %v", encoded, err)
+	}
+	data, ok := response.Data.(map[string]any)
+	if !ok || data["candidate_update_available"] != true || data["session"].(map[string]any)["id"] != "session-123" {
+		t.Fatalf("redacted response lost update/session diagnostics: %#v", response.Data)
+	}
+	if !strings.Contains(response.Error, "session refresh session-123 --output FILE") {
+		t.Fatalf("response does not explain how to export a fresh update: %q", response.Error)
+	}
+}
+
+func TestAutomationCLIExportsCandidateUpdateReturnedWithDialFailure(t *testing.T) {
+	userConfig, err := os.MkdirTemp(os.TempDir(), "p-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	if runtime.GOOS == "windows" {
+		t.Setenv("APPDATA", userConfig)
+	} else {
+		t.Setenv("XDG_CONFIG_HOME", userConfig)
+	}
+	profileDir, err := config.ProfileDir("candidate-export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const update = "prnlconnect://session/v2/candidate-update/signed-secret-payload"
+	server, err := localapi.Listen(profileDir, func(context.Context, localapi.Request) localapi.Response {
+		return localapi.Response{OK: false, Code: "invite_connect_failed", Error: "candidate freshness expired",
+			Data: map[string]any{"candidate_update": update, "session": map[string]any{"id": "session-123"}}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("local API server shutdown: %v", err)
+		}
+	})
+
+	inputPath := filepath.Join(t.TempDir(), "accept.txt")
+	if err := os.WriteFile(inputPath, []byte("complete-accept-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outputPath := filepath.Join(t.TempDir(), "candidate-update.txt")
+	stdoutPath := filepath.Join(t.TempDir(), "stdout.json")
+	stdout, err := os.Create(stdoutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalStdout := os.Stdout
+	os.Stdout = stdout
+	runErr := runAutomationCLI(context.Background(), []string{"invite", "connect", "--profile", "candidate-export",
+		"--input", inputPath, "--output", outputPath, "--json"})
+	os.Stdout = originalStdout
+	if closeErr := stdout.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	var exitErr *automationExitError
+	if !errors.As(runErr, &exitErr) || exitErr.code != 4 {
+		t.Fatalf("failed connection did not preserve operation failure status: %v", runErr)
+	}
+	contents, err := os.ReadFile(outputPath)
+	if err != nil || string(contents) != update+"\n" {
+		t.Fatalf("CLI did not write the signed update: %q %v", contents, err)
+	}
+	encoded, err := os.ReadFile(stdoutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), update) || !strings.Contains(string(encoded), "candidate freshness expired") || !strings.Contains(string(encoded), outputPath) {
+		t.Fatalf("CLI JSON lost the error/export metadata or leaked the token: %s", encoded)
+	}
+}
+
 func TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY(t *testing.T) {
 	userConfig := t.TempDir()
 	if runtime.GOOS == "windows" {

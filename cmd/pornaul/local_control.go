@@ -156,7 +156,11 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			case "accept":
 				update, session, err := core.ImportInteractiveAcceptV2(ctx, request.Input)
 				if err != nil {
-					return failure("invite_connect_failed", err)
+					response := failure("invite_connect_failed", err)
+					if update != "" {
+						response.Data = map[string]any{"candidate_update": update, "session": session}
+					}
+					return response
 				}
 				return ok(map[string]any{"candidate_update": update, "session": session})
 			case "candidate-update":
@@ -378,6 +382,9 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 		}
 		return &automationExitError{code: code, err: err}
 	}
+	if err := prepareAutomationToken(&response, options); err != nil {
+		return &automationExitError{code: 4, err: err}
+	}
 	if !response.OK {
 		printAutomationResponse(response, options, command)
 		code := 4
@@ -388,20 +395,81 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 		}
 		return &automationExitError{code: code, err: errors.New(response.Error), printed: true}
 	}
-	if options.output != "" {
-		if token, ok := tokenFromData(response.Data); ok {
-			if options.output == "-" {
-				fmt.Fprintln(os.Stdout, token)
-				response.Data = map[string]any{"written_to": "stdout"}
-			} else if err := writeTokenExclusive(options.output, token); err != nil {
-				return &automationExitError{code: 4, err: err}
-			} else {
-				response.Data = map[string]any{"written_to": options.output}
-			}
-		}
-	}
 	printAutomationResponse(response, options, command)
 	return nil
+}
+
+// prepareAutomationToken exports successful invite tokens as before, and also
+// preserves a candidate update returned alongside a failed connectivity check.
+// Error responses never print signed token material unless the caller explicitly
+// requests an output destination.
+func prepareAutomationToken(response *localapi.Response, options automationOptions) error {
+	if response == nil {
+		return nil
+	}
+	token, found := tokenFromData(response.Data)
+	if !found {
+		return nil
+	}
+	if options.output == "" {
+		if !response.OK {
+			data, _ := response.Data.(map[string]any)
+			response.Data = redactAutomationToken(data)
+			if data != nil {
+				if _, hasUpdate := data["candidate_update"].(string); hasUpdate {
+					sessionID := ""
+					if session, ok := data["session"].(map[string]any); ok {
+						sessionID, _ = session["id"].(string)
+						if sessionID == "" {
+							sessionID, _ = session["session_id"].(string)
+						}
+					}
+					if sessionID != "" {
+						response.Error += fmt.Sprintf("; a signed candidate update was generated; export a fresh update with `session refresh %s --output FILE`", sessionID)
+					} else {
+						response.Error += "; a signed candidate update was generated; use `session refresh <session-id> --output FILE` to export it for delivery"
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if options.output == "-" {
+		fmt.Fprintln(os.Stdout, token)
+		response.Data = map[string]any{"written_to": "stdout"}
+		return nil
+	}
+	if err := writeTokenExclusive(options.output, token); err != nil {
+		return err
+	}
+	data, _ := response.Data.(map[string]any)
+	safeData := map[string]any{"written_to": options.output}
+	if data != nil {
+		if session, ok := data["session"]; ok {
+			safeData["session"] = session
+		}
+	}
+	response.Data = safeData
+	return nil
+}
+
+func redactAutomationToken(data map[string]any) map[string]any {
+	if data == nil {
+		return nil
+	}
+	redacted := make(map[string]any, len(data))
+	for key, value := range data {
+		if key != "token" && key != "candidate_update" {
+			redacted[key] = value
+		}
+	}
+	if _, ok := data["token"].(string); ok {
+		redacted["token_available"] = true
+	}
+	if _, ok := data["candidate_update"].(string); ok {
+		redacted["candidate_update_available"] = true
+	}
+	return redacted
 }
 
 func parseAutomationOptions(values []string) (automationOptions, []string, error) {

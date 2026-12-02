@@ -124,6 +124,12 @@ func Parse(args []string) (Config, error) {
 		return Config{}, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
 	}
 	listenWasProvided := len(listen) > 0
+	portMappingWasProvided := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "port-mapping" {
+			portMappingWasProvided = true
+		}
+	})
 	addresses := []string(listen)
 	if len(addresses) == 0 {
 		addresses = defaultListenAddresses(*bootstrap)
@@ -216,6 +222,9 @@ func Parse(args []string) (Config, error) {
 		if saved, found, err := LoadProfile(*profile); err != nil {
 			return Config{}, fmt.Errorf("load profile %q: %w", *profile, err)
 		} else if found {
+			if !portMappingWasProvided && saved.PortMappingMode != "" {
+				cfg.PortMappingMode = saved.PortMappingMode
+			}
 			if !explicitExternalMode && saved.ExternalSTUNMode != "" {
 				cfg.ExternalSTUNMode = saved.ExternalSTUNMode
 			}

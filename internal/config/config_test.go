@@ -102,6 +102,32 @@ func TestLegacyProfileWithoutExternalSTUNFieldsRemainsCompatible(t *testing.T) {
 	}
 }
 
+func TestProfileRestoresPortMappingPolicyUnlessExplicitlyOverridden(t *testing.T) {
+	setTestUserConfigDir(t)
+	if err := SaveLastRun(Config{
+		Profile: "mapping", ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"},
+		IdentityPath: "/profiles/mapping/identity.key", NetworkID: NetworkID, PortMappingMode: "disabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := Parse([]string{"-profile", "mapping"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PortMappingMode != "disabled" {
+		t.Fatalf("profile port mapping mode = %q, want saved disabled policy", got.PortMappingMode)
+	}
+
+	overridden, err := Parse([]string{"-profile", "mapping", "-port-mapping", "enabled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overridden.PortMappingMode != "enabled" {
+		t.Fatalf("explicit port mapping mode = %q, want enabled override", overridden.PortMappingMode)
+	}
+}
+
 func TestParseBootstrapDefaultsToPort4001(t *testing.T) {
 	cfg, err := Parse([]string{"-bootstrap"})
 	if err != nil {

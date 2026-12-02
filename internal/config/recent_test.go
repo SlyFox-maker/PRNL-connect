@@ -10,7 +10,7 @@ func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
 	setTestUserConfigDir(t)
 	first := Config{
 		Profile: "peer-a", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
-		IdentityPath: "/profile/peer-a/identity.key", NetworkID: NetworkID,
+		IdentityPath: "/profile/peer-a/identity.key", NetworkID: NetworkID, PortMappingMode: "disabled",
 		EntryPoints: []string{"/ip4/203.0.113.1/tcp/4001/p2p/" + networkTestPeerID},
 		RelayMode:   "auto", RelayMaxReservations: 9, RelayMaxCircuits: 5,
 		RelayCircuitsPerPeer: 2, RelayReservationTTL: time.Hour,
@@ -32,7 +32,7 @@ func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("load startup config: found=%t err=%v", found, err)
 	}
-	if got.Profile != "peer-b" || got.IdentityPath != second.IdentityPath || got.RelayMode != "disabled" || !reflect.DeepEqual(got.EntryPoints, second.EntryPoints) || got.NetworkID != NetworkID || got.ExternalSTUNMode != "auto" || !got.ExternalSTUNAllowRussian || !reflect.DeepEqual(got.ExternalSTUNProviders, first.ExternalSTUNProviders) {
+	if got.Profile != "peer-b" || got.IdentityPath != second.IdentityPath || got.RelayMode != "disabled" || got.PortMappingMode != "disabled" || !reflect.DeepEqual(got.EntryPoints, second.EntryPoints) || got.NetworkID != NetworkID || got.ExternalSTUNMode != "auto" || !got.ExternalSTUNAllowRussian || !reflect.DeepEqual(got.ExternalSTUNProviders, first.ExternalSTUNProviders) {
 		t.Fatalf("startup config did not restore selected profile: %#v", got)
 	}
 }
