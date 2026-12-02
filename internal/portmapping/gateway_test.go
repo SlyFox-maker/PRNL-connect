@@ -2,10 +2,12 @@ package portmapping
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,4 +208,213 @@ func TestAutomaticGatewayFallsBackToAvailableProtocol(t *testing.T) {
 	if _, removes := natPMP.counts(); removes != 0 {
 		t.Fatalf("failed NAT-PMP mapping unexpectedly removed anything: %d", removes)
 	}
+}
+
+func TestAutomaticGatewayFallsBackFromPCPMapRejection(t *testing.T) {
+	listener := Listener{Protocol: "udp", InternalIP: netip.MustParseAddr("192.168.1.20"), InternalPort: 4001}
+	pcp := &testGateway{address: listener.InternalIP, protocol: ProtocolPCP, mapErr: &pcpResultError{code: 8, retryAfter: time.Minute}}
+	natPMP := &testGateway{address: listener.InternalIP, protocol: ProtocolNATPMP, lifetime: time.Hour}
+	automatic := &automaticGateway{
+		gateways:   []Gateway{pcp, natPMP},
+		internalIP: listener.InternalIP,
+		capabilities: []ProtocolCapability{
+			{Protocol: string(ProtocolPCP), Status: "available"},
+			{Protocol: string(ProtocolNATPMP), Status: "available"},
+		},
+	}
+	lease, err := automatic.Map(context.Background(), listener, DefaultLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Protocol != ProtocolNATPMP {
+		t.Fatalf("fallback protocol = %q, want NAT-PMP", lease.Protocol)
+	}
+	capabilities := automatic.ProtocolCapabilities()
+	if capabilities[0].Status != "mapping-rejected" || !strings.Contains(capabilities[0].Reason, "no mapping resources") {
+		t.Fatalf("PCP rejection was not retained in diagnostics: %+v", capabilities)
+	}
+	if capabilities[1].Status != "mapping-active" {
+		t.Fatalf("successful fallback was not reported: %+v", capabilities)
+	}
+}
+
+func TestPCPMapRenewAndDeleteUseFiniteLeaseAndStableNonce(t *testing.T) {
+	internalIP := netip.MustParseAddr("192.168.1.20")
+	listener := Listener{Protocol: "udp", InternalIP: internalIP, InternalPort: 4001}
+	var requests [][]byte
+	gateway := &pcpGateway{internalIP: internalIP, mappings: make(map[string]pcpMapping)}
+	gateway.exchange = func(_ context.Context, request []byte) ([]byte, error) {
+		requests = append(requests, append([]byte(nil), request...))
+		response := makePCPMapResponse(request, uint32(time.Hour.Seconds()), 52341, netip.MustParseAddr("203.0.113.45"))
+		if binary.BigEndian.Uint32(request[4:8]) == 0 {
+			binary.BigEndian.PutUint32(response[4:8], 0)
+		}
+		return response, nil
+	}
+
+	lease, err := gateway.Map(context.Background(), listener, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Protocol != ProtocolPCP || lease.ExternalPort != 52341 || lease.Lifetime != time.Hour {
+		t.Fatalf("unexpected first PCP lease: %+v", lease)
+	}
+	if !lease.ExternalIP.Is4() || lease.ExternalIP.String() != "203.0.113.45" {
+		t.Fatalf("unexpected mapped IPv4 address: %s", lease.ExternalIP)
+	}
+
+	listener.PreferredExternalPort = lease.ExternalPort
+	second, err := gateway.Map(context.Background(), listener, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ExternalPort != lease.ExternalPort {
+		t.Fatalf("renewal changed external port from %d to %d", lease.ExternalPort, second.ExternalPort)
+	}
+	if err := gateway.Remove(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("got %d PCP requests, want create, renew, delete", len(requests))
+	}
+	for i, request := range requests {
+		if len(request) != pcpHeaderSize+pcpMapDataSize || request[0] != pcpVersion || request[1] != pcpOpcodeMap {
+			t.Fatalf("request %d has invalid MAP header/size: %x", i, request)
+		}
+		if request[36] != 17 || binary.BigEndian.Uint16(request[40:42]) != listener.InternalPort {
+			t.Fatalf("request %d escaped listener scope: protocol=%d internal port=%d", i, request[36], binary.BigEndian.Uint16(request[40:42]))
+		}
+		if !equalBytes(request[8:24], pcpIPv4MappedAddress(internalIP)) {
+			t.Fatalf("request %d has wrong PCP client address: %x", i, request[8:24])
+		}
+	}
+	if !equalBytes(requests[0][24:36], requests[1][24:36]) || !equalBytes(requests[1][24:36], requests[2][24:36]) {
+		t.Fatal("nonce changed between create, renewal, and deletion")
+	}
+	if binary.BigEndian.Uint16(requests[1][42:44]) != lease.ExternalPort || !equalBytes(requests[1][44:60], pcpIPv4MappedAddress(lease.ExternalIP)) {
+		t.Fatal("renewal did not suggest the previously assigned external endpoint")
+	}
+	if binary.BigEndian.Uint32(requests[2][4:8]) != 0 || binary.BigEndian.Uint16(requests[2][42:44]) != 0 || !equalBytes(requests[2][44:60], pcpIPv4MappedAddress(netip.IPv4Unspecified())) {
+		t.Fatal("deletion was not scoped as a zero-lifetime MAP request")
+	}
+	if len(gateway.mappings) != 0 {
+		t.Fatalf("mapping ownership remained after deletion: %d", len(gateway.mappings))
+	}
+}
+
+func TestPCPRejectsInvalidResponsesAndUnboundedRequests(t *testing.T) {
+	internalIP := netip.MustParseAddr("192.168.1.20")
+	listener := Listener{Protocol: "tcp", InternalIP: internalIP, InternalPort: 5000}
+	called := false
+	gateway := &pcpGateway{internalIP: internalIP, mappings: make(map[string]pcpMapping), exchange: func(_ context.Context, request []byte) ([]byte, error) {
+		called = true
+		return makePCPMapResponse(request, uint32((DefaultLease + time.Second).Seconds()), 5000, netip.MustParseAddr("203.0.113.8")), nil
+	}}
+	if _, err := gateway.Map(context.Background(), listener, time.Hour); !errors.Is(err, ErrInvalidLease) {
+		t.Fatalf("overlong granted lease error = %v, want %v", err, ErrInvalidLease)
+	}
+	if !called {
+		t.Fatal("valid bounded request was not sent")
+	}
+
+	for _, test := range []struct {
+		name   string
+		mutate func([]byte)
+	}{
+		{name: "wrong version", mutate: func(response []byte) { response[0] = 1 }},
+		{name: "wrong opcode", mutate: func(response []byte) { response[1] = pcpResponseBit | pcpOpcodeAnnounce }},
+		{name: "wrong nonce", mutate: func(response []byte) { response[24] ^= 0xff }},
+		{name: "truncated payload", mutate: func(response []byte) {}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := buildPCPMapRequest(internalIP, 60, [12]byte{1}, 6, 5000, netip.Addr{}, 0)
+			response := makePCPMapResponse(request, 60, 5000, netip.MustParseAddr("203.0.113.8"))
+			if test.name == "truncated payload" {
+				response = response[:pcpHeaderSize+8]
+			} else {
+				test.mutate(response)
+			}
+			if _, err := parsePCPMapResponse(response, [12]byte{1}, 6, 5000); err == nil {
+				t.Fatal("malformed or mismatched response was accepted")
+			}
+		})
+	}
+
+	resultResponse := make([]byte, pcpHeaderSize)
+	resultResponse[0], resultResponse[1], resultResponse[3] = pcpVersion, pcpResponseBit|pcpOpcodeAnnounce, 1
+	err := validatePCPResponse(resultResponse, pcpOpcodeAnnounce)
+	if err == nil || pcpProbeReason(err) != "PCP gateway rejected the request: unsupported version" {
+		t.Fatalf("unsupported-version diagnosis = %v (%q)", err, pcpProbeReason(err))
+	}
+	if got := pcpProbeReason(context.DeadlineExceeded); got != "PCP ANNOUNCE timed out or was cancelled" {
+		t.Fatalf("timeout capability reason = %q", got)
+	}
+	legacyNATPMP := []byte{0, pcpResponseBit | pcpOpcodeAnnounce, 0, 1, 0, 0, 0, 0}
+	err = validatePCPResponse(legacyNATPMP, pcpOpcodeAnnounce)
+	if err == nil || pcpProbeReason(err) != "gateway returned a NAT-PMP v0 unsupported-version response to PCP v2" {
+		t.Fatalf("legacy NAT-PMP response diagnosis = %v (%q)", err, pcpProbeReason(err))
+	}
+}
+
+func TestPCPHonorsGatewayErrorLifetimeBeforeRetry(t *testing.T) {
+	internalIP := netip.MustParseAddr("192.168.1.20")
+	listener := Listener{Protocol: "tcp", InternalIP: internalIP, InternalPort: 5000}
+	calls := 0
+	gateway := &pcpGateway{internalIP: internalIP, exchange: func(_ context.Context, request []byte) ([]byte, error) {
+		calls++
+		response := make([]byte, pcpHeaderSize)
+		response[0], response[1], response[3] = pcpVersion, pcpResponseBit|pcpOpcodeMap, 8
+		binary.BigEndian.PutUint32(response[4:8], 60)
+		_ = request
+		return response, nil
+	}}
+	if _, err := gateway.Map(context.Background(), listener, time.Minute); err == nil {
+		t.Fatal("PCP no-resources response was accepted")
+	}
+	if _, err := gateway.Map(context.Background(), listener, time.Minute); err == nil || pcpProbeReason(err) != "PCP gateway rejected the request: no mapping resources" {
+		t.Fatalf("second PCP MAP error = %v, want same result without another request", err)
+	}
+	if calls != 1 {
+		t.Fatalf("same PCP MAP was sent %d times before error lifetime elapsed", calls)
+	}
+}
+
+func TestPCPRequestAndResponseValidation(t *testing.T) {
+	clientIP := netip.MustParseAddr("10.0.0.9")
+	announce := buildPCPCommonRequest(pcpOpcodeAnnounce, 0, clientIP)
+	if len(announce) != pcpHeaderSize || announce[0] != pcpVersion || announce[1] != pcpOpcodeAnnounce || binary.BigEndian.Uint32(announce[4:8]) != 0 || !equalBytes(announce[8:24], pcpIPv4MappedAddress(clientIP)) {
+		t.Fatalf("unexpected ANNOUNCE request: %x", announce)
+	}
+	response := make([]byte, pcpHeaderSize)
+	response[0], response[1] = pcpVersion, pcpResponseBit|pcpOpcodeAnnounce
+	if err := validatePCPResponse(response, pcpOpcodeAnnounce); err != nil {
+		t.Fatalf("valid ANNOUNCE response rejected: %v", err)
+	}
+	if _, err := pcpProtocolNumber("icmp"); !errors.Is(err, ErrMappingRejected) {
+		t.Fatalf("unsupported listener protocol error = %v", err)
+	}
+	if err := validatePCPOptions([]byte{1, 0, 0, 4, 1, 2, 3, 4}); err != nil {
+		t.Fatalf("valid opaque PCP option rejected: %v", err)
+	}
+	if err := validatePCPOptions([]byte{1, 0, 0, 8, 1, 2, 3, 4}); err == nil {
+		t.Fatal("truncated PCP option accepted")
+	}
+}
+
+func makePCPMapResponse(request []byte, lifetime uint32, externalPort uint16, externalIP netip.Addr) []byte {
+	response := make([]byte, pcpHeaderSize+pcpMapDataSize)
+	response[0] = pcpVersion
+	response[1] = pcpResponseBit | pcpOpcodeMap
+	binary.BigEndian.PutUint32(response[4:8], lifetime)
+	if len(request) >= pcpHeaderSize+pcpMapDataSize {
+		copy(response[24:36], request[24:36])
+		response[36] = request[36]
+		copy(response[37:40], request[37:40])
+		copy(response[40:42], request[40:42])
+	}
+	binary.BigEndian.PutUint16(response[42:44], externalPort)
+	if externalIP.IsValid() {
+		copy(response[44:60], pcpIPv4MappedAddress(externalIP))
+	}
+	return response
 }

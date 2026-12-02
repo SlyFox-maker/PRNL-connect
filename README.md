@@ -1,8 +1,8 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.13.4.4 is a local research candidate for long-lived connection invitations and automation. It preserves the libp2p host, shared QUIC sockets, Control Protocol, DHT, profile identity, and one Recovery worker. It adds signed Interactive Invite v2 candidate refreshes, profile-local IPC, Automation CLI, and structured diagnostics; v1 remains supported. External STUN remains disabled by default, and candidate observations are not reachability proof. This is not a production release. See the [v0.5.13.4.4 stage report](docs/connection-ux-v0.5.13.4.4.md) and the [previous cross-platform Invite report](docs/cross-platform-connectivity-v0.5.13.4.3.md).
+PRNL CONNECT v0.5.13.5 is a local PCP support research candidate. It extends the existing automatic mapping lifecycle with conservative PCP v2 discovery and finite MAP leases while retaining NAT-PMP and UPnP fallback. PCP remains gated by a successful ANNOUNCE to the OS-selected gateway; mapped endpoints remain unverified. This is not a production release. See the [PCP stage report](docs/pcp-v0.5.13.5.md), [Automatic Port Mapping Research](docs/automatic-port-mapping-research.md), and the prior [v0.5.13.4.4 report](docs/connection-ux-v0.5.13.4.4.md).
 
-The active development branch is `feature/connection-ux-automation-cli`, based on the v0.5.13.4.3 checkpoint merged into `main`. `.4.4` adds a local-only control channel and non-interactive CLI without changing the network core's public topology or using VPS2.
+The active development branch is `feature/pcp-support`, created from the accepted v0.5.13.4.4 checkpoint on `main`. PCP research and implementation are limited to the existing mapping manager; the stage does not add a second port-mapping subsystem.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -26,7 +26,7 @@ Connection coordination runs automatically from Recovery after ordinary dialing 
 
 ## Automatic Port Mapping research policy
 
-In v0.5.11.5 research builds, Automatic Port Mapping is enabled on application startup without a per-launch prompt. The application can request finite UPnP or NAT-PMP mappings only for active PRNL IPv4 TCP and UDP/QUIC listeners. Unsupported gateways and rejected mappings do not stop the node. PCP is not currently implemented. PRNL does not change the system firewall, enable DMZ, or request permanent leases.
+In research builds, Automatic Port Mapping is enabled on application startup without a per-launch prompt. The application can request finite PCP, UPnP, or NAT-PMP mappings only for active PRNL IPv4 TCP and UDP/QUIC listeners. PCP is attempted only after a valid PCP v2 ANNOUNCE response; the protocol order is PCP, NAT-PMP, then UPnP. Unsupported gateways and rejected mappings do not stop the node. PRNL does not change the system firewall, enable DMZ, or request permanent leases. Use `-port-mapping disabled` to suppress all mapping discovery and requests.
 
 A router's accepted mapping is displayed as `mapped · unverified`; AutoNAT must independently confirm inbound reachability. Mapping support and WAN/NAT behavior have not been validated across real routers, double NAT, or CGNAT. This default is temporary for research builds; explicit per-profile settings and consent for public distribution remain future work. See [Automatic Port Mapping Research](docs/automatic-port-mapping-research.md).
 
@@ -126,7 +126,7 @@ Copy the full multiaddress printed at startup and share it only with intended pa
 
 The OS chooses the peer's listening port. A normal participant requires no manually forwarded inbound port when a suitable outbound, Relay, or DCUtR path exists. The `Auto` Relay policy is the default; it may provide Relay Service only after the local reachability, peer-demand, and resource checks pass. Startup recovery reuses the named profile's Peer ID, settings, and saved peer hints after restart. An unavailable bootstrap does not stop recovery through another known peer. These mechanisms cannot provide initial connectivity when every known entry point and Relay is unavailable.
 
-Research builds currently enable finite automatic router port mapping by default. To prevent all PCP/UPnP/NAT-PMP mapping requests for a run, explicitly pass `-port-mapping disabled`; this does not change firewall or router configuration and is useful for controlled diagnostics.
+Research builds currently enable finite automatic router port mapping by default. PCP capability results are included in `diagnostics --json` under `snapshot.PortMapping.protocol_capabilities`. To prevent all PCP/UPnP/NAT-PMP discovery and mapping requests for a run, explicitly pass `-port-mapping disabled`; this does not change firewall or router configuration and is useful for controlled diagnostics.
 
 ## Dashboard navigation
 

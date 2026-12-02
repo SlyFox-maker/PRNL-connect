@@ -1,18 +1,18 @@
 # PCP and NAT Behavior Research — v0.5.13
 
-**Status:** static architecture/source review only. PCP is not implemented in the checked-out PRNL branch. No router discovery, mapping request or active gateway experiment was performed for this document.
+**Status:** original architecture/source review preserved below. PCP support was subsequently implemented in v0.5.13.5 and bounded ANNOUNCE probes were performed on the tested Arch Linux and Pornaul VM gateway paths. See the [v0.5.13.5 PCP report](pcp-v0.5.13.5.md) for current implementation and evidence; no PCP MAP request was sent on those networks.
 
 ## Current PRNL port mapping
 
-The current mapper lives in `internal/portmapping/` and integrates with libp2p's NATManager interface. The pinned project dependencies already include `github.com/jackpal/go-nat-pmp v1.0.2`, `github.com/huin/goupnp v1.3.0`, and `go-netroute v0.4.0` (through the existing module graph). The current code:
+At the time of the initial report, the mapper lived in `internal/portmapping/` and integrated with libp2p's NATManager interface. It then probed NAT-PMP and UPnP IGD; PCP was not implemented. v0.5.13.5 subsequently added a standard-library PCP v2 adapter to this same manager. The current implementation:
 
 - routes gateway discovery through the OS-selected IPv4 gateway;
-- probes NAT-PMP and UPnP IGD, preferring NAT-PMP when both work;
+- probes PCP ANNOUNCE, NAT-PMP, and UPnP IGD in that order, using PCP MAP only after a valid PCP v2 response;
 - requests only finite leases (maximum two hours) for active PRNL IPv4 TCP and UDP listeners;
 - renews and cleans up only PRNL-owned mappings, verifies an existing UPnP mapping's endpoint and description before reuse/deletion, and bounds mapping count/retries;
 - discards previous address hints after a network-generation change and does not return expired mappings;
 - labels successful mapping `mapped · unverified`; a gateway reply is not external reachability proof;
-- has no PCP implementation or PCP dependency.
+- uses no new PCP dependency; PCP protocol code is in `internal/portmapping/pcp.go`.
 
 Automated mapping tests use fake gateway/listener objects; they must never send discovery or mapping traffic to a real router. See [Automatic Port Mapping Research](automatic-port-mapping-research.md) for the current research-build policy and existing manual test plan.
 
@@ -22,7 +22,7 @@ Automated mapping tests use fake gateway/listener objects; they must never send 
 |---|---|---|---|
 | **UPnP IGD** | Implemented for active IPv4 listeners with finite lease and ownership checks. | A LAN client asks an Internet Gateway Device to install/delete a port mapping. | Controls the reachable local gateway, not an unknown upstream NAT. Router support, policy and IGD version vary. A mapping result does not prove end-to-end dialability. |
 | **NAT-PMP** | Implemented for IPv4, finite map/renew/delete. | A client asks its IPv4 NAT gateway for an external address and port mapping with a lifetime. | Requires a NAT-PMP gateway on the local link; it does not control a carrier NAT unless that network exposes a suitable service. |
-| **PCP** | Not implemented. | PCP can request temporary mapping or filtering behavior from a PCP server/NAT/firewall and supports IPv4 and IPv6-related use cases under RFC 6887. Lifetime and explicit renewal are protocol concepts. | Client support alone does not create a server. It only controls the PCP server(s) actually reachable and authorized on that path. A consumer router PCP mapping does not automatically map an ISP CGNAT. |
+| **PCP** | Limited PCP v2 ANNOUNCE + MAP for active IPv4 TCP/UDP listeners, gated by successful ANNOUNCE. | PCP can request temporary mapping or filtering behavior from a PCP server/NAT/firewall and supports IPv4 and IPv6-related use cases under RFC 6887. Lifetime and explicit renewal are protocol concepts. | Current PRNL support does not implement IPv6 firewall pinholes. Client support alone does not create a server. It only controls the PCP server(s) actually reachable and authorized on that path. A consumer router PCP mapping does not automatically map an ISP CGNAT. |
 | **PCP Proxy** | Not implemented. | RFC 7648 describes a deployed proxy role that forwards PCP requests toward upstream PCP servers. | It is an operator/provisioning arrangement, not a feature that a client can assume exists or enable by probing arbitrary provider networks. |
 
 Primary sources: [NAT-PMP RFC 6886](https://datatracker.ietf.org/doc/html/rfc6886), [PCP RFC 6887](https://datatracker.ietf.org/doc/html/rfc6887), [PCP/DDNS RFC 7393](https://datatracker.ietf.org/doc/html/rfc7393), and [PCP Proxy RFC 7648](https://datatracker.ietf.org/doc/html/rfc7648). RFC 7393 is informational, not a PCP server capability guarantee. RFC 7648 describes a proxy architecture; it does not imply universal ISP deployment.
@@ -69,11 +69,11 @@ Profiling itself leaks a network fingerprint (provider path, port behavior, addr
 
 ### Megacable / Arch Linux
 
-The user's prior observation reports UPnP support on the home router, a private WAN IPv4 on that router, and a different externally observed IPv4. This confirms an upstream translation between the local gateway and public observation. It does **not** identify whether that upstream device is the ISP CGNAT, a second customer-controlled router, or another topology layer. UPnP on the first router only controls that router. The user confirmed a global IPv6 address and outbound IPv6 route; incoming IPv6 has not been independently tested. PCP availability for this exact line is **UNKNOWN**.
+The user's prior observation reports UPnP support on the home router, a private WAN IPv4 on that router, and a different externally observed IPv4. This confirms an upstream translation between the local gateway and public observation. It does **not** identify whether that upstream device is the ISP CGNAT, a second customer-controlled router, or another topology layer. UPnP on the first router only controls that router. The user confirmed a global IPv6 address and outbound IPv6 route; incoming IPv6 has not been independently tested. The later v0.5.13.5 PCP v2 ANNOUNCE probe received an immediate UDP connection refusal on the current OS-selected IPv4 gateway. This means no responder was available at probe time; it is not an ISP-wide conclusion.
 
 ### Sibseti / Pornaul VM
 
-Prior user testing reports NAT-PMP mapping creation and authenticated direct QUIC to Arch. Incoming reachability of each mapped TCP and UDP endpoint was not separately proven, and the VM did not have a usable global IPv6 route. PCP support on this exact VM/provider path is **UNKNOWN**. A NAT-PMP response only confirms the local gateway's action, not every upstream layer.
+Prior user testing reports NAT-PMP mapping creation and authenticated direct QUIC to Arch. Incoming reachability of each mapped TCP and UDP endpoint was not separately proven, and the VM did not have a usable global IPv6 route. The later v0.5.13.5 probe received an 8-byte NAT-PMP version-0 unsupported-version reply to PCP v2 ANNOUNCE. No PCP MAP request was sent, so PCP lease support was not established. A NAT-PMP response only confirms the local gateway's action, not every upstream layer.
 
 ### VPS2
 
@@ -81,7 +81,7 @@ VPS2 was used as an available public entry point. It is a useful independent par
 
 No provider-wide statement is made. A public article mentioning a provider's use of CGNAT somewhere is not evidence that this subscriber's exact line uses it; an observed private WAN address in this specific test is stronger evidence of an upstream translation but still does not identify the layer owner.
 
-## PCP implementation decision criteria
+## PCP implementation decision criteria (historical)
 
 Do not add PCP solely because it is a standards-track protocol. A future proposal should first:
 
@@ -93,7 +93,7 @@ Do not add PCP solely because it is a standards-track protocol. A future proposa
 6. Preserve state vocabulary: requested, granted, current mapping, independently confirmed reachable, stale, expired, failed. A successful PCP MAP response is not reachability proof.
 7. Add a separately authorized real-gateway test only after fake tests and user consent. Never change system firewall/router settings or create a mapping in automatic tests.
 
-If no usable PCP server exists at the relevant upstream layer, or if mapping does not improve direct reachability compared with current mapping + relay, do not implement the dependency. An ordinary public Relay path is a safer fallback than pretending a mapping exists.
+The original recommendation was to defer implementation until capability had been probed. That probe and the implementation decision are now documented in [PCP Support v0.5.13.5](pcp-v0.5.13.5.md). Real PCP MAP support remains unconfirmed on the checked networks.
 
 ## References
 

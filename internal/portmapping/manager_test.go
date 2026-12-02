@@ -2,6 +2,8 @@ package portmapping
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"net/netip"
 	"sync"
 	"testing"
@@ -228,6 +230,77 @@ func TestManagerParentCancellationRemovesOwnedLiveMappings(t *testing.T) {
 	}
 	if err := manager.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManagerSnapshotIncludesGatewayProtocolCapabilityDiagnostics(t *testing.T) {
+	network := &testListenNetwork{addresses: mustAddresses(t, "/ip4/0.0.0.0/tcp/4001")}
+	capabilities := []ProtocolCapability{
+		{Protocol: string(ProtocolPCP), Status: "unavailable", Reason: "PCP gateway rejected the request: unsupported version"},
+		{Protocol: string(ProtocolNATPMP), Status: "available", Reason: "NAT-PMP external-address response received"},
+	}
+	manager := New(context.Background(), network, func(context.Context) (Gateway, error) {
+		return nil, &gatewayDiscoveryError{capabilities: capabilities}
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+
+	if !waitFor(func() bool {
+		state := manager.Snapshot()
+		return state.GatewayStatus == "unavailable" && len(state.Capabilities) == 2
+	}) {
+		t.Fatalf("capability diagnostics not surfaced: %+v", manager.Snapshot())
+	}
+	state := manager.Snapshot()
+	if state.Capabilities[0].Protocol != string(ProtocolPCP) || state.Capabilities[0].Status != "unavailable" {
+		t.Fatalf("unexpected PCP capability state: %+v", state.Capabilities[0])
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Capabilities []ProtocolCapability `json:"protocol_capabilities"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Capabilities) != 2 || decoded.Capabilities[0].Reason == "" {
+		t.Fatalf("JSON diagnostics lost capability results: %s", encoded)
+	}
+	state.Capabilities[0].Reason = "mutated copy"
+	if manager.Snapshot().Capabilities[0].Reason == "mutated copy" {
+		t.Fatal("Snapshot returned a mutable capability slice")
+	}
+}
+
+func TestManagerClosesOwnedPCPMappingOnShutdown(t *testing.T) {
+	internalIP := netip.MustParseAddr("192.168.1.4")
+	network := &testListenNetwork{addresses: mustAddresses(t, "/ip4/0.0.0.0/udp/4001/quic-v1")}
+	var mu sync.Mutex
+	var requests [][]byte
+	pcp := &pcpGateway{internalIP: internalIP, mappings: make(map[string]pcpMapping)}
+	pcp.exchange = func(_ context.Context, request []byte) ([]byte, error) {
+		mu.Lock()
+		requests = append(requests, append([]byte(nil), request...))
+		mu.Unlock()
+		response := makePCPMapResponse(request, uint32(DefaultLease.Seconds()), 4001, netip.MustParseAddr("8.8.8.8"))
+		if binary.BigEndian.Uint32(request[4:8]) == 0 {
+			binary.BigEndian.PutUint32(response[4:8], 0)
+		}
+		return response, nil
+	}
+	manager := New(context.Background(), network, func(context.Context) (Gateway, error) { return pcp, nil })
+	if !waitFor(func() bool { return manager.Snapshot().ActiveMappings == 1 }) {
+		_ = manager.Close()
+		t.Fatalf("manager did not activate fake PCP mapping: %+v", manager.Snapshot())
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 || binary.BigEndian.Uint32(requests[1][4:8]) != 0 {
+		t.Fatalf("manager did not issue one PCP deletion on close: %d requests", len(requests))
 	}
 }
 

@@ -19,10 +19,10 @@ import (
 
 const upnpDescription = "PRNL Connect"
 
-// DiscoverDefaultGateway detects the default IPv4 gateway, then probes the
-// already-supported NAT-PMP and UPnP protocols. NAT-PMP is preferred, UPnP is
-// retained as a fallback. PCP is not implemented by the current dependency
-// set and is intentionally not attempted.
+// DiscoverDefaultGateway detects the OS-selected default IPv4 gateway, then
+// probes PCP, NAT-PMP, and UPnP in that order. PCP capability detection uses
+// only the non-state-changing ANNOUNCE opcode; mapping requests remain scoped
+// to active PRNL listeners.
 func DiscoverDefaultGateway(ctx context.Context) (Gateway, error) {
 	router, err := netroute.New()
 	if err != nil {
@@ -37,41 +37,92 @@ func DiscoverDefaultGateway(ctx context.Context) (Gateway, error) {
 		return nil, ErrGatewayUnavailable
 	}
 	var gateways []Gateway
+	capabilities := make([]ProtocolCapability, 0, 3)
+	if gatewayAddr, ok := netip.AddrFromSlice(gatewayIP); ok {
+		probeCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+		pcp, probeErr := newPCPGateway(probeCtx, gatewayAddr, internalIP)
+		cancel()
+		if probeErr == nil {
+			gateways = append(gateways, pcp)
+			capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolPCP), Status: "available", Reason: "PCP v2 ANNOUNCE succeeded"})
+		} else {
+			capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolPCP), Status: "unavailable", Reason: pcpProbeReason(probeErr)})
+		}
+	} else {
+		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolPCP), Status: "unavailable", Reason: "default gateway address is not IPv4"})
+	}
 
 	client := natpmp.NewClientWithTimeout(gatewayIP, 2*time.Second)
+	natpmpAvailable := false
 	if ctx.Err() == nil {
 		if result, probeErr := client.GetExternalAddress(); probeErr == nil {
 			ip := netip.AddrFrom4(result.ExternalIPAddress)
 			if ip.IsValid() {
 				gateways = append(gateways, &natPMPGateway{client: client, internalIP: internalIP, owned: make(map[string]struct{})})
+				natpmpAvailable = true
 			}
 		}
+	}
+	if natpmpAvailable {
+		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "available", Reason: "NAT-PMP external-address response received"})
+	} else {
+		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "unavailable", Reason: "no valid NAT-PMP response"})
 	}
 
 	if ctx.Err() == nil {
 		if upnpGateways := discoverUPnPGateways(ctx, internalIP, gatewayIP); len(upnpGateways) > 0 {
 			gateways = append(gateways, upnpGateways...)
+			capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "available", Reason: "compatible gateway service discovered"})
+		} else {
+			capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "unavailable", Reason: "no compatible service found on the OS-selected gateway"})
 		}
+	} else {
+		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "not-checked", Reason: "gateway discovery deadline reached"})
 	}
 	if len(gateways) == 0 {
-		return nil, ErrGatewayUnavailable
+		return nil, &gatewayDiscoveryError{capabilities: capabilities}
 	}
-	return &automaticGateway{gateways: gateways, internalIP: internalIP}, nil
+	return &automaticGateway{gateways: gateways, internalIP: internalIP, capabilities: capabilities}, nil
 }
 
 type automaticGateway struct {
-	gateways   []Gateway
-	internalIP netip.Addr
+	gateways     []Gateway
+	internalIP   netip.Addr
+	mu           sync.RWMutex
+	capabilities []ProtocolCapability
 }
 
 func (g *automaticGateway) Protocol() Protocol {
 	if len(g.gateways) == 1 {
 		return g.gateways[0].Protocol()
 	}
-	return "NAT-PMP / UPnP"
+	protocols := make([]string, 0, len(g.gateways))
+	for _, gateway := range g.gateways {
+		protocols = append(protocols, string(gateway.Protocol()))
+	}
+	return Protocol(strings.Join(protocols, " / "))
 }
 
 func (g *automaticGateway) InternalAddress() netip.Addr { return g.internalIP }
+
+func (g *automaticGateway) ProtocolCapabilities() []ProtocolCapability {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return append([]ProtocolCapability(nil), g.capabilities...)
+}
+
+func (g *automaticGateway) setCapability(protocol Protocol, status, reason string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i := range g.capabilities {
+		if g.capabilities[i].Protocol == string(protocol) {
+			g.capabilities[i].Status = status
+			g.capabilities[i].Reason = reason
+			return
+		}
+	}
+	g.capabilities = append(g.capabilities, ProtocolCapability{Protocol: string(protocol), Status: status, Reason: reason})
+}
 
 func (g *automaticGateway) Map(ctx context.Context, listener Listener, lifetime time.Duration) (Lease, error) {
 	var lastErr error
@@ -82,14 +133,26 @@ func (g *automaticGateway) Map(ctx context.Context, listener Listener, lifetime 
 		lease, err := gateway.Map(ctx, listener, lifetime)
 		if err == nil {
 			lease.Protocol = gateway.Protocol()
+			g.setCapability(gateway.Protocol(), "mapping-active", "finite PRNL listener mapping is active · unverified")
 			return lease, nil
 		}
+		g.setCapability(gateway.Protocol(), "mapping-rejected", safeReason(err))
 		lastErr = err
 	}
 	if lastErr == nil {
 		lastErr = ErrGatewayUnavailable
 	}
 	return Lease{}, lastErr
+}
+
+type gatewayDiscoveryError struct {
+	capabilities []ProtocolCapability
+}
+
+func (e *gatewayDiscoveryError) Error() string { return ErrGatewayUnavailable.Error() }
+func (e *gatewayDiscoveryError) Unwrap() error { return ErrGatewayUnavailable }
+func (e *gatewayDiscoveryError) ProtocolCapabilities() []ProtocolCapability {
+	return append([]ProtocolCapability(nil), e.capabilities...)
 }
 
 func (g *automaticGateway) Remove(ctx context.Context, lease Lease) error {

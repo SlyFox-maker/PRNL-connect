@@ -31,6 +31,7 @@ var (
 	ErrGatewayUnavailable = errors.New("no supported gateway found")
 	ErrMappingRejected    = errors.New("gateway rejected the time-limited mapping")
 	ErrInvalidLease       = errors.New("gateway returned an invalid or permanent lease")
+	ErrPCPRetrySuppressed = errors.New("PCP retry suppressed by the gateway error lifetime")
 )
 
 type Protocol string
@@ -38,6 +39,7 @@ type Protocol string
 const (
 	ProtocolNATPMP Protocol = "NAT-PMP"
 	ProtocolUPnP   Protocol = "UPnP"
+	ProtocolPCP    Protocol = "PCP"
 )
 
 // Listener identifies an active IPv4 TCP or UDP listener.
@@ -115,10 +117,20 @@ type Snapshot struct {
 	Mode           string
 	GatewayStatus  string
 	Protocol       string
+	Capabilities   []ProtocolCapability `json:"protocol_capabilities,omitempty"`
 	ActiveMappings int
 	Mappings       []MappingSnapshot
 	LastError      string
 	LastChecked    time.Time
+}
+
+// ProtocolCapability reports whether a protocol was detected at the
+// OS-selected default gateway. It is diagnostic only and does not prove that
+// a mapping can be created or reached from the Internet.
+type ProtocolCapability struct {
+	Protocol string `json:"protocol"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type MappingSnapshot struct {
@@ -182,6 +194,7 @@ func (m *Manager) Refresh(generation uint64) {
 		m.discovery = retryState{}
 		m.snapshot.GatewayStatus = "rechecking"
 		m.snapshot.Protocol = ""
+		m.snapshot.Capabilities = nil
 		m.snapshot.Mappings = nil
 		m.snapshot.ActiveMappings = 0
 		m.snapshot.LastError = ""
@@ -195,6 +208,7 @@ func (m *Manager) Snapshot() Snapshot {
 	defer m.mu.RUnlock()
 	out := m.snapshot
 	out.Mappings = append([]MappingSnapshot(nil), m.snapshot.Mappings...)
+	out.Capabilities = append([]ProtocolCapability(nil), m.snapshot.Capabilities...)
 	return out
 }
 
@@ -332,6 +346,7 @@ func (m *Manager) reconcile() {
 		if err != nil || found == nil || !usableInternalIP(found.InternalAddress()) {
 			m.mu.Lock()
 			m.discovery = nextRetry(m.discovery, time.Now())
+			m.snapshot.Capabilities = gatewayCapabilities(err)
 			m.mu.Unlock()
 			m.setState("unavailable", "", safeReason(err))
 			m.emitIfChanged(Event{Kind: "gateway-unavailable", Reason: safeReason(err)})
@@ -341,6 +356,7 @@ func (m *Manager) reconcile() {
 		m.mu.Lock()
 		m.gateway = gateway
 		m.discovery = retryState{}
+		m.snapshot.Capabilities = gatewayCapabilities(gateway)
 		m.mu.Unlock()
 		m.emitIfChanged(Event{Kind: "gateway-discovered", Protocol: string(gateway.Protocol())})
 	}
@@ -615,12 +631,19 @@ func (m *Manager) setState(status, protocol, reason string) {
 
 func (m *Manager) refreshSnapshot(status, protocol, reason string) {
 	now := time.Now()
+	m.mu.RLock()
+	gateway := m.gateway
+	m.mu.RUnlock()
+	capabilities := gatewayCapabilities(gateway)
 	m.mu.Lock()
 	m.snapshot.Mode = "enabled"
 	m.snapshot.GatewayStatus = status
 	m.snapshot.Protocol = protocol
 	m.snapshot.LastError = reason
 	m.snapshot.LastChecked = now
+	if capabilities != nil {
+		m.snapshot.Capabilities = capabilities
+	}
 	m.snapshot.Mappings = m.snapshot.Mappings[:0]
 	for _, lease := range m.leases {
 		if lease.Generation != m.generation || !now.Before(lease.ExpiresAt) {
@@ -667,6 +690,7 @@ func (m *Manager) emitIfChanged(event Event) {
 }
 
 func safeReason(err error) string {
+	var pcpError *pcpResultError
 	switch {
 	case err == nil || errors.Is(err, ErrGatewayUnavailable):
 		return ErrGatewayUnavailable.Error()
@@ -674,11 +698,27 @@ func safeReason(err error) string {
 		return ErrInvalidLease.Error()
 	case errors.Is(err, ErrMappingRejected):
 		return ErrMappingRejected.Error()
+	case errors.Is(err, ErrPCPRetrySuppressed):
+		return ErrPCPRetrySuppressed.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "gateway request timed out"
+	case errors.As(err, &pcpError):
+		return pcpError.Error()
 	default:
 		return "gateway request failed"
 	}
+}
+
+type capabilityReporter interface {
+	ProtocolCapabilities() []ProtocolCapability
+}
+
+func gatewayCapabilities(value any) []ProtocolCapability {
+	reporter, ok := value.(capabilityReporter)
+	if !ok {
+		return nil
+	}
+	return append([]ProtocolCapability(nil), reporter.ProtocolCapabilities()...)
 }
 
 func nextRetry(state retryState, now time.Time) retryState {

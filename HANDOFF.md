@@ -1,11 +1,11 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 after v0.5.13.4.4 WAN validation.
+Updated 2026-12-02 during v0.5.13.5 PCP Support.
 
 ## Checkout and stage
 
-- Current branch: `feature/connection-ux-automation-cli`.
-- Base checkpoint: v0.5.13.4.3 at `8f98810c42d90381746a3fbf6e2160aec8e0909b`, already fast-forwarded to local and remote `main`.
+- Current branch: `feature/pcp-support`.
+- Accepted v0.5.13.4.4 checkpoint is in local and remote `main` at `3c818556c4b6b6c7d5d2872e3f5f06c58e08595f`; the current feature branch starts from this revision.
 - The previous `.4.4` branch had no unique commits; it was advanced from `e14c0f6` to the `.4.3` checkpoint before implementation, preserving project history.
 - `.4.3` evidence is in `docs/cross-platform-connectivity-v0.5.13.4.3.md`. The audit found no successful Windows↔Pornaul VM Interactive Invite WAN result. That result was not re-tested during checkpointing.
 - `.4.4` WAN validation used clean temporary profiles on Arch Linux and Pornaul VM only. Both initiation directions completed Direct QUIC, Control validation, and Ping without Relay or port mapping. Details, manual exchange counts, STUN request counts, limitations, and confirmed defects are in `docs/connection-ux-v0.5.13.4.4.md`.
@@ -14,7 +14,10 @@ Updated 2026-12-02 after v0.5.13.4.4 WAN validation.
 - WAN runs used the Linux binary after the port-mapping persistence fix but before the candidate-update export fix. The latter did not change the network core; its failed-response/export path was verified through a post-fix local IPC integration test, so the full WAN run was not repeated.
 - Scenario A (Arch initiated) used 9 out-of-band files: Invite, Accept, and 7 signed update deliveries before Direct QUIC connected. Scenario B (VM initiated) used only Invite and Accept. Candidate sequence stayed monotonic in the existing session and stale timestamps were never extended. A post-connect peer-assisted response was rejected and remains unexplained; this triggered the explicit external-STUN fallback path.
 - Final full Go suite passed after runtime changes with `GOMAXPROCS=1 GOMEMLIMIT=450MiB go test -p 1 ./...` (exit 0).
-- Local commits only are authorized. Do not merge, push, publish, use VPS2, query Russian STUN, or begin PCP or a later stage.
+- PCP capability probes were limited to the OS-selected default gateway on Arch Linux and Pornaul VM. Arch refused PCP UDP/5351; the VM returned an 8-byte NAT-PMP unsupported-version response to PCP v2 ANNOUNCE. No real PCP MAP request was made. No VPS2, Russian STUN, or manual network configuration was used.
+- v0.5.13.5 reuses `internal/portmapping` and keeps the existing policy. PCP v2 ANNOUNCE gates PCP MAP; active PRNL IPv4 TCP/UDP listener leases are finite, at most two hours, renewed and removed through the existing manager. Fallback order is PCP → NAT-PMP → UPnP. `-port-mapping disabled` skips the manager and all mapping protocol discovery.
+- The stage report is `docs/pcp-v0.5.13.5.md`. Final checks passed: full Go suite with `-p 1`, targeted port-mapping Race Detector, `go vet -p 1 ./...`, Linux amd64 and Windows amd64 `CGO_ENABLED=0` cross-builds, and `git diff --check`. Automated PCP MAP tests use fake protocol responses only; Windows runtime remains untested.
+- Local commits only are authorized. Do not merge, push, publish, use VPS2, query Russian STUN, or begin NAT Behavior Profiling.
 - Detailed implementation, validation, and limitations are in `docs/connection-ux-v0.5.13.4.4.md`.
 
 ## Architecture baseline
@@ -45,4 +48,4 @@ The transferred branch changes were reviewed against `e14c0f6`, then checkpointe
 
 ## Resource and access boundaries
 
-Use the existing persistent Go caches from `go env`; do not create a duplicate cache in `/tmp`. Before expensive checks, require at least 5 GB free on the build filesystem and inspect RAM, swap, and tmpfs. Current checks used `GOMAXPROCS=1`, `GOMEMLIMIT=450MiB`, and `-p 1`. Keep `research-access.local.md` and `research-vps2.local.md` ignored and out of source, commits, build artifacts, and reports. This stage prohibits VPS2, Russian STUN providers, PCP, and system firewall/router changes.
+Use the existing persistent Go caches from `go env`; do not create a duplicate cache in `/tmp`. Before expensive checks, require at least 5 GB free on the build filesystem and inspect RAM, swap, and tmpfs. Current checks used `GOMAXPROCS=1`, `GOMEMLIMIT=450MiB`, and `-p 1`. Keep `research-access.local.md` and `research-vps2.local.md` ignored and out of source, commits, build artifacts, and reports. This stage prohibits VPS2, Russian STUN providers, NAT Behavior Profiling, and system firewall/router changes. PCP work does not alter host or router configuration.

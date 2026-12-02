@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.13.5 — PCP Support (research candidate)
+
+- Extend the existing `internal/portmapping` automatic mapper with a small standard-library PCP v2 ANNOUNCE/MAP implementation; add no Go dependency or independent mapping manager.
+- Update the application and default Control Protocol version string to `0.5.13.5`.
+- Probe only the OS-selected IPv4 gateway. Use PCP only after a valid ANNOUNCE response, then map active PRNL IPv4 TCP/UDP listeners with finite leases capped at two hours. Reuse each mapping nonce for renewal/deletion, honor PCP error lifetimes, attempt bounded cleanup after ambiguous responses, and preserve fallback to NAT-PMP then UPnP.
+- Expose detected PCP/NAT-PMP/UPnP capability and sanitized reasons through the existing core Snapshot and `diagnostics --json`. Mapping responses remain `mapped · unverified`; `-port-mapping disabled` sends no mapping-protocol probes.
+- Controlled gateway probes found no PCP responder on the tested Arch default gateway; Pornaul VM returned a NAT-PMP version-0 unsupported-version response to PCP v2 ANNOUNCE. No PCP MAP request was sent. Fake tests cover the unobserved MAP lifecycle; see [PCP Support](docs/pcp-v0.5.13.5.md).
+- Existing WAN/Windows runtime limits remain. The `peer-assisted-response-rejected` result remains unexplained and is reserved for NAT Behavior Profiling. This is not a production release; do not infer PCP or NAT/CGNAT support across other networks.
+
 ## v0.5.13.4.2 — External STUN Provider Diversity (research candidate)
 
 - Add the complete reviewed provider catalog: Cloudflare, Google, STUNProtocol, and the three XCALLY regional endpoints are the bounded automatic fallback; Flashdance, Twilio, Nextcloud, Telnyx, FreeSWITCH, and sip.us are available only to an explicit one-shot/manual request because general third-party use terms were not confirmed; SIPNET is a separately permitted, last-priority Russian provider. XCALLY is one operator group. Retain explicit custom providers, with Russian classification and hard deny.
