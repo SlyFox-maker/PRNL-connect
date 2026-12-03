@@ -102,13 +102,37 @@ A 10-minute TCP run used a 10 ms delay per 64 KiB receiver chunk. This intention
 
 No unbounded resource growth was observed in this one controlled run.
 
-## WAN attempt: Arch ↔ Pornaul VM
+## Final WAN verification: Arch ↔ Pornaul VM
 
-The research agents used fresh temporary identities and state, Relay disabled, port mapping disabled, Hole Punching disabled, and Russian External STUN denied. No VPS2 or existing Core/profile was used. SSH carried one temporary agent binary (41,319,603 bytes), a random 32-byte test-only stream token, and status/control operations. An initial SCP attempt was stopped after about 4.7 MiB and its partial file was removed; one compressed stream transfer then completed. These setup bytes are not throughput measurements and remain well below the 500 MiB WAN traffic cap. No invitation was exchanged; if setup had succeeded, the measurement payload would have used the libp2p stream.
+This bounded follow-up used only Arch and Pornaul VM with fresh task-owned profiles, Relay/mapping/Hole Punching disabled, Russian External STUN denied, and a test-local Cloudflare-only catalog. VPS2, existing Core processes, and standard profiles were not used. Production source and provider policy were not changed.
 
-Both agents failed during Advanced Invite candidate generation with `no eligible public candidate`; the external fallback surfaced `context canceled`, and each reported an External STUN request count of zero. No invitation was exchanged, no authenticated WAN connection formed, and no WAN payload was sent. The snapshot did not expose the cancellation source, so the cause is **inconclusive**; this is not a WAN throughput result. There was no repeated provider probing after this bounded failure. The test-only worker writes a machine-readable stage status and exits; its Go test exit status alone must not be interpreted as WAN connectivity success.
+### Cause of the prior no-candidate / zero-request result
 
-The task-owned agents and temporary transfer files were stopped/removed. No system network settings were changed.
+The earlier WAN harness did not reproduce the successful v0.5.14.3 workflow. It called Advanced Invite generation immediately after Core startup on both agents with short contexts, instead of creating an Interactive Invite v2 on one side, accepting it on the other, and importing the signed Accept. The initial reachability poll can report the first network generation and calls `externalSTUN.invalidateNetwork()`, which cancels an external fallback already in flight. The External STUN request counter increments only after provider DNS resolution and socket selection, immediately before `Probe`; cancellation earlier in that lifecycle therefore legitimately leaves the counter at zero. A bounded immediate-start reproduction produced `context-canceled` and the `external-stun-cancelled` event. This accounts for the zero count as a harness/startup race, rather than evidence that Cloudflare timed out or that Russian-network UDP was blocked.
+
+The test-only harness now waits until the network monitor is active, a generation is established, and that generation remains stable for 500 ms. With that baseline, Cloudflare-only fallback completed and produced one `external-stun` IPv4/QUIC v1 invitation candidate on each of two clean Arch profiles. The result remained `observed-unverified`; global, IPv4, and IPv6 reachability remained Unknown. This is not proof of inbound reachability. A responder started before the invite can still hit the same startup race if its `AcceptInteractiveInviteV2` candidate collection begins before its own initial network baseline; the fixed test harness waits for that baseline on both roles.
+
+### Comparison with the successful v0.5.14.3 WAN run
+
+The accepted [v0.5.14.3 report](p2p-chat-v0.5.14.3.md) records Arch creating an Interactive Invite v2, Pornaul VM accepting it, and Arch importing the Accept. That run established a Direct IPv4 QUIC connection after about 47 seconds; Control validation, Ping, and acknowledged application messages worked in both directions. It used two invitation-file exchanges. The exact candidate selected for the successful dial was not captured in that earlier run.
+
+The v0.5.16 follow-up used the same one-initiator/one-responder Interactive Invite v2 shape and delivered a 1,516-byte invite file whose SHA-256 matched on the VM. The VM's parser reported only the sanitized class `other`; the harness did not retain the parser's exact validation error. No Accept was returned. Because the byte-identical invite self-parsed on the issuer, but the exact remote rejection was not captured, the reason for this specific rejection is **INCONCLUSIVE**. No further WAN retry was made. This is the remaining harness evidence gap; it is not grounds to infer a production invite defect.
+
+### WAN outcome and traffic budget
+
+- Recorded external STUN probes: 3 total across the bounded attempts, all to Cloudflare; one was canceled during startup invalidation and two returned observations. No Russian or optional provider was queried. After authenticated P2P connection: not applicable, because no connection was established.
+- Candidate offered in the final invite: one Cloudflare-derived, observed-unverified IPv4/QUIC v1 hint. The remote parser rejected the invite before the candidate could be used; no candidate dial was observed.
+- Direct/Relay, Control, Ping, and file-transfer outcomes: no authenticated connection; therefore no Direct or Relay path, no Control sync/Ping result, and no transfer in either direction.
+- Requested 1, 10, 50, and 100 MiB transfer sizes were not attempted. P2P payload was 0 bytes, SHA-256 transfer checks and WAN throughput/RTT/resource measurements are unavailable. No 100 MiB transfer was started.
+- One test-only worker binary (41,385,005 bytes) was copied over SSH for setup. Setup/control traffic is not P2P throughput. No VPS2, firewall, route, or router changes were made.
+
+The WAN result is **INCONCLUSIVE**, not a throughput pass. The 500 MiB P2P budget was not approached; the observed P2P payload was zero. The test-only harness writes machine-readable status before exiting, so the Go test process's exit code is not evidence that a WAN connection succeeded.
+
+## QUIC 100-stream resource-limit diagnosis
+
+A focused rerun of only the previously failing 100-stream QUIC case recorded `0x1002` while using the installed libp2p v0.50.0 defaults. The effective inbound stream limit for one protocol/peer scope was 67; the sampled protocol scope reached 67, while peer and system scopes reached 102. The associated protocol/peer memory limit was 16,777,219 bytes; sampled protocol memory was 0 and sampled peer/system memory was 786,432 bytes. These samples are well below the memory limit, while the protocol stream count exactly reaches its effective cap.
+
+In the pinned libp2p source, `core/network/mux.go` defines `0x1002` as `StreamResourceLimitExceeded`; `p2p/host/basic/basic_host.go` resets with this code when `SetProtocol` cannot allocate the protocol scope, and `p2p/net/swarm/swarm_conn.go` uses the same code when the inbound stream scope cannot be opened. `p2p/host/resource-manager/limit_defaults.go` sets the protocol/peer base inbound limit to 64 streams plus a memory-scaled increase. The evidence points to the per-protocol/per-peer inbound stream cap being exhausted, not memory pressure. The error code is generic and does not independently encode the failed resource; the scope counters and effective limit are the attribution evidence. No resource limits were changed.
 
 ## Validation commands and status
 
@@ -139,10 +163,12 @@ git diff --cached --check
 
 The full suite passed, including `internal/node` in 268.307 s; `go vet` and the staged diff check passed. No production binary or Windows cross-build was needed because runtime source and dependencies did not change. The research harness is Linux-only; Windows runtime and throughput are not established.
 
+For this final WAN follow-up, the modified test-only harness was formatted, compiled once as a test binary with `go test -c -p 1`, and the focused `TestThroughputQUIC100StreamLimitDiagnostic` passed. The test binary ran only that diagnostic (0.18 s). Full suite, `go vet`, and cross-builds were not repeated because production runtime source/dependencies were unchanged and those stage checks had already passed. `git diff --check` is part of the final checkpoint gate below.
+
 ## Findings and limitations
 
 - No confirmed production Connectivity Core defect was found by these measurements.
-- The QUIC 100-stream result is a libp2p resource-manager admission limit. Relay 128 KiB is the configured circuit data cap including protocol framing.
-- All reported throughput figures are local loopback. WAN invitation setup failed before candidate exchange; WAN TCP/QUIC throughput remains unmeasured.
+- The QUIC 100-stream result is the effective per-protocol/per-peer libp2p resource-manager stream cap; memory was far below the measured memory allowance. Relay 128 KiB is the configured circuit data cap including protocol framing.
+- All reported throughput figures are local loopback. The WAN harness startup race is understood, but the final Interactive Invite was rejected remotely with an unretained exact parser reason. WAN connectivity and TCP/QUIC throughput therefore remain unmeasured.
 - Results depend on one Arch machine, Go build, CPU, and current library version. They are not user-facing speed guarantees or Xray/Data Plane estimates.
 - v0.6 readiness is limited to having a repeatable test-only stream baseline. Any Data Plane still needs its own transport/session, authorization, resource, recovery, and WAN validation design. v0.6/Xray was not started.
