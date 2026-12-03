@@ -16,6 +16,7 @@ import (
 
 type topologyEndpoint struct {
 	address    string
+	ip         string
 	transport  string
 	relayed    bool
 	historical bool
@@ -63,29 +64,58 @@ func uniquePeerIDSuffixes(ids []string) []string {
 func (m model) topologyNodeLabel(item topologyNode, suffix string, width int) [3]string {
 	width = max(1, width)
 	if item.local {
+		ip := item.localIP
+		if ip == "" {
+			ip = "unavailable"
+		}
+		identity := "YOU"
+		if item.selected {
+			identity = topologySelectionMark(topologyASCII()) + " YOU"
+		}
 		return [3]string{
-			"YOU",
-			"Local node",
-			"",
+			identity,
+			"IP " + ip,
+			"LOCAL",
 		}
 	}
 	endpoint := topologyPeerEndpoint(item.info)
-	identity := fmt.Sprintf("#%02d · %s", item.number, suffix)
-	meta := topologyConnectionMeta(item.info, endpoint)
-	if relay := m.topologyRelayForPeer(item.id); relay != "" {
-		if relayNumber := m.peerNums[relay]; relayNumber > 0 {
-			meta = fmt.Sprintf("Via relay #%02d", relayNumber)
-		} else {
-			meta = "Via confirmed relay"
-		}
-	} else if item.relayPath {
-		meta = "Relay node"
+	identity := fmt.Sprintf("#%02d", item.number)
+	if item.selected {
+		identity = topologySelectionMark(topologyASCII()) + " " + identity
+	}
+	address := "IP " + endpoint.ip
+	if endpoint.relayed {
+		address = "Relay IP " + endpoint.ip
 	}
 	return [3]string{
 		identity,
-		endpoint.address,
-		meta,
+		address,
+		topologyNodeMeta(item.info, endpoint, item.state, width),
 	}
+}
+
+func topologyListenerIP(addresses []string) string {
+	var loopback string
+	for _, raw := range addresses {
+		_, host, _, ok := topologyHostPort(raw)
+		if !ok {
+			continue
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.IsUnspecified() {
+			continue
+		}
+		if !ip.IsLoopback() {
+			return ip.String()
+		}
+		if loopback == "" {
+			loopback = ip.String()
+		}
+	}
+	if loopback != "" {
+		return loopback
+	}
+	return "unavailable"
 }
 
 func topologyLocalAddress(snapshot node.Snapshot) string {
@@ -115,7 +145,7 @@ func topologyPeerEndpoint(info node.PeerSummary) topologyEndpoint {
 		bestAddress := ""
 		var best topologyEndpoint
 		for _, connection := range info.ActiveConnections {
-			full, _, _, ok := topologyHostPort(connection.RemoteAddress)
+			full, host, _, ok := topologyHostPort(connection.RemoteAddress)
 			if !ok {
 				full = "Unknown"
 			}
@@ -140,12 +170,16 @@ func topologyPeerEndpoint(info node.PeerSummary) topologyEndpoint {
 			}
 			bestRank = rank
 			bestAddress = full
-			best = topologyEndpoint{address: full, transport: connection.Transport, relayed: relayed}
+			ip := host
+			if !ok {
+				ip = "unavailable"
+			}
+			best = topologyEndpoint{address: full, ip: ip, transport: connection.Transport, relayed: relayed}
 		}
 		if bestRank < 100 {
 			return best
 		}
-		return topologyEndpoint{address: "Unknown", transport: topologyTransport(info), relayed: info.RelayedConnections > 0}
+		return topologyEndpoint{address: "Unknown", ip: "unavailable", transport: topologyTransport(info), relayed: info.RelayedConnections > 0}
 	}
 	for _, address := range info.AddressDetails {
 		if address.Source != "previous authenticated connection" || !strings.Contains(address.Status, "last successful") {
@@ -155,9 +189,9 @@ func topologyPeerEndpoint(info node.PeerSummary) topologyEndpoint {
 		if !ok {
 			continue
 		}
-		return topologyEndpoint{address: net.JoinHostPort(ip, port), transport: topologyTransportFromAddress(address.Address), historical: true}
+		return topologyEndpoint{address: net.JoinHostPort(ip, port), ip: ip, transport: topologyTransportFromAddress(address.Address), historical: true}
 	}
-	return topologyEndpoint{address: "Unknown"}
+	return topologyEndpoint{address: "Unknown", ip: "unavailable"}
 }
 
 func topologyConnectionMeta(info node.PeerSummary, endpoint topologyEndpoint) string {

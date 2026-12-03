@@ -23,9 +23,29 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.14.2.2"
+const version = "0.5.14.2.3"
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "help" {
+		if len(args) > 1 && strings.EqualFold(args[1], "automation") {
+			_, err := io.WriteString(os.Stdout, automationHelpText())
+			return err
+		}
+		_, err := io.WriteString(os.Stdout, applicationHelpText())
+		return err
+	}
+	if hasHelpFlag(args) {
+		if len(args) > 0 && args[0] == "daemon" && len(args) > 1 && args[1] == "start" {
+			_, err := io.WriteString(os.Stdout, applicationHelpText())
+			return err
+		}
+		if len(args) > 0 && isAutomationCommand(args[0]) {
+			_, err := io.WriteString(os.Stdout, automationHelpText())
+			return err
+		}
+		_, err := io.WriteString(os.Stdout, applicationHelpText())
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(args) > 0 && args[0] == "daemon" && len(args) > 1 && args[1] == "start" {
@@ -73,6 +93,91 @@ func run(args []string) error {
 		return runStartupWizardForProfileConflict(ctx, cfg.Profile)
 	}
 	return err
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "-h", "-help", "--help":
+			return true
+		}
+	}
+	return false
+}
+
+func applicationHelpText() string {
+	return `PRNL Connect v` + version + `
+
+Usage:
+  pornaul [options]
+  pornaul help [automation]
+
+Node options (use -name value or -name=value):
+  -listen <multiaddr>                libp2p listen address; repeat or comma-separate
+  -identity <path>                   node identity key file
+  -profile <name>                    use a named local profile
+  -bootstrap                         advertise the Bootstrap entry-point role
+  -bootstrap-peer <multiaddr>        entry peer or Connect Link / invitation
+  -network-config <path>             import a portable network invitation
+  -headless                          run without the interactive dashboard
+  -port-mapping enabled|disabled     automatic router mapping (default enabled)
+  -relay                             legacy alias for -relay-mode enabled
+  -relay-mode auto|enabled|disabled  Circuit Relay v2 policy
+  -relay-max-reservations <count>    relay reservation limit
+  -relay-max-circuits <count>        global relay circuit limit
+  -relay-circuits-per-peer <count>   relay circuit limit per participant
+  -relay-reservation-ttl <duration>  reservation lifetime
+  -relay-circuit-duration <duration> maximum circuit lifetime
+  -relay-circuit-bytes <count>       byte limit per circuit direction
+  -stun-mode auto|enabled|disabled   distributed STUN policy
+  -external-stun-mode disabled|auto|manual
+  -external-stun-provider <host:port> add a provider; repeat as needed
+  -external-stun-allow-russian       explicitly allow Russian STUN providers
+  -external-stun-deny-russian        prohibit Russian STUN providers
+  -lan-discovery                     opt in to private-subnet mDNS discovery
+  -no-hole-punch                     disable libp2p DCUtR hole punching
+
+Diagnostics (local testing only):
+  -relay-diagnostic                  enable explicit local relay diagnostics
+  -relay-force <multiaddr>           reserve on a selected relay
+  -relay-block-direct <peer-id>      block direct connections to a peer
+  -relay-only <peer-id>              allow direct connections only to a relay
+  -stun-diagnostic                   allow one-shot peer STUN probes
+  -hole-punch-local-test             exercise DCUtR on loopback after Relay
+
+Port mapping example: -port-mapping disabled
+Automation CLI help: pornaul help automation
+Help: -help, --help
+`
+}
+
+func automationHelpText() string {
+	return `PRNL Connect Automation CLI
+
+Usage:
+  pornaul [--profile <name>] [--json|--human] [--timeout <duration>] <command> [arguments]
+  pornaul help automation
+
+Options:
+  --profile <name>       use an already-running named profile
+  --json | --human      choose response format
+  --timeout <duration>  bound a local IPC request
+  --input FILE|-        read one complete invitation value from file or stdin
+  --output FILE         write token output without replacing an existing file
+
+Commands:
+  status, peers, connections, diagnostics, nat-profile, events
+  connect <peer-id>, disconnect <peer-id>, ping <peer-id>
+  wait peer-connected <peer-id>
+  invite create|accept|confirm|connect|update
+  session status|cancel|refresh
+  stun status|external
+  daemon start|stop|status
+
+Node commands use the named profile through local IPC. Daemon start restores an existing profile.
+Invitation input must contain one complete value on one line. Token output is not
+printed when --output is used; existing files are never overwritten.
+`
 }
 
 func daemonStartupConfig(args []string) (config.Config, error) {

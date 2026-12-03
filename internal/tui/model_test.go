@@ -393,13 +393,26 @@ func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
 			t.Fatalf("Overview leaked detailed resource diagnostics %q:\n%s", detail, overview)
 		}
 	}
-	if !strings.Contains(overview, "2/6 circuits") || !strings.Contains(settings, "6 total · 2 per peer") || !strings.Contains(settings, "5 max") {
-		t.Fatalf("concise capacity status or detailed Settings were lost: overview=%s settings=%s", overview, settings)
+	if !strings.Contains(overview, "2/6 circuits") || strings.Contains(settings, "6 total · 2 per peer") || strings.Contains(settings, "Identity file") {
+		t.Fatalf("Settings should keep the main view concise while retaining Overview capacity: overview=%s settings=%s", overview, settings)
 	}
+	m.setTab(tabSettings)
+	sendKey(&m, press('D', ""))
+	if !m.settingsDetails {
+		t.Fatal("D with a printable key code and empty Text did not open technical Settings details")
+	}
+	settings = strings.Join(m.renderSettings(100), "\n")
 	for _, value := range []string{"RESTART TO CHANGE", "6 total · 2 per peer", "1h0m0s"} {
 		if !strings.Contains(settings, value) {
 			t.Fatalf("settings missing %q: %s", value, settings)
 		}
+	}
+	if m.settingsScroll != 0 {
+		t.Fatal("Settings detail scroll should start at the top")
+	}
+	sendKey(&m, press(tea.KeyPgDown, ""))
+	if m.settingsScroll == 0 {
+		t.Fatal("PgDn did not scroll expanded Settings details")
 	}
 }
 
@@ -875,6 +888,56 @@ func TestTabsUseCompactNavigationWhenStripWouldClip(t *testing.T) {
 	wide := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTabs(98), "\n"), "")
 	if !strings.Contains(wide, "Settings") || strings.Contains(wide, "6/7") {
 		t.Fatalf("wide tab strip should show all tabs:\n%s", wide)
+	}
+}
+
+func TestFooterKeepsImportantActionsWithinTerminalWidth(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.14.2.3")
+	for _, terminalWidth := range []int{40, 60, 80, 120, 160} {
+		innerWidth := terminalWidth - 2
+		m.width = terminalWidth
+		m.setTab(tabTopology)
+		footer := ansiEscapePattern.ReplaceAllString(m.renderFooter(innerWidth), "")
+		if got := lipgloss.Width(footer); got > innerWidth {
+			t.Fatalf("topology footer is %d cells at terminal width %d", got, terminalWidth)
+		}
+		for _, action := range []string{"Enter", "Esc", "Y"} {
+			if !strings.Contains(footer, action) {
+				t.Errorf("topology footer at width %d omitted %q: %s", terminalWidth, action, footer)
+			}
+		}
+		if strings.Contains(footer, "ping") || strings.Contains(footer, "zoom") || strings.Contains(footer, "animate") {
+			t.Errorf("topology footer at width %d exposes secondary shortcuts: %s", terminalWidth, footer)
+		}
+		m.setTab(tabSettings)
+		footer = ansiEscapePattern.ReplaceAllString(m.renderFooter(innerWidth), "")
+		if got := lipgloss.Width(footer); got > innerWidth {
+			t.Fatalf("Settings footer is %d cells at terminal width %d", got, terminalWidth)
+		}
+		if strings.Contains(footer, "D details") {
+			t.Errorf("Settings footer at width %d exposes a secondary shortcut: %s", terminalWidth, footer)
+		}
+		m.showClipboardActions = true
+		m.clipboardActionInvitation = true
+		footer = ansiEscapePattern.ReplaceAllString(m.renderFooter(innerWidth), "")
+		if got := lipgloss.Width(footer); got > innerWidth {
+			t.Fatalf("Invite Actions footer is %d cells at terminal width %d", got, terminalWidth)
+		}
+		for _, action := range []string{"C", "O", "F", "V"} {
+			if !strings.Contains(footer, action) {
+				t.Errorf("Invite Actions footer at width %d omitted %q: %s", terminalWidth, action, footer)
+			}
+		}
+		m.showClipboardActions = false
+	}
+
+	m.width = 160
+	m.setTab(tabTopology)
+	help := strings.Join(m.renderHelp(158), "\n")
+	for _, action := range []string{"ARROWS", "Enter       Open selection or confirm", "Esc", "Y", "P", "C", "D", "Space", "H", "zoom"} {
+		if !strings.Contains(help, action) {
+			t.Errorf("Help omitted secondary action %q: %s", action, help)
+		}
 	}
 }
 

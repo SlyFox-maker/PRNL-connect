@@ -66,15 +66,23 @@ func TestParsePortMappingModeCanBeDisabledExplicitly(t *testing.T) {
 	if defaultConfig.PortMappingMode != "enabled" {
 		t.Fatalf("default port mapping mode = %q, want enabled", defaultConfig.PortMappingMode)
 	}
-	disabled, err := Parse([]string{"-port-mapping", "disabled"})
-	if err != nil {
-		t.Fatal(err)
+	for _, args := range [][]string{
+		{"-port-mapping", "disabled"},
+		{"-port-mapping=disabled"},
+		{"--port-mapping=disabled"},
+	} {
+		disabled, err := Parse(args)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", args, err)
+		}
+		if disabled.PortMappingMode != "disabled" {
+			t.Fatalf("Parse(%q) port mapping mode = %q, want disabled", args, disabled.PortMappingMode)
+		}
 	}
-	if disabled.PortMappingMode != "disabled" {
-		t.Fatalf("explicit port mapping mode = %q, want disabled", disabled.PortMappingMode)
-	}
-	if _, err := Parse([]string{"-port-mapping", "maybe"}); err == nil {
-		t.Fatal("invalid port mapping mode was accepted")
+	for _, args := range [][]string{{"-port-mapping", "maybe"}, {"-port-mapping=false"}} {
+		if _, err := Parse(args); err == nil {
+			t.Fatalf("Parse(%q) accepted an invalid port mapping mode", args)
+		}
 	}
 }
 

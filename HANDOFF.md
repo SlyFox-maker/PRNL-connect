@@ -1,8 +1,23 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 during v0.5.14.2.2 Adaptive TUI & Network Topology (Windows).
+Updated 2026-12-02 during v0.5.14.2.3 TUI Cleanup & UX Polish.
 
-## Current v0.5.14.2.2 stage — review pending
+## Current v0.5.14.2.3 stage — final verification and review checkpoint
+
+- Current branch: `feature/tui-cleanup-polish`, based on accepted checkpoint `512db22`, which is already on `main` and `origin/main`. This feature branch remains local. Do not push it, merge, release, or start a later roadmap stage.
+- Local v0.5.14.2.3 checkpoint is the current `HEAD`. The next step is the user's manual visual review.
+- Keep topology, animation, layout, selection, and screens in the shared `internal/tui` renderer. Windows-specific code only probes Console Host encoding and required glyph coverage. Linux Unicode/Braille output remains the common renderer path.
+- The Windows test console exposed a capability-detection bug: UTF-8 code page 65001 with Consolas still lacks Braille and diamond glyphs. The Windows check now verifies the active font's topology glyphs before selecting Unicode automatically; `PRNL_TUI_ASCII=0` remains an explicit override.
+- Current implementation covers dotted circular topology, adaptive circles, label-aware routed edges, complete endpoint labels, clearer selection, concise Settings details, width-aware footer/help, readable CLI help, and both string forms of `-port-mapping disabled`. No network core, Relay Protocol, Discovery, invite wire format, or dependency change is intended.
+- Restore the v0.5.13.4.2 Unicode/Braille topology appearance in the shared renderer while keeping adaptive layout, pagination, resize, label-aware route routing, and confirmed Relay paths. The ASCII classic-console screenshots are fallback-only and do not represent the recommended Windows Terminal or Linux visual result.
+- Default topology animation remains enabled. Direct and Relay paths use dense Braille dots with bright moving markers. The main footer now emphasizes arrows, Enter, Escape, Y, and Help; secondary actions remain in Help or their focused workflow.
+- Windows Terminal is the recommended Windows environment for development and visual review. No Windows-only layout or Linux renderer fork is added. The final physical Unicode/Braille review is deferred to the user's manual inspection.
+- Targeted regression tests passed for code-only printable-key fallback, topology animation default, dotted Unicode nodes, direct/Relay path density, simplified footer/help, and disconnect fade/history behavior. The final `go test -p 1 -count=1 -timeout 600s ./...` passed, including `internal/node` in 268.494 seconds; `go vet -p 1 ./...` and `git diff --check` passed.
+- Portable Go 1.27.4 builds passed sequentially with `CGO_ENABLED=0`: Windows amd64 `dist/pornaul-v0.5.14.2.3-windows-amd64-final3.exe` (30,309,888 bytes, SHA-256 `61F2A81324450045268DF687EC67DB1460C772AC9A4CD303EEA7277A23B56709`) and Linux amd64 cross-build `dist/pornaul-v0.5.14.2.3-linux-amd64-final3` (29,790,368 bytes, SHA-256 `A4BAA5EFCE01EED90E9FD561926133C7AEF675C04C58CE2F542F761D0FF336A1`).
+- No manual live-peer disconnection timing or physical hotkey automation is claimed for this stage. No network research, SSH, STUN, firewall, VPS2, push, merge, or release was performed.
+- Review [the stage report](docs/tui-cleanup-polish-v0.5.14.2.3.md) and selected [Windows artifacts](docs/artifacts/tui-cleanup-v0.5.14.2.3/). The synthetic 100-peer captures show the classic-console ASCII fallback while paused; they are not final Unicode/Braille visual acceptance. Earlier stage outputs remain untouched; do not publish any temporary capture that includes desktop background.
+
+## Previous v0.5.14.2.2 stage — Windows review
 
 - Current branch: `feature/adaptive-tui-windows`, based on the accepted Linux TUI work from `b00d745262ea05c534ea4f00e1f2cd5d21ca47f1`. Do not merge, push, or start v0.5.14.2.3 without separate authorization and completion of this review.
 - Windows TUI changes remain in `internal/tui`; no connectivity-core or protocol behavior changed. Classic Console Host automatically uses ASCII when no Unicode-capable terminal is detected. Narrow tab navigation and compact topology text were corrected for 60- and 80-column layouts.

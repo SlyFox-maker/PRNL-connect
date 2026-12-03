@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.14.2.3 — TUI Cleanup & UX Polish (cross-platform research candidate)
+
+- Keep topology drawing, layout, selection, animation, and screen styling in the shared `internal/tui` renderer for Linux and Windows.
+- Restore dotted circular nodes, bright center markers, dotted moving connection indicators, selected-route emphasis, adaptive node radii, and label-aware edge routing without reverting paging or collision checks.
+- Keep the graph concise with participant numbers, IP endpoints, and confirmed Direct/Relay state; move technical Settings details behind an explicit view.
+- Restore dense dotted Relay paths and keep bright moving indicators in the shared Unicode/Braille renderer; animation stays active by default.
+- Simplify the main footer to navigation, Enter, Escape, Y, and Help; keep secondary shortcuts documented in Help and focused workflows.
+- Add readable application and Automation CLI help, document string port-mapping syntax, and retain parser regression coverage.
+- Detect the active Windows Console Host font's required topology glyphs before choosing Unicode by default; explicit ASCII/Unicode overrides remain available. Linux keeps the shared Unicode/Braille renderer.
+- No Connectivity Core, Relay Protocol, Discovery, invite-wire, or dependency changes. See the [stage report](docs/tui-cleanup-polish-v0.5.14.2.3.md) and [Windows captures](docs/artifacts/tui-cleanup-v0.5.14.2.3/).
+
 ## v0.5.14.2.2 — Adaptive TUI & Network Topology (Windows research candidate)
 
 - Update the displayed application version to `0.5.14.2.2`.

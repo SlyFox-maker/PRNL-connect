@@ -228,6 +228,8 @@ type model struct {
 	detailRoute                 string
 	detailScroll                int
 	selectedSetting             int
+	settingsDetails             bool
+	settingsScroll              int
 	rolePending                 bool
 	selectedEvent               int
 	selectedAddress             int
@@ -593,7 +595,7 @@ func (m model) View() tea.View {
 		case tabTopology:
 			lines = append(lines, m.renderTopology(width)...)
 		case tabSettings:
-			lines = append(lines, m.renderSettings(width)...)
+			lines = append(lines, visibleDetail(m.renderSettings(width), m.settingsScroll, max(1, m.height-10))...)
 		}
 	}
 	if !m.showInvitationToken && m.activeTab != tabOverview {
@@ -619,7 +621,7 @@ func (m model) View() tea.View {
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
 	if m.showClipboardActions {
-		switch strings.ToLower(key.Text) {
+		switch strings.ToLower(topologyKeyText(key)) {
 		case "c":
 			value, invitation := m.clipboardActionValue, m.clipboardActionInvitation
 			m.showClipboardActions = false
@@ -678,10 +680,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case tea.KeyPgDown:
 			m.invitationTokenOffset = min(m.invitationTokenOffset+m.invitationTokenPageSize(), m.invitationTokenMaxOffset())
 		}
-		if strings.EqualFold(key.Text, "y") {
+		if strings.EqualFold(topologyKeyText(key), "y") {
 			m.showInvitationToken = false
 			m.openClipboardActions(m.lastInvitationToken, true)
-		} else if strings.EqualFold(key.Text, "f") {
+		} else if strings.EqualFold(topologyKeyText(key), "f") {
 			m.showInvitationToken = false
 			m.commandMode = true
 			m.input.Set("invite export latest ")
@@ -690,12 +692,12 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	if m.pendingInvite != nil {
-		if key.Code == tea.KeyEscape || strings.EqualFold(key.Text, "n") {
+		if key.Code == tea.KeyEscape || strings.EqualFold(topologyKeyText(key), "n") {
 			m.pendingInvite = nil
 			m.addOutput("Advanced Invite import cancelled.")
 			return *m, nil
 		}
-		if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn || strings.EqualFold(key.Text, "y") {
+		if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn || strings.EqualFold(topologyKeyText(key), "y") {
 			value := *m.pendingInvite
 			m.pendingInvite = nil
 			return *m, m.advancedInviteConnectCmd(value)
@@ -703,12 +705,12 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	if m.pendingInteractiveConfirm != nil {
-		if key.Code == tea.KeyEscape || strings.EqualFold(key.Text, "n") {
+		if key.Code == tea.KeyEscape || strings.EqualFold(topologyKeyText(key), "n") {
 			m.addOutput("Interactive connection cancelled; no network attempt was started.")
 			m.pendingInteractiveConfirm = nil
 			return *m, nil
 		}
-		if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn || strings.EqualFold(key.Text, "y") {
+		if key.Code == tea.KeyEnter || key.Code == tea.KeyReturn || strings.EqualFold(topologyKeyText(key), "y") {
 			raw := m.pendingInteractiveConfirm.raw
 			m.pendingInteractiveConfirm = nil
 			m.addOutput("Starting the bounded direct candidate checks. Existing Relay connections are preserved.")
@@ -717,7 +719,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	if m.showHelp {
-		if key.Code == tea.KeyEscape || key.Code == tea.KeyEnter || key.Text == "?" {
+		if key.Code == tea.KeyEscape || key.Code == tea.KeyEnter || topologyKeyText(key) == "?" {
 			m.showHelp = false
 		}
 		return *m, nil
@@ -806,12 +808,16 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Code == tea.KeyPgUp:
 		if m.activeTab == tabOverview {
 			m.scrollOverview(-m.pageSize())
+		} else if m.activeTab == tabSettings && m.settingsDetails {
+			m.settingsScroll = max(0, m.settingsScroll-m.pageSize())
 		} else {
 			m.moveSelection(-m.pageSize())
 		}
 	case key.Code == tea.KeyPgDown:
 		if m.activeTab == tabOverview {
 			m.scrollOverview(m.pageSize())
+		} else if m.activeTab == tabSettings && m.settingsDetails {
+			m.settingsScroll += m.pageSize()
 		} else {
 			m.moveSelection(m.pageSize())
 		}
@@ -830,13 +836,16 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else if m.activeTab == tabSettings {
 			return *m, m.toggleSelectedRole()
 		}
-	case key.Text == "?":
+	case topologyKeyText(key) == "?":
 		m.showHelp = true
-	case key.Text == ":":
+	case m.activeTab == tabSettings && strings.EqualFold(topologyKeyText(key), "d"):
+		m.settingsDetails = !m.settingsDetails
+		m.settingsScroll = 0
+	case topologyKeyText(key) == ":":
 		m.commandMode = true
 		m.pasteRequestID++
 		m.input.Set("")
-	case strings.EqualFold(key.Text, "p"):
+	case strings.EqualFold(topologyKeyText(key), "p"):
 		if (m.activeTab == tabPeers || m.activeTab == tabTopology) && m.selectedPeer != "" {
 			if m.activeTab == tabTopology {
 				if id := m.topologyActionPeer(); id != "" {
@@ -854,9 +863,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return *m, m.pingCommand(id)
 			}
 		}
-	case strings.EqualFold(key.Text, "a"):
+	case strings.EqualFold(topologyKeyText(key), "a"):
 		return *m, m.pingAllCommand()
-	case strings.EqualFold(key.Text, "c"):
+	case strings.EqualFold(topologyKeyText(key), "c"):
 		if m.activeTab == tabTopology {
 			if id := m.topologyActionPeer(); id != "" {
 				return *m, m.connectCommand(id)
@@ -881,15 +890,15 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.topologyZoom = 0
 		m.updateTopologyLayout(time.Now())
 		return *m, m.topologyTickCmd()
-	case m.activeTab == tabTopology && strings.EqualFold(key.Text, "v"):
+	case m.activeTab == tabTopology && strings.EqualFold(topologyKeyText(key), "v"):
 		m.topologyAnimations = !m.topologyAnimations
 		return *m, m.topologyTickCmd()
-	case m.activeTab == tabTopology && strings.EqualFold(key.Text, "h"):
+	case m.activeTab == tabTopology && strings.EqualFold(topologyKeyText(key), "h"):
 		m.topologyShowHistory = !m.topologyShowHistory
 		m.ensureTopologySelection()
 		m.updateTopologyLayout(time.Now())
 		return *m, m.topologyTickCmd()
-	case m.activeTab == tabTopology && (key.Code == tea.KeySpace || key.Code == ' ' || key.Text == " "):
+	case m.activeTab == tabTopology && (key.Code == tea.KeySpace || key.Code == ' ' || topologyKeyText(key) == " "):
 		if m.topologyPaused {
 			if !m.topologyPauseStarted.IsZero() {
 				pausedFor := time.Since(m.topologyPauseStarted)
@@ -910,12 +919,12 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.topologyPaused = true
 		}
 		return *m, m.topologyTickCmd()
-	case strings.EqualFold(key.Text, "y"):
+	case strings.EqualFold(topologyKeyText(key), "y"):
 		if m.activeTab == tabTopology {
 			link, err := m.topologyConnectLink(m.selectedTopology)
 			if err != nil {
 				if m.selectedTopology == m.status.PeerID {
-					m.addOutput(warningStyle.Render("No confirmed local endpoint. Enter a public IP and available TCP/QUIC ports to create an Unverified invitation."))
+					m.addOutput(warningStyle.Render("Invite Actions need a confirmed local endpoint. Enter a public IP and available TCP/QUIC ports here to create an Unverified link."))
 					m.commandMode = true
 					m.pasteRequestID++
 					m.input.Set("invite ")
@@ -941,10 +950,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.lastInvitationToken != "" {
 			m.openClipboardActions(m.lastInvitationToken, true)
 		}
-	case strings.EqualFold(key.Text, "m"):
+	case strings.EqualFold(topologyKeyText(key), "m"):
 		m.returnToMenu = true
 		return *m, tea.Quit
-	case strings.EqualFold(key.Text, "q"):
+	case strings.EqualFold(topologyKeyText(key), "q"):
 		return *m, tea.Quit
 	}
 	return *m, nil
@@ -952,11 +961,11 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m *model) handlePeerAction(key tea.Key, id peer.ID) (tea.Model, tea.Cmd) {
 	switch {
-	case strings.EqualFold(key.Text, "p"):
+	case strings.EqualFold(topologyKeyText(key), "p"):
 		return *m, m.pingCommand(id)
-	case strings.EqualFold(key.Text, "c"):
+	case strings.EqualFold(topologyKeyText(key), "c"):
 		return *m, m.connectCommand(id)
-	case strings.EqualFold(key.Text, "y"):
+	case strings.EqualFold(topologyKeyText(key), "y"):
 		if info, ok := m.peers[id]; ok {
 			address := preferredPeerAddress(info)
 			if address != "address unavailable" {
@@ -2565,7 +2574,7 @@ func (m model) renderPeerTable(width int) []string {
 		lines = append(lines, mutedStyle.Render(fmt.Sprintf("↓ %d more", len(rows)-end)))
 	}
 	if m.selectedPeer != "" {
-		lines = append(lines, mutedStyle.Render("Selected "+shortID(m.selectedPeer)+" · Enter details · P ping · C connect · Y copy address · A ping all"))
+		lines = append(lines, mutedStyle.Render("Selected "+shortID(m.selectedPeer)+" · Enter details · Y copy address"))
 	}
 	return lines
 }
@@ -2815,6 +2824,7 @@ func (m model) renderEventList(width int) []string {
 }
 
 func (m model) renderSettings(width int) []string {
+	width = max(16, width)
 	bootstrap := "inactive"
 	if slices.Contains(m.status.Roles, "bootstrap") {
 		bootstrap = "active"
@@ -2830,28 +2840,9 @@ func (m model) renderSettings(width int) []string {
 			relay = "updating…"
 		}
 	}
-	peerLine := "  Peer        active · required"
-	bootstrapLine := "  Bootstrap   " + bootstrap + " · Enter to toggle"
-	relayMode := m.status.Relay.Mode
-	if relayMode == "" {
+	relayMode := nonempty(m.status.Relay.Mode)
+	if relayMode == "unknown" {
 		relayMode = "auto"
-	}
-	relayLine := "  Relay       " + relay + " · policy " + relayMode + " · Enter to cycle"
-	if m.selectedSetting == 0 {
-		peerLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Peer        active · required")
-	} else if m.selectedSetting == 1 {
-		bootstrapLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Bootstrap   " + bootstrap + " · Enter to toggle")
-	} else if m.selectedSetting == 2 {
-		relayLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Relay       " + relay + " · policy " + relayMode + " · Enter to cycle")
-	}
-	controlStatus := "unavailable"
-	if m.status.ControlReady {
-		controlStatus = "active"
-	}
-	lines := []string{headingStyle.Render("ROLES"), peerLine, bootstrapLine, relayLine, mutedStyle.Render("Role and reachability are independent."), headingStyle.Render("RELAY LIMITS · RESTART TO CHANGE"), fmt.Sprintf("Reservations  %d max", m.status.Relay.Limits.MaxReservations), fmt.Sprintf("Circuits      %d total · %d per peer", m.status.Relay.Limits.MaxCircuits, m.status.Relay.Limits.MaxCircuitsPerPeer), "Reservation TTL  " + m.status.Relay.Limits.ReservationTTL.String(), "Duration      " + m.status.Relay.Limits.CircuitDuration.String(), fmt.Sprintf("Data          %d bytes per direction", m.status.Relay.Limits.CircuitBytes), mutedStyle.Render("Set limits with CLI flags before startup; existing sessions are not evicted."), headingStyle.Render("CONFIGURATION · READ ONLY"), "Node mode      " + m.status.Mode, "Bootstrap      " + m.bootstrapStatus(), "Control        " + controlStatus, fmt.Sprintf("Control rev    %d", m.status.ControlRevision), fmt.Sprintf("DHT service    %t", m.status.DHTServing), "DHT protocol   " + node.DHTProtocolPrefix, "Discovery      " + node.DiscoveryNamespace, headingStyle.Render("Identity file")}
-	stunLine := "  Distributed STUN  " + nonempty(m.status.STUN.Mode) + " · Enter to cycle"
-	if m.selectedSetting == 3 {
-		stunLine = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› Distributed STUN  " + nonempty(m.status.STUN.Mode) + " · Enter to cycle")
 	}
 	external := m.status.ExternalSTUN.Policy
 	if external.Mode == "" {
@@ -2860,46 +2851,82 @@ func (m model) renderSettings(width int) []string {
 	if external.Mode == "" {
 		external.Mode = "disabled"
 	}
-	externalModeLine := "  External STUN      " + external.Mode + " · Enter to cycle"
-	russianAllowLine := fmt.Sprintf("  Russian providers %s · Enter to toggle", enabledLabel(external.AllowRussian))
-	russianDenyLine := fmt.Sprintf("  Deny Russian      %s · Enter to toggle", enabledLabel(external.DenyRussian))
-	if m.rolePending {
-		if m.selectedSetting == 4 {
-			externalModeLine += " · updating…"
-		}
-		if m.selectedSetting == 5 {
-			russianAllowLine += " · updating…"
-		}
-		if m.selectedSetting == 6 {
-			russianDenyLine += " · updating…"
-		}
-	}
-	styleSelected := func(index int, line string) string {
+	styleSetting := func(index int, line string) string {
 		if m.selectedSetting == index {
-			return lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("›" + strings.TrimPrefix(line, " "))
+			return lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› " + strings.TrimLeft(line, " ›"))
 		}
-		return line
+		return "  " + strings.TrimLeft(line, " ")
 	}
-	externalModeLine = styleSelected(4, externalModeLine)
-	russianAllowLine = styleSelected(5, russianAllowLine)
-	russianDenyLine = styleSelected(6, russianDenyLine)
-	lines = append(lines[:4], append([]string{stunLine, "  Status             " + nonempty(m.status.STUN.ServiceStatus), mutedStyle.Render("STUN observations are hints, not proof of reachability."), externalModeLine, russianAllowLine, russianDenyLine, "  Providers          " + externalProviderSummary(external), mutedStyle.Render("External STUN is a last-resort endpoint hint; the provider sees your IP, UDP port and request time."), mutedStyle.Render("Use `stun external` for a one-shot request in Auto or Manual mode.")}, lines[4:]...)...)
+	lines := []string{
+		headingStyle.Render("SETTINGS · LIVE CONTROLS"),
+		headingStyle.Render("ROLES"),
+		styleSetting(0, "Peer · active (required)"),
+		styleSetting(1, "Bootstrap · "+bootstrap+" · Enter toggle"),
+		styleSetting(2, "Relay · "+relay+" · "+relayMode+" policy · Enter cycle"),
+		headingStyle.Render("CONNECTIVITY"),
+		styleSetting(3, "Distributed STUN · "+nonempty(m.status.STUN.Mode)+" · Enter cycle"),
+		"  STUN status · " + nonempty(m.status.STUN.ServiceStatus),
+		styleSetting(4, "External STUN · "+external.Mode+" · Enter cycle"),
+		styleSetting(5, "Russian providers · "+enabledLabel(external.AllowRussian)+" · Enter toggle"),
+		styleSetting(6, "Deny Russian · "+enabledLabel(external.DenyRussian)+" · Enter toggle"),
+		mutedStyle.Render("D toggles technical details; PgUp/PgDn scroll them."),
+	}
+	for index := range lines {
+		lines[index] = truncateStyled(lines[index], width)
+	}
+	if !m.settingsDetails {
+		return lines
+	}
+	controlStatus := "unavailable"
+	if m.status.ControlReady {
+		controlStatus = "active"
+	}
+	dhtStatus := "not serving"
+	if m.status.DHTServing {
+		dhtStatus = "serving"
+	}
+	lines = append(lines,
+		headingStyle.Render("TECHNICAL DETAILS · READ ONLY"),
+		headingStyle.Render("RELAY LIMITS · RESTART TO CHANGE"),
+		fmt.Sprintf("Reservations · %d max", m.status.Relay.Limits.MaxReservations),
+		fmt.Sprintf("Circuits · %d total · %d per peer", m.status.Relay.Limits.MaxCircuits, m.status.Relay.Limits.MaxCircuitsPerPeer),
+		"Reservation TTL · "+m.status.Relay.Limits.ReservationTTL.String(),
+		"Duration · "+m.status.Relay.Limits.CircuitDuration.String(),
+		fmt.Sprintf("Data · %d bytes per direction", m.status.Relay.Limits.CircuitBytes),
+		mutedStyle.Render("Limits are startup-only; existing sessions are not evicted."),
+		headingStyle.Render("NETWORK STATUS"),
+		"Node mode · "+m.status.Mode,
+		"Bootstrap · "+m.bootstrapStatus(),
+		"Control · "+controlStatus+fmt.Sprintf(" · revision %d", m.status.ControlRevision),
+		"DHT · "+dhtStatus,
+		"DHT protocol · "+node.DHTProtocolPrefix,
+		"Discovery · "+node.DiscoveryNamespace,
+		"Distributed STUN · "+nonempty(m.status.STUN.ServiceStatus),
+		"External providers · "+externalProviderSummary(external),
+		mutedStyle.Render("STUN results are hints, not proof of reachability."),
+		mutedStyle.Render("External STUN providers receive your IP, UDP port, and request time."),
+		headingStyle.Render("IDENTITY & ADDRESSES"),
+		"Identity file",
+	)
 	lines = append(lines, wrapText(m.settings.IdentityPath, width-2)...)
-	lines = append(lines, headingStyle.Render("Bootstrap peer ID"))
+	lines = append(lines, "Bootstrap peer ID")
 	lines = append(lines, wrapText(peerIDOrNone(m.status.BootstrapPeer), width-2)...)
-	lines = append(lines, headingStyle.Render("Listen addresses"))
+	lines = append(lines, "Listen addresses")
 	for _, address := range m.settings.ListenAddresses {
 		lines = append(lines, wrapAddress(address, width-2)...)
 	}
 	if m.settings.BootstrapPeer != "" {
-		lines = append(lines, headingStyle.Render("Bootstrap multiaddress"))
+		lines = append(lines, "Bootstrap multiaddress")
 		lines = append(lines, wrapAddress(m.settings.BootstrapPeer, width-2)...)
+	}
+	for index := range lines {
+		lines[index] = truncateStyled(lines[index], width)
 	}
 	return lines
 }
-
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "← / →       Switch tabs", "↑ / ↓       Move through lists; scroll Overview", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "Enter       Open peer or route details; toggle role in Settings", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Y           Copy address/link; on YOU offer a manual invite", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "Esc         Close details/help or leave tab focus", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines = append(lines, "D           Toggle technical Settings details")
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
 	}
@@ -2910,41 +2937,40 @@ func (m model) renderHelp(width int) []string {
 }
 
 func (m model) renderFooter(width int) string {
-	hints := "←/→ tabs · ↑/↓ select/scroll · PgUp/PgDn page · Tab focus · Enter details · : commands · ? help · M menu · Q quit"
+	hints := "←/→ tabs · ↑/↓ select · Enter open/confirm · Esc back · Y copy · ? Help"
+	if width < 80 {
+		hints = "←→ tabs · ↑↓ nav · Enter open · Esc back · Y copy · ? Help"
+	}
+	if width < 48 {
+		hints = "↑↓ · Enter · Esc · Y copy · ?"
+	}
 	if m.pendingInvite != nil {
-		hints = "Advanced Invite review · Y/Enter accept and dial · N/Esc cancel"
+		hints = "Invite review · Y/Enter accept · Esc cancel"
+		if width < 64 {
+			hints = "Y/Enter accept · Esc cancel"
+		}
 	} else if m.pendingInteractiveConfirm != nil {
-		hints = "Interactive Confirm review · Y/Enter authorize bounded checks · N/Esc cancel"
+		hints = "Confirm review · Y/Enter authorize · Esc cancel"
+		if width < 72 {
+			hints = "Y/Enter authorize · Esc cancel"
+		}
 	} else if m.showClipboardActions {
 		if m.clipboardActionInvitation {
 			hints = "C verified copy · O OSC 52 (unconfirmed) · F export · V view · Esc close"
+			if width < 58 {
+				hints = "C copy · O OSC · F file · V view · Esc"
+			}
 		} else {
 			hints = "C verified copy · O OSC 52 (unconfirmed) · Esc close"
+			if width < 48 {
+				hints = "C copy · O OSC · Esc"
+			}
 		}
 	} else if m.commandMode {
 		hints = "Enter run · Esc cancel · ←/→ cursor · Backspace/Delete edit · Ctrl+Shift+V or Ctrl+V paste"
-	} else if m.activeTab == tabPeers {
-		hints = "↑/↓ select · Enter details · P ping · C connect · A ping all · : commands · ? help · M menu · Q quit"
-	} else if m.activeTab == tabRoutes {
-		hints = "↑/↓ route · Enter details · candidates only · ←/→ tabs · ? help · M menu · Q quit"
-	} else if m.activeTab == tabSettings {
-		hints = "↑/↓ role · Enter toggle · ←/→ tabs · ? help · M menu · Q quit"
-	} else if m.activeTab == tabTopology {
-		animation := "on"
-		if !m.topologyAnimations {
-			animation = "off"
+		if width < 72 {
+			hints = "Enter run · Esc cancel · arrows move · Ctrl+V paste"
 		}
-		pause := "running"
-		if m.topologyPaused {
-			pause = "paused"
-		}
-		history := "history on"
-		if !m.topologyShowHistory {
-			history = "history off"
-		}
-		hints = fmt.Sprintf("↑/↓ peer · Enter details · +/- zoom · 0 fit · Space %s · V animation %s · H %s · P ping · A ping all · C connect/new link · Y copy link · : commands · Q quit", pause, animation, history)
-	} else if m.activeTab == tabOverview && m.status.Mode == "bootstrap" {
-		hints = "↑/↓ address · PgUp/PgDn scroll · Y copy selected · ←/→ tabs · : commands · ? help · M menu · Q quit"
 	}
 	style := lipgloss.NewStyle().Foreground(colorMuted).Border(lipgloss.NormalBorder(), true, false, false, false).BorderForeground(colorLine)
 	return style.Width(width).Render(truncateText(hints, width))

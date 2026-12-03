@@ -180,7 +180,7 @@ func TestTopologySelectionSurvivesTerminalResize(t *testing.T) {
 			t.Fatalf("selection/details changed at %dx%d: selected=%s details=%t", size[0], size[1], m.selectedTopology, m.topologyDetails)
 		}
 		view := ansiEscapePattern.ReplaceAllString(m.View().Content, "")
-		if !strings.Contains(view, selected.String()) && !strings.Contains(view, topologySuffixes(m.peerIDs)[selected]) {
+		if !strings.Contains(view, fmt.Sprintf("#%02d", m.peerNums[selected])) && !strings.Contains(view, selected.String()) {
 			t.Fatalf("selected peer disappeared from the resized view at %dx%d:\n%s", size[0], size[1], view)
 		}
 	}
@@ -207,7 +207,7 @@ func TestTopologySyntheticPeerCountsRemainCircularAndPaged(t *testing.T) {
 			_, nodes, _, _ := m.topologyPageNodes(peerIDs, time.Now(), m.width-2)
 			positions := topologyLayout(m.width-2, topologyGraphHeight(m.height), nodes, 0)
 			placements, fits := topologyLabelPlacements(m.width-2, topologyGraphHeight(m.height), nodes, positions, topologyASCII(), topologySuffixes(m.peerIDs))
-			if !fits || len(nodes) > topologyMaxVisible+1 || len(placements) != len(nodes)-1 {
+			if !fits || len(nodes) > topologyMaxVisible+1 || len(placements) != len(nodes) {
 				t.Fatalf("page does not fit at peer count %d: nodes=%d placements=%d fits=%t", count, len(nodes), len(placements), fits)
 			}
 			for i, left := range nodes {
@@ -225,10 +225,10 @@ func TestTopologySyntheticPeerCountsRemainCircularAndPaged(t *testing.T) {
 				if item.local {
 					continue
 				}
-				label := fmt.Sprintf("#%02d · %s", item.number, topologySuffixes(m.peerIDs)[item.id])
-				endpoint := topologyPeerEndpoint(item.info).address
+				label := fmt.Sprintf("#%02d", item.number)
+				endpoint := "IP " + topologyPeerEndpoint(item.info).ip
 				if !strings.Contains(view, label) || !strings.Contains(view, endpoint) {
-					t.Fatalf("visible peer label/address missing for %d-peer fixture (%s, %s):\n%s", count, label, endpoint, view)
+					t.Fatalf("visible peer label/IP missing for %d-peer fixture (%s, %s):\n%s", count, label, endpoint, view)
 				}
 			}
 		})
@@ -282,7 +282,7 @@ func TestTopologyRelayPathUsesAuthenticatedCircuitAndHighlightsSelectedRoute(t *
 	resizeTopologyModel(&m, 160, 50)
 	m.topologyAnimations = false
 	view := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(158), "\n"), "")
-	for _, want := range []string{"Relay #01 · 198.51.100.10:4001", "RELAY · QUIC", "> #02 ·", "198.51.100.10:4001"} {
+	for _, want := range []string{"Relay IP 198.51.100.10", "RELAY", fmt.Sprintf("%s #02", topologySelectionMark(topologyASCII())), "Relay server  198.51.100.10:4001 · QUIC"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("relay topology omitted %q:\n%s", want, view)
 		}
@@ -369,6 +369,9 @@ func TestTopologyKeyboardControlsAndTickLifecycle(t *testing.T) {
 	localID, remoteID := testPeerID(t), testPeerID(t)
 	core := testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, DirectConnections: 1})
 	m := newModel(context.Background(), core, "0.5.11.10")
+	if !m.topologyAnimations {
+		t.Fatal("topology animation should be enabled by default")
+	}
 	m.setTab(tabEvents)
 	_, cmd := m.handleKey(press(tea.KeyRight, ""))
 	if m.activeTab != tabTopology || cmd == nil || !m.topologyTickPending {
@@ -490,7 +493,7 @@ func TestTopologyASCIIAndStaticMode(t *testing.T) {
 	canvas := newTopologyCanvas(40, 7, topologyASCII())
 	canvas.drawNode(topologyPoint{x: 20, y: 3}, topologyNode{id: testPeerID(t), local: true}, topologyAccentHex)
 	view := strings.Join(canvas.render(), "\n")
-	if !strings.Contains(view, "@") || !strings.Contains(view, "(") || !strings.Contains(view, ")") || strings.Contains(view, "╭") || strings.Contains(view, "●") {
+	if !strings.Contains(view, "@") || strings.Contains(view, "(") || strings.Contains(view, ")") || strings.Contains(view, "╭") || strings.Contains(view, "●") {
 		t.Fatalf("ASCII fallback not selected:\n%s", view)
 	}
 	asciiEdge := newTopologyCanvas(40, 7, true)
@@ -512,6 +515,11 @@ func TestTopologyASCIIAndStaticMode(t *testing.T) {
 	if strings.Contains(legend, "┄┄ Relay circuit") {
 		t.Fatalf("ASCII topology legend still contains the Unicode relay glyph:\n%s", legend)
 	}
+	selected := newTopologyCanvas(40, 7, true)
+	selected.drawEdgeWithSelection(topologyPoint{x: 2, y: 3}, topologyPoint{x: 37, y: 3}, "direct", "#FFE08A", 0, now, now, true)
+	if view := strings.Join(selected.render(), "\n"); strings.Contains(view, "=") {
+		t.Fatalf("selected route replaced dotted path markers with equals signs:\n%s", view)
+	}
 	if cmd := m.topologyTickCmd(); cmd != nil || m.topologyTickPending {
 		t.Fatal("static topology scheduled animation")
 	}
@@ -519,25 +527,29 @@ func TestTopologyASCIIAndStaticMode(t *testing.T) {
 
 func TestTopologyASCIIDetectionForWindowsTerminals(t *testing.T) {
 	tests := []struct {
-		name        string
-		goos        string
-		override    string
-		hasOverride bool
-		term        string
-		wtSession   string
-		want        bool
+		name          string
+		goos          string
+		override      string
+		hasOverride   bool
+		term          string
+		wtSession     string
+		unicodeGlyphs bool
+		want          bool
 	}{
 		{name: "forced ASCII on Windows Console Host", goos: "windows", override: "1", hasOverride: true, want: true},
 		{name: "explicit Unicode override on Windows Console Host", goos: "windows", override: "0", hasOverride: true, want: false},
-		{name: "classic Windows console defaults to ASCII", goos: "windows", want: true},
+		{name: "classic non-UTF8 Windows console uses ASCII", goos: "windows", want: true},
+		{name: "UTF8 Windows console without topology glyphs uses ASCII", goos: "windows", unicodeGlyphs: false, want: true},
+		{name: "UTF8 Windows console with topology glyphs keeps Unicode", goos: "windows", unicodeGlyphs: true, want: false},
 		{name: "Windows Terminal keeps Unicode", goos: "windows", wtSession: "session-id", want: false},
 		{name: "configured Windows terminal keeps Unicode", goos: "windows", term: "xterm-256color", want: false},
 		{name: "dumb terminal uses ASCII", goos: "linux", term: "dumb", want: true},
+		{name: "explicit Unicode override takes precedence", goos: "linux", override: "0", hasOverride: true, term: "dumb", want: false},
 		{name: "Unix terminal keeps Unicode by default", goos: "linux", want: false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := topologyASCIIForEnvironment(test.goos, test.override, test.hasOverride, test.term, test.wtSession); got != test.want {
+			if got := topologyASCIIForEnvironment(test.goos, test.override, test.hasOverride, test.term, test.wtSession, test.unicodeGlyphs); got != test.want {
 				t.Fatalf("topologyASCIIForEnvironment() = %t, want %t", got, test.want)
 			}
 		})
@@ -590,7 +602,7 @@ func TestTopologyLayoutIsDeterministicBoundedAndResizeSafe(t *testing.T) {
 			t.Errorf("view has %d lines at height %d", got, size[1])
 		}
 		graph := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(max(16, size[0]-2)), "\n"), "")
-		if !strings.Contains(graph, "NETWORK TOPOLOGY") || !strings.Contains(graph, "YOU") || !strings.Contains(graph, "Y") || (!strings.Contains(graph, "(( Y ))") && !strings.Contains(graph, "(Y)")) {
+		if !strings.Contains(graph, "NETWORK TOPOLOGY") || !strings.Contains(graph, "YOU") || (!strings.Contains(graph, "◆") && !strings.Contains(graph, "@")) {
 			t.Errorf("topology lost its circular local node at %dx%d:\n%s", size[0], size[1], graph)
 		}
 	}
@@ -623,9 +635,71 @@ func TestTopologyLayoutIsDeterministicBoundedAndResizeSafe(t *testing.T) {
 		m.updateTopologyLayout(time.Now())
 		graph = ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(120), "\n"), "")
 		_, _, start, end := m.topologyPageNodes(m.topologyPeerIDs(), time.Now(), 120)
-		if !strings.Contains(graph, fmt.Sprintf("> #%02d · %s", m.peerNums[m.selectedTopology], topologySuffixes(m.peerIDs)[m.selectedTopology])) || !strings.Contains(graph, fmt.Sprintf("participants %d–%d of 30", start+1, end)) {
+		selectedLabel := fmt.Sprintf("%s #%02d", topologySelectionMark(topologyASCII()), m.peerNums[m.selectedTopology])
+		if !strings.Contains(graph, selectedLabel) || !strings.Contains(graph, fmt.Sprintf("participants %d–%d of 30", start+1, end)) {
 			t.Fatalf("selected peer on later page was not browsable:\n%s", graph)
 		}
+	}
+}
+
+func TestTopologyMicroViewKeepsUnicodeRendererWhenAvailable(t *testing.T) {
+	t.Setenv("PRNL_TUI_ASCII", "0")
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	core := testCore(localID, node.PeerSummary{
+		PeerID: remoteID, Connected: true, DirectConnections: 1, ConnectionType: "Direct",
+		ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: "/ip4/203.0.113.8/udp/4001/quic-v1/p2p/" + remoteID.String()}},
+	})
+	m := newModel(context.Background(), core, "0.5.14.2.3")
+	m.setTab(tabTopology)
+	m.selectedTopology = remoteID
+	m.topologyAnimations = false
+	resizeTopologyModel(&m, 60, 20)
+	graph := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopologyAt(58, time.Now()), "\n"), "")
+	for _, want := range []string{"NETWORK TOPOLOGY", "YOU", "#01", "IP 203.0.113.8", "◆"} {
+		if !strings.Contains(graph, want) {
+			t.Errorf("Unicode micro topology omitted %q:\n%s", want, graph)
+		}
+	}
+	for _, glyph := range graph {
+		if glyph >= 0x2800 && glyph <= 0x28FF {
+			return
+		}
+	}
+	t.Fatalf("Unicode micro topology did not render Braille circle dots:\n%s", graph)
+}
+
+func TestTopologyYExplainsMissingEndpointAndOpensInviteActionsForPeer(t *testing.T) {
+	localID := testPeerID(t)
+	localModel := newModel(context.Background(), testCore(localID), "0.5.14.2.3")
+	localModel.setTab(tabTopology)
+	sendKey(&localModel, press('y', "y"))
+	if !localModel.commandMode || localModel.showClipboardActions || !strings.HasPrefix(localModel.input.String(), "invite ") {
+		t.Fatalf("Y without a confirmed local endpoint should open manual Invite input: command=%t actions=%t input=%q", localModel.commandMode, localModel.showClipboardActions, localModel.input.String())
+	}
+	if !strings.Contains(strings.Join(localModel.output, "\n"), "Invite Actions need a confirmed local endpoint") {
+		t.Fatal("manual Invite input did not explain why Invite Actions were unavailable")
+	}
+	codeOnlyLocal := newModel(context.Background(), testCore(localID), "0.5.14.2.3")
+	codeOnlyLocal.setTab(tabTopology)
+	sendKey(&codeOnlyLocal, press('y', ""))
+	if !codeOnlyLocal.commandMode || !strings.HasPrefix(codeOnlyLocal.input.String(), "invite ") {
+		t.Fatal("Y with a printable key code and empty Text did not open manual Invite input")
+	}
+
+	remoteID := testPeerID(t)
+	remote := node.PeerSummary{
+		PeerID: remoteID, Connected: true, DirectConnections: 1, ConnectionType: "Direct",
+		ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: "/ip4/203.0.113.9/udp/4002/quic-v1/p2p/" + remoteID.String()}},
+	}
+	peerModel := newModel(context.Background(), testCore(localID, remote), "0.5.14.2.3")
+	peerModel.setTab(tabTopology)
+	peerModel.selectedTopology = remoteID
+	sendKey(&peerModel, press('Y', ""))
+	if !peerModel.showClipboardActions || !peerModel.clipboardActionInvitation || peerModel.clipboardActionValue == "" {
+		t.Fatal("Y on a peer with an authenticated address did not open Invite Actions")
+	}
+	if strings.Contains(strings.Join(peerModel.output, "\n"), peerModel.clipboardActionValue) {
+		t.Fatal("prepared invitation token leaked into ordinary TUI output")
 	}
 }
 
@@ -685,8 +759,8 @@ func TestTopologyLabelCompactsSecondaryMetadataWithoutOrphanWraps(t *testing.T) 
 	id := testPeerID(t)
 	info := node.PeerSummary{PeerID: id, Connected: true, ConnectionType: "Direct", DirectConnections: 1, RTT: 127 * time.Millisecond, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: "/ip4/203.0.113.7/udp/4001/quic-v1/p2p/" + id.String()}}}
 	lines := topologyNodeLabelLines(topologyNode{id: id, number: 1, state: "direct"}, info, "abcdef7", 20)
-	if got := lines[len(lines)-1]; got != "DIRECT · QUIC" {
-		t.Fatalf("compact metadata = %q, want no orphaned RTT wrap", got)
+	if got := lines[len(lines)-1]; got != "DIRECT" {
+		t.Fatalf("compact metadata = %q, want only the connection type", got)
 	}
 	for _, line := range topologyNodeLabelLines(topologyNode{id: id, number: 1}, info, "abcdef7", 20) {
 		if lipgloss.Width(line) > 20 {
@@ -706,7 +780,7 @@ func TestTopologyThreeParticipantGraphShowsCompactConnectionLabels(t *testing.T)
 	resizeTopologyModel(&m, 120, 30)
 	m.topologyAnimations = false
 	graph := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(120), "\n"), "")
-	for _, want := range []string{"YOU", fmt.Sprintf("#%02d · %s", m.peerNums[firstID], topologySuffixes(m.peerIDs)[firstID]), "72.56.124.34:4001", "DIRECT · QUIC · 163ms", fmt.Sprintf("#%02d · %s", m.peerNums[secondID], topologySuffixes(m.peerIDs)[secondID]), "[2001:db8::34]:4002", "DIRECT · TCP · 91ms"} {
+	for _, want := range []string{"YOU", "IP unavailable", fmt.Sprintf("#%02d", m.peerNums[firstID]), "IP 72.56.124.34", "DIRECT", fmt.Sprintf("#%02d", m.peerNums[secondID]), "IP 2001:db8::34"} {
 		if !strings.Contains(graph, want) {
 			t.Errorf("three-participant graph is missing %q:\n%s", want, graph)
 		}
@@ -725,8 +799,8 @@ func TestTopologyIPv4LabelUsesWidthAvailableBetweenNodes(t *testing.T) {
 		ConnectionType: "Direct", Transport: "TCP", RemoteAddress: "/ip4/255.255.255.255/tcp/65535/p2p/" + remoteID.String(),
 	}}}
 	label := m.topologyNodeLabel(topologyNode{id: remoteID, number: 1, info: info, state: "direct"}, "1234567", width)
-	if width < len("255.255.255.255:65535") || !strings.Contains(label[1], "255.255.255.255:65535") {
-		t.Fatalf("available label width %d truncated IPv4 endpoint: %q", width, label[1])
+	if width < len("IP 255.255.255.255") || !strings.Contains(label[1], "IP 255.255.255.255") {
+		t.Fatalf("available label width %d truncated IPv4 address: %q", width, label[1])
 	}
 
 	positions[remoteID] = topologyPoint{x: 58, y: 5}
@@ -808,8 +882,8 @@ func TestTopologyDisconnectFadesThenHidesWithoutRemovingPeer(t *testing.T) {
 	m.updateTopologyLayout(time.Now())
 	core.snapshot.KnownPeers[0] = node.PeerSummary{PeerID: remoteID}
 	m.refresh()
-	if !slices.Contains(m.topologyPeerIDs(), remoteID) {
-		t.Fatal("disconnected participant did not remain visible for the fade-out")
+	if !slices.Contains(m.topologyPeerIDs(), remoteID) || m.topologyHiddenInactiveCount() != 0 {
+		t.Fatal("disconnected participant did not remain visible during the fade-out")
 	}
 	nodes := topologyGraphNodes(&m, []peer.ID{remoteID}, time.Now())
 	edges := m.topologyEdges(nodes)
@@ -821,10 +895,18 @@ func TestTopologyDisconnectFadesThenHidesWithoutRemovingPeer(t *testing.T) {
 	if initialFade < 0.4 || initialFade > 0.6 {
 		t.Fatalf("mid-transition line fade progress = %f, want about 0.5", initialFade)
 	}
-	m.topologyTransitions[remoteID] = topologyTransition{from: "direct", to: "known", started: time.Now().Add(-time.Second)}
-	if slices.Contains(m.topologyPeerIDs(), remoteID) {
-		t.Fatal("completed disconnect animation left the participant on the default graph")
+	if !m.topologyNeedsAnimation(started.Add(100 * time.Millisecond)) {
+		t.Fatal("visible disconnect fade did not keep the topology animation active")
 	}
+	m.topologyTransitions[remoteID] = topologyTransition{from: "direct", to: "known", started: started.Add(-time.Second)}
+	if slices.Contains(m.topologyPeerIDs(), remoteID) || m.topologyHiddenInactiveCount() != 1 {
+		t.Fatal("completed disconnect animation left the participant visible on the default graph")
+	}
+	m.topologyShowHistory = true
+	if !slices.Contains(m.topologyPeerIDs(), remoteID) {
+		t.Fatal("History did not preserve the disconnected participant")
+	}
+	m.topologyShowHistory = false
 	if !slices.Contains(m.peerIDs, remoteID) || m.peers[remoteID].PeerID != remoteID {
 		t.Fatal("hiding the peer altered the local peer registry or session identity")
 	}
@@ -1022,6 +1104,42 @@ func TestTopologyBrailleCanvasDrawsDirectEdges(t *testing.T) {
 	}
 	if !hasBraille {
 		t.Fatalf("Braille canvas did not draw any direct edge pixels:\n%s", view)
+	}
+}
+
+func TestTopologyUnicodeNodesAndRelayEdgesKeepDottedStyle(t *testing.T) {
+	nodeCanvas := newTopologyCanvas(40, 15, false)
+	nodeCanvas.nodeRadius = 6.5
+	nodeCanvas.selectedNodeRadius = 8.5
+	nodeCanvas.drawNode(topologyPoint{x: 20, y: 7}, topologyNode{id: testPeerID(t), state: "direct"}, topologyGreenHex)
+	nodeView := strings.Join(nodeCanvas.render(), "\n")
+	var braille int
+	for _, glyph := range nodeView {
+		if glyph >= 0x2800 && glyph <= 0x28FF {
+			braille++
+		}
+	}
+	if !strings.Contains(nodeView, "●") || braille < 6 {
+		t.Fatalf("Unicode node did not render a dotted circle around its center marker (%d Braille cells):\n%s", braille, nodeView)
+	}
+
+	now := time.Now()
+	var brailleCounts []int
+	for _, kind := range []string{"direct", "relay"} {
+		canvas := newTopologyCanvas(60, 10, false)
+		canvas.animate = false
+		canvas.drawEdge(topologyPoint{x: 5, y: 5}, topologyPoint{x: 54, y: 5}, kind, now, now)
+		view := strings.Join(canvas.render(), "\n")
+		count := 0
+		for _, glyph := range view {
+			if glyph >= 0x2800 && glyph <= 0x28FF {
+				count++
+			}
+		}
+		brailleCounts = append(brailleCounts, count)
+	}
+	if brailleCounts[0] == 0 || brailleCounts[0] != brailleCounts[1] {
+		t.Fatalf("direct and Relay dotted paths should be equally dense, got Braille cell counts %v", brailleCounts)
 	}
 }
 

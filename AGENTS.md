@@ -66,6 +66,7 @@
 ## Terminal frontend
 
 - Keep the Bubble Tea and Lip Gloss terminal frontend in `internal/tui`; do not import terminal UI libraries from the network core.
+- Keep topology drawing, animation, layout, selection, and screen styling in one shared cross-platform renderer for Linux and Windows. Add platform-specific code only for terminal capabilities or operating-system APIs; do not create a Windows-only design. Preserve Linux Unicode and Braille rendering, with ASCII fallback only where needed.
 - Keep no-argument TTY startup in the interactive startup wizard; explicit CLI flags bypass it and headless runs never open it.
 - Keep keyboard navigation primary and manual commands opt-in. Settings may toggle only implemented runtime roles; startup configuration remains read-only. Preserve peer and route selection across snapshots.
 - Persist only confirmed startup settings in the user config directory. Never persist identity key material there; reuse the configured identity path.
@@ -73,6 +74,7 @@
 - Keep the dashboard and command text in English, maintain resize behavior, and distinguish peerstore/routing knowledge from active connections.
 - Keep peer numbering stable within one process, event history bounded, background UI operations context-cancellable, and all peer pings on libp2p Ping.
 - Keep automation and diagnostics independent of PTY and clipboard. Invite input must accept a complete value from a file or stdin; token exports must not overwrite existing files.
+- Recommend Windows Terminal for Windows TUI development and visual review. Preserve basic classic Console Host operation with ASCII fallback; the full Unicode/Braille design is shared with compatible Windows and Linux terminals.
 
 ## Third-party dependencies and licensing
 
