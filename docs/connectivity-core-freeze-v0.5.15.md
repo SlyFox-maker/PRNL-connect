@@ -59,8 +59,32 @@ The current one-to-one Chat stream is a bounded application proof, not a generic
 
 ## Validation results
 
-To be completed in this report after the single final validation cycle. Required commands use the existing persistent Go caches and the sequential resource limits in `AGENTS.md`: full tests, focused Race Detector, vet, module verification, Linux amd64 build, Windows amd64 cross-build, binary format/hash inspection, secret/path audit and `git diff --check`.
+All checks below were executed sequentially with persistent Go caches, `GOMAXPROCS=1`, `GOMEMLIMIT=384MiB`, and `-p 1` where applicable. At preflight, `/` had 22 GiB free, `/tmp` had 3.4 GiB free, available RAM was about 1.2 GiB, and swap had about 5.1 GiB free. The Go toolchain was `go1.27.3-X:nodwarf5 linux/amd64`.
+
+| Check | Result |
+|---|---|
+| Formatting | `gofmt -w cmd/pornaul/main.go cmd/pornaul/help_test.go internal/node/node.go internal/node/node_test.go` passed. |
+| Full Go suite | `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 -count=1 -timeout 900s ./...` passed; `internal/node` took 267.277 seconds. |
+| Targeted Race Detector — protocol, identity, IPC and mapping | `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -race -p 1 -count=1 -timeout 480s ./internal/chat ./internal/control ./internal/coordination ./internal/identity ./internal/invite ./internal/localapi ./internal/portmapping` passed. |
+| Targeted Race Detector — Core integration | `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -race -p 1 -count=1 -timeout 420s -run '^(TestChatProtocolThroughRelayCircuit|TestChatIdentitySurvivesCoreRestartAndRecovery|TestRecoveryAutomaticallyCoordinatesAfterDirectDialFailure|TestRecoveryDialsCircuitWithoutOwnReservation)$' ./internal/node` passed in 190.802 seconds. The long 50-cycle stress test was not rerun. |
+| Static analysis | `GOMAXPROCS=1 GOMEMLIMIT=384MiB go vet -p 1 ./...` passed with no diagnostics. |
+| Module integrity | `GOMAXPROCS=1 GOMEMLIMIT=384MiB go mod verify` reported `all modules verified`. No dependency was added or updated. |
+| License and notice audit | All 120 unique external modules used by project build packages matched exact-version rows in `THIRD_PARTY_NOTICES.md`. 133 notice-linked Go license/NOTICE files matched their exact-version module-cache copies byte-for-byte; 2 separately packaged Windows Terminal license/notice files remain present and documented. No project-level license was found or selected. |
+| Secret/path review | No tracked sensitive-looking filenames, private-key/API-token patterns in the tracked working tree, or matching historical Git diffs were found. Research access files, identity/profile state, registry, logs, caches and binaries remain excluded from Git. |
+| Whitespace | `git diff --check` and `git diff --cached --check` passed. |
+| Linux amd64 | `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=384MiB go build -p 1 -buildvcs=false -trimpath -o ./pornaul ./cmd/pornaul` passed. `file` identifies a statically linked x86-64 ELF; `ldd` reports “not a dynamic executable”. `./pornaul -h` prints `PRNL Connect v0.5.15`. Root output and versioned artifact are byte-identical. |
+| Windows amd64 | `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=384MiB go build -p 1 -buildvcs=false -trimpath -o dist/pornaul-v0.5.15-windows-amd64.exe ./cmd/pornaul` passed. `file`/LLVM identify PE32+ AMD64, Windows console subsystem; only `kernel32.dll` is statically imported. This is a cross-build, not a physical Windows runtime test. |
+
+Both binaries were built from source commit `a8438d3582e2086c008a92fe07d8561e7bfbacd0`; the final documentation-only commit does not change executable code.
+
+| Artifact | Size | SHA-256 |
+|---|---:|---|
+| `/home/sly/PRNL Connect/pornaul` | 42,656,468 bytes | `9ff82c17719728ed6d74f14c2291d4e11ec0a380518b465880d3bfd94aacb587` |
+| `dist/pornaul-v0.5.15-linux-amd64` | 42,656,468 bytes | `9ff82c17719728ed6d74f14c2291d4e11ec0a380518b465880d3bfd94aacb587` |
+| `dist/pornaul-v0.5.15-windows-amd64.exe` | 42,935,808 bytes | `119442b2b8031e79116c8e9fe4545a3974c53bfd9bd135ca6d5280730498bd65` |
+
+`govulncheck`, `osv-scanner` and `go-licenses` were unavailable in the environment. No security scanner was installed and no vulnerability-database result is claimed. The build outputs are ignored by Git. The previous `dist/pornaul-v0.5.14.3-linux-amd64` artifact (42,623,047 bytes) was not overwritten. No physical Windows runtime test, WAN test, SSH connection, VPS2 use, or network setting change was performed.
 
 ## Stage decision
 
-v0.5.15 can serve as a documentation and engineering checkpoint after the listed local checks. It is not a public production release and does not close the known WAN, DCUtR or Windows runtime blockers. v0.5.16 is explicitly development-only throughput/stress research; it requires a separate user task and is not started by this checkpoint.
+v0.5.15 is a locally validated documentation and engineering checkpoint at source commit `a8438d3` with a final documentation commit following it. It is not a public production release and does not close the known WAN, DCUtR or Windows runtime blockers. v0.5.16 is explicitly development-only throughput/stress research; it requires a separate user task and is not started by this checkpoint.

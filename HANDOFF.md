@@ -8,7 +8,10 @@
 - Stage documents: `docs/connectivity-core-freeze-v0.5.15.md`, `docs/architecture/connectivity-core.md`, and `docs/known-issues.md`. Version update is limited to the application/default Core version and its help regression expectation.
 - Keep the DCUtR integration instability and other WAN/platform gaps as explicit release blockers. No SSH, WAN tests, VPS2, network-settings changes, or new network mechanisms are in scope.
 - Resource policy: reuse `go env` persistent caches, at least 5 GB free, check RAM/swap/tmpfs, then execute tests and builds sequentially using `GOMAXPROCS=1 GOMEMLIMIT=384MiB` and `-p 1`. Never delete caches or user profiles.
-- Final gate still required: full suite, focused Race Detector, vet, module verification, Linux/Windows amd64 builds and format/diff/secret checks. Preserve prior versioned artifacts and write only the requested v0.5.15 output names after checking they do not exist.
+- Source checkpoint: `a8438d3582e2086c008a92fe07d8561e7bfbacd0` (`v0.5.15: freeze connectivity core architecture`). The Linux/Windows executables were built from this code state; a subsequent documentation-only commit records the completed verification.
+- Final gate passed: full `go test ./...`; targeted Race Detector across Control, coordination, identity, invites, local IPC, mapping, Chat and four Core/Relay/Recovery integrations; `go vet`; `go mod verify`; Linux/Windows amd64 builds; PE/ELF inspection; exact-version license-copy checks; `git diff --check`; and tracked-path/content-pattern secret review. See the freeze report for exact commands and hashes.
+- Linux outputs: root `pornaul` plus `dist/pornaul-v0.5.15-linux-amd64`. Windows output: `dist/pornaul-v0.5.15-windows-amd64.exe`. Older versioned artifacts remain untouched. Windows is cross-build-only, not native runtime evidence.
+- Work remains on `feature/connectivity-core-freeze`. Do not merge, push, tag, release, or begin v0.5.16 without a separate instruction.
 
 ## v0.5.14.3 manual WAN preparation follow-up (2026-12-03)
 
@@ -36,7 +39,7 @@ Updated 2026-12-03 for v0.5.14.3 P2P Chat & Application Data Proof.
 
 ## Previous v0.5.14.2.3 stage — accepted Windows review
 
-## Current v0.5.14.2.3 stage — accepted; prepare Arch Linux continuation
+## Historical v0.5.14.2.3 stage — accepted; Arch Linux continuation
 
 - The user accepted checkpoint `ed2309199dd7` after manually reviewing the TUI in Windows Terminal and launching the portable launcher with four real local peers. This is user-reported manual validation; no additional connection details are inferred. Keep this stage's scope closed while transferring the accepted source to Arch Linux.
 - Small visual imperfections remain and are explicitly deferred. The acceptance message did not enumerate the individual observations, so do not infer defect descriptions or make extra polish changes. Record any itemized follow-up only when the user supplies it.
@@ -80,7 +83,7 @@ Updated 2026-12-03 for v0.5.14.3 P2P Chat & Application Data Proof.
 
 ## Previous v0.5.14 validation checkpoint
 
-## Current checkout and v0.5.14 validation
+## Historical v0.5.14 validation checkpoint
 
 - Current branch: `feature/connectivity-final-validation`, based on `81a38ff48ea3364f83c32d9e7aa984da638eb87b`.
 - Accepted v0.5.13.6 was fast-forwarded to local `main` and pushed; `main`, `origin/main`, and the validation branch base agree at `81a38ff`. No v0.5.14 code changed. The stage report commit is local only; do not merge, push, or release this validation stage without a separate decision.
