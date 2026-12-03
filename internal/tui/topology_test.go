@@ -169,7 +169,7 @@ func TestTopologySelectionSurvivesTerminalResize(t *testing.T) {
 			ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: fmt.Sprintf("/ip4/203.0.113.%d/udp/%d/quic-v1/p2p/%s", i+1, 4001+i, id)}},
 		})
 	}
-	m := newModel(context.Background(), core, "0.5.14.2.1")
+	m := newModel(context.Background(), core, "0.5.14.2.2")
 	m.setTab(tabTopology)
 	m.moveTopologySelection(5)
 	selected := m.selectedTopology
@@ -198,7 +198,7 @@ func TestTopologySyntheticPeerCountsRemainCircularAndPaged(t *testing.T) {
 					ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: fmt.Sprintf("/ip4/203.0.113.%d/udp/%d/quic-v1/p2p/%s", i%250+1, 4001+i, id)}},
 				})
 			}
-			m := newModel(context.Background(), core, "0.5.14.2.1")
+			m := newModel(context.Background(), core, "0.5.14.2.2")
 			m.setTab(tabTopology)
 			m.topologyAnimations = false
 			resizeTopologyModel(&m, 160, 50)
@@ -267,7 +267,7 @@ func TestTopologyRelayPathUsesAuthenticatedCircuitAndHighlightsSelectedRoute(t *
 		node.PeerSummary{PeerID: relayID, Connected: true, ConnectionType: "Direct", DirectConnections: 1, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: "/ip4/198.51.100.10/udp/4001/quic-v1/p2p/" + relayID.String()}}},
 		node.PeerSummary{PeerID: targetID, Connected: true, ConnectionType: "Relayed", RelayedConnections: 1, RTT: 120 * time.Millisecond, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Relayed", Transport: "QUIC", RemoteAddress: "/ip4/198.51.100.10/udp/4001/quic-v1/p2p/" + relayID.String() + "/p2p-circuit/p2p/" + targetID.String()}}},
 	)
-	m := newModel(context.Background(), core, "0.5.14.2.1")
+	m := newModel(context.Background(), core, "0.5.14.2.2")
 	m.setTab(tabTopology)
 	m.selectedTopology = targetID
 	ids := []peer.ID{relayID, targetID}
@@ -500,11 +500,72 @@ func TestTopologyASCIIAndStaticMode(t *testing.T) {
 		t.Fatalf("ASCII diagonal rendered as a long slash stripe:\n%s", diagonal)
 	}
 	localID, remoteID := testPeerID(t), testPeerID(t)
-	m := newModel(context.Background(), testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true}), "0.5.11.10")
-	m.setTab(tabTopology)
+	core := testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, DirectConnections: 1, ConnectionType: "Direct"})
+	m := newModel(context.Background(), core, "0.5.11.10")
 	m.topologyAnimations = false
+	m.setTab(tabTopology)
+	resizeTopologyModel(&m, 120, 40)
+	legend := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopologyAt(120, time.Now()), "\n"), "")
+	if !strings.Contains(legend, "-- Direct") || !strings.Contains(legend, ".. Relay circuit") || !strings.Contains(legend, ".. Recovery / route candidate") {
+		t.Fatalf("ASCII topology legend contains unsupported glyphs or omits path types:\n%s", legend)
+	}
+	if strings.Contains(legend, "┄┄ Relay circuit") {
+		t.Fatalf("ASCII topology legend still contains the Unicode relay glyph:\n%s", legend)
+	}
 	if cmd := m.topologyTickCmd(); cmd != nil || m.topologyTickPending {
 		t.Fatal("static topology scheduled animation")
+	}
+}
+
+func TestTopologyASCIIDetectionForWindowsTerminals(t *testing.T) {
+	tests := []struct {
+		name        string
+		goos        string
+		override    string
+		hasOverride bool
+		term        string
+		wtSession   string
+		want        bool
+	}{
+		{name: "forced ASCII on Windows Console Host", goos: "windows", override: "1", hasOverride: true, want: true},
+		{name: "explicit Unicode override on Windows Console Host", goos: "windows", override: "0", hasOverride: true, want: false},
+		{name: "classic Windows console defaults to ASCII", goos: "windows", want: true},
+		{name: "Windows Terminal keeps Unicode", goos: "windows", wtSession: "session-id", want: false},
+		{name: "configured Windows terminal keeps Unicode", goos: "windows", term: "xterm-256color", want: false},
+		{name: "dumb terminal uses ASCII", goos: "linux", term: "dumb", want: true},
+		{name: "Unix terminal keeps Unicode by default", goos: "linux", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := topologyASCIIForEnvironment(test.goos, test.override, test.hasOverride, test.term, test.wtSession); got != test.want {
+				t.Fatalf("topologyASCIIForEnvironment() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestTopologyUsesCompactTextAtNarrowStandardWidth(t *testing.T) {
+	t.Setenv("PRNL_TUI_ASCII", "1")
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.14.2.2")
+	m.width, m.height = 80, 24
+	m.topologyAnimations = false
+	m.setTab(tabTopology)
+
+	lines := m.renderTopologyAt(78, time.Now())
+	view := ansiEscapePattern.ReplaceAllString(strings.Join(lines, "\n"), "")
+	for _, want := range []string{
+		"0 known · 0 connected",
+		"No peers known; local node centered.",
+		"Legend  -- Direct  .. Relay  .. Candidate",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("narrow topology view omits %q:\n%s", want, view)
+		}
+	}
+	for i, line := range lines {
+		if width := lipgloss.Width(line); width > 78 {
+			t.Errorf("topology line %d is %d cells at width 78:\n%s", i+1, width, line)
+		}
 	}
 }
 

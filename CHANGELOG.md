@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.14.2.2 — Adaptive TUI & Network Topology (Windows research candidate)
+
+- Update the displayed application version to `0.5.14.2.2`.
+- Add Windows Console Host ASCII fallback, compact tab navigation at narrow widths, and shorter topology copy below 94 columns.
+- Fix Windows clipboard native-memory handling and harden Windows local-control and zero-RTT test cases.
+- Validate real loopback Direct QUIC and Circuit Relay v2 scenarios. No network-core behavior or dependencies changed.
+- Record CMD/PowerShell screenshots, build hashes, verification results, and outstanding Invite Actions/clipboard visual checks in [the Windows stage report](docs/adaptive-tui-windows-v0.5.14.2.2.md).
+
 ## v0.5.14.2.1 — Adaptive TUI & Network Topology (Linux research candidate)
 
 - Update the displayed application version to `0.5.14.2.1`.

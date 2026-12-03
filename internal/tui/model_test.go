@@ -856,10 +856,25 @@ func TestViewAdaptsToSmallTerminal(t *testing.T) {
 
 func TestHeaderKeepsFullPeerIDOutOfTheMainView(t *testing.T) {
 	id := testPeerID(t)
-	m := newModel(context.Background(), testCore(id), "0.5.14.2.1")
+	m := newModel(context.Background(), testCore(id), "0.5.14.2.2")
 	header := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderHeader(100), "\n"), "")
 	if strings.Contains(header, id.String()) || !strings.Contains(header, "LOCAL · ") || !strings.Contains(header, topologySuffixes([]peer.ID{id})[id]) {
 		t.Fatalf("header should show a compact local suffix, with full identity in details/diagnostics:\n%s", header)
+	}
+}
+
+func TestTabsUseCompactNavigationWhenStripWouldClip(t *testing.T) {
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.14.2.2")
+	m.activeTab = tabTopology
+
+	compact := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTabs(78), "\n"), "")
+	if !strings.Contains(compact, "Topology") || !strings.Contains(compact, "6/7") {
+		t.Fatalf("narrow tab strip should identify the active tab and position:\n%s", compact)
+	}
+
+	wide := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTabs(98), "\n"), "")
+	if !strings.Contains(wide, "Settings") || strings.Contains(wide, "6/7") {
+		t.Fatalf("wide tab strip should show all tabs:\n%s", wide)
 	}
 }
 

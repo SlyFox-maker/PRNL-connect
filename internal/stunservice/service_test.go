@@ -32,8 +32,9 @@ func TestBindingProbeUsesSharedPacketSocket(t *testing.T) {
 	if !mapped.IP.Equal(net.IPv4(127, 0, 0, 1)) || mapped.Port != target.Port {
 		t.Fatalf("unexpected mapped endpoint: %s", mapped)
 	}
-	if rtt <= 0 {
-		t.Fatalf("expected positive RTT, got %s", rtt)
+	// The Windows clock may resolve this loopback exchange to zero duration.
+	if rtt < 0 {
+		t.Fatalf("expected non-negative RTT, got %s", rtt)
 	}
 	counts := svc.Counters()
 	if counts.Requests != 1 || counts.Responses != 1 || counts.Probes != 1 || counts.Failures != 0 {

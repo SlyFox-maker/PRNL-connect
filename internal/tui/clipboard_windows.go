@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -28,6 +29,7 @@ var (
 	globalUnlock     = kernel32.NewProc("GlobalUnlock")
 	globalFree       = kernel32.NewProc("GlobalFree")
 	globalSize       = kernel32.NewProc("GlobalSize")
+	rtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
 )
 
 type windowsClipboard struct{}
@@ -61,7 +63,11 @@ func (windowsClipboard) copy(ctx context.Context, value string) error {
 	if ptr == 0 {
 		return errors.New("GlobalLock failed")
 	}
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(units)), units)
+	if err := moveClipboardMemory(ptr, uintptr(unsafe.Pointer(unsafe.SliceData(units))), bytes); err != nil {
+		globalUnlock.Call(handle)
+		return err
+	}
+	runtime.KeepAlive(units)
 	globalUnlock.Call(handle)
 	if result, _, _ := setClipboardData.Call(cfUnicodeText, handle); result == 0 {
 		return errors.New("SetClipboardData failed")
@@ -88,12 +94,25 @@ func (windowsClipboard) paste(ctx context.Context) (string, error) {
 	if bytes < 2 || bytes > 16<<20 {
 		return "", fmt.Errorf("clipboard text size is invalid: %d", bytes)
 	}
-	units := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), int(bytes/2))
+	units := make([]uint16, int(bytes/2))
+	copyBytes := uintptr(len(units) * 2)
+	if err := moveClipboardMemory(uintptr(unsafe.Pointer(unsafe.SliceData(units))), ptr, copyBytes); err != nil {
+		return "", err
+	}
+	runtime.KeepAlive(units)
 	end := 0
 	for end < len(units) && units[end] != 0 {
 		end++
 	}
 	return string(utf16.Decode(units[:end])), nil
+}
+
+func moveClipboardMemory(destination, source, size uintptr) error {
+	if err := rtlMoveMemory.Find(); err != nil {
+		return fmt.Errorf("find RtlMoveMemory: %w", err)
+	}
+	rtlMoveMemory.Call(destination, source, size)
+	return nil
 }
 
 func openWindowsClipboard(ctx context.Context) error {

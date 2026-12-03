@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -535,13 +536,25 @@ func (m model) renderTopologyAt(width int, now time.Time) []string {
 	canvas.drawIndicators()
 
 	lines := []string{
-		headingStyle.Render("NETWORK TOPOLOGY") + mutedStyle.Render(" · YOU centered · "+m.topologyCountsText(len(peerIDs))),
+		headingStyle.Render("NETWORK TOPOLOGY") + mutedStyle.Render(" · YOU centered · "+m.topologyCountsText(len(peerIDs), width)),
 	}
 	if len(peerIDs) == 0 {
-		lines = append(lines, mutedStyle.Render("No other participants are known. Local identity is centered in the graph."))
+		message := "No other participants are known. Local identity is centered in the graph."
+		if width < 94 {
+			message = "No peers known; local node centered."
+		}
+		lines = append(lines, mutedStyle.Render(message))
 	}
 	lines = append(lines, canvas.render()...)
-	lines = append(lines, mutedStyle.Render("Legend  ")+connectedStyle.Render("── Direct")+mutedStyle.Render("  ")+lipgloss.NewStyle().Foreground(colorBlue).Render("┄┄ Relay circuit")+mutedStyle.Render("  ")+warningStyle.Render("·· Recovery / route candidate"))
+	directMark, relayMark, candidateMark := "──", "┄┄", "··"
+	if canvas.ascii {
+		directMark, relayMark, candidateMark = "--", "..", ".."
+	}
+	legend := mutedStyle.Render("Legend  ") + connectedStyle.Render(directMark+" Direct") + mutedStyle.Render("  ") + lipgloss.NewStyle().Foreground(colorBlue).Render(relayMark+" Relay circuit") + mutedStyle.Render("  ") + warningStyle.Render(candidateMark+" Recovery / route candidate")
+	if width < 94 {
+		legend = mutedStyle.Render("Legend  ") + connectedStyle.Render(directMark+" Direct") + mutedStyle.Render("  ") + lipgloss.NewStyle().Foreground(colorBlue).Render(relayMark+" Relay") + mutedStyle.Render("  ") + warningStyle.Render(candidateMark+" Candidate")
+	}
+	lines = append(lines, legend)
 	if m.topologyAnimations && !m.topologyPaused && m.topologyHasActiveEdges(nodes) {
 		lines = append(lines, mutedStyle.Render("Moving dots are decorative connection indicators; they do not represent packet traffic."))
 	} else if m.topologyPaused {
@@ -561,8 +574,11 @@ func topologyGraphHeight(terminalHeight int) int {
 	return clamp(terminalHeight-12, 12, 24)
 }
 
-func (m model) topologyCountsText(visible int) string {
+func (m model) topologyCountsText(visible, width int) string {
 	text := fmt.Sprintf("  %d known · %d connected · local view", m.participantCount(), m.connectedParticipantCount())
+	if width < 94 {
+		text = fmt.Sprintf("  %d known · %d connected", m.participantCount(), m.connectedParticipantCount())
+	}
 	if hidden := m.topologyHiddenInactiveCount(); hidden > 0 {
 		text += fmt.Sprintf(" · %d inactive hidden", hidden)
 	}
@@ -925,7 +941,18 @@ func topologyTransport(info node.PeerSummary) string {
 }
 
 func topologyASCII() bool {
-	return os.Getenv("PRNL_TUI_ASCII") == "1" || strings.EqualFold(os.Getenv("TERM"), "dumb")
+	override, hasOverride := os.LookupEnv("PRNL_TUI_ASCII")
+	return topologyASCIIForEnvironment(runtime.GOOS, override, hasOverride, os.Getenv("TERM"), os.Getenv("WT_SESSION"))
+}
+
+func topologyASCIIForEnvironment(goos, override string, hasOverride bool, term, windowsTerminalSession string) bool {
+	if strings.EqualFold(term, "dumb") || hasOverride && override == "1" {
+		return true
+	}
+	if hasOverride {
+		return false
+	}
+	return goos == "windows" && strings.TrimSpace(term) == "" && strings.TrimSpace(windowsTerminalSession) == ""
 }
 
 func newTopologyCanvas(width, height int, ascii bool) topologyCanvas {

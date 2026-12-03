@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,13 +29,18 @@ func TestSystemClipboardRoundTrip(t *testing.T) {
 			t.Errorf("restore clipboard: %v", err)
 		}
 	})
-	address := "/ip4/127.0.0.1/tcp/4001/p2p/" + testPeerID(t).String()
-	method, err := service.Copy(ctx, address)
-	if err != nil {
-		t.Fatalf("copy system clipboard: %v", err)
+	values := []string{
+		"/ip4/127.0.0.1/tcp/4001/p2p/" + testPeerID(t).String(),
+		"prnlconnect://test/" + strings.Repeat("x", 12<<10),
 	}
-	got, err := service.Paste(ctx)
-	if err != nil || got != address {
-		t.Fatalf("clipboard readback via %s: match=%t, err=%v", method, got == address, err)
+	for _, value := range values {
+		method, err := service.Copy(ctx, value)
+		if err != nil {
+			t.Fatalf("copy system clipboard: %v", err)
+		}
+		got, err := service.Paste(ctx)
+		if err != nil || got != value {
+			t.Fatalf("clipboard readback via %s: match=%t, err=%v", method, got == value, err)
+		}
 	}
 }

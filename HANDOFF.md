@@ -1,16 +1,23 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 during v0.5.14.2.1 Adaptive TUI & Network Topology (Linux).
+Updated 2026-12-02 during v0.5.14.2.2 Adaptive TUI & Network Topology (Windows).
 
-## Current v0.5.14.2.1 stage
+## Current v0.5.14.2.2 stage — review pending
 
-- v0.5.14.2.1 implementation checkpoint: `b00d745262ea05c534ea4f00e1f2cd5d21ca47f1` on `feature/adaptive-tui-linux`, based on `51b7fa94616268382e03f0af66a26cacc65d8878`. The user has authorized a fast-forward integration into `main` and push for this checkpoint. Continue physical Windows validation only after the user switches to Windows; do not begin Windows adaptation on Linux.
-- Linux TUI implementation keeps circular topology in all sizes, adds adaptive pages and concentric layout, full visible IP labels, selected-peer retention through resize, explicit ASCII fallback, and confirmed Direct/Relay edges. Overview is shorter and its scroll is bounded. Core snapshots and connectivity behavior are unchanged.
-- Local real-process coverage: one TUI Bootstrap plus four headless peers connected over loopback QUIC; direct Ping succeeded to all four. A separate three-Core A/B/D setup confirmed one Relay reservation, one circuit, A↔D relayed connection with Direct connections to B, Control synchronization, and bidirectional Ping. Diagnostic setup required an explicit local circuit-address hint for D; this did not trigger changes to Discovery or Recovery.
-- Synthetic layout coverage: 1, 3, 5, 10, 25, 50, and 100 peers, plus six terminal sizes from 40×15 through 160×50. Renderer artifacts are under `docs/artifacts/adaptive-tui-v0.5.14.2.1/`; these are text snapshots, not screenshots.
-- GNOME Terminal ran the TUI, but actual screenshot capture was denied (`AccessDenied: Screenshot is not allowed`); the available import capture saw only a 1×1 Shell overlay. Do not describe the preserved text snapshots as screenshots. Final visual review remains open until the user views the interface.
-- `go test -p 1 ./internal/tui`, `go test -p 1 ./...`, `go vet -p 1 ./...`, Linux amd64 CGO-disabled build, Windows amd64 CGO-disabled cross-build, and `git diff --check` passed with persistent caches and `GOMAXPROCS=1 GOMEMLIMIT=450MiB`. No Race Detector run was needed: no new shared concurrent state or worker was introduced. Windows runtime and Windows CMD/PowerShell adaptation are deferred.
-- Detailed results and limitations are in `docs/adaptive-tui-linux-v0.5.14.2.1.md`. No dependency changed. All task-owned local profiles, test processes, and temporary build outputs were removed; the text snapshots are preserved. Existing DCUtR and NAT/CGNAT release blockers remain.
+- Current branch: `feature/adaptive-tui-windows`, based on the accepted Linux TUI work from `b00d745262ea05c534ea4f00e1f2cd5d21ca47f1`. Do not merge, push, or start v0.5.14.2.3 without separate authorization and completion of this review.
+- Windows TUI changes remain in `internal/tui`; no connectivity-core or protocol behavior changed. Classic Console Host automatically uses ASCII when no Unicode-capable terminal is detected. Narrow tab navigation and compact topology text were corrected for 60- and 80-column layouts.
+- Real Windows captures cover CMD at 40×15, 60×20, 80×24, 100×30, 120×40, and 160×50. A separate real PowerShell 120×40 capture is available. Windows Terminal is not installed. Review `docs/adaptive-tui-windows-v0.5.14.2.2.md` and `docs/artifacts/adaptive-tui-v0.5.14.2.2/`.
+- Direct runtime evidence is loopback-only: one TUI Bootstrap Core plus four peers established direct QUIC connections and passed Ping. A separate three-Core Relay v2 run confirmed reservation, circuit, Control, and bidirectional Ping. No WAN/SSH, VPS2, external STUN, Russian STUN, or host network settings were used.
+- The Windows full test suite passed before the last narrow-layout text changes; the final `internal/tui` package test and `go vet -p 1 ./...` passed afterward. Final CGO-disabled Windows amd64 build: 41,947,648 bytes, SHA-256 `EDC1A3419132FB2B32C5B01724606249CFFBFB51EBF05B671A38476EC91FFA2E`. Final Linux amd64 cross-build: 41,573,947 bytes, SHA-256 `7BC80DCE8291A3780FE42E4A53E9515F6F8FDD8E7CF8005DC6A6D9E3BB1A1BA2`.
+- The user's clipboard contents were not read or replaced. The opt-in native clipboard round-trip test was skipped because it preserves plain Unicode text only, not arbitrary clipboard formats. `C/O/F/V` actions were not exercised. The Invite Actions screenshot remains outstanding because `Y` did not activate the panel through the available key-input paths; do not claim otherwise.
+- Synthetic renderer tests cover large peer populations, but real-window screenshots of the synthetic 10-peer view and a paginated large view are still missing. No synthetic fixture is presented as a live network.
+- TUI process and local test services were stopped. Task-owned profiles remain under the dedicated temporary config root and generated binaries remain under ignored `dist/`. The PowerShell tool's automatic policy rejected the requested deletion command with `blocked by policy`; no alternate deletion path was used. Do not stage or commit these outputs. Existing DCUtR and broad NAT/CGNAT release blockers remain.
+
+## Previous v0.5.14.2.1 Linux TUI stage
+
+- Linux checkpoint `b00d745262ea05c534ea4f00e1f2cd5d21ca47f1` adapted the circular topology graph, adaptive paging, endpoint labels, peer selection, Direct/Relay edges, and concise Overview. It did not change core snapshots or network behavior.
+- Linux local runtime coverage used one TUI Bootstrap and four loopback peers for Direct QUIC/Ping, plus a separate three-Core Relay v2 scenario. Synthetic renderer tests covered 1, 3, 5, 10, 25, 50, and 100 peers. GNOME screenshots were blocked by desktop policy; artifacts in `docs/artifacts/adaptive-tui-v0.5.14.2.1/` are text snapshots, not screenshots.
+- Full Linux-stage details remain in `docs/adaptive-tui-linux-v0.5.14.2.1.md`.
 
 ## Previous v0.5.14.1 stage
 

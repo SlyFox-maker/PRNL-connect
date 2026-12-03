@@ -67,15 +67,25 @@ func TestReadAutomationInputFromStdinPreservesLongUTF8AndFramingNewline(t *testi
 		os.Stdin = oldStdin
 		_ = reader.Close()
 	})
-	if _, err := writer.WriteString(value + "\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	writeDone := make(chan error, 1)
+	go func() {
+		_, writeErr := writer.WriteString(value + "\r\n")
+		closeErr := writer.Close()
+		if writeErr == nil {
+			writeErr = closeErr
+		}
+		writeDone <- writeErr
+	}()
 	got, err := readAutomationInput("-", nil)
+	if err != nil {
+		_ = reader.Close()
+	}
+	writeErr := <-writeDone
 	if err != nil || got != value {
-		t.Fatalf("stdin token changed: equal=%t bytes=%d/%d err=%v", got == value, len(got), len(value), err)
+		t.Fatalf("stdin token changed: equal=%t bytes=%d/%d readErr=%v writeErr=%v", got == value, len(got), len(value), err, writeErr)
+	}
+	if writeErr != nil {
+		t.Fatalf("write stdin test input: %v", writeErr)
 	}
 }
 
@@ -307,7 +317,16 @@ func TestAutomationCLIExportsCandidateUpdateReturnedWithDialFailure(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), update) || !strings.Contains(string(encoded), "candidate freshness expired") || !strings.Contains(string(encoded), outputPath) {
+	var cliResponse struct {
+		Error string `json:"error"`
+		Data  struct {
+			WrittenTo string `json:"written_to"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(encoded, &cliResponse); err != nil {
+		t.Fatalf("CLI did not return valid JSON: %v", err)
+	}
+	if strings.Contains(string(encoded), update) || cliResponse.Error != "candidate freshness expired" || cliResponse.Data.WrittenTo != outputPath {
 		t.Fatalf("CLI JSON lost the error/export metadata or leaked the token: %s", encoded)
 	}
 }

@@ -2269,7 +2269,7 @@ func (m model) bootstrapStatus() string {
 }
 
 func (m model) renderTabs(width int) []string {
-	if width < 58 {
+	if width < 80 {
 		label := fmt.Sprintf("←  %s  →   %d/%d", tabNames[m.activeTab], m.activeTab+1, tabCount)
 		return []string{lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Render(truncateText(label, width)), mutedStyle.Render(strings.Repeat("─", max(1, width-1)))}
 	}
