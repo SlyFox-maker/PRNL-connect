@@ -42,6 +42,17 @@
 - Automation CLI commands must use the running node through local IPC. `daemon start` restores an existing named profile and remains protected by the existing identity lock; it must not create a second host or Recovery worker for that profile.
 - Keep Interactive Invite v1 wire compatibility. Interactive Invite v2 separates session lifetime (90 minutes maximum), each manual action deadline (20 minutes), candidate TTL, and the existing 60-second connectivity check window. Candidate refreshes are separately signed, transcript-bound, sequenced updates; never change timestamps or already-signed messages. If no authenticated shared signaling path exists, document the extra out-of-band update exchange required.
 
+### Development research harness
+
+- Reuse `scripts/research_harness.py` for automated Connectivity/Core studies instead of writing one-off launch, invite, IPC, or cleanup scripts. It supports isolated local runs (`local-suite`), checking already-running named profiles without restarting them (`existing`), a bounded authorized WAN CLI scenario (`wan`), and the existing Linux test-only throughput worker (`wan-stream`).
+- Use temporary profile/config roots for new experiments. The `existing` mode must be read-only for profile state and must never restart the supplied Cores. Do not use production profiles for automated tests.
+- Wait for the harness readiness conditions (IPC, listeners, initialized network monitor, stable generation); do not replace readiness with arbitrary sleeps or extend candidate TTLs. Keep Core readiness distinct from presence of usable invitation candidates.
+- Require authenticated expected Peer ID, actual connection path/transport, Control, and Ping before running an application test. Report application as `SKIPPED` when connectivity was not confirmed.
+- Keep machine-readable output sanitized: do not log raw Invite/Accept/Confirm/Candidate Update values, credentials, Peer IDs, full external addresses, or private identity data. Unknown errors must remain `unknown`; only map errors to a category when the actual code/message supports it.
+- Respect an explicit per-task WAN attempt budget across separate invocations; `wan --attempts` is only a per-invocation cap. Do not repeat a WAN attempt after setup failure unless the authorized budget allows it. `wan-stream` uses test-only code and is not a production protocol.
+- Stop only harness-owned processes and remove only task-owned temporary profiles/artifacts. Preserve user profiles, identities, registries, persistent Go caches, and unrelated processes.
+- For harness checks, run Python with `-B` to avoid `__pycache__`; use disk-backed task-owned temp storage and existing Go caches. Stage instructions and reusable commands are documented in `docs/automated-test-infrastructure-v0.5.16.1.md`.
+
 ## Resource discipline
 
 - Check free space on every filesystem used by the build or tests before resource-intensive work. Do not start resource-intensive builds when the relevant disk filesystem has less than 5 GB free; stop work if space becomes critically low.

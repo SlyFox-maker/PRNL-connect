@@ -58,6 +58,9 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 	if err := parent.Err(); err != nil {
 		return invite.AdvancedInvite{}, err
 	}
+	if err := n.waitForInitialNetworkBaseline(parent); err != nil {
+		return invite.AdvancedInvite{}, fmt.Errorf("wait for initial network baseline: %w", err)
+	}
 	now := time.Now()
 	reachability := n.reachability.snapshot(now)
 	networkGeneration := reachability.NetworkGeneration

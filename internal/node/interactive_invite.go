@@ -612,7 +612,7 @@ func (n *Node) localInteractiveState(now time.Time) (invite.InteractiveCandidate
 func (n *Node) localInteractiveStateContext(ctx context.Context, now time.Time) (invite.InteractiveCandidateState, error) {
 	advanced, err := n.CreateAdvancedInviteContext(ctx)
 	if err != nil {
-		if n.relayDiagnostic {
+		if n.relayDiagnostic && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			diagnostic, diagErr := n.newDiagnosticInteractiveInvite(now)
 			if diagErr == nil {
 				return diagnostic.State, nil

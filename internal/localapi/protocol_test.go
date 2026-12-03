@@ -3,6 +3,7 @@ package localapi
 import (
 	"context"
 	"net"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -121,7 +122,13 @@ func TestLocalAPIRequestDecodeRejectsTrailingJSON(t *testing.T) {
 func TestLocalAPIShutdownCancelsAndJoinsInFlightHandlers(t *testing.T) {
 	started := make(chan struct{})
 	var finished atomic.Bool
-	profileDir := t.TempDir()
+	// Keep the Unix socket pathname short even though Go includes this long
+	// test name in t.TempDir(). The endpoint has a strict OS path-length cap.
+	profileDir, err := os.MkdirTemp(os.TempDir(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(profileDir) })
 	server, err := Listen(profileDir, func(ctx context.Context, _ Request) Response {
 		close(started)
 		<-ctx.Done()

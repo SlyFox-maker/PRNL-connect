@@ -278,6 +278,8 @@ type Node struct {
 	relayPolicyWake      chan struct{}
 	dialSem              chan struct{}
 	networkMonitor       *networkChangeMonitor
+	networkReady         chan struct{}
+	networkReadyOnce     sync.Once
 	relayMu              sync.RWMutex
 	relayService         *relay.Relay
 	relayStats           *relayServiceStats
@@ -568,6 +570,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		reachability:         newReachabilityManager(),
 		natProfiler:          newNATBehaviorProfiler(),
 		networkMonitor:       newNetworkChangeMonitor(nil),
+		networkReady:         make(chan struct{}),
 		dialSem:              make(chan struct{}, 2),
 		relayLimits:          limits,
 		relaySource:          source,
@@ -796,6 +799,37 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 
 // PeerID returns this host's stable libp2p peer ID.
 func (n *Node) PeerID() string { return n.host.ID().String() }
+
+// waitForInitialNetworkBaseline prevents address discovery from starting while
+// the first OS network snapshot can still invalidate its observations.
+func (n *Node) waitForInitialNetworkBaseline(ctx context.Context) error {
+	if n == nil || n.networkMonitor == nil || n.networkReady == nil || n.ctx == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := n.ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-n.networkReady:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-n.ctx.Done():
+		return n.ctx.Err()
+	}
+}
+
+func (n *Node) markInitialNetworkBaselineReady() {
+	if n != nil && n.networkReady != nil {
+		n.networkReadyOnce.Do(func() { close(n.networkReady) })
+	}
+}
 
 // SendChat sends a one-to-one application message and waits for a Chat Protocol ACK.
 func (n *Node) SendChat(ctx context.Context, id peer.ID, payload string) (chat.Message, error) {

@@ -458,12 +458,44 @@ func wanErrorClass(err error) string {
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
-		return "context-canceled"
+		return "context-cancellation"
 	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline-exceeded"
+		return "connection-timeout"
 	}
 	message := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(message, "unsupported interactive session schema"):
+		return "unsupported-version"
+	case strings.Contains(message, "payload is malformed or oversized") || strings.Contains(message, "base64"):
+		return "invalid-encoding"
+	case strings.Contains(message, "expected prnlconnect://session") ||
+		strings.Contains(message, "interactive uri must be") ||
+		strings.Contains(message, "decode interactive") ||
+		strings.Contains(message, "trailing json data") ||
+		strings.Contains(message, "json is not canonical"):
+		return "invalid-wire-format"
+	case strings.Contains(message, "message type does not match"):
+		return "unexpected-message-type"
+	case strings.Contains(message, "signature") || strings.Contains(message, "public key does not match"):
+		return "invalid-signature"
+	case strings.Contains(message, "candidate") &&
+		(strings.Contains(message, "stale") || strings.Contains(message, "fresh") || strings.Contains(message, "expired")):
+		return "candidate-freshness"
+	case strings.Contains(message, "session") &&
+		(strings.Contains(message, "invalid") || strings.Contains(message, "does not match") || strings.Contains(message, "transcript") || strings.Contains(message, "already used")) ||
+		strings.Contains(message, "not bound to this exact invite") ||
+		strings.Contains(message, "no live local v2 invite matches") ||
+		(strings.Contains(message, "candidate update") && strings.Contains(message, "transcript")):
+		return "session-mismatch"
+	case strings.Contains(message, "different network") || strings.Contains(message, "incompatible pornaul network"):
+		return "network-mismatch"
+	case strings.Contains(message, "peer id") || strings.Contains(message, "identity") || strings.Contains(message, "signer"):
+		return "identity-mismatch"
+	case strings.Contains(message, "single line") || strings.Contains(message, "one complete token") ||
+		strings.Contains(message, "trailing whitespace") || strings.Contains(message, "utf-8 bom"):
+		return "input-framing"
+	case strings.Contains(message, "expired"):
+		return "expired-invitation"
 	case strings.Contains(message, "no eligible public candidate"):
 		return "no-eligible-public-candidate"
 	case strings.Contains(message, "authenticated peer connection or request cancellation"):
@@ -471,13 +503,45 @@ func wanErrorClass(err error) string {
 	case strings.Contains(message, "no addresses"):
 		return "no-addresses"
 	case strings.Contains(message, "resource limit") || strings.Contains(message, "0x1002"):
-		return "libp2p-resource-limit"
+		return "resource-limit"
 	case strings.Contains(message, "refused"):
 		return "connection-refused"
 	case strings.Contains(message, "timeout") || strings.Contains(message, "deadline"):
-		return "timeout"
+		return "connection-timeout"
 	default:
-		return "other"
+		return "unknown"
+	}
+}
+
+func TestWANErrorClassStructuredInviteDiagnostics(t *testing.T) {
+	cases := map[string]string{
+		"unsupported interactive session schema 99":                         "unsupported-version",
+		"interactive v2 payload is malformed or oversized":                  "invalid-encoding",
+		"expected prnlconnect://session/v2/<invite>/<payload>":              "invalid-wire-format",
+		"interactive v2 message type does not match its URI":                "unexpected-message-type",
+		"interactive message signature is invalid":                          "invalid-signature",
+		"interactive candidate is stale or expired":                         "candidate-freshness",
+		"candidate update does not bind the exact Invite/Accept transcript": "session-mismatch",
+		"no live local v2 Invite matches this Accept":                       "session-mismatch",
+		"interactive message belongs to an incompatible Pornaul network":    "network-mismatch",
+		"interactive candidate Peer ID does not match its signer":           "identity-mismatch",
+		"interactive v2 session has expired":                                "expired-invitation",
+		"decode interactive Invite v2: invalid character":                   "invalid-wire-format",
+		"context canceled":                     "context-cancellation",
+		"context deadline exceeded":            "connection-timeout",
+		"libp2p stream resource limit reached": "resource-limit",
+		"opaque parser rejection 0x73":         "unknown",
+	}
+	for message, want := range cases {
+		var err error = errors.New(message)
+		if message == "context canceled" {
+			err = context.Canceled
+		} else if message == "context deadline exceeded" {
+			err = context.DeadlineExceeded
+		}
+		if got := wanErrorClass(err); got != want {
+			t.Errorf("wanErrorClass(%q) = %q, want %q", message, got, want)
+		}
 	}
 }
 

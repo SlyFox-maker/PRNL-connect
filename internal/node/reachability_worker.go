@@ -121,6 +121,7 @@ func (n *Node) pollNetworkChange() {
 	}
 	if change.initial {
 		n.refreshCoordinationCandidates()
+		n.markInitialNetworkBaselineReady()
 		return
 	}
 	n.invalidateInteractiveSessions(change.status.Generation)

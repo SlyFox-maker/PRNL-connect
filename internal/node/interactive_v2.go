@@ -104,7 +104,7 @@ func (n *Node) CreateInteractiveInviteV2(ctx context.Context) (string, invite.In
 	var value invite.InteractiveInviteV2
 	if err == nil {
 		value, err = invite.NewInteractiveInviteV2(n.host.Peerstore().PrivKey(n.host.ID()), advanced, n.control.LocalState().Revision, time.Now())
-	} else if n.relayDiagnostic {
+	} else if n.relayDiagnostic && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		legacy, legacyErr := n.newDiagnosticInteractiveInvite(now)
 		if legacyErr != nil {
 			return "", invite.InteractiveSession{}, err

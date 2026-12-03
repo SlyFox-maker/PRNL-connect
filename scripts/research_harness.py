@@ -1,0 +1,1458 @@
+#!/usr/bin/env python3
+"""Bounded development harness for PRNL's real CLI and profile IPC.
+
+The harness never creates a second libp2p host itself. Core processes are
+started through `daemon start`; every operation goes through the Automation
+CLI and the profile-local IPC endpoint. It writes sanitized JSONL only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import platform
+import secrets
+import shlex
+import signal
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+MAX_INVITE_BYTES = 32 * 1024
+MAX_WAN_ATTEMPTS = 3
+TASK_TEMP_ROOT = Path("/var/tmp")
+
+
+def field(value: Any, name: str, default: Any = None) -> Any:
+    if isinstance(value, dict):
+        if name in value:
+            return value[name]
+        folded = name.casefold()
+        for key, item in value.items():
+            if str(key).casefold() == folded:
+                return item
+    return default
+
+
+def classify_error(code: str, message: str) -> str:
+    """Conservative error categorizer; unknown input remains unknown."""
+    text = (code + " " + message).casefold()
+    categories: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("context-cancellation", ("context canceled", "context cancelled", "operation canceled", "request canceled")),
+        ("connection-timeout", ("wait_timeout", "deadline exceeded", "timed out", "connection timeout")),
+        ("resource-limit", ("resource limit", "too many streams", "capacity limit", "limit reached")),
+        ("input-framing", ("single line", "one complete token", "trailing whitespace", "input framing", "utf-8 bom")),
+        ("unsupported-version", ("unsupported interactive session schema", "unsupported version", "unsupported schema")),
+        ("invalid-encoding", ("base64", "illegal base64", "payload is malformed or oversized")),
+        ("invalid-wire-format", ("expected prnlconnect://session", "interactive uri must be", "trailing json data", "json is not canonical")),
+        ("invalid-signature", ("signature", "public key does not match", "signature verification")),
+        ("expired-invitation", ("expired", "deadline expired", "outside the signed invite interaction deadline")),
+        ("candidate-freshness", ("candidate set is stale", "candidate freshness", "fresh endpoint", "remain fresh")),
+        ("session-mismatch", ("session id", "session transcript", "transcript", "no live local v2 invite matches", "not bound to this exact invite")),
+        ("unexpected-message-type", ("message type does not match", "unexpected message type")),
+        ("network-mismatch", ("network id", "different network")),
+        ("identity-mismatch", ("peer id", "identity", "signer", "this node")),
+    )
+    for category, needles in categories:
+        if any(needle in text for needle in needles):
+            return category
+    return "unknown"
+
+
+def safe_error(code: str, message: str) -> dict[str, Any]:
+    raw = message.encode("utf-8", errors="replace")
+    return {
+        "category": classify_error(code, message),
+        "code": code or "unknown",
+        "fingerprint_sha256": hashlib.sha256(raw).hexdigest()[:16],
+        "message_bytes": len(raw),
+    }
+
+
+def validate_token_file(path: Path, expected_prefix: str) -> dict[str, Any]:
+    raw = path.read_bytes()
+    if not raw or len(raw) > MAX_INVITE_BYTES + 1:
+        raise ValueError("token length outside supported bounds")
+    if not raw.endswith(b"\n") or raw.endswith(b"\n\n"):
+        raise ValueError("token file must contain one terminal LF")
+    token = raw[:-1]
+    if b"\r" in token or b"\n" in token or token.startswith(b"\xef\xbb\xbf"):
+        raise ValueError("token framing contains CR, embedded newline, or BOM")
+    try:
+        text = token.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise ValueError("token encoding is not ASCII") from exc
+    if not text.startswith(expected_prefix):
+        raise ValueError("token URI framing or type prefix is invalid")
+    if len(token) > MAX_INVITE_BYTES:
+        raise ValueError("token exceeds protocol maximum")
+    return {"bytes": len(token), "sha256": hashlib.sha256(token).hexdigest()}
+
+
+def create_task_temp(prefix: str) -> Path:
+    TASK_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(TASK_TEMP_ROOT).free < 5 * 1024**3:
+        raise HarnessError("/var/tmp has less than 5 GiB free; refusing the research run", "disk_space_low")
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=TASK_TEMP_ROOT))
+    os.chmod(path, 0o700)
+    return path
+
+
+def local_resource_summary(path: Path) -> dict[str, Any]:
+    root = shutil.disk_usage(path)
+    temp = shutil.disk_usage(TASK_TEMP_ROOT)
+    memory: dict[str, int] = {}
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        for line in meminfo.read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(":")
+            fields = value.split()
+            if key in ("MemAvailable", "SwapFree") and fields:
+                memory[key.casefold() + "_bytes"] = int(fields[0]) * 1024
+    return {"workspace_free_bytes": root.free, "var_tmp_free_bytes": temp.free,
+            "memory": memory, "tmpfs_free_bytes": shutil.disk_usage("/tmp").free}
+
+
+def application_version(executable: Path) -> str:
+    try:
+        output = subprocess.run([str(executable), "help"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 timeout=5, check=False).stdout.decode("utf-8", errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    for line in output.splitlines()[:3]:
+        words = line.split()
+        for word in words:
+            if word.startswith("v") and len(word) > 1 and word[1].isdigit():
+                return word
+    return "unknown"
+
+
+def token_candidate_summary(path: Path) -> dict[str, Any]:
+    """Decode candidate provenance without returning addresses or Peer IDs."""
+    token = path.read_bytes().rstrip(b"\n").decode("ascii")
+    payload = token.rsplit("/", 1)[-1]
+    padding = "=" * ((4 - len(payload) % 4) % 4)
+    document = json.loads(base64.urlsafe_b64decode(payload + padding))
+    state = field(document, "state", {})
+    candidates = field(state, "candidates", []) or []
+    counts: dict[str, dict[str, int]] = {"source": {}, "transport": {}, "family": {}}
+    for candidate in candidates:
+        for group, name in (("source", "source"), ("transport", "transport"), ("family", "family")):
+            value = str(field(candidate, name, "unknown"))
+            counts[group][value] = counts[group].get(value, 0) + 1
+    return {"candidate_count": len(candidates), "candidate_sources": counts["source"],
+            "candidate_transports": counts["transport"], "candidate_families": counts["family"]}
+
+
+class HarnessError(RuntimeError):
+    def __init__(self, message: str, code: str = "harness_error", diagnostic: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.diagnostic = diagnostic
+
+
+class ResearchHarness:
+    def __init__(self, executable: Path, config_root: Path, results: Path, *,
+                 create_config: bool = True, payload_root: Path | None = None) -> None:
+        self.executable = executable.resolve()
+        self.config_root = config_root.resolve()
+        if create_config:
+            self.config_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(self.config_root, 0o700)
+        self.payload_root = (payload_root or self.config_root).resolve()
+        self.payload_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.env = os.environ.copy()
+        self.env["XDG_CONFIG_HOME"] = str(self.config_root)
+        self.results = results
+        self.results.parent.mkdir(parents=True, exist_ok=True)
+        self.run_id = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:12]
+        self.processes: dict[str, subprocess.Popen[bytes]] = {}
+        self.logs: list[Any] = []
+
+    def emit(self, stage: str, status: str, started: float, **details: Any) -> None:
+        record = {
+            "at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "run_id": self.run_id,
+            "stage": stage,
+            "status": status,
+            "duration_ms": max(0, round((time.monotonic() - started) * 1000)),
+            **details,
+        }
+        with self.results.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, ensure_ascii=True, sort_keys=True) + "\n")
+
+    def cli(self, profile: str, args: list[str], timeout: float = 30.0, allow_error: bool = False) -> dict[str, Any]:
+        command = [str(self.executable), *args, "--profile", profile, "--json", "--timeout", f"{timeout:g}s"]
+        try:
+            completed = subprocess.run(command, env=self.env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       timeout=timeout + 3, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise HarnessError("Automation CLI process exceeded its local deadline", "cli_timeout") from exc
+        try:
+            response = json.loads(completed.stdout.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HarnessError("Automation CLI did not return valid structured JSON", "invalid_json_response") from exc
+        if not isinstance(response, dict):
+            raise HarnessError("Automation CLI response was not an object", "invalid_json_response")
+        if completed.returncode != 0 or not field(response, "ok", False):
+            code = str(field(response, "code", "unknown"))
+            message = str(field(response, "error", ""))
+            if allow_error:
+                response["_safe_error"] = safe_error(code, message)
+                return response
+            raise HarnessError("Automation CLI operation failed", code, safe_error(code, message))
+        return response
+
+    def start_core(self, profile: str, mode: str = "local") -> None:
+        log_path = self.config_root / f"{profile}.core.log"
+        log = log_path.open("wb")
+        self.logs.append(log)
+        if mode == "local":
+            listen = ["/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"]
+            options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
+                       "-external-stun-mode", "disabled", "-no-hole-punch", "-relay-diagnostic"]
+        else:
+            listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
+            options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
+                       "-external-stun-mode", "auto", "-external-stun-deny-russian", "-no-hole-punch"]
+        command = [str(self.executable), "daemon", "start", "-profile", profile, "-headless", *options]
+        for address in listen:
+            command.extend(["-listen", address])
+        process = subprocess.Popen(command, env=self.env, stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        self.processes[profile] = process
+
+    def wait_ready(self, profile: str, timeout: float = 30.0) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        generation: Any = None
+        stable_since: float | None = None
+        last_error = ""
+        while time.monotonic() < deadline:
+            process = self.processes.get(profile)
+            if process is not None and process.poll() is not None:
+                raise HarnessError("Core process exited before profile IPC became ready", "core_start_failed")
+            try:
+                response = self.cli(profile, ["status"], timeout=2)
+                snapshot = field(response, "data", {})
+                network = field(snapshot, "network", {})
+                current = field(network, "generation", 0)
+                listeners = field(snapshot, "listeningaddresses", []) or []
+                ready = (field(network, "monitoring", "") == "active" and int(current or 0) > 0
+                         and bool(listeners) and bool(field(snapshot, "controlready", False)))
+                if ready:
+                    if current != generation:
+                        generation = current
+                        stable_since = time.monotonic()
+                    elif stable_since is not None and time.monotonic() - stable_since >= 0.5:
+                        return snapshot
+            except HarnessError as exc:
+                last_error = str(exc)
+            time.sleep(0.15)
+        raise HarnessError("Core readiness conditions were not met before timeout: " + (last_error or "IPC/listener/network generation"), "readiness_timeout")
+
+    def stop_core(self, profile: str) -> bool:
+        started = time.monotonic()
+        process = self.processes.get(profile)
+        try:
+            if process is not None and process.poll() is None:
+                try:
+                    self.cli(profile, ["daemon", "stop"], timeout=5)
+                except HarnessError:
+                    # The exact process object was created by this harness; use
+                    # its normal interrupt path only when profile IPC is gone.
+                    process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    return False
+            return process is None or process.poll() is not None
+        finally:
+            self.emit("cleanup." + profile, "PASS" if process is None or process.poll() is not None else "FAIL", started,
+                      profile_kind="temporary")
+
+
+def peer_id(snapshot: dict[str, Any]) -> str:
+    value = field(snapshot, "peerid", "")
+    return value if isinstance(value, str) else ""
+
+
+def is_connected(snapshot: dict[str, Any], remote: str) -> bool:
+    peers = field(snapshot, "knownpeers", []) or []
+    for item in peers:
+        if field(item, "peerid", "") == remote and bool(field(item, "connected", False)):
+            return True
+    return False
+
+
+def active_path(snapshot: dict[str, Any], remote: str) -> dict[str, str]:
+    peers = field(snapshot, "knownpeers", []) or []
+    for item in peers:
+        if field(item, "peerid", "") != remote:
+            continue
+        conns = field(item, "activeconnections", []) or []
+        if conns:
+            conn = conns[0]
+            return {
+                "connection_type": str(field(conn, "connectiontype", "unknown")),
+                "transport": str(field(conn, "transport", "unknown")),
+            }
+    return {"connection_type": "unknown", "transport": "unknown"}
+
+
+def has_control_record(snapshot: dict[str, Any], remote: str) -> bool:
+    # Snapshot structs use their exported Go field names; PeerRecord itself
+    # uses explicit snake_case JSON tags.
+    return any(field(item, "peer_id", "") == remote for item in (field(snapshot, "PeerRecords", []) or []))
+
+
+def verify_startup_config(snapshot: dict[str, Any], external_mode: str) -> dict[str, Any]:
+    mapping = field(field(snapshot, "portmapping", {}), "mode", "unknown")
+    relay = field(field(snapshot, "relay", {}), "mode", "unknown")
+    stun = field(field(snapshot, "stun", {}), "mode", "unknown")
+    hp = field(field(snapshot, "holepunch", {}), "enabled", None)
+    policy = field(field(snapshot, "externalstun", {}), "policy", {})
+    external = field(policy, "mode", "unknown")
+    deny_russian = bool(field(policy, "denyrussian", False))
+    listeners = field(snapshot, "ListeningAddresses", []) or []
+    has_tcp = any("/tcp/" in str(value) for value in listeners)
+    has_quic = any("/udp/" in str(value) and "/quic-v1" in str(value) for value in listeners)
+    if mapping != "disabled" or relay != "disabled" or stun != "disabled" or hp is not False:
+        raise HarnessError("Core did not apply the requested no-mapping/no-relay/no-STUN/no-hole-punch profile", "startup_config_mismatch")
+    if external != external_mode or (external_mode == "auto" and not deny_russian):
+        raise HarnessError("Core External STUN policy differs from the bounded research configuration", "startup_config_mismatch")
+    if not (has_tcp and has_quic):
+        raise HarnessError("Core did not activate both requested TCP and QUIC listeners", "transport_start_incomplete")
+    return {"port_mapping": mapping, "relay": relay, "distributed_stun": stun,
+            "external_stun": external, "russian_external_stun_denied": deny_russian,
+            "hole_punching_enabled": hp, "tcp_listener_active": has_tcp, "quic_listener_active": has_quic}
+
+
+def run_chat_check(h: ResearchHarness, sender: str, recipient: str, sender_id: str,
+                   recipient_id: str, name: str) -> dict[str, Any]:
+    payload = (f"PRNL-HARNESS-{name}-" + ("x" * 3000)).encode("ascii")
+    input_path = h.payload_root / f"{name}.payload"
+    input_path.write_bytes(payload)
+    os.chmod(input_path, 0o600)
+    start = time.monotonic()
+    send = h.cli(sender, ["chat", "send", recipient_id, "--input", str(input_path)], timeout=20)
+    data = field(send, "data", {})
+    if field(data, "delivery_ack", False) is not True:
+        raise HarnessError("Chat Protocol did not acknowledge delivery", "chat_ack_failed")
+    history = h.cli(recipient, ["chat", "history", sender_id], timeout=8)
+    messages = field(history, "data", []) or []
+    received = [field(item, "payload", "") for item in messages if field(item, "direction", "") == "incoming"]
+    if payload.decode("ascii") not in received:
+        raise HarnessError("Delivered Chat payload was not present at the receiver", "chat_payload_missing")
+    return {"status": "PASS", "duration_ms": round((time.monotonic() - start) * 1000),
+            "payload_bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
+            "delivery_ack": True, "application": "bounded-chat"}
+
+
+def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0) -> dict[str, Any]:
+    prefix = f"cycle-{index:02d}"
+    a, b = prefix + "-a", prefix + "-b"
+    started = time.monotonic()
+    try:
+        h.start_core(a)
+        h.start_core(b)
+        sa, sb = h.wait_ready(a), h.wait_ready(b)
+        config_a = verify_startup_config(sa, "disabled")
+        config_b = verify_startup_config(sb, "disabled")
+        aid, bid = peer_id(sa), peer_id(sb)
+        if not aid or not bid or aid == bid:
+            raise HarnessError("temporary profiles did not create independent identities", "identity_check_failed")
+        h.emit(prefix + ".readiness", "PASS", started, profile_count=2,
+               network_generation_stable=True, listeners_ready=True, control_ready=True,
+               applied_config_a=config_a, applied_config_b=config_b)
+
+        invite_path = h.config_root / f"{prefix}.invite"
+        accept_path = h.config_root / f"{prefix}.accept"
+        create_started = time.monotonic()
+        h.cli(a, ["invite", "create", "v2", "--output", str(invite_path)], timeout=45)
+        invite_meta = validate_token_file(invite_path, "prnlconnect://session/v2/invite/")
+        # Self-accept is intentionally rejected only after the production parser
+        # verifies URI framing, schema, expiry, candidate structure and signature.
+        self_check = h.cli(a, ["invite", "accept", "--input", str(invite_path)], timeout=20, allow_error=True)
+        self_error = field(self_check, "_safe_error", {})
+        self_message = str(field(self_check, "error", ""))
+        self_parsed = "cannot accept an invite created by this node" in self_message.casefold()
+        if not self_parsed:
+            raise HarnessError("locally created Interactive Invite failed its production parser self-check", "invite_self_validation_failed")
+        h.emit(prefix + ".invite_create_validate", "PASS", create_started,
+               invite_bytes=invite_meta["bytes"], invite_sha256=invite_meta["sha256"],
+               self_parser_check="passed-before-expected-identity-rejection", error_category=self_error.get("category", "unknown"))
+
+        accept_started = time.monotonic()
+        h.cli(b, ["invite", "accept", "--input", str(invite_path), "--output", str(accept_path)], timeout=45)
+        accept_meta = validate_token_file(accept_path, "prnlconnect://session/v2/accept/")
+        h.emit(prefix + ".invite_accept", "PASS", accept_started,
+               accept_bytes=accept_meta["bytes"], accept_sha256=accept_meta["sha256"], framing="one-line-ascii")
+
+        import_started = time.monotonic()
+        update_path = h.config_root / f"{prefix}.candidate-update"
+        h.cli(a, ["invite", "connect", "--input", str(accept_path), "--output", str(update_path)], timeout=45)
+        if update_path.exists():
+            update_meta = validate_token_file(update_path, "prnlconnect://session/v2/candidate-update/")
+            h.cli(b, ["invite", "update", "--input", str(update_path)], timeout=20)
+        else:
+            update_meta = None
+        h.emit(prefix + ".candidate_update", "PASS" if update_meta else "SKIPPED", import_started,
+               reason="signed-update-returned-by-Core" if update_meta else "existing candidates passed freshness checks",
+               update_bytes=update_meta["bytes"] if update_meta else 0)
+
+        connectivity_started = time.monotonic()
+        deadline = time.monotonic() + timeout
+        connected_a = connected_b = False
+        control_a = control_b = False
+        while time.monotonic() < deadline:
+            sa = field(h.cli(a, ["status"], timeout=4), "data", {})
+            sb = field(h.cli(b, ["status"], timeout=4), "data", {})
+            connected_a, connected_b = is_connected(sa, bid), is_connected(sb, aid)
+            control_a, control_b = has_control_record(sa, bid), has_control_record(sb, aid)
+            if connected_a and connected_b and control_a and control_b:
+                break
+            time.sleep(0.2)
+        if not (connected_a and connected_b):
+            h.emit(prefix + ".connectivity", "INCONCLUSIVE", connectivity_started,
+                   reason="authenticated peer connection not observed before bounded timeout",
+                   application_status="SKIPPED")
+            return {"cycle": index, "connectivity": "INCONCLUSIVE", "application": "SKIPPED"}
+        if not (control_a and control_b):
+            h.emit(prefix + ".connectivity", "INCONCLUSIVE", connectivity_started,
+                   reason="peer Control record synchronization not confirmed before bounded timeout",
+                   application_status="SKIPPED", connection=active_path(sa, bid)["connection_type"])
+            return {"cycle": index, "connectivity": "INCONCLUSIVE", "application": "SKIPPED"}
+        path = active_path(sa, bid)
+        if path["connection_type"].casefold().startswith("relay"):
+            connection_kind = "relayed"
+        else:
+            connection_kind = "direct"
+        # Control readiness is confirmed by peer registry synchronization and
+        # successful libp2p Ping; no address claims are included in the record.
+        ping_a = h.cli(a, ["ping", bid], timeout=15)
+        ping_b = h.cli(b, ["ping", aid], timeout=15)
+        h.emit(prefix + ".connectivity", "PASS", connectivity_started,
+               expected_peer_authenticated=True, control_synced=True, ping_both_directions=True,
+               ping_rtt_ms=[field(field(ping_a, "data", {}), "rtt_ms", None),
+                            field(field(ping_b, "data", {}), "rtt_ms", None)],
+               connection=connection_kind, **path)
+
+        app_started = time.monotonic()
+        chat_ab = run_chat_check(h, a, b, aid, bid, prefix + "-ab")
+        chat_ba = run_chat_check(h, b, a, bid, aid, prefix + "-ba")
+        h.emit(prefix + ".application", "PASS", app_started, connectivity_dependency="PASS",
+               chat_both_directions=True, payload_each_direction=chat_ab["payload_bytes"],
+               sha256_verified=True, payload_sha256=[chat_ab["sha256"], chat_ba["sha256"]],
+               chat_acknowledged=True)
+        # Production has no general app-data stream. The existing throughput
+        # protocol is compiled only into Go tests and cannot attach to this IPC
+        # daemon; the harness reports that boundary instead of adding a runtime protocol.
+        h.emit(prefix + ".throughput_stream", "SKIPPED", app_started,
+               reason="existing throughput protocol is test-only and not exposed by ordinary Core IPC",
+               production_protocol_added=False)
+        return {"cycle": index, "connectivity": "PASS", "application": "PASS",
+                "connection": connection_kind, "transport": path["transport"]}
+    finally:
+        clean_a = h.stop_core(a)
+        clean_b = h.stop_core(b)
+        if not (clean_a and clean_b):
+            raise HarnessError("one or more harness-started Core processes did not stop cleanly", "cleanup_failed")
+
+
+def local_suite(args: argparse.Namespace) -> int:
+    owned_root = not args.work_dir
+    run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp("prnl-research-v05161-")
+    run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config_root = run_root / "config"
+    results = Path(args.results).resolve()
+    h = ResearchHarness(Path(args.binary), config_root, results)
+    start = time.monotonic()
+    reported_version = args.version if args.version != "auto" else application_version(Path(args.binary).resolve())
+    h.emit("environment", "PASS", start, commit=args.commit, source_state=args.source_state, version=reported_version,
+           binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(),
+           architecture=platform.machine(), config_isolated=True, max_parallel_cores=2,
+           resources=local_resource_summary(Path(args.binary).resolve().parent))
+    failures = 0
+    inconclusive = 0
+    for index in range(1, args.runs + 1):
+        cycle_started = time.monotonic()
+        try:
+            result = run_pair_cycle(h, index, args.connect_timeout)
+            if result["connectivity"] != "PASS" or result["application"] != "PASS":
+                inconclusive += 1
+                h.emit(f"cycle-{index:02d}.result", "INCONCLUSIVE", cycle_started,
+                       connectivity=result["connectivity"], application=result["application"])
+            else:
+                h.emit(f"cycle-{index:02d}.result", "PASS", cycle_started,
+                       connectivity=result["connectivity"], application=result["application"],
+                       connection=result["connection"], transport=result["transport"])
+        except HarnessError as exc:
+            failures += 1
+            h.emit(f"cycle-{index:02d}.result", "FAIL", cycle_started,
+                   error=exc.diagnostic or safe_error(exc.code, str(exc)))
+        except Exception as exc:
+            failures += 1
+            h.emit(f"cycle-{index:02d}.result", "FAIL", cycle_started,
+                   error=safe_error("harness_internal_error", str(exc)))
+    live_processes = [name for name, process in h.processes.items() if process.poll() is None]
+    removed = False
+    for log in h.logs:
+        log.close()
+    final_status = "FAIL" if failures or live_processes else "INCONCLUSIVE" if inconclusive else "PASS"
+    if not args.keep and owned_root and not live_processes:
+        shutil.rmtree(run_root, ignore_errors=True)
+        removed = not run_root.exists()
+    h.emit("local-suite", final_status, start,
+           independent_runs=args.runs, failed_runs=failures, inconclusive_runs=inconclusive,
+           config_root_removed_after_run=removed,
+           leftover_process_count=len(live_processes))
+    if args.keep or not owned_root or live_processes:
+        print(f"Research data retained at {run_root}")
+    return 0 if failures == 0 and inconclusive == 0 and not live_processes else 1
+
+
+def existing_mode(args: argparse.Namespace) -> int:
+    config_root = Path(args.config_root).resolve()
+    if not config_root.is_dir():
+        raise HarnessError("the supplied existing profile config root does not exist", "config_root_missing")
+    scratch = create_task_temp("prnl-existing-check-")
+    h = ResearchHarness(Path(args.binary), config_root, Path(args.results), create_config=False,
+                        payload_root=scratch)
+    start = time.monotonic()
+    try:
+        sa = field(h.cli(args.profile_a, ["status"], timeout=8), "data", {})
+        sb = field(h.cli(args.profile_b, ["status"], timeout=8), "data", {})
+        if peer_id(sa) != args.peer_a or peer_id(sb) != args.peer_b:
+            raise HarnessError("profile identity did not match the supplied expected Peer ID", "identity_mismatch")
+        if not is_connected(sa, args.peer_b) or not is_connected(sb, args.peer_a):
+            h.emit("existing.connectivity", "INCONCLUSIVE", start, reason="expected authenticated connection is not active",
+                   application_status="SKIPPED", cores_restarted=False)
+            return 1
+        h.cli(args.profile_a, ["ping", args.peer_b], timeout=15)
+        h.cli(args.profile_b, ["ping", args.peer_a], timeout=15)
+        chat_ab = run_chat_check(h, args.profile_a, args.profile_b, args.peer_a, args.peer_b, "existing-ab")
+        chat_ba = run_chat_check(h, args.profile_b, args.profile_a, args.peer_b, args.peer_a, "existing-ba")
+        h.emit("existing.application", "PASS", start, identity_verified=True, connected_before_test=True,
+               ping_both_directions=True, chat_sha256_both_directions=True, processes_restarted=False,
+               payload_bytes_each_direction=chat_ab["payload_bytes"])
+        return 0
+    except HarnessError as exc:
+        h.emit("existing", "FAIL", start, error=safe_error(exc.code, str(exc)), processes_restarted=False)
+        return 1
+    except Exception as exc:
+        h.emit("existing", "FAIL", start, error=safe_error("harness_internal_error", str(exc)), processes_restarted=False)
+        return 1
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+class SSHProfileAgent:
+    """A bounded Automation CLI adapter for the one explicitly authorized VM."""
+
+    def __init__(self, host: str, user: str, port: int, key: Path, remote_root: str,
+                 local_binary: Path, timeout: float = 20.0) -> None:
+        self.host, self.user, self.port, self.key = host, user, port, key
+        self.root = remote_root
+        self.binary = remote_root + "/pornaul"
+        self.config = remote_root + "/config"
+        self.local_binary = local_binary
+        self.timeout = timeout
+        self.pids: dict[str, str] = {}
+        self.test_worker = False
+        self.root_created = False
+        self._base = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                      "-o", f"ConnectTimeout={max(3, int(timeout))}", "-i", str(key), "-p", str(port),
+                      f"{user}@{host}"]
+        self._scp_base = ["scp", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                          "-o", f"ConnectTimeout={max(3, int(timeout))}", "-i", str(key), "-P", str(port)]
+
+    def ssh(self, command: str, timeout: float | None = None) -> bytes:
+        try:
+            result = subprocess.run([*self._base, command], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=timeout or self.timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise HarnessError("SSH control request timed out", "ssh_timeout") from exc
+        if result.returncode != 0:
+            raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed")
+        return result.stdout
+
+    def preflight_and_install(self) -> dict[str, Any]:
+        command = (
+            "set -eu; command -v gzip >/dev/null; printf 'ARCH '; uname -m; printf 'ROOT_FREE_KB '; "
+            "df -Pk / | awk 'NR==2 {print $4}'; printf 'TMP_FREE_KB '; "
+            "df -Pk /var/tmp | awk 'NR==2 {print $4}'; "
+            "printf 'TMPFS_FREE_KB '; df -Pk /tmp | awk 'NR==2 {print $4}'; "
+            "printf 'MEM_AVAILABLE_KIB '; awk '/MemAvailable:/ {print $2}' /proc/meminfo; "
+            "printf 'SWAP_FREE_KIB '; awk '/SwapFree:/ {print $2}' /proc/meminfo"
+        )
+        raw = self.ssh(command).decode("ascii", errors="strict")
+        values: dict[str, str] = {}
+        for line in raw.splitlines():
+            key, _, value = line.partition(" ")
+            values[key] = value.strip()
+        if values.get("ARCH") not in ("x86_64", "amd64"):
+            raise HarnessError("Pornaul VM is not Linux amd64; refusing an incompatible binary transfer", "remote_architecture")
+        for key_name in ("ROOT_FREE_KB", "TMP_FREE_KB"):
+            if int(values.get(key_name, "0")) < 5 * 1024 * 1024:
+                raise HarnessError("Pornaul VM has less than 5 GiB free on a filesystem used by the research", "remote_disk_low")
+        if int(values.get("MEM_AVAILABLE_KIB", "0")) < 512 * 1024:
+            raise HarnessError("Pornaul VM has less than 512 MiB available RAM; refusing to start two test Cores", "remote_memory_low")
+        self.ssh("set -eu; test ! -e " + shlex.quote(self.root) + "; mkdir -m 700 " + shlex.quote(self.root) +
+                 "; mkdir -m 700 " + shlex.quote(self.config))
+        self.root_created = True
+        if shutil.which("gzip") is None:
+            raise HarnessError("local gzip is unavailable for the single streamed test-binary transfer", "gzip_unavailable")
+        temporary_binary = self.binary + ".partial"
+        remote_command = ("set -eu; gzip -dc > " + shlex.quote(temporary_binary) +
+                          "; chmod 700 " + shlex.quote(temporary_binary) +
+                          "; mv -- " + shlex.quote(temporary_binary) + " " + shlex.quote(self.binary))
+        producer = subprocess.Popen(["gzip", "-1c", str(self.local_binary)], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert producer.stdout is not None
+        consumer = subprocess.Popen([*self._base, remote_command], stdin=producer.stdout,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        producer.stdout.close()
+        try:
+            _, ssh_stderr = consumer.communicate(timeout=180)
+            _, gzip_stderr = producer.communicate(timeout=5)
+        except subprocess.TimeoutExpired as exc:
+            consumer.kill()
+            producer.kill()
+            consumer.communicate()
+            producer.communicate()
+            raise HarnessError("single compressed binary stream exceeded its 180 second deadline", "binary_transfer_timeout") from exc
+        if consumer.returncode != 0 or producer.returncode != 0:
+            # stderr contents are deliberately excluded from logs; they can contain paths or host details.
+            raise HarnessError("single compressed binary stream failed", "binary_transfer_failed")
+        self.ssh("chmod 700 " + shlex.quote(self.binary))
+        local_hash = hashlib.sha256(self.local_binary.read_bytes()).hexdigest()
+        remote_hash = self.ssh("sha256sum " + shlex.quote(self.binary)).decode("ascii", errors="strict").split()[0]
+        if local_hash != remote_hash:
+            raise HarnessError("transferred Linux binary SHA-256 did not match", "binary_hash_mismatch")
+        return {"architecture": values["ARCH"], "root_free_kib": int(values["ROOT_FREE_KB"]),
+                "var_tmp_free_kib": int(values["TMP_FREE_KB"]),
+                "tmpfs_free_kib": int(values["TMPFS_FREE_KB"]),
+                "memory_available_kib": int(values["MEM_AVAILABLE_KIB"]),
+                "swap_free_kib": int(values["SWAP_FREE_KIB"]), "binary_sha256_match": True}
+
+    def cli(self, profile: str, args: list[str], timeout: float = 30.0, allow_error: bool = False) -> dict[str, Any]:
+        argv = [self.binary, *args, "--profile", profile, "--json", "--timeout", f"{timeout:g}s"]
+        command = "XDG_CONFIG_HOME=" + shlex.quote(self.config) + " " + " ".join(map(shlex.quote, argv))
+        raw = self.ssh(command, timeout=timeout + 3)
+        try:
+            response = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HarnessError("remote Automation CLI did not return structured JSON", "invalid_json_response") from exc
+        if not isinstance(response, dict):
+            raise HarnessError("remote Automation CLI response was not an object", "invalid_json_response")
+        if not field(response, "ok", False):
+            code, message = str(field(response, "code", "unknown")), str(field(response, "error", ""))
+            if allow_error:
+                response["_safe_error"] = safe_error(code, message)
+                return response
+            raise HarnessError("remote Automation CLI operation failed", code, safe_error(code, message))
+        return response
+
+    def start_core(self, profile: str) -> None:
+        listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
+        options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
+                   "-external-stun-mode", "auto", "-external-stun-deny-russian", "-no-hole-punch"]
+        argv = [self.binary, "daemon", "start", "-profile", profile, "-headless", *options]
+        for address in listen:
+            argv += ["-listen", address]
+        pidfile = self.root + "/" + profile + ".pid"
+        logfile = self.root + "/" + profile + ".log"
+        command = ("umask 077; nohup env GOMAXPROCS=1 GOMEMLIMIT=384MiB XDG_CONFIG_HOME=" + shlex.quote(self.config) + " " +
+                   " ".join(map(shlex.quote, argv)) + " >" + shlex.quote(logfile) +
+                   " 2>&1 </dev/null & p=$!; printf '%s\\n' \"$p\" >" + shlex.quote(pidfile) +
+                   "; printf '%s' \"$p\"")
+        pid = self.ssh(command).decode("ascii", errors="strict").strip()
+        if not pid.isdigit():
+            raise HarnessError("remote daemon did not return a process ID", "core_start_failed")
+        self.pids[profile] = pid
+
+    def start_test_worker(self, role: str, workdir: str, token_path: Path) -> str:
+        if role not in ("initiator", "responder"):
+            raise HarnessError("invalid test-agent role", "test_agent_role")
+        self.ssh("umask 077; mkdir -m 700 " + shlex.quote(workdir))
+        remote_token = workdir + "/stream-token.bin"
+        self.copy_to(token_path, remote_token)
+        pidfile = workdir + "/agent.pid"
+        logfile = workdir + "/agent.log"
+        argv = [self.binary, "-test.run=^TestThroughputWANAgent$", "-test.v"]
+        command = ("umask 077; nohup env GOMAXPROCS=1 GOMEMLIMIT=384MiB PRNL_THROUGHPUT_WAN_AGENT=1 "
+                   "PRNL_THROUGHPUT_WAN_ROLE=" + shlex.quote(role) +
+                   " PRNL_THROUGHPUT_WAN_DIR=" + shlex.quote(workdir) + " " +
+                   " ".join(map(shlex.quote, argv)) + " >" + shlex.quote(logfile) +
+                   " 2>&1 </dev/null & p=$!; printf '%s\\n' \"$p\" >" + shlex.quote(pidfile) +
+                   "; printf '%s' \"$p\"")
+        pid = self.ssh(command).decode("ascii", errors="strict").strip()
+        if not pid.isdigit():
+            raise HarnessError("remote test agent did not return a process ID", "test_agent_start_failed")
+        self.pids[workdir] = pid
+        self.test_worker = True
+        return workdir
+
+    def test_worker_status(self, workdir: str) -> dict[str, Any] | None:
+        raw = self.ssh("test -f " + shlex.quote(workdir + "/status.json") + " && cat " +
+                       shlex.quote(workdir + "/status.json") + " || true", timeout=8)
+        if not raw.strip():
+            return None
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HarnessError("remote test agent status is invalid JSON", "test_agent_status_invalid") from exc
+        if not isinstance(value, dict):
+            raise HarnessError("remote test agent status is not an object", "test_agent_status_invalid")
+        return value
+
+    def stop_test_worker(self, workdir: str) -> bool:
+        pid = self.pids.get(workdir)
+        if not pid:
+            return True
+        try:
+            marker = workdir + "/stop"
+            self.ssh("umask 077; printf stop > " + shlex.quote(marker), timeout=8)
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                if not self._is_owned_running(pid):
+                    return True
+                time.sleep(0.3)
+            self._interrupt_owned(pid)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if not self._is_owned_running(pid):
+                    return True
+                time.sleep(0.3)
+            return False
+        except HarnessError:
+            return False
+
+    def wait_ready(self, profile: str, timeout: float = 30.0) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        generation: Any = None
+        stable_since: float | None = None
+        while time.monotonic() < deadline:
+            pid = self.pids.get(profile, "")
+            alive = self.ssh("kill -0 " + shlex.quote(pid) + " 2>/dev/null && echo alive || echo exited").decode().strip()
+            if alive != "alive":
+                raise HarnessError("remote Core exited before profile IPC became ready", "core_start_failed")
+            try:
+                snapshot = field(self.cli(profile, ["status"], timeout=4), "data", {})
+                network = field(snapshot, "network", {})
+                current = field(network, "generation", 0)
+                ready = (field(network, "monitoring", "") == "active" and int(current or 0) > 0
+                         and bool(field(snapshot, "listeningaddresses", []))
+                         and bool(field(snapshot, "controlready", False)))
+                if ready:
+                    if current != generation:
+                        generation, stable_since = current, time.monotonic()
+                    elif stable_since is not None and time.monotonic() - stable_since >= 0.5:
+                        return snapshot
+            except HarnessError:
+                pass
+            time.sleep(0.2)
+        raise HarnessError("remote Core readiness conditions were not met before timeout", "readiness_timeout")
+
+    def copy_to(self, local: Path, remote: str) -> None:
+        result = subprocess.run([*self._scp_base, str(local), f"{self.user}@{self.host}:{remote}"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=60, check=False)
+        if result.returncode != 0:
+            raise HarnessError("bounded invitation file transfer to Pornaul VM failed", "invite_file_transfer_failed")
+
+    def copy_from(self, remote: str, local: Path) -> None:
+        result = subprocess.run([*self._scp_base, f"{self.user}@{self.host}:{remote}", str(local)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=60, check=False)
+        if result.returncode != 0:
+            raise HarnessError("bounded invitation file transfer from Pornaul VM failed", "invite_file_transfer_failed")
+
+    def stop_core(self, profile: str) -> bool:
+        pid = self.pids.get(profile)
+        try:
+            if not pid:
+                return True
+            try:
+                self.cli(profile, ["daemon", "stop"], timeout=5)
+            except HarnessError:
+                self._interrupt_owned(pid)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if not self._is_owned_running(pid):
+                    return True
+                time.sleep(0.2)
+            self._interrupt_owned(pid)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if not self._is_owned_running(pid):
+                    return True
+                time.sleep(0.2)
+            return False
+        except HarnessError:
+            return False
+
+    def _is_owned_running(self, pid: str) -> bool:
+        output = self.ssh("ps -p " + shlex.quote(pid) + " -o args= 2>/dev/null || true").decode("utf-8", errors="replace")
+        if self.test_worker:
+            return self.binary in output and "TestThroughputWANAgent" in output
+        return self.binary in output and "daemon start" in output
+
+    def _interrupt_owned(self, pid: str) -> None:
+        if self._is_owned_running(pid):
+            self.ssh("kill -INT " + shlex.quote(pid) + " 2>/dev/null || true")
+
+    def cleanup_root(self) -> bool:
+        if not self.root_created:
+            return True
+        try:
+            for pid in self.pids.values():
+                if self._is_owned_running(pid):
+                    return False
+            self.ssh("rm -rf -- " + shlex.quote(self.root), timeout=10)
+            self.root_created = False
+            return True
+        except HarnessError:
+            return False
+
+
+def exchange_file(source_agent: Any, destination_agent: Any, source_path: Path,
+                  destination_path: str, transfer_dir: Path) -> dict[str, Any]:
+    if isinstance(destination_agent, SSHProfileAgent):
+        destination_agent.copy_to(source_path, destination_path)
+        copied = transfer_dir / (Path(destination_path).name + ".verified")
+        destination_agent.copy_from(destination_path, copied)
+        if source_path.read_bytes() != copied.read_bytes():
+            raise HarnessError("invitation bytes changed during file exchange", "invite_hash_mismatch")
+        copied.unlink(missing_ok=True)
+    else:
+        copied = transfer_dir / (Path(destination_path).name + ".local")
+        shutil.copyfile(source_path, copied)
+        os.chmod(copied, 0o600)
+        if source_path.read_bytes() != copied.read_bytes():
+            raise HarnessError("invitation bytes changed during file exchange", "invite_hash_mismatch")
+        shutil.move(copied, destination_path)
+    return {"bytes": source_path.stat().st_size - 1,
+            "sha256": hashlib.sha256(source_path.read_bytes().rstrip(b"\n")).hexdigest()}
+
+
+def external_stun_summary(snapshot: dict[str, Any]) -> dict[str, Any]:
+    state = field(snapshot, "ExternalSTUN", {}) or {}
+    observations = field(state, "Observations", []) or []
+    providers = sorted({str(field(item, "Provider", "unknown")) for item in observations})
+    return {"requests": int(field(state, "Requests", 0) or 0),
+            "result": str(field(state, "LastResult", "unknown")),
+            "in_flight": bool(field(state, "InFlight", False)),
+            "observed_provider_names": providers,
+            "observation_count": len(observations)}
+
+
+def validate_raw_invite(path: Path, prefix: str) -> dict[str, Any]:
+    raw = path.read_bytes()
+    if not raw or len(raw) > MAX_INVITE_BYTES:
+        raise HarnessError("test-agent invitation size is outside protocol bounds", "invite_size_invalid")
+    if raw.startswith(b"\xef\xbb\xbf") or any(byte in raw for byte in (b"\r", b"\n")):
+        raise HarnessError("test-agent invitation contains invalid line framing", "input_framing")
+    try:
+        token = raw.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise HarnessError("test-agent invitation is not ASCII", "invalid_encoding") from exc
+    if not token.startswith(prefix):
+        raise HarnessError("test-agent invitation has an unexpected wire prefix", "invalid_wire_format")
+    return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def safe_worker_failure(status: dict[str, Any]) -> dict[str, Any]:
+    allowed = {
+        "context-cancellation", "connection-timeout", "resource-limit", "invalid-encoding",
+        "invalid-wire-format", "unsupported-version", "invalid-signature", "expired-invitation",
+        "candidate-freshness", "session-mismatch", "unexpected-message-type", "network-mismatch",
+        "identity-mismatch", "input-framing", "no-eligible-public-candidate",
+        "cancelled-on-authenticated-peer-or-request", "no-addresses", "connection-refused", "unknown", "",
+    }
+    category = str(field(status, "error_class", "unknown"))
+    return {"stage": str(field(status, "stage", "unknown")),
+            "error_category": category if category in allowed else "unknown"}
+
+
+def local_worker_status(path: Path, process: subprocess.Popen[bytes]) -> dict[str, Any] | None:
+    if not (path / "status.json").is_file():
+        if process.poll() is not None:
+            raise HarnessError("local throughput test worker exited before writing status", "test_agent_exited")
+        return None
+    try:
+        value = json.loads((path / "status.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HarnessError("local throughput worker status is invalid", "test_agent_status_invalid") from exc
+    if not isinstance(value, dict):
+        raise HarnessError("local throughput worker status is not an object", "test_agent_status_invalid")
+    return value
+
+
+def worker_command(agent: Any, workdir: Path | str, transfer_id: str, mib: int) -> None:
+    raw = f"{transfer_id}\n{mib}\n".encode("ascii")
+    if isinstance(agent, SSHProfileAgent):
+        local_file = TASK_TEMP_ROOT / f"prnl-transfer-{transfer_id}.cmd"
+        local_file.write_bytes(raw)
+        os.chmod(local_file, 0o600)
+        try:
+            agent.copy_to(local_file, str(workdir) + "/transfer.txt")
+        finally:
+            local_file.unlink(missing_ok=True)
+    else:
+        target = Path(workdir) / "transfer.txt"
+        target.write_bytes(raw)
+        os.chmod(target, 0o600)
+
+
+def read_transfer_result(agent: Any, workdir: Path | str, transfer_id: str,
+                         process: subprocess.Popen[bytes] | None, timeout: float) -> dict[str, Any]:
+    remote_path = str(workdir) + "/transfer-result-" + transfer_id + ".json" if isinstance(agent, SSHProfileAgent) else Path(workdir) / ("transfer-result-" + transfer_id + ".json")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if isinstance(agent, SSHProfileAgent):
+            raw = agent.ssh("test -f " + shlex.quote(remote_path) + " && cat " + shlex.quote(remote_path) + " || true", timeout=8)
+            if raw.strip():
+                try:
+                    result = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise HarnessError("remote transfer result is invalid JSON", "transfer_result_invalid") from exc
+                if isinstance(result, dict):
+                    return result
+        else:
+            result_path = Path(remote_path)
+            if result_path.exists():
+                try:
+                    result = json.loads(result_path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise HarnessError("local transfer result is invalid JSON", "transfer_result_invalid") from exc
+                if isinstance(result, dict):
+                    return result
+            if process is not None and process.poll() is not None:
+                raise HarnessError("local throughput test worker exited during a transfer", "test_agent_exited")
+        time.sleep(1)
+    raise HarnessError("test-only streaming transfer exceeded its bounded deadline", "transfer_timeout")
+
+
+def summarize_transfer(result: dict[str, Any]) -> dict[str, Any]:
+    safe = {key: field(result, key) for key in (
+        "direction", "size_mib", "bytes_sent", "bytes_received_verified", "duration_ms",
+        "mib_per_second", "sha256", "verified", "connection", "ping_before_ms",
+        "ping_after_ms", "ping_before_error_class", "ping_after_error_class",
+        "control_ok", "external_stun_requests", "cumulative_payload_bytes",
+        "resources_before", "resources_peak", "resources_after") if field(result, key) is not None}
+    if field(result, "error"):
+        safe["error"] = safe_error("throughput_transfer_failed", str(field(result, "error")))
+    if not isinstance(safe.get("connection"), dict):
+        safe["connection"] = {}
+    else:
+        connection = safe["connection"]
+        safe["connection"] = {key: connection[key] for key in ("type", "transports", "ip_families") if key in connection}
+    return safe
+
+
+def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHProfileAgent,
+                transfer_dir: Path, attempt: int, initiator_remote: bool) -> dict[str, Any]:
+    local_profile = f"wan-{attempt:02d}-arch"
+    remote_profile = f"wan-{attempt:02d}-vm"
+    initiator = remote if initiator_remote else local
+    responder = local if initiator_remote else remote
+    initiator_profile = remote_profile if initiator_remote else local_profile
+    responder_profile = local_profile if initiator_remote else remote_profile
+    started = time.monotonic()
+    try:
+        local.start_core(local_profile, mode="wan")
+        remote.start_core(remote_profile)
+        sa = local.wait_ready(local_profile)
+        sb = remote.wait_ready(remote_profile)
+        local_config = verify_startup_config(sa, "auto")
+        remote_config = verify_startup_config(sb, "auto")
+        local.emit(f"wan.attempt-{attempt}.startup", "PASS", started,
+                   arch_config=local_config, pornaul_vm_config=remote_config)
+        local_id, remote_id = peer_id(sa), peer_id(sb)
+        if not local_id or not remote_id or local_id == remote_id:
+            raise HarnessError("WAN profiles did not create separate identities", "identity_check_failed")
+
+        invite_local = transfer_dir / f"wan-{attempt:02d}.invite"
+        accept_local = transfer_dir / f"wan-{attempt:02d}.accept"
+        invite_remote = remote.root + f"/wan-{attempt:02d}.invite"
+        accept_remote = remote.root + f"/wan-{attempt:02d}.accept"
+        update_local = transfer_dir / f"wan-{attempt:02d}.candidate-update"
+        update_remote = remote.root + f"/wan-{attempt:02d}.candidate-update"
+
+        create_path = invite_remote if initiator_remote else str(invite_local)
+        initiator.cli(initiator_profile, ["invite", "create", "v2", "--output", create_path], timeout=60)
+        if initiator_remote:
+            remote.copy_from(invite_remote, invite_local)
+        invite_summary = validate_token_file(invite_local, "prnlconnect://session/v2/invite/")
+        invite_candidates = token_candidate_summary(invite_local)
+        if responder is remote:
+            remote_invite = invite_remote
+            remote.copy_to(invite_local, remote_invite)
+            accept_path = accept_remote
+        else:
+            remote_invite = str(invite_local)
+            accept_path = str(accept_local)
+        responder.cli(responder_profile, ["invite", "accept", "--input", remote_invite,
+                                          "--output", accept_path], timeout=60)
+        if responder is remote:
+            remote.copy_from(accept_remote, accept_local)
+        accept_summary = validate_token_file(accept_local, "prnlconnect://session/v2/accept/")
+        accept_candidates = token_candidate_summary(accept_local)
+        if initiator is remote:
+            remote.copy_to(accept_local, accept_remote)
+            connect_input = accept_remote
+            connect_output = update_remote
+        else:
+            connect_input = str(accept_local)
+            connect_output = str(update_local)
+        initiator.cli(initiator_profile, ["invite", "connect", "--input", connect_input,
+                                          "--output", connect_output], timeout=60)
+        update_exists = False
+        if initiator_remote:
+            present = remote.ssh("test -f " + shlex.quote(update_remote) + " && echo yes || echo no").decode().strip() == "yes"
+            if present:
+                remote.copy_from(update_remote, update_local)
+                update_exists = update_local.exists()
+        else:
+            update_exists = update_local.exists()
+        if update_exists:
+            validate_token_file(update_local, "prnlconnect://session/v2/candidate-update/")
+            if responder is remote:
+                remote.copy_to(update_local, update_remote)
+                responder.cli(responder_profile, ["invite", "update", "--input", update_remote], timeout=30)
+            else:
+                responder.cli(responder_profile, ["invite", "update", "--input", str(update_local)], timeout=30)
+
+        deadline = time.monotonic() + args.connect_timeout
+        connected_local = connected_remote = control_local = control_remote = False
+        while time.monotonic() < deadline:
+            sa = field(local.cli(local_profile, ["status"], timeout=5), "data", {})
+            sb = field(remote.cli(remote_profile, ["status"], timeout=5), "data", {})
+            connected_local = is_connected(sa, remote_id)
+            connected_remote = is_connected(sb, local_id)
+            control_local = has_control_record(sa, remote_id)
+            control_remote = has_control_record(sb, local_id)
+            if connected_local and connected_remote and control_local and control_remote:
+                break
+            time.sleep(0.3)
+        if not (connected_local and connected_remote):
+            local.emit(f"wan.attempt-{attempt}.connectivity", "INCONCLUSIVE", started,
+                       initiator="PornaulVM" if initiator_remote else "Arch", invite_bytes=invite_summary["bytes"],
+                       invite_sha256=invite_summary["sha256"], accept_bytes=accept_summary["bytes"],
+                       accept_sha256=accept_summary["sha256"], reason="authenticated peer connection not observed",
+                       invitation_candidates=invite_candidates, accept_candidates=accept_candidates,
+                       application_status="SKIPPED",
+                       external_stun_ru_denied=True)
+            return {"status": "INCONCLUSIVE", "application": "SKIPPED"}
+        if not (control_local and control_remote):
+            raise HarnessError("Control Protocol state synchronization was not confirmed", "control_sync_failed")
+
+        local_id_expected, remote_id_expected = local_id, remote_id
+        selected = active_path(sa, remote_id_expected)
+        ping_local = local.cli(local_profile, ["ping", remote_id], timeout=20)
+        ping_remote = remote.cli(remote_profile, ["ping", local_id], timeout=20)
+        ping_data_a, ping_data_b = field(ping_local, "data", {}), field(ping_remote, "data", {})
+        ext_at_connected_local = external_stun_summary(sa)
+        ext_at_connected_remote = external_stun_summary(sb)
+
+        app_start = time.monotonic()
+        payload = (f"PRNL-WAN-{attempt}-" + "w" * 3000).encode("ascii")
+        payload_local = transfer_dir / f"wan-{attempt:02d}.payload"
+        payload_local.write_bytes(payload)
+        os.chmod(payload_local, 0o600)
+
+        def chat_one(sender: Any, receiver: Any, sender_profile: str, receiver_profile: str,
+                     sender_id: str, receiver_id: str, direction: str) -> None:
+            if sender is remote:
+                remote_payload = remote.root + f"/wan-{attempt:02d}-{direction}.payload"
+                remote.copy_to(payload_local, remote_payload)
+                send_path = remote_payload
+            else:
+                send_path = str(payload_local)
+            sent = sender.cli(sender_profile, ["chat", "send", receiver_id, "--input", send_path], timeout=30)
+            if field(field(sent, "data", {}), "delivery_ack", False) is not True:
+                raise HarnessError("WAN Chat message was not acknowledged", "chat_ack_failed")
+            history = receiver.cli(receiver_profile, ["chat", "history", sender_id], timeout=10)
+            messages = field(history, "data", []) or []
+            if payload.decode("ascii") not in [field(item, "payload", "") for item in messages if field(item, "direction", "") == "incoming"]:
+                raise HarnessError("WAN Chat payload could not be hash-verified at receiver", "chat_payload_missing")
+
+        chat_one(local, remote, local_profile, remote_profile, local_id, remote_id, "a-to-b")
+        chat_one(remote, local, remote_profile, local_profile, remote_id, local_id, "b-to-a")
+        final_local = field(local.cli(local_profile, ["status"], timeout=5), "data", {})
+        final_remote = field(remote.cli(remote_profile, ["status"], timeout=5), "data", {})
+        ext_after_local = external_stun_summary(final_local)
+        ext_after_remote = external_stun_summary(final_remote)
+        local.emit(f"wan.attempt-{attempt}.connectivity", "PASS", started,
+                   initiator="PornaulVM" if initiator_remote else "Arch", authenticated=True,
+                   control_both_directions=True, ping_both_directions=True,
+                   connection_type=selected["connection_type"], transport=selected["transport"],
+                   invite_bytes=invite_summary["bytes"], invite_sha256=invite_summary["sha256"],
+                   accept_bytes=accept_summary["bytes"], accept_sha256=accept_summary["sha256"],
+                   invitation_candidates=invite_candidates, accept_candidates=accept_candidates,
+                   candidate_update_exchanged=update_exists,
+                   external_stun_ru_denied=True, external_stun_requests_at_connection=[ext_at_connected_local, ext_at_connected_remote],
+                   external_stun_requests_after_application=[ext_after_local, ext_after_remote],
+                   external_requests_stopped_after_connection=(ext_after_local["requests"] == ext_at_connected_local["requests"] and ext_after_remote["requests"] == ext_at_connected_remote["requests"]),
+                   ping_rtt_ms=[field(ping_data_a, "rtt_ms", None), field(ping_data_b, "rtt_ms", None)],
+                   exact_multiaddress_redacted=True)
+        local.emit(f"wan.attempt-{attempt}.application", "PASS", app_start,
+                   chat_both_directions=True, payload_bytes_each_direction=len(payload),
+                   sha256=hashlib.sha256(payload).hexdigest(), p2p_payload_bytes=2 * len(payload),
+                   chat_roundtrip_duration_ms=round((time.monotonic() - app_start) * 1000),
+                   large_stream="SKIPPED", large_stream_reason="ordinary Core exposes bounded Chat only; throughput protocol is test-only")
+        return {"status": "PASS", "application": "PASS", "transport": selected["transport"],
+                "connection_type": selected["connection_type"]}
+    finally:
+        stop_local = local.stop_core(local_profile)
+        stop_remote = remote.stop_core(remote_profile)
+        local.emit(f"wan.attempt-{attempt}.cleanup", "PASS" if stop_local and stop_remote else "FAIL",
+                   started, arch_core_stopped=stop_local, pornaul_vm_core_stopped=stop_remote)
+        if not (stop_local and stop_remote):
+            raise HarnessError("one or more WAN test daemons did not stop cleanly", "cleanup_failed")
+
+
+def wan_throughput_agent(args: argparse.Namespace) -> int:
+    """Use the existing Linux-only _test.go stream protocol for one WAN pair."""
+    scratch = create_task_temp("prnl-wan-stream-v05161-")
+    local_dir = scratch / "arch-agent"
+    local_dir.mkdir(mode=0o700)
+    result_path = Path(args.results).resolve()
+    h = ResearchHarness(Path(args.test_binary), scratch / "unused-config", result_path)
+    run_started = time.monotonic()
+    h.emit("wan_stream.environment", "PASS", run_started, commit=args.commit,
+           source_state=args.source_state,
+           test_binary_sha256=hashlib.sha256(Path(args.test_binary).read_bytes()).hexdigest(),
+           local_architecture=platform.machine(), max_full_connect_attempts=1,
+           protocol="test-only-throughput", russian_external_stun="denied", vps2="not-used",
+           resource_budget_bytes=500 * 1024**2)
+    suffix = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}-stream".encode()).hexdigest()[:10]
+    remote_root = f"/var/tmp/prnl-research-v05161-stream-{suffix}"
+    remote = SSHProfileAgent(args.ssh_host, args.ssh_user, args.ssh_port, Path(args.ssh_key),
+                             remote_root, Path(args.test_binary))
+    remote_dir = remote_root + "/vm-agent"
+    local_log = (scratch / "arch-agent.log").open("wb")
+    local_process: subprocess.Popen[bytes] | None = None
+    token_path = scratch / "stream-token.bin"
+    token_path.write_bytes(secrets.token_bytes(32))
+    os.chmod(token_path, 0o600)
+    local_token_path = local_dir / "stream-token.bin"
+    shutil.copyfile(token_path, local_token_path)
+    os.chmod(local_token_path, 0o600)
+    transfers: list[dict[str, Any]] = []
+    total_payload = 0
+    local_stopped = remote_stopped = False
+    try:
+        preflight = remote.preflight_and_install()
+        h.emit("wan_stream.remote_preflight", "PASS", time.monotonic(), **preflight)
+        remote.start_test_worker("responder", remote_dir, token_path)
+        env = os.environ.copy()
+        env["GOMAXPROCS"] = "1"
+        env["GOMEMLIMIT"] = "384MiB"
+        env["PRNL_THROUGHPUT_WAN_AGENT"] = "1"
+        env["PRNL_THROUGHPUT_WAN_ROLE"] = "initiator"
+        env["PRNL_THROUGHPUT_WAN_DIR"] = str(local_dir)
+        local_process = subprocess.Popen([str(Path(args.test_binary).resolve()),
+                                          "-test.run=^TestThroughputWANAgent$", "-test.v"],
+                                         env=env, stdin=subprocess.DEVNULL, stdout=local_log,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
+        h.emit("wan_stream.workers_started", "PASS", time.monotonic(),
+               independent_test_cores=2, identity_profiles_temporary=True,
+               port_mapping="disabled", relay="disabled", hole_punching="disabled",
+               external_stun="Cloudflare-only test catalog; Russian denied")
+
+        invite_path = local_dir / "invite.uri"
+        invite_sent = accept_sent = update_sent = False
+        invite_meta: dict[str, Any] | None = None
+        accept_meta: dict[str, Any] | None = None
+        invite_candidates: dict[str, Any] = {}
+        accept_candidates: dict[str, Any] = {}
+        update_candidates: dict[str, Any] = {}
+        local_status: dict[str, Any] | None = None
+        remote_status: dict[str, Any] | None = None
+        connection_deadline = time.monotonic() + args.connect_timeout
+        while time.monotonic() < connection_deadline:
+            local_status = local_worker_status(local_dir, local_process)
+            remote_status = remote.test_worker_status(remote_dir)
+            for label, status in (("Arch", local_status), ("PornaulVM", remote_status)):
+                if status is not None:
+                    stage = str(field(status, "stage", "unknown"))
+                    if stage.endswith("-error") or stage in ("connect-failed", "not-direct", "post-connect-validation-failed"):
+                        raise HarnessError(f"{label} test worker stopped at {stage}", "test_agent_connect_failed",
+                                           safe_worker_failure(status))
+            if not invite_sent and local_status and field(local_status, "stage", "") == "invite-ready" and invite_path.exists():
+                invite_meta = validate_raw_invite(invite_path, "prnlconnect://session/v2/invite/")
+                invite_candidates = token_candidate_summary(invite_path)
+                remote_invite = remote_dir + "/invite.uri"
+                remote.copy_to(invite_path, remote_invite)
+                roundtrip = scratch / "invite.roundtrip"
+                remote.copy_from(remote_invite, roundtrip)
+                if roundtrip.read_bytes() != invite_path.read_bytes():
+                    raise HarnessError("WAN test-agent Invite changed during SSH file exchange", "invite_hash_mismatch")
+                roundtrip.unlink(missing_ok=True)
+                invite_sent = True
+                h.emit("wan_stream.invite", "PASS", run_started, bytes=invite_meta["bytes"],
+                       sha256=invite_meta["sha256"], candidates=invite_candidates,
+                       file_exchange_verified=True)
+            remote_accept = remote_dir + "/accept.uri"
+            if invite_sent and not accept_sent and remote_status and field(remote_status, "stage", "") == "accept-ready":
+                local_accept = scratch / "accept.uri"
+                remote.copy_from(remote_accept, local_accept)
+                accept_meta = validate_raw_invite(local_accept, "prnlconnect://session/v2/accept/")
+                accept_candidates = token_candidate_summary(local_accept)
+                local_path_accept = local_dir / "accept.uri"
+                shutil.copyfile(local_accept, local_path_accept)
+                os.chmod(local_path_accept, 0o600)
+                accept_sent = True
+                h.emit("wan_stream.accept", "PASS", run_started, bytes=accept_meta["bytes"],
+                       sha256=accept_meta["sha256"], candidates=accept_candidates,
+                       file_exchange_verified=True)
+            update_path = local_dir / "candidate-update.uri"
+            if accept_sent and not update_sent and update_path.exists():
+                update_candidates = token_candidate_summary(update_path)
+                remote.copy_to(update_path, remote_dir + "/candidate-update.uri")
+                update_sent = True
+                h.emit("wan_stream.candidate_update", "PASS", run_started,
+                       candidates=update_candidates, file_exchange_verified=True)
+            local_connected = local_status is not None and field(local_status, "stage", "") == "connected"
+            remote_connected = remote_status is not None and field(remote_status, "stage", "") == "connected"
+            if local_connected and remote_connected:
+                break
+            time.sleep(0.5)
+        else:
+            raise HarnessError("test-agent Interactive Invite v2 did not establish a connection before its deadline",
+                               "test_agent_connect_timeout")
+
+        assert local_status is not None and remote_status is not None
+        local_connection = field(local_status, "connection", {}) or {}
+        remote_connection = field(remote_status, "connection", {}) or {}
+        local_transports = field(local_connection, "transports", {}) or {}
+        remote_transports = field(remote_connection, "transports", {}) or {}
+        is_direct_quic = (field(local_connection, "type", "") == "Direct" and
+                          field(remote_connection, "type", "") == "Direct" and
+                          sum(local_transports.values()) > 0 and sum(remote_transports.values()) > 0 and
+                          all("quic" in key.casefold() for key in (*local_transports.keys(), *remote_transports.keys())))
+        control_ok = bool(field(local_status, "control_ok", False) and field(remote_status, "control_ok", False))
+        ping_ok = float(field(local_status, "ping_ms", 0) or 0) > 0 and float(field(remote_status, "ping_ms", 0) or 0) > 0
+        if not is_direct_quic or not control_ok or not ping_ok:
+            raise HarnessError("test-agent connection did not satisfy Direct QUIC, Control, and Ping gates",
+                               "test_agent_connectivity_gate_failed")
+        local_stun_at_connect = field(local_status, "external_stun", {}) or {}
+        remote_stun_at_connect = field(remote_status, "external_stun", {}) or {}
+        h.emit("wan_stream.connectivity", "PASS", run_started, connection="Direct",
+               transport="QUIC", control_both_directions=True,
+               ping_ms=[field(local_status, "ping_ms", None), field(remote_status, "ping_ms", None)],
+               external_stun_at_connect=[external_stun_summary({"ExternalSTUN": local_stun_at_connect}),
+                                         external_stun_summary({"ExternalSTUN": remote_stun_at_connect})],
+               invite_candidates=invite_candidates, accept_candidates=accept_candidates,
+               signed_candidate_update_exchanged=update_sent,
+               full_connect_attempts=1)
+
+        current_status = {"Arch": local_status, "PornaulVM": remote_status}
+        for mib in (1, 10, 50, 100):
+            if mib == 50 and any(not item.get("verified") for item in transfers if item.get("size_mib") == 10):
+                break
+            if mib == 100 and any(not item.get("verified") for item in transfers if item.get("size_mib") == 50):
+                break
+            if total_payload + 2 * mib * 1024**2 > 500 * 1024**2:
+                raise HarnessError("next bidirectional size would exceed the authorized 500 MiB payload budget",
+                                   "wan_payload_budget")
+            size_results = []
+            for sender_name, sender, sender_dir, sender_process in (
+                ("Arch", None, local_dir, local_process),
+                ("PornaulVM", remote, remote_dir, None),
+            ):
+                transfer_id = f"v05161-{mib}-{sender_name.lower()}"
+                worker_command(sender, sender_dir, transfer_id, mib)
+                transfer = read_transfer_result(sender, sender_dir, transfer_id, sender_process,
+                                                timeout={1: 120, 10: 180, 50: 300, 100: 600}[mib])
+                summary = summarize_transfer(transfer)
+                summary["size_mib"] = mib
+                summary["sender"] = sender_name
+                summary["verified"] = bool(field(transfer, "verified", False))
+                transfers.append(summary)
+                size_results.append(summary)
+                total_payload += int(field(transfer, "bytes_sent", 0) or 0)
+                h.emit(f"wan_stream.transfer_{mib}mib_{sender_name.lower()}",
+                       "PASS" if summary["verified"] else "FAIL", run_started,
+                       **summary, cumulative_p2p_payload_bytes=total_payload)
+                if not summary["verified"]:
+                    break
+            if len(size_results) != 2 or any(not item["verified"] for item in size_results):
+                break
+            # Query latest status once per size to verify no new external probes after P2P.
+            local_status = local_worker_status(local_dir, local_process)
+            remote_status = remote.test_worker_status(remote_dir)
+            if local_status is None or remote_status is None:
+                raise HarnessError("test-agent status disappeared during streaming measurements", "test_agent_status_missing")
+            current_status = {"Arch": local_status, "PornaulVM": remote_status}
+        final_stun = [field(current_status[name], "external_stun", {}) or {} for name in ("Arch", "PornaulVM")]
+        h.emit("wan_stream.summary", "PASS" if transfers and all(item.get("verified") for item in transfers) else "INCONCLUSIVE",
+               run_started, full_connect_attempts=1, transfers=len(transfers),
+               verified_transfers=sum(bool(item.get("verified")) for item in transfers),
+               total_p2p_payload_bytes=total_payload, total_p2p_payload_mib=round(total_payload / 1024**2, 3),
+               budget_mib=500, external_stun_requests_at_connect=[
+                   field(local_stun_at_connect, "requests", 0), field(remote_stun_at_connect, "requests", 0)],
+               external_stun_requests_after_transfers=[field(item, "requests", 0) for item in final_stun],
+               external_stun_request_counts_unchanged=all(
+                   field(final_stun[i], "requests", 0) == field((local_stun_at_connect, remote_stun_at_connect)[i], "requests", 0)
+                   for i in range(2)))
+        return 0 if transfers and all(item.get("verified") for item in transfers) else 1
+    except HarnessError as exc:
+        h.emit("wan_stream.failure", "INCONCLUSIVE", run_started,
+               error=exc.diagnostic or safe_error(exc.code, str(exc)), application_status="SKIPPED")
+        return 1
+    except Exception as exc:
+        h.emit("wan_stream.failure", "INCONCLUSIVE", run_started,
+               error=safe_error("harness_internal_error", str(exc)), application_status="SKIPPED")
+        return 1
+    finally:
+        if local_process is not None and local_process.poll() is None:
+            try:
+                (local_dir / "stop").write_text("stop", encoding="ascii")
+                os.chmod(local_dir / "stop", 0o600)
+                local_process.wait(timeout=12)
+                local_stopped = True
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    local_process.send_signal(signal.SIGINT)
+                    local_process.wait(timeout=5)
+                    local_stopped = True
+                except (OSError, subprocess.TimeoutExpired):
+                    local_stopped = False
+        elif local_process is None or local_process.poll() is not None:
+            local_stopped = True
+        remote_stopped = remote.stop_test_worker(remote_dir)
+        local_log.close()
+        removed_remote = remote.cleanup_root() if remote_stopped else False
+        h.emit("wan_stream.cleanup", "PASS" if local_stopped and remote_stopped and removed_remote else "FAIL",
+               time.monotonic(), arch_test_worker_stopped=local_stopped,
+               vm_test_worker_stopped=remote_stopped, remote_task_directory_removed=removed_remote)
+        if not getattr(args, "keep", False):
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
+def wan_mode(args: argparse.Namespace) -> int:
+    if args.attempts < 1 or args.attempts > MAX_WAN_ATTEMPTS:
+        raise HarnessError(f"WAN attempts must be between 1 and {MAX_WAN_ATTEMPTS}", "attempt_limit")
+    scratch = create_task_temp("prnl-wan-research-v05161-")
+    local_config = scratch / "config"
+    result_path = Path(args.results).resolve()
+    local = ResearchHarness(Path(args.binary), local_config, result_path)
+    reported_version = args.version if args.version != "auto" else application_version(Path(args.binary).resolve())
+    local.emit("wan.environment", "PASS", time.monotonic(), commit=args.commit, source_state=args.source_state,
+               version=reported_version,
+               binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(),
+               local_architecture=platform.machine(), max_full_connect_attempts=args.attempts,
+               russian_external_stun="denied", vps2="not-used")
+    suffix = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:10]
+    remote_root = f"/var/tmp/prnl-research-v05161-{suffix}"
+    remote = SSHProfileAgent(args.ssh_host, args.ssh_user, args.ssh_port, Path(args.ssh_key),
+                             remote_root, Path(args.binary))
+    try:
+        preflight = remote.preflight_and_install()
+        local.emit("wan.remote_preflight", "PASS", time.monotonic(), **preflight)
+        outcomes = []
+        # Alternate the inviter to avoid repeating one-sided candidate behavior.
+        directions = [False, True, False]
+        for index in range(1, args.attempts + 1):
+            try:
+                outcomes.append(wan_attempt(args, local, remote, scratch, index, directions[index - 1]))
+            except HarnessError as exc:
+                local.emit(f"wan.attempt-{index}.failure", "INCONCLUSIVE", time.monotonic(),
+                           error=exc.diagnostic or safe_error(exc.code, str(exc)), application_status="SKIPPED")
+                outcomes.append({"status": "INCONCLUSIVE", "application": "SKIPPED"})
+            except Exception as exc:
+                local.emit(f"wan.attempt-{index}.failure", "INCONCLUSIVE", time.monotonic(),
+                           error=safe_error("harness_internal_error", str(exc)), application_status="SKIPPED")
+                outcomes.append({"status": "INCONCLUSIVE", "application": "SKIPPED"})
+        local.emit("wan.summary", "PASS" if outcomes and all(item["status"] == "PASS" for item in outcomes) else "INCONCLUSIVE",
+                   time.monotonic(), attempts=args.attempts,
+                   passed=sum(item["status"] == "PASS" for item in outcomes),
+                   inconclusive=sum(item["status"] != "PASS" for item in outcomes),
+                   application_skipped=sum(item.get("application") == "SKIPPED" for item in outcomes))
+        return 0 if outcomes and all(item["status"] == "PASS" for item in outcomes) else 1
+    finally:
+        clean_remote = remote.cleanup_root()
+        local.emit("wan.cleanup", "PASS" if clean_remote else "FAIL", time.monotonic(),
+                   remote_task_directory_removed=clean_remote, local_task_directory_owned=True)
+        if not getattr(args, "keep", False):
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="mode", required=True)
+    local = subs.add_parser("local-suite", help="run isolated local Automation CLI cycles")
+    local.add_argument("--binary", required=True)
+    local.add_argument("--results", required=True)
+    local.add_argument("--work-dir")
+    local.add_argument("--commit", default="unknown")
+    local.add_argument("--source-state", default="working-tree-with-local-changes")
+    local.add_argument("--version", default="auto")
+    local.add_argument("--runs", type=int, default=5)
+    local.add_argument("--connect-timeout", type=float, default=45.0)
+    local.add_argument("--keep", action="store_true")
+    local.set_defaults(func=local_suite)
+    existing = subs.add_parser("existing", help="test only an already running, explicitly named profile pair")
+    existing.add_argument("--binary", required=True)
+    existing.add_argument("--config-root", required=True)
+    existing.add_argument("--results", required=True)
+    existing.add_argument("--profile-a", required=True)
+    existing.add_argument("--peer-a", required=True)
+    existing.add_argument("--profile-b", required=True)
+    existing.add_argument("--peer-b", required=True)
+    existing.set_defaults(func=existing_mode)
+    wan = subs.add_parser("wan", help="run at most three Arch-to-authorized-VM invite attempts")
+    wan.add_argument("--binary", required=True)
+    wan.add_argument("--results", required=True)
+    wan.add_argument("--commit", default="unknown")
+    wan.add_argument("--source-state", default="working-tree-with-local-changes")
+    wan.add_argument("--version", default="auto")
+    wan.add_argument("--ssh-host", required=True)
+    wan.add_argument("--ssh-user", required=True)
+    wan.add_argument("--ssh-port", type=int, default=22)
+    wan.add_argument("--ssh-key", required=True, help="explicit identity file; never read SSH config keys")
+    wan.add_argument("--attempts", type=int, default=3)
+    wan.add_argument("--connect-timeout", type=float, default=90.0)
+    wan.add_argument("--keep", action="store_true")
+    wan.set_defaults(func=wan_mode)
+    stream = subs.add_parser("wan-stream", help="one bounded WAN test-agent run for test-only bulk streaming")
+    stream.add_argument("--test-binary", required=True, help="Linux test binary containing TestThroughputWANAgent")
+    stream.add_argument("--results", required=True)
+    stream.add_argument("--commit", default="unknown")
+    stream.add_argument("--source-state", default="working-tree-with-local-changes")
+    stream.add_argument("--ssh-host", required=True)
+    stream.add_argument("--ssh-user", required=True)
+    stream.add_argument("--ssh-port", type=int, default=22)
+    stream.add_argument("--ssh-key", required=True, help="explicit identity file; never read SSH config keys")
+    stream.add_argument("--connect-timeout", type=float, default=180.0)
+    stream.add_argument("--keep", action="store_true")
+    stream.set_defaults(func=wan_throughput_agent)
+    args = parser.parse_args()
+    if args.mode == "local-suite" and (args.runs < 1 or args.runs > 20 or args.connect_timeout < 5 or args.connect_timeout > 180):
+        parser.error("runs must be 1..20 and connect-timeout must be 5..180 seconds")
+    try:
+        return args.func(args)
+    except HarnessError as exc:
+        print("research harness:", json.dumps(safe_error(exc.code, str(exc)), sort_keys=True), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except HarnessError as exc:
+        print("research harness:", json.dumps(safe_error(exc.code, str(exc)), sort_keys=True), file=sys.stderr)
+        raise SystemExit(1)

@@ -55,6 +55,13 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	baselineCtx, baselineCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := n.waitForInitialNetworkBaseline(baselineCtx); err != nil {
+		baselineCancel()
+		t.Fatalf("initial network baseline was not ready: %v", err)
+	}
+	baselineCancel()
+	baselineGeneration := n.reachability.snapshot(time.Now()).NetworkGeneration
 	now := time.Now()
 	observed, err := multiaddr.NewMultiaddr("/ip4/8.8.8.8/tcp/4101")
 	if err != nil {
@@ -100,7 +107,7 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 		t.Fatalf("collector did not include both fresh Identify and peer-assisted observations: %+v", value.Candidates)
 	}
 	for _, candidate := range value.Candidates {
-		if candidate.Source != "identify" && candidate.Source != "peer-assisted" || candidate.Claim != "observed-unverified" || candidate.NetworkEpoch != 0 {
+		if candidate.Source != "identify" && candidate.Source != "peer-assisted" || candidate.Claim != "observed-unverified" || candidate.NetworkEpoch != baselineGeneration {
 			t.Fatalf("collector changed unverified observation provenance: %+v", candidate)
 		}
 	}
@@ -116,7 +123,7 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 	}) {
 		t.Fatalf("collector altered Identify provenance: %+v", value.Candidates)
 	}
-	n.reachability.setNetworkGeneration(1)
+	n.reachability.setNetworkGeneration(baselineGeneration + 1)
 	if _, err := n.CreateAdvancedInvite(); err == nil || !strings.Contains(err.Error(), "no eligible public candidate") {
 		t.Fatalf("old-generation observation remained eligible: %v", err)
 	}
