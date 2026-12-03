@@ -4,7 +4,7 @@
 
 This is a cross-platform research candidate on `feature/tui-cleanup-polish`. The topology renderer remains shared by Windows and Linux in `internal/tui`; no Windows-only layout or drawing implementation was added. The v0.5.13.4.2 renderer at `e14c0f6` is the visual baseline. The full Unicode/Braille experience is intended for modern compatible terminals, including Windows Terminal. Windows Terminal is the recommended Windows development and review environment. Classic Windows Console Host retains basic operation through ASCII fallback.
 
-The network core, connectivity policy, invite wire formats, and dependencies were not changed. A Windows-only launcher was added outside the Core so double-click starts the TUI in Windows Terminal; direct Core CLI/headless use remains unchanged. This stage performed no network research, SSH, STUN, firewall/router changes, VPS2 access, push, merge, or release.
+The network core, connectivity policy, invite wire formats, and dependencies were not changed. A Windows-only launcher was added outside the Core so double-click starts the TUI in Windows Terminal; direct Core CLI/headless use remains unchanged. No WAN research, SSH, STUN, firewall/router changes, or VPS2 access was performed. Git integration is documented in `HANDOFF.md`.
 
 ## Changes
 
@@ -34,7 +34,7 @@ These screenshots are real captures of task-owned test windows using synthetic i
 | [Overview](artifacts/tui-cleanup-v0.5.14.2.3/fixture-10-overview-current.png) | Synthetic Overview state. |
 | [Peer details](artifacts/tui-cleanup-v0.5.14.2.3/fixture-10-peer-details-current.png) | Synthetic peer detail state. |
 
-The final physical visual review in Windows Terminal and the Linux/Arch Unicode terminal remains for the user. No physical hotkey verification was automated or claimed.
+The user reports manually reviewing the TUI in Windows Terminal and launching the portable launcher with four real local peers, then accepting v0.5.14.2.3. Linux/Arch visual review remains available after returning to that environment. The acceptance message notes that small visual imperfections remain but does not itemize them; they are deferred without inferred fixes. No physical hotkey verification was automated or claimed.
 
 ## Disconnect behavior check
 
@@ -55,6 +55,6 @@ Final portable builds were produced sequentially on Windows with Go 1.27.4, `CGO
 | Linux amd64 cross-build | `dist/v0.5.14.2.3-final4/pornaul-linux-amd64` | 29,786,272 | `0121AB02CEAC0AD2E13DC4209A8418196AA7E7EF2BB98F19D0FF49A005D86C7C` |
 | Windows portable kit | `dist/v0.5.14.2.3-final4/PRNL-connect-windows-portable.zip` | 24,806,602 | `AA17EE794BE068B5DE372E7843F4EFC6A77D7AF3E7C1D1F798C5FAEC17F5F75B` |
 
-The Linux binary is a cross-build, not Linux runtime validation. The Windows build and portable kit were not visually reviewed in Windows Terminal. The portable archive contains 409 entries and the expected Core/launcher, Windows Terminal binaries, `.portable` marker, upstream notices/licenses, and project notices; the upstream Windows Terminal ZIP SHA-256 was checked before packaging. Direct execution of the packaging `.ps1` was denied by the workstation's PowerShell Execution Policy, which was left unchanged; the output was assembled and inspected with built-in PowerShell and `tar` commands. The earlier mixed-format clipboard safety check remains unchanged: native clipboard integration was not run because the current test cannot preserve all existing Windows clipboard formats. No token was viewed, exported, or copied during this stage.
+The Linux binary is a cross-build, not Linux runtime validation. The user has since manually reviewed the Windows Terminal view and launched the portable launcher with four real local peers; this follow-up was reported by the user and was not repeated here. The portable archive contains 409 entries and the expected Core/launcher, Windows Terminal binaries, `.portable` marker, upstream notices/licenses, and project notices; the upstream Windows Terminal ZIP SHA-256 was checked before packaging. Direct execution of the packaging `.ps1` was denied by the workstation's PowerShell Execution Policy, which was left unchanged; the output was assembled and inspected with built-in PowerShell and `tar` commands. The earlier mixed-format clipboard safety check remains unchanged: native clipboard integration was not run because the current test cannot preserve all existing Windows clipboard formats. No token was viewed, exported, or copied during this stage.
 
-The task-owned EXE and Linux output remain under ignored `dist/`. The stage is local only; do not push, merge, release, or start a later roadmap stage.
+The task-owned EXE and Linux output remain under ignored `dist/`. The accepted source is transferred to `main` by fast-forward; no release is made and P2P Chat remains deferred.
