@@ -1,6 +1,20 @@
 # PRNL CONNECT Handoff
 
-## Current checkpoint — v0.5.15 Connectivity Core Feature Freeze (2026-12-03)
+## Current checkpoint — v0.5.16 Data Throughput & Stress Validation (2026-12-03)
+
+- Current branch: `feature/data-throughput-validation`, based on `90423597f3ef2e54545ca05ffd6fe40d71f46cae`.
+- This is development-only research. Production Core remains version `0.5.15`; no production runtime source or dependencies changed. The new Linux-only stream harness exists only in `_test.go` and is opt-in.
+- Loopback TCP/QUIC data transfers verified exact byte counts and SHA-256 acknowledgements through 1 GiB. Maximum observed results: 246.31 MiB/s TCP and 142.24 MiB/s QUIC v1. TCP completed 100 simultaneous streams; QUIC at 100 streams met libp2p's default stream resource limit (`0x1002`) after 7,025,479 bytes of the 10 MiB aggregate. No limits were increased.
+- Local bidirectional, multi-peer, Control/Ping/Chat-under-load, Relay v2, process-kill recovery, graceful recovery, and 10-minute throttled sustained scenarios are recorded in `docs/data-throughput-validation-v0.5.16.md` and sanitized `docs/data-throughput-validation-v0.5.16.jsonl`.
+- Bounded WAN setup was attempted only between Arch and Pornaul VM using new temporary profiles, with Relay/mapping/Hole Punching disabled and Russian STUN denied. Both Advanced Invite generations failed before exchange with no eligible candidate; the app-reported External STUN request count was zero. No WAN connection, Ping, Control sync, or payload transfer occurred; the cancellation source is inconclusive. The worker writes a status file before exit, so its test-process exit code is not evidence of WAN success. No further WAN retry is scheduled.
+- Temporary WAN agents, test binary, and token files were removed from both machines. No user profiles, persistent Go caches, network settings, firewall, or router settings were changed. No VPS2 was used.
+- Resource limits for Go checks: persistent caches `/home/sly/.cache/go-build` and `/home/sly/go/pkg/mod`; use sequential `GOMAXPROCS=1`, `GOMEMLIMIT=384MiB`, and `-p 1`. At final checks, system filesystem had about 22 GiB free and tmpfs about 3.4 GiB free. Never clean persistent caches.
+- Final checks passed sequentially with `GOMAXPROCS=1 GOMEMLIMIT=384MiB`: `go test -p 1 -count=1 ./...` (all packages; `internal/node` 268.307 s), `go vet -p 1 ./...`, and staged `git diff --cached --check`. No production build or cross-build was run because production source/dependencies did not change.
+- This branch is the local v0.5.16 research checkpoint. Verify the working tree is clean after committing. Do not merge, push, tag, release, or start v0.6/Xray without a separate instruction.
+
+## Superseded checkpoint — v0.5.15 Connectivity Core Feature Freeze (2026-12-03)
+
+The following v0.5.15 notes describe the state immediately before the authorized v0.5.16 research task. Their “current branch” and “do not start v0.5.16” statements are historical and superseded by the section above.
 
 - Accepted v0.5.14.3 docs update was committed as `f500190835717fe27818b90d6a213c72f6151e7e`, fast-forwarded to `main`, and pushed. At branch creation, local `main` and `origin/main` matched that commit.
 - Current branch is `feature/connectivity-core-freeze`. v0.5.15 changes are local only; do not merge, push, tag, publish or start v0.5.16 without a separate instruction.
