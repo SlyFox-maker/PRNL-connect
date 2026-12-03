@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.14.3 — P2P Chat & Application Data Proof (research candidate)
+
+- Add `/pornaul/chat/1.0.0` over the existing authenticated and encrypted libp2p Host; one message and its application acknowledgement are exchanged per bounded stream.
+- Use a 4 KiB UTF-8 payload limit, 32 KiB frame cap, 12-second stream deadline, bounded concurrency, peer/global rate limits, bounded duplicate suppression, and bounded in-memory conversations.
+- Add one-to-one Chat tab with unread indicators, Direct/Relay connection state, a separate composer, clipboard/terminal paste, delivery state, and safe display of remote control characters.
+- Add profile-local IPC Automation CLI commands `chat send`, `chat list`, and `chat history`; message contents do not appear in send results or generic diagnostics.
+- Advertise Chat Protocol support in the existing Control State. No dependency, second Host/listener, message persistence, offline queue, Xray, VPN, or multi-hop forwarding is added.
+- See [Chat Protocol 1.0](docs/chat-protocol.md) and the [stage report](docs/p2p-chat-v0.5.14.3.md) for local, bounded WAN, Race Detector, full-suite, vet, and build results. The one tested Direct QUIC WAN path is not general NAT/CGNAT evidence.
+
 ## v0.5.14.2.3 — TUI Cleanup & UX Polish (cross-platform research candidate)
 
 - Final review reduces the shared Unicode node size by about one third, keeps selected nodes the same size, removes the second selection ring, and shows only peer number and a known IP beside each node. The local node uses a known local listener IP without calling it external; unknown IP labels are omitted.

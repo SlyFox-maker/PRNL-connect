@@ -36,6 +36,7 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	"github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/invite"
@@ -234,6 +235,7 @@ type RouteSummary struct {
 // Node wraps a libp2p host, its DHT, and its discovery workers.
 type Node struct {
 	host                 host.Host
+	chat                 *chat.Service
 	configuredListen     []string
 	control              *control.Service
 	dht                  *dht.IpfsDHT
@@ -594,6 +596,9 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		if cleanupHost && n.holePunchLocal != nil {
 			_ = n.holePunchLocal.Close()
 		}
+		if cleanupHost && n.chat != nil {
+			_ = n.chat.Close()
+		}
 		if cleanupHost && n.stun != nil {
 			_ = n.stun.Close()
 		}
@@ -654,10 +659,15 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	version := options.Version
 	if version == "" {
-		version = "0.5.13.5"
+		version = "0.5.14.3"
 	}
 	n.control = control.New(h, version, roles)
-	n.control.AddSupport([]string{"connection-coordination-v1"}, []string{string(coordination.ProtocolID)})
+	n.control.AddSupport([]string{"connection-coordination-v1", "p2p-chat-v1"}, []string{string(coordination.ProtocolID), string(chat.ProtocolID)})
+	n.chat, err = chat.New(ctx, h, n.Connect)
+	if err != nil {
+		_ = pornaulDHT.Close()
+		return nil, fmt.Errorf("start Pornaul Chat Protocol: %w", err)
+	}
 	if sockets, socketErr := quicSockets.packetConns(h); socketErr == nil {
 		for _, socket := range sockets {
 			if address, err := manet.FromNetAddr(socket.LocalAddr()); err == nil {
@@ -786,6 +796,45 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 
 // PeerID returns this host's stable libp2p peer ID.
 func (n *Node) PeerID() string { return n.host.ID().String() }
+
+// SendChat sends a one-to-one application message and waits for a Chat Protocol ACK.
+func (n *Node) SendChat(ctx context.Context, id peer.ID, payload string) (chat.Message, error) {
+	if n == nil || n.chat == nil {
+		return chat.Message{}, errors.New("Chat Protocol is unavailable")
+	}
+	return n.chat.Send(ctx, id, payload)
+}
+
+// ChatConversations returns metadata only; message contents require ChatHistory.
+func (n *Node) ChatConversations() []chat.Conversation {
+	if n == nil || n.chat == nil {
+		return nil
+	}
+	return n.chat.Conversations()
+}
+
+// ChatHistory returns the bounded in-memory history for one conversation.
+func (n *Node) ChatHistory(id peer.ID) []chat.Message {
+	if n == nil || n.chat == nil {
+		return nil
+	}
+	return n.chat.History(id)
+}
+
+// MarkChatRead clears the local unread count for one conversation.
+func (n *Node) MarkChatRead(id peer.ID) {
+	if n != nil && n.chat != nil {
+		n.chat.MarkRead(id)
+	}
+}
+
+// ChatEvents returns bounded, payload-free events for the interactive frontend.
+func (n *Node) ChatEvents() <-chan chat.Event {
+	if n == nil || n.chat == nil {
+		return nil
+	}
+	return n.chat.Events()
+}
 
 // ControlState requests the latest validated control declaration from a connected peer.
 func (n *Node) ControlState(ctx context.Context, id peer.ID) (control.State, error) {
@@ -1305,6 +1354,11 @@ func (n *Node) Close() error {
 	}
 	n.closeOnce.Do(func() {
 		n.cancel()
+		if n.chat != nil {
+			if err := n.chat.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close Chat Protocol: %w", err))
+			}
+		}
 		n.interactiveMu.Lock()
 		n.interactiveClosing = true
 		n.interactiveMu.Unlock()

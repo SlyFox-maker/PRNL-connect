@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/localapi"
@@ -31,16 +32,18 @@ func (e *automationExitError) Error() string { return e.err.Error() }
 func (e *automationExitError) Unwrap() error { return e.err }
 
 type automationOptions struct {
-	profile string
-	input   string
-	output  string
-	json    bool
-	timeout time.Duration
+	profile    string
+	input      string
+	output     string
+	message    string
+	messageSet bool
+	json       bool
+	timeout    time.Duration
 }
 
 func isAutomationCommand(value string) bool {
 	switch value {
-	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "nat-profile", "events", "stun":
+	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "nat-profile", "events", "stun", "chat":
 		return true
 	default:
 		return false
@@ -76,6 +79,38 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 				}
 			}
 			return ok(connected)
+		case "chat.list":
+			if len(args) != 0 {
+				return failure("usage", errors.New("chat list does not accept arguments"))
+			}
+			return ok(core.ChatConversations())
+		case "chat.history":
+			if len(args) != 1 {
+				return failure("usage", errors.New("chat history requires one Peer ID"))
+			}
+			id, err := peer.Decode(args[0])
+			if err != nil {
+				return failure("invalid_peer_id", err)
+			}
+			return ok(core.ChatHistory(id))
+		case "chat.send":
+			if len(args) != 1 {
+				return failure("usage", errors.New("chat send requires one Peer ID and --message TEXT or --input FILE|-"))
+			}
+			id, err := peer.Decode(args[0])
+			if err != nil {
+				return failure("invalid_peer_id", err)
+			}
+			if err := p2pchat.ValidatePayload(request.Input); err != nil {
+				return failure("invalid_message", err)
+			}
+			message, err := core.SendChat(ctx, id, request.Input)
+			if err != nil {
+				response := failure("chat_send_failed", err)
+				response.Data = chatMessageResult(message)
+				return response
+			}
+			return ok(chatMessageResult(message))
 		case "connect", "disconnect", "ping":
 			if len(args) != 1 {
 				return failure("usage", fmt.Errorf("%s requires one Peer ID", request.Command))
@@ -367,6 +402,21 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 		return &automationExitError{code: 2, err: err}
 	}
 	request := localapi.Request{Command: requestCommand, Args: positional, TimeoutMS: int(options.timeout / time.Millisecond)}
+	if options.messageSet && requestCommand != "chat.send" {
+		return &automationExitError{code: 2, err: errors.New("--message is only valid for chat send")}
+	}
+	if options.input != "" && requestCommand != "chat.send" && !strings.HasPrefix(requestCommand, "invite.") {
+		return &automationExitError{code: 2, err: errors.New("--input is only valid for chat send and invitation commands")}
+	}
+	if options.output != "" && !strings.HasPrefix(requestCommand, "invite.") {
+		return &automationExitError{code: 2, err: errors.New("--output is only valid for invitation commands")}
+	}
+	if requestCommand == "chat.send" {
+		request.Input, err = readChatInput(options.input, options.message, options.messageSet)
+		if err != nil {
+			return &automationExitError{code: 2, err: err}
+		}
+	}
 	if strings.HasPrefix(requestCommand, "invite.") && requestCommand != "invite.create" {
 		request.Input, err = readAutomationInput(options.input, positional)
 		if err != nil {
@@ -377,6 +427,10 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 	if requestCommand == "wait.peer-connected" {
 		request.Args = positional
 	}
+	displayCommand := command
+	if command == "chat" && len(commandArgs) > 0 {
+		displayCommand += " " + commandArgs[0]
+	}
 	response, err := localapi.Call(ctx, profileDir, request)
 	if err != nil {
 		code := 3
@@ -385,7 +439,7 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 		}
 		if options.json {
 			response := localapi.Response{Version: localapi.ProtocolVersion, OK: false, Code: map[int]string{3: "daemon_unavailable", 5: "timeout"}[code], Error: err.Error()}
-			printAutomationResponse(response, options, command)
+			printAutomationResponse(response, options, displayCommand)
 			return &automationExitError{code: code, err: err, printed: true}
 		}
 		return &automationExitError{code: code, err: err}
@@ -394,16 +448,16 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 		return &automationExitError{code: 4, err: err}
 	}
 	if !response.OK {
-		printAutomationResponse(response, options, command)
+		printAutomationResponse(response, options, displayCommand)
 		code := 4
 		if response.Code == "wait_timeout" {
 			code = 5
-		} else if response.Code == "usage" || response.Code == "invalid_peer_id" || response.Code == "invalid_limit" {
+		} else if response.Code == "usage" || response.Code == "invalid_peer_id" || response.Code == "invalid_limit" || response.Code == "invalid_message" {
 			code = 2
 		}
 		return &automationExitError{code: code, err: errors.New(response.Error), printed: true}
 	}
-	printAutomationResponse(response, options, command)
+	printAutomationResponse(response, options, displayCommand)
 	return nil
 }
 
@@ -494,7 +548,7 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 			options.json = true
 		case value == "--human":
 			options.json = false
-		case value == "--profile" || value == "--input" || value == "--output" || value == "--timeout":
+		case value == "--profile" || value == "--input" || value == "--output" || value == "--timeout" || value == "--message":
 			if index+1 >= len(values) {
 				return options, nil, fmt.Errorf("%s requires a value", value)
 			}
@@ -512,6 +566,9 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 					return options, nil, fmt.Errorf("--timeout must be between 1ms and %s", localapi.MaxRequestTimeout)
 				}
 				options.timeout = duration
+			case "--message":
+				options.message = values[index]
+				options.messageSet = true
 			}
 		case strings.HasPrefix(value, "--"):
 			return options, nil, fmt.Errorf("unknown automation option %q", value)
@@ -565,6 +622,30 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 		}
 		return "stun." + args[0], nil, nil
 	}
+	if command == "chat" {
+		if len(args) == 0 {
+			return "", nil, errors.New("usage: chat send|list|history")
+		}
+		switch args[0] {
+		case "list":
+			if len(args) != 1 {
+				return "", nil, errors.New("usage: chat list")
+			}
+			return "chat.list", nil, nil
+		case "history":
+			if len(args) != 2 {
+				return "", nil, errors.New("usage: chat history <peer-id>")
+			}
+			return "chat.history", args[1:], nil
+		case "send":
+			if len(args) != 2 {
+				return "", nil, errors.New("usage: chat send <peer-id> --message TEXT|--input FILE|-")
+			}
+			return "chat.send", args[1:], nil
+		default:
+			return "", nil, fmt.Errorf("unknown chat command %q", args[0])
+		}
+	}
 	if command == "wait" {
 		if len(args) != 2 || args[0] != "peer-connected" {
 			return "", nil, errors.New("usage: wait peer-connected <Peer-ID>")
@@ -583,6 +664,44 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	default:
 		return "", nil, fmt.Errorf("unknown automation command %q", command)
 	}
+}
+
+func chatMessageResult(message p2pchat.Message) map[string]any {
+	return map[string]any{"peer_id": message.PeerID, "message_id": message.ID, "status": message.Status, "timestamp": message.Timestamp, "delivery_ack": message.Status == "delivered"}
+}
+
+func readChatInput(input, message string, messageSet bool) (string, error) {
+	if messageSet && input != "" {
+		return "", errors.New("use either --message or --input, not both")
+	}
+	if messageSet {
+		if err := p2pchat.ValidatePayload(message); err != nil {
+			return "", err
+		}
+		return message, nil
+	}
+	if input == "" {
+		return "", errors.New("provide chat text with --message TEXT or --input FILE|-")
+	}
+	var reader io.Reader
+	if input == "-" {
+		reader = io.LimitReader(os.Stdin, p2pchat.MaxPayloadBytes+1)
+	} else {
+		file, err := os.Open(input)
+		if err != nil {
+			return "", fmt.Errorf("open chat input: %w", err)
+		}
+		defer file.Close()
+		reader = io.LimitReader(file, p2pchat.MaxPayloadBytes+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return "", fmt.Errorf("read chat input: %w", err)
+	}
+	if err := p2pchat.ValidatePayload(string(data)); err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 func readAutomationInput(input string, positional []string) (string, error) {
@@ -678,6 +797,30 @@ func printAutomationResponse(response localapi.Response, options automationOptio
 	if !response.OK {
 		fmt.Fprintf(os.Stderr, "%s: %s\n", response.Code, response.Error)
 		return
+	}
+	if command == "chat send" {
+		if data, ok := response.Data.(map[string]any); ok {
+			fmt.Fprintf(os.Stdout, "Chat message %v · %v · application ACK: %v\n", data["message_id"], data["status"], data["delivery_ack"])
+			return
+		}
+	}
+	if command == "chat history" {
+		if values, ok := response.Data.([]any); ok {
+			fmt.Fprintf(os.Stdout, "Chat history: %d message(s)\n", len(values))
+			for _, value := range values {
+				item, ok := value.(map[string]any)
+				if !ok {
+					continue
+				}
+				payload, _ := item["payload"].(string)
+				peerID, _ := item["peer_id"].(string)
+				direction, _ := item["direction"].(string)
+				status, _ := item["status"].(string)
+				timestamp, _ := item["timestamp"].(string)
+				fmt.Fprintf(os.Stdout, "%s · %s · %s · %s\n%s\n", timestamp, direction, peerID, status, p2pchat.SanitizeDisplay(payload))
+			}
+			return
+		}
 	}
 	if token, ok := tokenFromData(response.Data); ok {
 		fmt.Fprintln(os.Stdout, token)

@@ -1,10 +1,10 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.14.2.3 is a cross-platform research candidate for adaptive terminal layout and network topology visualization. The shared renderer keeps rounded dotted nodes, dense Direct/Relay paths, paging, resize handling, and label-aware routing; this update tightens the labels and node sizes. Windows also has a separate launcher and an optional bundled Microsoft Windows Terminal portable distribution. Platform-specific code is limited to Windows terminal capability checks and the launcher; Linux continues to use the shared Unicode renderer. It is not a production release. See the [TUI Cleanup & UX Polish report](docs/tui-cleanup-polish-v0.5.14.2.3.md), the [portable terminal notes](docs/windows-portable-terminal-v0.5.14.2.3.md), the [Windows screenshots](docs/artifacts/tui-cleanup-v0.5.14.2.3/), the previous [Windows stage report](docs/adaptive-tui-windows-v0.5.14.2.2.md), and the [Linux TUI report](docs/adaptive-tui-linux-v0.5.14.2.1.md).
+PRNL CONNECT v0.5.14.3 is a research-stage build that adds one-to-one P2P text messaging over the existing authenticated libp2p Host. The Chat Protocol works over established direct TCP/QUIC or Circuit Relay v2 connections; it does not create another listener or a second Core. Messages are acknowledged by the receiving application protocol, held in bounded process-local memory, and not persisted. This is not a production messenger. See the [v0.5.14.3 stage report](docs/p2p-chat-v0.5.14.3.md) and [Chat Protocol 1.0](docs/chat-protocol.md).
 
-The accepted v0.5.14.2.2 Windows checkpoint is `512db22`. The current stage is isolated on `feature/tui-cleanup-polish`; it has not been merged or pushed. The shared TUI renderer continues from the Linux implementation checkpoint `b00d745262ea05c534ea4f00e1f2cd5d21ca47f1`; Windows-specific capability detection does not change Linux layout or glyph rendering. The prior connectivity evidence remains limited to tested paths; it does not generalize to NAT/CGNAT, and DCUtR remains a release blocker. See the [Universal Clipboard & Invite UX report](docs/universal-clipboard-v0.5.14.1.md), [v0.5.14 Connectivity Core validation report](docs/connectivity-final-validation-v0.5.14.md), and [NAT Behavior Profiling report](docs/nat-behavior-profiling-v0.5.13.6.md).
+The v0.5.14.3 work is isolated on `feature/p2p-chat-application-data`, based on main checkpoint `2bee117e45d46f2b1e53cf043825562027feebef`. It has not been merged or pushed. Previous Windows TUI and portable launcher work remains intact; this stage uses the shared Bubble Tea/Lip Gloss renderer and does not replace the optional Windows packaging.
 
-The v0.5.14 connectivity validation checkpoint `c1a0bff8354ce28bec67ca92f64398357584d47f` was extended by v0.5.14.1 at `51b7fa94616268382e03f0af66a26cacc65d8878`, v0.5.14.2.1 on Linux, v0.5.14.2.2 on Windows, and the current v0.5.14.2.3 shared-renderer polish. These TUI stages add no dependency and leave connectivity behavior unchanged.
+The Chat Protocol is implemented in `internal/chat`; `internal/node` registers it on the existing host and exposes bounded methods to the TUI and local API. The existing profile-local IPC is used for Automation CLI. There is no message storage on disk, no offline queue, no groups, calls, file transfer, Xray, VPN, or multi-hop Data Plane. See the [stage report](docs/p2p-chat-v0.5.14.3.md) for completed checks and limits.
 
 Any reachable Pornaul node can be an entry point for new participants by sharing one of its full listening multiaddresses. The Bootstrap startup choice is a convenient way to create a first entry point, not a privileged DHT role. All nodes support the Control Protocol and Routing Discovery, connect directly when discovered, and check links with libp2p Ping.
 
@@ -114,6 +114,19 @@ Every running named profile exposes a local-only control endpoint: a private Uni
 ./pornaul events --profile lab --json
 ./pornaul daemon stop --profile lab
 ```
+
+### P2P Chat
+
+The v0.5.14.3 research chat sends one-to-one UTF-8 text over the existing authenticated libp2p connection. It works over Direct TCP/QUIC and Circuit Relay v2. Message history is bounded, remains in memory for the current Core process, and is never included in routine diagnostics. `Delivered` means the remote Chat Protocol stored the message and acknowledged it; it does not mean a person read it. A message sent while the participant is unavailable fails and can be retried after the existing Recovery reconnects.
+
+```sh
+./pornaul chat send <PEER_ID> --profile lab --message "Hola — Привет"
+printf 'message from stdin' | ./pornaul chat send <PEER_ID> --profile lab --input -
+./pornaul chat list --profile lab
+./pornaul chat history <PEER_ID> --profile lab
+```
+
+`chat history` returns content only because the caller explicitly requested it. JSON `chat send` responses contain delivery metadata but not the message body. The TUI has a separate **Chat** tab; press Enter to open a conversation, Enter again to compose, Enter to send, and Esc to leave composition. Message input keeps printable keys out of global navigation, and displayed terminal control characters are sanitized. This stage is an application-data proof, not an offline-capable messenger.
 
 `--input -` reads a complete invitation from stdin. `--output -` writes the complete token to stdout; file export creates a new file and refuses to overwrite an existing one. Use `invite create v1` for the existing v1 format. `invite accept` recognizes v1 and v2; `invite connect` accepts a v2 Accept, candidate update, or legacy v1 Confirm. JSON responses include full errors and a request ID; exit codes are 0 success, 2 usage, 3 daemon unavailable, 4 operation failure, and 5 timeout. `daemon start` is foreground so service managers or a terminal can own its process lifetime. See the stage report for full commands and examples.
 

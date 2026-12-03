@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/localapi"
@@ -52,6 +53,43 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	}
 	if localapi.MaxRequestTimeout != 5*time.Minute {
 		t.Fatalf("unexpected bounded IPC maximum: %s", localapi.MaxRequestTimeout)
+	}
+}
+
+func TestChatAutomationCommandMappingAndInputLimits(t *testing.T) {
+	options, args, err := parseAutomationOptions([]string{"--profile", "lab", "chat", "send", "peer-id", "--message", "Привет · Hola · hello", "--json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !options.messageSet || options.message != "Привет · Hola · hello" || options.profile != "lab" || !options.json || strings.Join(args, " ") != "chat send peer-id" {
+		t.Fatalf("chat send options changed: options=%+v args=%v", options, args)
+	}
+	command, positional, err := mapAutomationCommand("chat", []string{"send", "peer-id"})
+	if err != nil || command != "chat.send" || len(positional) != 1 || positional[0] != "peer-id" {
+		t.Fatalf("chat send mapping: %q %v %v", command, positional, err)
+	}
+	for _, value := range [][]string{{"list"}, {"history", "peer-id"}} {
+		if _, _, err := mapAutomationCommand("chat", value); err != nil {
+			t.Errorf("chat command %v rejected: %v", value, err)
+		}
+	}
+	message, err := readChatInput("", options.message, options.messageSet)
+	if err != nil || message != options.message {
+		t.Fatalf("direct message changed: %q %v", message, err)
+	}
+	if _, err := readChatInput("some-file", "message", true); err == nil {
+		t.Fatal("two message sources were accepted")
+	}
+	if _, err := readChatInput("", strings.Repeat("é", p2pchat.MaxPayloadBytes/2+1), true); err == nil {
+		t.Fatal("oversized UTF-8 chat message was accepted")
+	}
+	path := filepath.Join(t.TempDir(), "message.txt")
+	if err := os.WriteFile(path, []byte("Exact file text\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileText, err := readChatInput(path, "", false)
+	if err != nil || fileText != "Exact file text\n" {
+		t.Fatalf("chat file input was normalized: %q %v", fileText, err)
 	}
 }
 
@@ -381,6 +419,13 @@ func TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY(t *testing.T) {
 	}
 	if !status.OK {
 		t.Fatalf("status failed: %+v", status)
+	}
+	chatList, err := localapi.Call(ctx, profileDir, localapi.Request{Command: "chat.list"})
+	if err != nil || !chatList.OK {
+		t.Fatalf("chat.list IPC failed: response=%+v err=%v", chatList, err)
+	}
+	if values, ok := chatList.Data.([]any); !ok || len(values) != 0 {
+		t.Fatalf("new daemon should expose an empty in-memory chat list, got %#v", chatList.Data)
 	}
 	if err := run([]string{"status", "--profile", "ipc-lifecycle", "--json"}); err != nil {
 		t.Fatalf("status automation command failed: %v", err)

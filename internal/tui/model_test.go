@@ -15,6 +15,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
+	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/invite"
@@ -68,6 +69,39 @@ type candidateUpdateFakeCore struct {
 	token        string
 	refreshedIDs []string
 }
+
+type chatFakeCore struct {
+	*fakeCore
+	chatConversations []p2pchat.Conversation
+	chatHistory       map[peer.ID][]p2pchat.Message
+	chatEvents        chan p2pchat.Event
+	chatSent          []struct {
+		peerID  peer.ID
+		payload string
+	}
+}
+
+func (f *chatFakeCore) SendChat(_ context.Context, id peer.ID, payload string) (p2pchat.Message, error) {
+	f.chatSent = append(f.chatSent, struct {
+		peerID  peer.ID
+		payload string
+	}{id, payload})
+	return p2pchat.Message{ID: "0123456789abcdef0123456789abcdef", PeerID: id.String(), Direction: "outgoing", Payload: payload, Timestamp: time.Now(), Status: "delivered"}, nil
+}
+func (f *chatFakeCore) ChatConversations() []p2pchat.Conversation {
+	return append([]p2pchat.Conversation(nil), f.chatConversations...)
+}
+func (f *chatFakeCore) ChatHistory(id peer.ID) []p2pchat.Message {
+	return append([]p2pchat.Message(nil), f.chatHistory[id]...)
+}
+func (f *chatFakeCore) MarkChatRead(id peer.ID) {
+	for i := range f.chatConversations {
+		if f.chatConversations[i].PeerID == id.String() {
+			f.chatConversations[i].Unread = 0
+		}
+	}
+}
+func (f *chatFakeCore) ChatEvents() <-chan p2pchat.Event { return f.chatEvents }
 
 func (f *candidateUpdateFakeCore) RefreshInteractiveSessionV2(_ context.Context, id string) (string, invite.InteractiveSession, error) {
 	f.refreshedIDs = append(f.refreshedIDs, id)
@@ -204,6 +238,60 @@ func (f *fakeCore) ProbeSTUNPeer(_ context.Context, id peer.ID) (node.STUNObserv
 func (f *fakeCore) CoordinatePeer(_ context.Context, id peer.ID) (coordination.Session, error) {
 	f.coordinates = append(f.coordinates, id)
 	return coordination.Session{Peer: id.String(), State: coordination.StateScheduled}, f.err
+}
+
+func TestChatTabSeparatesComposerFromGlobalShortcuts(t *testing.T) {
+	localID, remoteID := testPeerID(t), testPeerID(t)
+	base := testCore(localID, node.PeerSummary{PeerID: remoteID, Connected: true, ConnectionType: "Direct"})
+	fake := &chatFakeCore{fakeCore: base, chatConversations: []p2pchat.Conversation{{PeerID: remoteID.String(), Unread: 2}}, chatHistory: map[peer.ID][]p2pchat.Message{remoteID: {{ID: "a", PeerID: remoteID.String(), Direction: "incoming", Payload: "ANSI \x1b[31m雪\x1b[0m", Timestamp: time.Now(), Status: "received"}}}, chatEvents: make(chan p2pchat.Event, 1)}
+	m := newModel(context.Background(), fake, "0.5.14.3")
+	m.setTab(tabChat)
+	m.selectedChatPeer = remoteID
+
+	_, _ = m.handleKey(press('p', "p"))
+	_, _ = m.handleKey(press('a', "a"))
+	_, _ = m.handleKey(press('c', "c"))
+	if len(base.pings) != 0 || len(base.connects) != 0 {
+		t.Fatal("Chat tab printable keys triggered global network shortcuts")
+	}
+
+	updated, _ := m.handleKey(press(tea.KeyEnter, ""))
+	m = updated.(model)
+	if !m.chatDialogOpen || fake.chatConversations[0].Unread != 0 {
+		t.Fatal("Enter did not open the conversation and clear unread count")
+	}
+	updated, _ = m.handleKey(press(tea.KeyEnter, ""))
+	m = updated.(model)
+	if !m.chatComposer {
+		t.Fatal("second Enter did not open the message composer")
+	}
+	updated, _ = m.handleKey(press('p', "п"))
+	m = updated.(model)
+	updated, _ = m.handleKey(press('r', "р"))
+	m = updated.(model)
+	updated, _ = m.Update(tea.PasteMsg{Content: "ивет · Hola · hello"})
+	m = updated.(model)
+	if got := m.chatInput.String(); got != "привет · Hola · hello" {
+		t.Fatalf("Unicode text/paste changed: %q", got)
+	}
+	updated, command := m.handleKey(press(tea.KeyEnter, ""))
+	m = updated.(model)
+	if command == nil {
+		t.Fatal("Enter did not start the send operation")
+	}
+	result := command()
+	updated, _ = m.Update(result)
+	m = updated.(model)
+	if len(fake.chatSent) != 1 || fake.chatSent[0].payload != "привет · Hola · hello" || m.chatNotice != "Delivered · application ACK received" {
+		t.Fatalf("chat send state: sent=%+v notice=%q", fake.chatSent, m.chatNotice)
+	}
+	view := ansiEscapePattern.ReplaceAllString(m.View().Content, "")
+	if strings.Contains(view, "\x1b") || !strings.Contains(view, "�[31m") {
+		t.Fatalf("remote ANSI sequence was not made safe for display: %q", view)
+	}
+	if len(m.output) != 0 {
+		t.Fatalf("chat payload/status leaked to ordinary command output: %v", m.output)
+	}
 }
 
 func TestPeerNumbersRemainStableAsPeersAreAdded(t *testing.T) {
@@ -881,12 +969,12 @@ func TestTabsUseCompactNavigationWhenStripWouldClip(t *testing.T) {
 	m.activeTab = tabTopology
 
 	compact := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTabs(78), "\n"), "")
-	if !strings.Contains(compact, "Topology") || !strings.Contains(compact, "6/7") {
+	if !strings.Contains(compact, "Topology") || !strings.Contains(compact, "7/8") {
 		t.Fatalf("narrow tab strip should identify the active tab and position:\n%s", compact)
 	}
 
 	wide := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTabs(98), "\n"), "")
-	if !strings.Contains(wide, "Settings") || strings.Contains(wide, "6/7") {
+	if !strings.Contains(wide, "Settings") || strings.Contains(wide, "7/8") {
 		t.Fatalf("wide tab strip should show all tabs:\n%s", wide)
 	}
 }

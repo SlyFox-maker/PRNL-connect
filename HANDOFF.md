@@ -1,6 +1,21 @@
 # PRNL CONNECT Handoff
 
-Updated 2026-12-02 after v0.5.14.2.3 manual Windows review and acceptance.
+Updated 2026-12-03 for v0.5.14.3 P2P Chat & Application Data Proof.
+
+## Current v0.5.14.3 stage — local implementation
+
+- Work is on `feature/p2p-chat-application-data`, based on accepted main checkpoint `2bee117e45d46f2b1e53cf043825562027feebef`. The tree began clean. This stage is not merged, pushed, or released; stop for joint review after local commits.
+- Read `AGENTS.md`, `ARCHITECTURE.md`, `README.md`, `CHANGELOG.md`, `ROADMAP.md`, the previous handoff, and the accepted Windows TUI/launcher report before implementation. Prior topology cosmetic feedback was accepted and must not be reopened in this stage.
+- v0.5.14.3 adds bounded `/pornaul/chat/1.0.0` streams on the existing Host, process-local bounded histories, a Chat TUI tab, and `chat send|list|history` over the existing local IPC. No dependency, second Host/listener, Xray, VPN, group chat, file transfer, persistent message database, or multi-hop forwarding is part of the stage.
+- Service security bounds and wire schema are documented in `docs/chat-protocol.md`. The completed stage report is `docs/p2p-chat-v0.5.14.3.md`; it separates local integration evidence from the one bounded WAN path.
+- Initial resource check: root had 23 GiB free; tmpfs had 3.4 GiB free; available memory was about 1.0 GiB and swap about 2.1 GiB free. Persistent Go caches remain `/home/sly/.cache/go-build` and `/home/sly/go/pkg/mod`. Use sequential `GOMAXPROCS=1`, `-p 1`, and `GOMEMLIMIT=384MiB`; do not create caches under `/tmp` or clean persistent caches.
+- Initial Linux preflight succeeded: CGO-disabled Linux build, `internal/tui` tests, and actual TUI start/quit on an isolated temporary profile. The temporary preflight binary/config were removed. Existing accepted Windows packaging and terminal files remain untouched.
+- Completed targeted tests, targeted Race Detector runs, one full `go test ./...` suite, `go vet ./...`, Linux amd64 and Windows amd64 CGO-disabled builds. The long full-suite `internal/node` package passed in 266.664 seconds. Build paths, SHA-256 values, and PE imports are in the stage report. The Windows EXE is a cross-build, not a physical Windows runtime result.
+- A bounded WAN check used only Arch and Pornaul VM with temporary profiles, no VPS2, port mapping disabled, Relay disabled, Russian STUN denied, and Cloudflare as the one observed external provider. Interactive Invite v2 established a Direct IPv4 QUIC connection; Ping and acknowledged Chat messages succeeded both ways. This is one path only, not general NAT/CGNAT evidence. All created processes were stopped through daemon IPC and task-owned remote/local temporary data was removed.
+- The stage report records no claim about the exact winning candidate source, WAN Recovery restart, Windows runtime, direct TCP, or WAN Relay. No dependency was changed. v0.5.14.3 is kept as a local checkpoint on this feature branch only; no merge, push, or release is authorized.
+- Future roadmap note `v0.7.1 — Traffic Aggregation & Multiplexing` is documentation only. Do not implement it, Feature Freeze, or v0.6/Xray. No merge, push, or release is authorized.
+
+## Previous v0.5.14.2.3 stage — accepted Windows review
 
 ## Current v0.5.14.2.3 stage — accepted; prepare Arch Linux continuation
 

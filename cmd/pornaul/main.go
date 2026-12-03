@@ -23,7 +23,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.14.2.3"
+const version = "0.5.14.3"
 
 func run(args []string) error {
 	if len(args) > 0 && args[0] == "help" {
@@ -163,6 +163,7 @@ Options:
   --json | --human      choose response format
   --timeout <duration>  bound a local IPC request
   --input FILE|-        read one complete invitation value from file or stdin
+  --message TEXT        provide chat message text directly
   --output FILE         write token output without replacing an existing file
 
 Commands:
@@ -172,11 +173,18 @@ Commands:
   invite create|accept|confirm|connect|update
   session status|cancel|refresh
   stun status|external
+  chat send <peer-id> --message "Hello"
+  chat send <peer-id> --input FILE|-
+  chat list
+  chat history <peer-id>
   daemon start|stop|status
 
 Node commands use the named profile through local IPC. Daemon start restores an existing profile.
 Invitation input must contain one complete value on one line. Token output is not
 printed when --output is used; existing files are never overwritten.
+Chat is one-to-one, in-memory for the current Core process, and Delivered means a
+remote Chat Protocol acknowledgement. Use chat history only when message contents
+are explicitly requested.
 `
 }
 

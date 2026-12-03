@@ -17,6 +17,7 @@ import (
 	ansi "github.com/charmbracelet/x/ansi"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
+	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/invite"
@@ -66,6 +67,14 @@ type core interface {
 	SetSTUNMode(context.Context, string) error
 	ProbeSTUNPeer(context.Context, peer.ID) (node.STUNObservation, error)
 	CoordinatePeer(context.Context, peer.ID) (coordination.Session, error)
+}
+
+type chatCore interface {
+	SendChat(context.Context, peer.ID, string) (p2pchat.Message, error)
+	ChatConversations() []p2pchat.Conversation
+	ChatHistory(peer.ID) []p2pchat.Message
+	MarkChatRead(peer.ID)
+	ChatEvents() <-chan p2pchat.Event
 }
 
 type entryPointBatchAdder interface {
@@ -177,6 +186,11 @@ type networkResultMsg struct {
 	settings  config.Config
 	err       error
 }
+type chatEventMsg struct{ event p2pchat.Event }
+type chatSendResultMsg struct {
+	message p2pchat.Message
+	err     error
+}
 
 func roleLabel(role string) string {
 	if role == "" {
@@ -190,6 +204,7 @@ type tab int
 const (
 	tabOverview tab = iota
 	tabPeers
+	tabChat
 	tabRoutes
 	tabDHT
 	tabEvents
@@ -198,7 +213,7 @@ const (
 	tabCount
 )
 
-var tabNames = [...]string{"Overview", "Peers", "Routes", "DHT", "Events", "Topology", "Settings"}
+var tabNames = [...]string{"Overview", "Peers", "Chat", "Routes", "DHT", "Events", "Topology", "Settings"}
 
 type peerRow struct {
 	info  node.PeerSummary
@@ -208,6 +223,7 @@ type peerRow struct {
 type model struct {
 	ctx                         context.Context
 	core                        core
+	chat                        chatCore
 	clipboard                   clipboardService
 	version                     string
 	settings                    config.Config
@@ -222,6 +238,12 @@ type model struct {
 	focusTabs                   bool
 	overviewScroll              int
 	selectedPeer                peer.ID
+	selectedChatPeer            peer.ID
+	chatDialogOpen              bool
+	chatComposer                bool
+	chatPending                 bool
+	chatInput                   textField
+	chatNotice                  string
 	selectedTopology            peer.ID
 	selectedDHT                 peer.ID
 	selectedRoute               string
@@ -319,12 +341,19 @@ func newModel(ctx context.Context, networkCore core, version string, settings ..
 	if len(settings) > 0 {
 		m.settings = settings[0]
 	}
+	if chatAPI, ok := networkCore.(chatCore); ok {
+		m.chat = chatAPI
+	}
 	m.refresh()
 	return m
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(waitNetworkEvent(m.ctx, m.core.Events()), refreshAfter(refreshInterval))
+	commands := []tea.Cmd{waitNetworkEvent(m.ctx, m.core.Events()), refreshAfter(refreshInterval)}
+	if m.chat != nil {
+		commands = append(commands, waitChatEvent(m.ctx, m.chat.ChatEvents()))
+	}
+	return tea.Batch(commands...)
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -340,16 +369,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
-		if m.commandMode {
+		if m.chatComposer {
+			m.insertChatInput(msg.Content)
+		} else if m.commandMode {
 			m.input.Insert(msg.Content)
 		}
 		return m, nil
 	case clipboardPasteResultMsg:
-		if m.commandMode && msg.requestID == m.pasteRequestID {
+		if (m.commandMode || m.chatComposer) && msg.requestID == m.pasteRequestID {
 			if msg.err != nil {
-				m.addOutput(errorStyle.Render("Application clipboard read failed: " + msg.err.Error() + ". You can paste through the terminal shortcut, use invite import <path>, or use --input - in the Automation CLI."))
+				if m.chatComposer {
+					m.chatNotice = "Clipboard read failed: " + msg.err.Error()
+				} else {
+					m.addOutput(errorStyle.Render("Application clipboard read failed: " + msg.err.Error() + ". You can paste through the terminal shortcut, use invite import <path>, or use --input - in the Automation CLI."))
+				}
 			} else {
-				m.input.Insert(msg.text)
+				if m.chatComposer {
+					m.insertChatInput(msg.text)
+				} else {
+					m.input.Insert(msg.text)
+				}
 			}
 		}
 		return m, nil
@@ -402,6 +441,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case networkEventMsg:
 		m.handleNetworkEvent(msg.event)
 		return m, tea.Batch(waitNetworkEvent(m.ctx, m.core.Events()), m.topologyTickCmd())
+	case chatEventMsg:
+		if id, err := peer.Decode(msg.event.PeerID); err == nil {
+			m.assignPeer(id)
+		}
+		if msg.event.Direction == "incoming" && msg.event.PeerID == m.selectedChatPeer.String() && m.chatDialogOpen && m.chat != nil {
+			m.chat.MarkChatRead(m.selectedChatPeer)
+		}
+		if msg.event.PeerID == m.selectedChatPeer.String() {
+			m.chatNotice = "Message " + msg.event.Status + " · " + shortID(peer.ID(msg.event.PeerID))
+		}
+		if m.chat != nil {
+			return m, waitChatEvent(m.ctx, m.chat.ChatEvents())
+		}
+		return m, nil
+	case chatSendResultMsg:
+		m.chatPending = false
+		if msg.err != nil {
+			m.chatNotice = "Failed · " + msg.err.Error()
+		} else {
+			m.chatNotice = "Delivered · application ACK received"
+		}
+		return m, nil
 	case tickMsg:
 		m.refresh()
 		return m, tea.Batch(refreshAfter(refreshInterval), m.topologyTickCmd())
@@ -586,6 +647,8 @@ func (m model) View() tea.View {
 			lines = append(lines, visibleDetail(overview, m.overviewScroll, max(1, m.height-9))...)
 		case tabPeers:
 			lines = append(lines, m.renderPeerTable(width)...)
+		case tabChat:
+			lines = append(lines, m.renderChat(width)...)
 		case tabRoutes:
 			lines = append(lines, m.renderRoutes(width)...)
 		case tabDHT:
@@ -598,7 +661,7 @@ func (m model) View() tea.View {
 			lines = append(lines, visibleDetail(m.renderSettings(width), m.settingsScroll, max(1, m.height-10))...)
 		}
 	}
-	if !m.showInvitationToken && m.activeTab != tabOverview {
+	if !m.showInvitationToken && m.activeTab != tabOverview && m.activeTab != tabChat {
 		lines = append(lines, m.renderOutput(width)...)
 	}
 	if m.commandMode && !m.showInvitationToken && !m.showClipboardActions {
@@ -765,6 +828,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.input.Key(key)
 		}
 		return *m, nil
+	}
+	if m.activeTab == tabChat {
+		return m.handleChatKey(key)
 	}
 	switch {
 	case key.Mod.Contains(tea.ModCtrl) && (key.Code == 'c' || key.Code == 'd'):
@@ -976,6 +1042,243 @@ func (m *model) handlePeerAction(key tea.Key, id peer.ID) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
+func (m *model) handleChatKey(key tea.Key) (tea.Model, tea.Cmd) {
+	if m.chatComposer {
+		if clipboardPasteKey(key) {
+			m.pasteRequestID++
+			return *m, pasteClipboardCmd(m.ctx, m.clipboard, m.pasteRequestID)
+		}
+		switch {
+		case key.Code == tea.KeyEscape:
+			m.chatComposer = false
+			m.chatInput.Set("")
+			m.pasteRequestID++
+			m.chatNotice = "Message composition cancelled"
+		case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
+			if m.chatPending {
+				return *m, nil
+			}
+			payload := m.chatInput.String()
+			if payload == "" {
+				m.chatNotice = "Enter a message first"
+				return *m, nil
+			}
+			if m.chat == nil || m.selectedChatPeer == "" {
+				m.chatNotice = "Chat Protocol is unavailable"
+				return *m, nil
+			}
+			id := m.selectedChatPeer
+			m.chatInput.Set("")
+			m.chatComposer = false
+			m.chatPending = true
+			m.chatNotice = "Sending · waiting for application ACK"
+			return *m, m.sendChatCommand(id, payload)
+		default:
+			previous := m.chatInput.String()
+			m.chatInput.Key(key)
+			if len(m.chatInput.String()) > p2pchat.MaxPayloadBytes {
+				m.chatInput.Set(previous)
+				m.chatNotice = fmt.Sprintf("Message limit is %d UTF-8 bytes", p2pchat.MaxPayloadBytes)
+			}
+		}
+		return *m, nil
+	}
+	switch {
+	case key.Mod.Contains(tea.ModCtrl) && (key.Code == 'c' || key.Code == 'd'):
+		return *m, tea.Quit
+	case key.Code == tea.KeyEscape:
+		if m.chatDialogOpen {
+			m.chatDialogOpen = false
+			m.chatNotice = ""
+		} else {
+			m.focusTabs = false
+		}
+	case key.Code == tea.KeyLeft:
+		m.setTab(m.activeTab - 1)
+		return *m, m.topologyTickCmd()
+	case key.Code == tea.KeyRight:
+		m.setTab(m.activeTab + 1)
+		return *m, m.topologyTickCmd()
+	case key.Code == tea.KeyTab:
+		m.focusTabs = !m.focusTabs
+	case key.Code == tea.KeyUp:
+		m.moveSelection(-1)
+	case key.Code == tea.KeyDown:
+		m.moveSelection(1)
+	case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
+		if m.chat == nil {
+			m.chatNotice = "Chat Protocol is unavailable"
+			return *m, nil
+		}
+		if m.selectedChatPeer == "" {
+			m.chatNotice = "Select a participant first"
+			return *m, nil
+		}
+		if !m.chatDialogOpen {
+			m.chatDialogOpen = true
+			m.chat.MarkChatRead(m.selectedChatPeer)
+			m.chatNotice = "Conversation opened · messages are memory-only"
+		} else {
+			m.chatComposer = true
+			m.chatInput.Set("")
+			m.chatNotice = ""
+		}
+	case topologyKeyText(key) == "?":
+		m.showHelp = true
+	case topologyKeyText(key) == ":":
+		m.commandMode = true
+		m.pasteRequestID++
+		m.input.Set("")
+	case strings.EqualFold(topologyKeyText(key), "q"):
+		return *m, tea.Quit
+	case strings.EqualFold(topologyKeyText(key), "m"):
+		m.returnToMenu = true
+		return *m, tea.Quit
+	default:
+		// Chat owns printable keys on this tab; global network shortcuts must not
+		// turn letters in a future composer or peer selection into actions.
+	}
+	return *m, nil
+}
+
+func (m *model) insertChatInput(value string) {
+	previous := m.chatInput.String()
+	m.chatInput.Insert(value)
+	if len(m.chatInput.String()) > p2pchat.MaxPayloadBytes {
+		m.chatInput.Set(previous)
+		m.chatNotice = fmt.Sprintf("Message limit is %d UTF-8 bytes", p2pchat.MaxPayloadBytes)
+	}
+}
+
+func (m *model) sendChatCommand(id peer.ID, payload string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
+		defer cancel()
+		message, err := m.chat.SendChat(ctx, id, payload)
+		return chatSendResultMsg{message: message, err: err}
+	}
+}
+
+func (m model) chatPeerIDs() []peer.ID {
+	ids := append([]peer.ID(nil), m.peerIDs...)
+	seen := make(map[peer.ID]struct{}, len(ids))
+	for _, id := range ids {
+		seen[id] = struct{}{}
+	}
+	if m.chat != nil {
+		for _, item := range m.chat.ChatConversations() {
+			id, err := peer.Decode(item.PeerID)
+			if err != nil {
+				continue
+			}
+			if _, ok := seen[id]; !ok {
+				ids = append(ids, id)
+				seen[id] = struct{}{}
+			}
+		}
+	}
+	return ids
+}
+
+func (m model) renderChat(width int) []string {
+	lines := []string{headingStyle.Render("P2P CHAT"), mutedStyle.Render("One-to-one · authenticated libp2p stream · history stays in memory")}
+	if m.chat == nil {
+		return append(lines, warningStyle.Render("Chat Protocol is unavailable in this Core"))
+	}
+	ids := m.chatPeerIDs()
+	if len(ids) == 0 {
+		return append(lines, "No known participants yet. Connect to a peer to start a conversation.")
+	}
+	index := 0
+	for i, id := range ids {
+		if id == m.selectedChatPeer {
+			index = i
+			break
+		}
+	}
+	listCount := min(len(ids), max(1, min(5, (m.height-15)/3)))
+	start := clamp(index-listCount/2, 0, max(0, len(ids)-listCount))
+	lines = append(lines, headingStyle.Render("PARTICIPANTS"))
+	conversations := make(map[peer.ID]p2pchat.Conversation)
+	for _, item := range m.chat.ChatConversations() {
+		if id, err := peer.Decode(item.PeerID); err == nil {
+			conversations[id] = item
+		}
+	}
+	for _, id := range ids[start:min(len(ids), start+listCount)] {
+		state := "offline"
+		if info, ok := m.peers[id]; ok && info.Connected {
+			state = info.ConnectionType
+			if state == "" {
+				state = "connected"
+			}
+		}
+		badge := ""
+		if item, ok := conversations[id]; ok && item.Unread > 0 {
+			badge = warningStyle.Render(fmt.Sprintf(" · %d unread", item.Unread))
+		}
+		row := fmt.Sprintf("#%02d  %s  ·  %s%s", m.peerNums[id], shortID(id), state, badge)
+		if id == m.selectedChatPeer {
+			row = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("› " + row)
+		} else {
+			row = "  " + row
+		}
+		lines = append(lines, truncateStyled(row, width))
+	}
+	if m.selectedChatPeer == "" {
+		return append(lines, mutedStyle.Render("↑/↓ choose a peer · Enter open conversation"))
+	}
+	status := "offline"
+	if info, ok := m.peers[m.selectedChatPeer]; ok && info.Connected {
+		status = info.ConnectionType
+		if status == "" {
+			status = "connected"
+		}
+	}
+	lines = append(lines, "", headingStyle.Render("CONVERSATION · "+shortID(m.selectedChatPeer))+mutedStyle.Render(" · "+status))
+	history := m.chat.ChatHistory(m.selectedChatPeer)
+	maxHistoryRows := max(1, m.height-listCount-12)
+	var messageLines []string
+	for _, item := range history {
+		who := "Peer"
+		if item.Direction == "outgoing" {
+			who = "You"
+		}
+		stamp := item.Timestamp.Local().Format("15:04")
+		statusText := item.Status
+		if statusText == "received" {
+			statusText = "received"
+		}
+		label := mutedStyle.Render(fmt.Sprintf("%s · %s · %s", who, stamp, statusText))
+		messageLines = append(messageLines, label)
+		for _, part := range wrapText(p2pchat.SanitizeDisplay(item.Payload), max(1, width-4)) {
+			messageLines = append(messageLines, "  "+colorTextStyle.Render(part))
+		}
+	}
+	if len(messageLines) > maxHistoryRows {
+		messageLines = messageLines[len(messageLines)-maxHistoryRows:]
+	}
+	if len(messageLines) == 0 {
+		lines = append(lines, mutedStyle.Render("No messages yet."))
+	} else {
+		lines = append(lines, messageLines...)
+	}
+	if m.chatNotice != "" {
+		if strings.HasPrefix(m.chatNotice, "Failed") || strings.Contains(m.chatNotice, "failed") {
+			lines = append(lines, errorStyle.Render(m.chatNotice))
+		} else {
+			lines = append(lines, mutedStyle.Render(m.chatNotice))
+		}
+	}
+	if m.chatPending {
+		lines = append(lines, warningStyle.Render("Sending…"))
+	}
+	if m.chatComposer {
+		lines = append(lines, activeFieldStyle.Width(max(1, width-2)).Render(m.chatInput.View(max(1, width-6))))
+	}
+	return lines
+}
+
 func (m model) pageSize() int { return max(1, m.height-12) }
 
 func (m *model) scrollOverview(delta int) {
@@ -1034,6 +1337,21 @@ func (m *model) moveSelection(delta int) {
 		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 6)
 	case tabTopology:
 		m.moveTopologySelection(delta)
+	case tabChat:
+		ids := m.chatPeerIDs()
+		if len(ids) == 0 {
+			return
+		}
+		index := 0
+		for i, id := range ids {
+			if id == m.selectedChatPeer {
+				index = i
+				break
+			}
+		}
+		m.selectedChatPeer = ids[clamp(index+delta, 0, len(ids)-1)]
+		m.chatDialogOpen = false
+		m.chatNotice = ""
 	}
 }
 
@@ -2100,6 +2418,28 @@ func (m *model) refresh() {
 		info.Recovery = node.PeerRecoveryStatus{}
 		m.peers[id] = info
 	}
+	if m.chat != nil {
+		for _, conversation := range m.chat.ChatConversations() {
+			if id, err := peer.Decode(conversation.PeerID); err == nil {
+				m.assignPeer(id)
+			}
+		}
+	}
+	chatPeers := m.chatPeerIDs()
+	selectedChatPeerFound := false
+	for _, id := range chatPeers {
+		if id == m.selectedChatPeer {
+			selectedChatPeerFound = true
+			break
+		}
+	}
+	if len(chatPeers) == 0 {
+		m.selectedChatPeer = ""
+		m.chatDialogOpen = false
+	} else if !selectedChatPeerFound {
+		m.selectedChatPeer = chatPeers[0]
+		m.chatDialogOpen = false
+	}
 	if m.selectedPeer == "" && len(m.peerIDs) > 0 {
 		m.selectedPeer = m.peerIDs[0]
 	}
@@ -2967,6 +3307,16 @@ func (m model) renderFooter(width int) string {
 				hints = "C copy · O OSC · Esc"
 			}
 		}
+	} else if m.chatComposer {
+		hints = "Enter send · Esc cancel · ←/→ edit · Ctrl+Shift+V or Ctrl+V paste"
+		if width < 72 {
+			hints = "Enter send · Esc cancel · Ctrl+V paste"
+		}
+	} else if m.activeTab == tabChat {
+		hints = "↑/↓ participants · Enter open/write · ←/→ tabs · : commands · Q quit · ? help"
+		if width < 72 {
+			hints = "↑↓ select · Enter open/write · ←→ tabs · Q quit · ? help"
+		}
 	} else if m.commandMode {
 		hints = "Enter run · Esc cancel · ←/→ cursor · Backspace/Delete edit · Ctrl+Shift+V or Ctrl+V paste"
 		if width < 72 {
@@ -3664,6 +4014,20 @@ func waitNetworkEvent(ctx context.Context, events <-chan node.Event) tea.Cmd {
 				return nil
 			}
 			return networkEventMsg{event: event}
+		}
+	}
+}
+
+func waitChatEvent(ctx context.Context, events <-chan p2pchat.Event) tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case <-ctx.Done():
+			return nil
+		case event, ok := <-events:
+			if !ok {
+				return nil
+			}
+			return chatEventMsg{event: event}
 		}
 	}
 }

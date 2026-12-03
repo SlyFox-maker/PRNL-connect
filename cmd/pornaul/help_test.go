@@ -33,7 +33,7 @@ func TestApplicationHelpFlagsDoNotStartCore(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run(%q): %v", argument, err)
 			}
-			for _, expected := range []string{"PRNL Connect v0.5.14.2.3", "Usage:", "-port-mapping enabled|disabled", "pornaul help automation"} {
+			for _, expected := range []string{"PRNL Connect v0.5.14.3", "Usage:", "-port-mapping enabled|disabled", "pornaul help automation"} {
 				if !strings.Contains(output, expected) {
 					t.Errorf("help output does not contain %q", expected)
 				}
