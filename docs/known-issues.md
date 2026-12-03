@@ -32,7 +32,7 @@ Status updated for the v0.5.16.1 Automated Test Infrastructure Stabilization che
 - Validate the final Chat/Core runtime on physical Windows before claiming cross-platform runtime support (KI-08); similarly qualify the optional bundled terminal kit (KI-09).
 - Keep candidate freshness and the current out-of-band refresh limitation visible in user-facing guidance (KI-03).
 
-These gates do not mean v0.5.15 is a production release. The Connectivity Core remains a research candidate.
+Completion and publication of v0.5.16.1 do not close these gates or make the v0.5 line a production release. The Connectivity Core remains a research candidate.
 
 ### Data Plane blockers
 
