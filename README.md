@@ -60,6 +60,8 @@ go build -o pornaul ./cmd/pornaul
 
 The first TTY launch opens the Startup Wizard. Create a named profile, then choose **Bootstrap Node** to create a new network, or **Peer Node** to enter an existing peer's full multiaddress. Bootstrap uses port `4001` by default; an ordinary peer requests port `0` so the OS selects a free one. Share the Bootstrap multiaddress with the first participants. A normal participant does not need a manually forwarded inbound port when outbound, Relay, or DCUtR connectivity can establish a path. When direct connectivity is impossible, at least one reachable entry point or Relay is necessary.
 
+After choosing a mode or importing an invitation, the wizard offers the existing per-profile startup controls: Port Mapping, Relay policy, External STUN mode, separate allow/deny switches for Russian STUN providers, and LAN Discovery. Review the values before confirming; Port Mapping follows the temporary research default of enabled, External STUN is disabled, and Russian providers are denied unless explicitly allowed. The selected values are saved with the profile. Use **Configure this profile** to change them later. Profile identity is not regenerated when settings are changed.
+
 ## Build and run on Windows
 
 ```powershell
@@ -84,6 +86,8 @@ Choose a profile name first when the wizard is needed. Each profile keeps its ow
 After a successful bootstrap startup, use Up/Down on Overview to select a listening address, then press `Y` to copy that exact full multiaddress, including the Peer ID, to the system clipboard. The list labels addresses as Loopback, LAN, Virtual Interface, or Public when the local interface can be identified; otherwise it shows Unknown. No address is chosen automatically for copying. The selected full address is shown below the list. A success message appears only after the clipboard is read back and matches the selected address. On Linux, PRNL CONNECT uses `wl-copy` and `wl-paste` under Wayland, or `xclip` or `xsel` under X11 when installed. On Windows it uses the native Unicode clipboard. If none is available, the interface reports a copy or paste error instead of claiming success.
 
 Confirmed settings are saved per profile in `pornaul/profiles/<name>/last-run.json`. Enter the same profile name to reuse them. A profile cannot run in two processes simultaneously. `M` returns to the wizard after stopping the node; `Q` exits.
+
+The Settings tab exposes Bootstrap/Relay roles and Distributed/External STUN policies that can change while the Core is running. Port Mapping and LAN Discovery are startup-only; select either in Settings for instructions, press `M` to stop the node, then choose the profile and **Configure this profile** in the wizard. Relay resource limits, custom External STUN endpoints, and diagnostic switches remain CLI/profile configuration options; diagnostic-only controls are intentionally not added to the normal startup flow.
 
 ### Portable network invitation
 
@@ -118,6 +122,8 @@ Every running named profile exposes a local-only control endpoint: a private Uni
 ### P2P Chat
 
 The v0.5.14.3 research chat sends one-to-one UTF-8 text over the existing authenticated libp2p connection. It works over Direct TCP/QUIC and Circuit Relay v2. Message history is bounded, remains in memory for the current Core process, and is never included in routine diagnostics. `Delivered` means the remote Chat Protocol stored the message and acknowledged it; it does not mean a person read it. A message sent while the participant is unavailable fails and can be retried after the existing Recovery reconnects.
+
+In the Chat tab, use Up/Down to select a participant and press Enter to open the conversation; press Enter again to compose, then Enter to send. Escape cancels composition or closes the conversation. Unicode input and paste are supported. `Delivered` indicates an application ACK; `Failed` shows the sending error. Chat owns printable input while composing so network hotkeys do not intercept message text.
 
 ```sh
 ./pornaul chat send <PEER_ID> --profile lab --message "Hola — Привет"

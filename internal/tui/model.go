@@ -1334,7 +1334,7 @@ func (m *model) moveSelection(delta int) {
 			m.selectedEvent = clamp(m.selectedEvent+delta, 0, len(m.events)-1)
 		}
 	case tabSettings:
-		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 6)
+		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 8)
 	case tabTopology:
 		m.moveTopologySelection(delta)
 	case tabChat:
@@ -2187,6 +2187,10 @@ func (m *model) connectCommand(id peer.ID) tea.Cmd {
 }
 
 func (m *model) toggleSelectedRole() tea.Cmd {
+	if m.selectedSetting == 7 || m.selectedSetting == 8 {
+		m.addOutput("This startup-only setting requires a restart. Press M, choose the profile, then select Configure this profile in the Startup Wizard.")
+		return nil
+	}
 	if m.selectedSetting == 3 {
 		if m.rolePending {
 			return nil
@@ -2206,7 +2210,7 @@ func (m *model) toggleSelectedRole() tea.Cmd {
 			return roleResultMsg{role: "stun", mode: next, err: m.core.SetSTUNMode(ctx, next)}
 		}
 	}
-	if m.selectedSetting >= 4 {
+	if m.selectedSetting >= 4 && m.selectedSetting <= 6 {
 		controller, ok := m.core.(externalSTUNController)
 		if !ok {
 			m.addOutput(errorStyle.Render("External STUN settings are unavailable in this network core."))
@@ -2781,6 +2785,13 @@ func enabledLabel(enabled bool) string {
 	return "disabled"
 }
 
+func portMappingLabel(mode string) string {
+	if mode == "enabled" || mode == "disabled" {
+		return mode
+	}
+	return config.DefaultPortMappingMode
+}
+
 func externalProviderSummary(policy node.ExternalSTUNPolicy) string {
 	automatic, optional, russian := []string{}, []string{}, []string{}
 	for _, provider := range node.ExternalSTUNProviderCatalog() {
@@ -3209,7 +3220,9 @@ func (m model) renderSettings(width int) []string {
 		styleSetting(4, "External STUN · "+external.Mode+" · Enter cycle"),
 		styleSetting(5, "Russian providers · "+enabledLabel(external.AllowRussian)+" · Enter toggle"),
 		styleSetting(6, "Deny Russian · "+enabledLabel(external.DenyRussian)+" · Enter toggle"),
-		mutedStyle.Render("D toggles technical details; PgUp/PgDn scroll them."),
+		styleSetting(7, "Port Mapping · "+portMappingLabel(m.settings.PortMappingMode)+" · restart required"),
+		styleSetting(8, "LAN Discovery · "+enabledLabel(m.settings.EnableLANDiscovery)+" · restart required"),
+		mutedStyle.Render("M returns to the Startup Wizard to edit startup-only settings; D toggles details."),
 	}
 	for index := range lines {
 		lines[index] = truncateStyled(lines[index], width)
@@ -3227,6 +3240,9 @@ func (m model) renderSettings(width int) []string {
 	}
 	lines = append(lines,
 		headingStyle.Render("TECHNICAL DETAILS · READ ONLY"),
+		"Port Mapping · "+portMappingLabel(m.settings.PortMappingMode)+" · restart required",
+		"LAN Discovery · "+enabledLabel(m.settings.EnableLANDiscovery)+" · restart required",
+		mutedStyle.Render("Press M, then choose Configure this profile to edit these settings."),
 		headingStyle.Render("RELAY LIMITS · RESTART TO CHANGE"),
 		fmt.Sprintf("Reservations · %d max", m.status.Relay.Limits.MaxReservations),
 		fmt.Sprintf("Circuits · %d total · %d per peer", m.status.Relay.Limits.MaxCircuits, m.status.Relay.Limits.MaxCircuitsPerPeer),

@@ -33,6 +33,7 @@ type recentConfig struct {
 	ExternalSTUNAllowRussian    bool     `json:"external_stun_allow_russian,omitempty"`
 	ExternalSTUNDenyRussian     bool     `json:"external_stun_deny_russian,omitempty"`
 	ExternalSTUNProviders       []string `json:"external_stun_providers,omitempty"`
+	EnableLANDiscovery          bool     `json:"enable_lan_discovery,omitempty"`
 }
 
 type activeProfileConfig struct {
@@ -196,6 +197,7 @@ func loadRecentRun(path string) (*Config, error) {
 		ExternalSTUNAllowRussian:    saved.ExternalSTUNAllowRussian,
 		ExternalSTUNDenyRussian:     saved.ExternalSTUNDenyRussian,
 		ExternalSTUNProviders:       append([]string(nil), saved.ExternalSTUNProviders...),
+		EnableLANDiscovery:          saved.EnableLANDiscovery,
 	}
 	if saved.RelayCircuitDuration != "" {
 		cfg.RelayCircuitDuration, err = time.ParseDuration(saved.RelayCircuitDuration)
@@ -308,6 +310,7 @@ func saveRecentRun(path string, cfg Config) error {
 		ExternalSTUNAllowRussian:    cfg.ExternalSTUNAllowRussian,
 		ExternalSTUNDenyRussian:     cfg.ExternalSTUNDenyRussian,
 		ExternalSTUNProviders:       append([]string(nil), cfg.ExternalSTUNProviders...),
+		EnableLANDiscovery:          cfg.EnableLANDiscovery,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode recent settings: %w", err)

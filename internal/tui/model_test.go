@@ -72,6 +72,7 @@ type candidateUpdateFakeCore struct {
 
 type chatFakeCore struct {
 	*fakeCore
+	chatSendErr       error
 	chatConversations []p2pchat.Conversation
 	chatHistory       map[peer.ID][]p2pchat.Message
 	chatEvents        chan p2pchat.Event
@@ -86,6 +87,9 @@ func (f *chatFakeCore) SendChat(_ context.Context, id peer.ID, payload string) (
 		peerID  peer.ID
 		payload string
 	}{id, payload})
+	if f.chatSendErr != nil {
+		return p2pchat.Message{}, f.chatSendErr
+	}
 	return p2pchat.Message{ID: "0123456789abcdef0123456789abcdef", PeerID: id.String(), Direction: "outgoing", Payload: payload, Timestamp: time.Now(), Status: "delivered"}, nil
 }
 func (f *chatFakeCore) ChatConversations() []p2pchat.Conversation {
@@ -286,11 +290,54 @@ func TestChatTabSeparatesComposerFromGlobalShortcuts(t *testing.T) {
 		t.Fatalf("chat send state: sent=%+v notice=%q", fake.chatSent, m.chatNotice)
 	}
 	view := ansiEscapePattern.ReplaceAllString(m.View().Content, "")
-	if strings.Contains(view, "\x1b") || !strings.Contains(view, "�[31m") {
+	if strings.Contains(view, "\x1b") || !strings.Contains(view, "�[31m") || !strings.Contains(view, "雪") {
 		t.Fatalf("remote ANSI sequence was not made safe for display: %q", view)
 	}
 	if len(m.output) != 0 {
 		t.Fatalf("chat payload/status leaked to ordinary command output: %v", m.output)
+	}
+}
+
+func TestChatPeerSelectionEscapeAndFailedSend(t *testing.T) {
+	localID, firstID, secondID := testPeerID(t), testPeerID(t), testPeerID(t)
+	base := testCore(localID)
+	fake := &chatFakeCore{
+		fakeCore:          base,
+		chatConversations: []p2pchat.Conversation{{PeerID: firstID.String()}, {PeerID: secondID.String()}},
+		chatHistory:       map[peer.ID][]p2pchat.Message{},
+		chatEvents:        make(chan p2pchat.Event, 1),
+		chatSendErr:       errors.New("peer is disconnected"),
+	}
+	m := newModel(context.Background(), fake, "0.5.14.3")
+	m.setTab(tabChat)
+	m.selectedChatPeer = firstID
+	updated, _ := m.handleChatKey(press(tea.KeyDown, "").Key())
+	m = updated.(model)
+	if m.selectedChatPeer != secondID {
+		t.Fatal("Down did not select the next chat participant")
+	}
+	updated, _ = m.handleChatKey(press(tea.KeyEnter, "").Key())
+	m = updated.(model)
+	updated, _ = m.handleChatKey(press(tea.KeyEnter, "").Key())
+	m = updated.(model)
+	m.chatInput.Set("не отправлять")
+	updated, _ = m.handleChatKey(press(tea.KeyEscape, "").Key())
+	m = updated.(model)
+	if m.chatComposer || len(fake.chatSent) != 0 || m.chatInput.String() != "" {
+		t.Fatal("Escape did not cancel composition")
+	}
+	updated, _ = m.handleChatKey(press(tea.KeyEnter, "").Key())
+	m = updated.(model)
+	m.chatInput.Set("привет")
+	updated, command := m.handleChatKey(press(tea.KeyEnter, "").Key())
+	m = updated.(model)
+	if command == nil {
+		t.Fatal("message send was not started")
+	}
+	updated, _ = m.Update(command())
+	m = updated.(model)
+	if m.chatNotice != "Failed · peer is disconnected" || len(fake.chatSent) != 1 || fake.chatSent[0].payload != "привет" {
+		t.Fatalf("failed-send state: notice=%q sent=%+v", m.chatNotice, fake.chatSent)
 	}
 }
 
@@ -473,7 +520,7 @@ func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
 		Limits:    node.RelayLimits{MaxReservations: 5, MaxCircuits: 6, MaxCircuitsPerPeer: 2, ReservationTTL: time.Hour},
 		Resources: node.RelayResourceSnapshot{Available: true, Connections: 7, ConnectionLimit: 40, Streams: 8, StreamLimit: 80, MemoryBytes: 2 << 20, MemoryLimit: 64 << 20},
 	}
-	m := newModel(context.Background(), core, "0.5.4")
+	m := newModel(context.Background(), core, "0.5.4", config.Config{PortMappingMode: "disabled", EnableLANDiscovery: true})
 	overview := strings.Join(m.renderOverview(100), "\n")
 	settings := strings.Join(m.renderSettings(100), "\n")
 	for _, detail := range []string{"1/5", "3 reservations", "4 circuits", "global circuit admission limit reached", "7/40 connections"} {
@@ -490,7 +537,7 @@ func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
 		t.Fatal("D with a printable key code and empty Text did not open technical Settings details")
 	}
 	settings = strings.Join(m.renderSettings(100), "\n")
-	for _, value := range []string{"RESTART TO CHANGE", "6 total · 2 per peer", "1h0m0s"} {
+	for _, value := range []string{"RESTART TO CHANGE", "6 total · 2 per peer", "1h0m0s", "Port Mapping · disabled · restart required", "LAN Discovery · enabled · restart required"} {
 		if !strings.Contains(settings, value) {
 			t.Fatalf("settings missing %q: %s", value, settings)
 		}
@@ -501,6 +548,23 @@ func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
 	sendKey(&m, press(tea.KeyPgDown, ""))
 	if m.settingsScroll == 0 {
 		t.Fatal("PgDn did not scroll expanded Settings details")
+	}
+}
+
+func TestSettingsExplainsStartupOnlyChanges(t *testing.T) {
+	core := testCore(testPeerID(t))
+	m := newModel(context.Background(), core, "0.5.14.3", config.Config{Profile: "local", PortMappingMode: "disabled", EnableLANDiscovery: true})
+	m.setTab(tabSettings)
+	settings := strings.Join(m.renderSettings(120), "\n")
+	for _, value := range []string{"Port Mapping · disabled", "LAN Discovery · enabled", "M returns to the Startup Wizard"} {
+		if !strings.Contains(settings, value) {
+			t.Fatalf("Settings omitted %q:\n%s", value, settings)
+		}
+	}
+	m.selectedSetting = 7
+	m.toggleSelectedRole()
+	if len(m.output) == 0 || !strings.Contains(m.output[len(m.output)-1], "Configure this profile") {
+		t.Fatalf("startup-only setting did not explain how to change it: %v", m.output)
 	}
 }
 
@@ -1497,6 +1561,7 @@ func TestWizardPasteAndEditBootstrapAddress(t *testing.T) {
 		t.Fatalf("edited address = %q", got)
 	}
 	m.Update(press(tea.KeyEnter, ""))
+	wizardContinueToConfirm(t, m)
 	if m.screen != wizardConfirm || m.port.String() != "0" {
 		t.Fatalf("pasted address rejected: %s", m.message)
 	}
@@ -1552,9 +1617,10 @@ func TestWizardBootstrapFlowUsesPersistentIdentityAndDefaultPort(t *testing.T) {
 		t.Fatalf("bootstrap choice screen=%v port=%q", m.screen, m.port.String())
 	}
 	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardConfirm {
+	if m.screen != wizardOptions {
 		t.Fatalf("port confirmation moved to screen %v", m.screen)
 	}
+	wizardContinueToConfirm(t, m)
 	_, cmd := m.Update(press(tea.KeyEnter, ""))
 	if !m.selected || m.result.IdentityPath != m.identityPath || m.result.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/4001" || !m.result.Bootstrap {
 		t.Fatalf("unexpected wizard config: %#v", m.result)
@@ -1580,9 +1646,10 @@ func TestWizardPeerFlowValidatesBootstrapAndPort(t *testing.T) {
 	bootstrapID := testPeerID(t)
 	m.address.Set("/ip4/127.0.0.1/tcp/4001/p2p/" + bootstrapID.String())
 	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardConfirm || m.port.String() != "0" {
+	if m.screen != wizardOptions || m.port.String() != "0" {
 		t.Fatal("peer did not choose automatic port")
 	}
+	wizardContinueToConfirm(t, m)
 	m.Update(press(tea.KeyEnter, ""))
 	if !m.selected || m.result.Bootstrap || m.result.BootstrapPeer != "/ip4/127.0.0.1/tcp/4001/p2p/"+bootstrapID.String() || m.result.IdentityPath != "state/node.key" {
 		t.Fatalf("unexpected peer wizard result: %#v", m.result)
@@ -1605,6 +1672,10 @@ func TestWizardPeerFlowAcceptsConnectURIWithMultipleAddresses(t *testing.T) {
 	m.Update(press(tea.KeyEnter, ""))
 	m.address.Set(link)
 	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardOptions {
+		t.Fatalf("wizard did not accept connect link settings: screen=%v message=%q", m.screen, m.message)
+	}
+	wizardContinueToConfirm(t, m)
 	if m.screen != wizardConfirm {
 		t.Fatalf("wizard did not accept connect link: screen=%v message=%q", m.screen, m.message)
 	}
@@ -1622,9 +1693,10 @@ func TestWizardPeerFlowReviewsSignedV2AndKeepsInviteEphemeral(t *testing.T) {
 	m.Update(press(tea.KeyEnter, ""))
 	m.address.Set(link)
 	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardConfirm || m.advancedInvite == nil {
+	if m.screen != wizardOptions || m.advancedInvite == nil {
 		t.Fatalf("wizard did not stage the v2 invite: screen=%d message=%q", m.screen, m.message)
 	}
+	wizardContinueToConfirm(t, m)
 	view := m.View().Content
 	for _, want := range []string{"signature valid", value.PeerID, "Observed", "claims unverified locally", "does not prove reachability"} {
 		if !strings.Contains(view, want) {
@@ -1703,12 +1775,62 @@ func TestWizardImportsPortableNetworkInvitation(t *testing.T) {
 		t.Fatal("network file validation did not start")
 	}
 	m.Update(cmd())
-	if m.screen != wizardConfirm || m.network.NetworkID != config.NetworkID {
+	if m.screen != wizardOptions || m.network.NetworkID != config.NetworkID {
 		t.Fatalf("invitation not loaded: screen=%d error=%q network=%+v", m.screen, m.message, m.network)
 	}
+	wizardContinueToConfirm(t, m)
 	m.Update(press(tea.KeyEnter, ""))
 	if !m.selected || m.result.NetworkID != invitation.NetworkID || !slices.Equal(m.result.EntryPoints, invitation.EntryPoints) || m.result.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" {
 		t.Fatalf("unexpected imported wizard config: %+v", m.result)
+	}
+}
+
+func wizardContinueToConfirm(t *testing.T, m *wizardModel) {
+	t.Helper()
+	if m.screen != wizardOptions {
+		t.Fatalf("expected startup options screen, got %d", m.screen)
+	}
+	for m.choices < 6 {
+		m.Update(press(tea.KeyDown, ""))
+	}
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardConfirm {
+		t.Fatalf("startup options did not continue to confirmation: screen=%d message=%q", m.screen, m.message)
+	}
+}
+
+func TestWizardStartupOptionsPersistInConfirmedConfig(t *testing.T) {
+	setTestUserConfigDir(t)
+	m := newWizardModel(context.Background(), "0.5.14.3", config.Config{
+		Profile: "opts", IdentityPath: "state/opts.key", Bootstrap: true,
+		PortMappingMode: "disabled", RelayMode: "disabled", ExternalSTUNMode: "auto",
+		ExternalSTUNDenyRussian: true, EnableLANDiscovery: true,
+	}, true)
+	m.profileName = "opts"
+	m.bootstrap = true
+	m.port.Set("4001")
+	m.screen = wizardOptions
+	m.choices = 3
+	m.Update(press(tea.KeyEnter, "")) // Allow Russian providers.
+	m.choices = 6
+	m.Update(press(tea.KeyEnter, ""))
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected {
+		t.Fatalf("wizard did not confirm options: %s", m.message)
+	}
+	got := m.result
+	if got.PortMappingMode != "disabled" || got.RelayMode != "disabled" || got.Relay || got.ExternalSTUNMode != "auto" || !got.ExternalSTUNDenyRussian || !got.ExternalSTUNAllowRussian || !got.EnableLANDiscovery {
+		t.Fatalf("startup options lost or changed: %+v", got)
+	}
+	if err := config.SaveLastRun(got); err != nil {
+		t.Fatal(err)
+	}
+	restored, found, err := config.LoadProfile("opts")
+	if err != nil || !found {
+		t.Fatalf("restore saved options: found=%t err=%v", found, err)
+	}
+	if restored.PortMappingMode != got.PortMappingMode || restored.RelayMode != got.RelayMode || restored.ExternalSTUNMode != got.ExternalSTUNMode || restored.ExternalSTUNDenyRussian != got.ExternalSTUNDenyRussian || restored.ExternalSTUNAllowRussian != got.ExternalSTUNAllowRussian || restored.EnableLANDiscovery != got.EnableLANDiscovery {
+		t.Fatalf("confirmed startup options did not persist: got=%+v restored=%+v", got, restored)
 	}
 }
 

@@ -110,6 +110,32 @@ func TestLegacyProfileWithoutExternalSTUNFieldsRemainsCompatible(t *testing.T) {
 	}
 }
 
+func TestExplicitProfileRestoresLANDiscoveryUnlessOverridden(t *testing.T) {
+	setTestUserConfigDir(t)
+	if err := SaveLastRun(Config{
+		Profile: "lan-profile", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
+		IdentityPath: "/profile/lan-profile/identity.key", NetworkID: NetworkID,
+		PortMappingMode: "disabled", EnableLANDiscovery: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := Parse([]string{"-profile", "lan-profile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.EnableLANDiscovery {
+		t.Fatal("explicit profile did not restore LAN Discovery")
+	}
+	configured, err := Parse([]string{"-profile", "lan-profile", "-lan-discovery=false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configured.EnableLANDiscovery {
+		t.Fatal("explicit LAN Discovery flag did not override profile settings")
+	}
+}
+
 func TestProfileRestoresPortMappingPolicyUnlessExplicitlyOverridden(t *testing.T) {
 	setTestUserConfigDir(t)
 	if err := SaveLastRun(Config{

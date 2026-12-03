@@ -7,6 +7,9 @@
 - Add one-to-one Chat tab with unread indicators, Direct/Relay connection state, a separate composer, clipboard/terminal paste, delivery state, and safe display of remote control characters.
 - Add profile-local IPC Automation CLI commands `chat send`, `chat list`, and `chat history`; message contents do not appear in send results or generic diagnostics.
 - Advertise Chat Protocol support in the existing Control State. No dependency, second Host/listener, message persistence, offline queue, Xray, VPN, or multi-hop forwarding is added.
+- Add the existing Port Mapping, Relay, External STUN, Russian-provider policy, and LAN Discovery choices to Startup Wizard profile configuration; expose restart-only mapping/LAN settings and a path back to the wizard from Settings.
+- Persist and restore LAN Discovery per named profile, honoring an explicit `-lan-discovery` override; correct first-run no-argument startup so it does not show the profile-conflict warning.
+- Keep Chat selection, composition, ACK/error display, Unicode, and printable-key isolation covered by focused regressions.
 - See [Chat Protocol 1.0](docs/chat-protocol.md) and the [stage report](docs/p2p-chat-v0.5.14.3.md) for local, bounded WAN, Race Detector, full-suite, vet, and build results. The one tested Direct QUIC WAN path is not general NAT/CGNAT evidence.
 
 ## v0.5.14.2.3 — TUI Cleanup & UX Polish (cross-platform research candidate)

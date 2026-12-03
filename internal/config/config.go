@@ -125,9 +125,13 @@ func Parse(args []string) (Config, error) {
 	}
 	listenWasProvided := len(listen) > 0
 	portMappingWasProvided := false
+	lanDiscoveryWasProvided := false
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "port-mapping" {
+		switch f.Name {
+		case "port-mapping":
 			portMappingWasProvided = true
+		case "lan-discovery":
+			lanDiscoveryWasProvided = true
 		}
 	})
 	addresses := []string(listen)
@@ -224,6 +228,9 @@ func Parse(args []string) (Config, error) {
 		} else if found {
 			if !portMappingWasProvided && saved.PortMappingMode != "" {
 				cfg.PortMappingMode = saved.PortMappingMode
+			}
+			if !lanDiscoveryWasProvided {
+				cfg.EnableLANDiscovery = saved.EnableLANDiscovery
 			}
 			if !explicitExternalMode && saved.ExternalSTUNMode != "" {
 				cfg.ExternalSTUNMode = saved.ExternalSTUNMode

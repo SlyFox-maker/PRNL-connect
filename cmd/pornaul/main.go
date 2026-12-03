@@ -289,17 +289,25 @@ func resolveNoArgumentStartup() (config.Config, bool, error) {
 }
 
 func runStartupWizard(ctx context.Context) error {
-	return runStartupWizardForProfileConflict(ctx, "")
+	return runStartupWizardLoop(ctx, "", false)
 }
 
 func runStartupWizardForProfileConflict(ctx context.Context, profile string) error {
+	return runStartupWizardLoop(ctx, profile, true)
+}
+
+func runStartupWizardLoop(ctx context.Context, profile string, identityConflict bool) error {
 	first := true
 	for {
 		var cfg config.Config
 		var selected bool
 		var err error
 		if first {
-			cfg, selected, err = tui.RunWizardAfterProfileConflict(ctx, version, profile)
+			if identityConflict {
+				cfg, selected, err = tui.RunWizardAfterProfileConflict(ctx, version, profile)
+			} else {
+				cfg, selected, err = tui.RunWizard(ctx, version)
+			}
 			first = false
 		} else {
 			cfg, selected, err = tui.RunWizard(ctx, version)

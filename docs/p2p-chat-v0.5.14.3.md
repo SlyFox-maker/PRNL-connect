@@ -65,3 +65,30 @@ Local automated tests will not be presented as proof of NAT/CGNAT traversal. WAN
 - Relay confidentiality follows the libp2p secure circuit design; this stage does not provide a separate application-level cryptographic protocol or audit arbitrary relays.
 - Native Windows runtime is not implied by a successful cross-build.
 - This WAN check used one Arch-to-public-VM direct QUIC path. It does not establish general NAT/CGNAT reachability, independent cold-join behavior, recovery after WAN restart, or WAN Relay operation.
+
+## Manual WAN preparation and Startup UX follow-up
+
+The post-acceptance review added a Startup Wizard options step for the existing per-profile Port Mapping mode, Relay policy, External STUN mode, Russian-provider allow/deny policy, and LAN Discovery flag. Existing values are loaded when configuring a named profile and saved after confirmation. The confirm screen keeps the signed-invite reachability warning visible on compact terminal heights. Profile-local settings persistence now includes `EnableLANDiscovery`; `-profile` restores it unless an explicit `-lan-discovery` flag overrides the saved value.
+
+Settings continues to apply Bootstrap/Relay role and Distributed/External STUN policy changes live. It now shows Port Mapping and LAN Discovery as restart-required values and directs users through `M` → select the same profile → **Configure this profile**. Those two settings are intentionally not mutated in a running Core. Relay limits, custom External STUN provider endpoints, and diagnostic switches remain CLI-only; no diagnostic controls were exposed in the ordinary wizard.
+
+Chat behavior received targeted regression coverage for participant selection, composition cancellation, Unicode, terminal-control sanitization, application-ACK delivery, and explicit Failed status. No WAN test was repeated for this UX/configuration change. The user will perform the next manual WAN run after receiving the refreshed Linux binaries.
+
+### Startup UX validation and manual launch
+
+- A real no-argument TTY launch, isolated with a task-owned `XDG_CONFIG_HOME` and empty working directory, opened the Startup Wizard and exited cleanly with `Q`. This check exposed and fixed a false “identity already in use” warning on normal first launch; the conflict message remains exclusive to identity-lock recovery.
+- Passed after the final source change: `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 -count=1 -timeout 600s ./...`. `internal/node` completed in 266.617s. The focused `internal/config`, `internal/tui`, and `cmd/pornaul` tests also passed before the final CLI wizard-routing fix; the full suite passed after it. No Race Detector or `go vet` was needed because no concurrent network/core logic changed.
+- Arch Linux amd64 root binary was built with `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=384MiB go build -p 1 -buildvcs=false -trimpath -o ./pornaul ./cmd/pornaul`. It is a statically linked ELF x86-64, 42,657,300 bytes, SHA-256 `6f3a4d4491841c22a2dac99adb477a8459d277e8bb9899a6e1b1e2a0f47a9e19`, version `0.5.14.3`. The prior versioned `dist/pornaul-v0.5.14.3-linux-amd64` remains unchanged (42,623,047 bytes; SHA-256 `9b9beb8111523a519440c6a8a3f915252dd039f2d731ed8a2234d7d75ccc045a`).
+- Pornaul VM reported `x86_64`; its existing binaries were kept untouched and identified as v0.5.11.10, v0.5.9, and v0.5.0. The current binary was transferred once by the previously used gzip-over-SSH stream into the new directory `/home/prnl-research/prnl-manual-v0.5.14.3/`, mode `0700`; the executable is mode `0700`, 42,657,300 bytes, and its SHA-256 exactly matches the Arch build above. The VM Core was not started and no VM user profile was read or modified.
+- Manual launch commands:
+
+  ```sh
+  # Arch Linux, from the project root
+  ./pornaul
+
+  # Pornaul VM, from Termius
+  cd /home/prnl-research/prnl-manual-v0.5.14.3
+  ./pornaul-v0.5.14.3-linux-amd64
+  ```
+
+  With an existing saved profile, no-argument startup resumes it; on a first TTY launch the wizard appears. Use `M` in the dashboard, then choose the same profile and **Configure this profile** to alter startup-only settings. No WAN experiment was run as part of this follow-up. VPS2, Russian STUN, system network changes, and remote Core startup were not used.

@@ -1,5 +1,14 @@
 # PRNL CONNECT Handoff
 
+## v0.5.14.3 manual WAN preparation follow-up (2026-12-03)
+
+- The accepted P2P Chat stage received a narrow Startup UX/configuration follow-up on `feature/p2p-chat-application-data`. Existing Wizard options now expose per-profile Port Mapping, Relay policy, External STUN mode, Russian-provider permission/deny, and LAN Discovery; Settings distinguishes live controls from startup-only mapping/LAN Discovery and explains how to reconfigure safely using `M` and the existing profile.
+- Fixed persistence of `EnableLANDiscovery` in profile settings and explicit `-profile` restoration; an explicit `-lan-discovery` CLI flag still overrides the saved value. This changes no network protocol or connectivity mechanism.
+- Targeted checks are documented in `docs/p2p-chat-v0.5.14.3.md`. Do not repeat WAN research: stop after providing the refreshed Arch/VM binaries and let the user perform the manual WAN test. VPS2, Russian STUN, system network changes, merge, push, and release remain out of scope.
+- Keep this follow-up local to the feature branch and stop after delivering binaries for the user’s manual WAN test. Preserve versioned artifacts and user profiles. Use the existing persistent Go cache and low-parallelism resource limits from `AGENTS.md`; do not merge, push, or release.
+
+## Prior v0.5.14.3 baseline
+
 Updated 2026-12-03 for v0.5.14.3 P2P Chat & Application Data Proof.
 
 ## Current v0.5.14.3 stage — local implementation
