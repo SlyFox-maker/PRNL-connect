@@ -92,3 +92,7 @@ Chat behavior received targeted regression coverage for participant selection, c
   ```
 
   With an existing saved profile, no-argument startup resumes it; on a first TTY launch the wizard appears. Use `M` in the dashboard, then choose the same profile and **Configure this profile** to alter startup-only settings. No WAN experiment was run as part of this follow-up. VPS2, Russian STUN, system network changes, and remote Core startup were not used.
+
+### User-reported manual WAN acceptance
+
+After this preparation, the user manually confirmed an Arch Linux (Mexico) ↔ Pornaul VM (Russia) WAN run through Termius. Confirmed outcomes were: no-argument application launch, a direct connection between the remote participants, bidirectional text messaging, Cyrillic rendering, application delivery acknowledgements, and Chat TUI operation on both machines. The user did not provide details for additional scenarios; this record makes no claims about transport, Relay, NAT type, recovery, throughput, or broader network coverage.
