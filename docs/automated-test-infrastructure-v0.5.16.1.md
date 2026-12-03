@@ -31,6 +31,8 @@ The local suite ran five sequential, isolated two-Core cycles from fresh tempora
 
 A separate test-only local streaming measurement transferred 1 MiB in each direction's single-stream case over Direct TCP and QUIC and verified byte count and SHA-256. TCP measured 182.31 MiB/s (5 ms); QUIC v1 measured 81.84 MiB/s (12 ms). These are loopback measurements only. RSS was about 34.7 MiB after TCP and 37.5 MiB at the QUIC peak; goroutines fell from 129 to 123 and 138 to 131 respectively. The throughput protocol remains test-only and is not exposed by ordinary Core IPC.
 
+The `existing` harness mode was also exercised against a separately started and already connected local Core pair. It verified the supplied identities, authenticated connections, Control synchronization, bidirectional Ping and Chat, without restarting either Core. Harness-owned profiles and processes were cleaned up.
+
 The harness helper suite passed 8 tests. Targeted Node tests passed for the initial baseline signal, started-node readiness, cancellation behavior, and structured WAN error classification. Targeted Race Detector tests for the baseline/cancellation path passed. Existing Interactive Invite v2 parser/signature/freshness tests passed.
 
 The first full-suite attempt exposed two stale/brittle test fixtures: the synthetic Identify observations were inserted before the newly required initial baseline, and one local API test's `t.TempDir()` path exceeded the Unix socket length limit because Go includes the long test name in that directory. The Invite fixture now waits for the baseline and asserts the active network generation; the local API fixture uses its own short temporary directory with test cleanup. These are test-only changes and do not alter runtime behavior.
@@ -101,7 +103,7 @@ python -B scripts/research_harness.py wan-stream \
 
 `wan-stream` performs one test-agent attempt per invocation; enforce the overall WAN attempt budget manually. Never put tokens or raw Invite values in shell history or logs. The harness JSONL is designed to contain only bounded classifications, hashes, aggregate counts and pass/skip states.
 
-Results: [local JSONL](automated-test-infrastructure-v0.5.16.1.jsonl), [WAN CLI JSONL](automated-test-infrastructure-v0.5.16.1-wan.jsonl), and [WAN stream-agent JSONL](automated-test-infrastructure-v0.5.16.1-wan-throughput.jsonl).
+Results: [five-cycle local JSONL](automated-test-infrastructure-v0.5.16.1.jsonl), [existing-connection mode JSONL](automated-test-infrastructure-v0.5.16.1-existing.jsonl), [WAN CLI JSONL](automated-test-infrastructure-v0.5.16.1-wan.jsonl), and [WAN stream-agent JSONL](automated-test-infrastructure-v0.5.16.1-wan-throughput.jsonl).
 
 ## Checks and boundaries
 

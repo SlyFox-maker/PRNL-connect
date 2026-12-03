@@ -1,0 +1,6 @@
+{"at_utc": "2026-12-03T21:45:48Z", "cores_started": 2, "duration_ms": 1460, "independent_profiles": true, "profile_data_temporary": true, "run_id": "728884c165c2", "stage": "existing.setup", "status": "PASS"}
+{"at_utc": "2026-12-03T21:45:48Z", "authenticated_connection_active": true, "control_both_directions": true, "duration_ms": 1511, "processes_started_by_existing_mode": false, "run_id": "728884c165c2", "stage": "existing.precondition", "status": "PASS"}
+{"at_utc": "2026-12-03T21:45:48Z", "chat_sha256_both_directions": true, "connected_before_test": true, "duration_ms": 75, "identity_verified": true, "payload_bytes_each_direction": 3025, "ping_both_directions": true, "processes_restarted": false, "run_id": "51a063b78092", "stage": "existing.application", "status": "PASS"}
+{"at_utc": "2026-12-03T21:45:48Z", "duration_ms": 25, "profile_kind": "temporary", "run_id": "728884c165c2", "stage": "cleanup.existing-a", "status": "PASS"}
+{"at_utc": "2026-12-03T21:45:48Z", "duration_ms": 24, "profile_kind": "temporary", "run_id": "728884c165c2", "stage": "cleanup.existing-b", "status": "PASS"}
+{"at_utc": "2026-12-03T21:45:48Z", "duration_ms": 0, "harness_started_cores_stopped": true, "run_id": "728884c165c2", "stage": "existing.cleanup", "status": "PASS", "task_profiles_removed": true}
