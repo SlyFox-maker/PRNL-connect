@@ -1,6 +1,6 @@
 # v0.5.14.3 — P2P Chat & Application Data Proof
 
-Status: implementation and scoped validation completed on `feature/p2p-chat-application-data`. This is a research-stage application-data proof, not a production messenger. The stage is not merged, pushed, or released.
+Status: accepted v0.5.14.3 checkpoint, merged to `main` and pushed at `f500190835717fe27818b90d6a213c72f6151e7e`. This remains a research-stage application-data proof, not a production messenger or public release.
 
 ## Implemented scope
 

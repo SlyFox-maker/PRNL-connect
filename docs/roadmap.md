@@ -1,8 +1,21 @@
 # Roadmap
 
-**Current stage — v0.5.14.3 P2P Chat & Application Data Proof:** a versioned one-to-one application protocol on the existing authenticated libp2p Host, bounded process-local history, a TUI Chat tab, and profile-local IPC Automation CLI. The candidate is on `feature/p2p-chat-application-data`; WAN proof is reported separately from local tests. See [Chat Protocol 1.0](chat-protocol.md) and the [stage report](p2p-chat-v0.5.14.3.md).
+**Current stage — v0.5.15 Connectivity Core Feature Freeze.** Accepted v0.5.14.3 is on `main` at `f500190835717fe27818b90d6a213c72f6151e7e`; v0.5.15 is being prepared locally on `feature/connectivity-core-freeze`. This stage records architecture and known issues and runs one final validation cycle. It adds no connectivity feature and does not imply production readiness. See [freeze report](connectivity-core-freeze-v0.5.15.md), [architecture map](architecture/connectivity-core.md), and [known issues](known-issues.md).
 
-**Current stage — v0.5.14.3 P2P Chat & Application Data Proof:** the feature branch starts from main checkpoint `2bee117e45d46f2b1e53cf043825562027feebef`. It adds a bounded one-to-one application stream on the existing libp2p Host, Chat TUI, and Automation CLI through profile-local IPC. The candidate is unmerged and unpublished. Local test results do not prove WAN/NAT behavior. See [Chat Protocol 1.0](chat-protocol.md) and the [stage report](p2p-chat-v0.5.14.3.md).
+## Forward roadmap
+
+1. **v0.5.16 — Data Throughput & Stress Validation:** development-only tests and measurements for throughput, large streams, concurrent streams, resource bounds and recovery. No user-facing feature work.
+2. **v0.6 — Multi-Transport & Xray:** versioned per-hop transport/session negotiation and Xray integration, only after explicit security, credential, consent, admission and lifecycle design.
+3. **v0.7 — Multi-Hop Routing & Exit Nodes:** explicit voluntary Transit/Exit services with bounded Admission Control.
+4. **v0.7.1 — Traffic Aggregation & Multiplexing:** investigate aggregation after session ownership, isolation and fairness exist.
+5. **v0.8 — Resource Accessibility Cache:** local, expiring resource reachability observations, separate from peer/routing state.
+6. **v0.9 — Distributed Load Balancing:** quality-based route costs, admission and Fair Queuing.
+7. **v0.10 — System VPN.**
+8. **v0.11 — Desktop GUI.**
+9. **v0.12 — Android.**
+10. **v1.0 — Production Release:** after public-release blockers and platform/network validation close.
+
+All future items need a separate task. This list does not authorize implementation.
 
 The v0.5.0 NAT Traversal Preview consolidates internal stages v0.5.1–v0.5.5: [AutoNAT and Network Reachability](network-reachability.md), [Circuit Relay and AutoRelay](circuit-relay.md), [Hole Punching and Direct Connection Upgrade](hole-punching.md), Relay Resource Management and Admission Control, and zero-configuration startup with portable network invitations. Real NAT and CGNAT operation still requires external testing. See [Network Configuration](network-config.md) and the [real-network test plan](real-network-testing.md). Future stages require separate implementation tasks.
 

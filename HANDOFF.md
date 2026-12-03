@@ -1,5 +1,15 @@
 # PRNL CONNECT Handoff
 
+## Current checkpoint — v0.5.15 Connectivity Core Feature Freeze (2026-12-03)
+
+- Accepted v0.5.14.3 docs update was committed as `f500190835717fe27818b90d6a213c72f6151e7e`, fast-forwarded to `main`, and pushed. At branch creation, local `main` and `origin/main` matched that commit.
+- Current branch is `feature/connectivity-core-freeze`. v0.5.15 changes are local only; do not merge, push, tag, publish or start v0.5.16 without a separate instruction.
+- The user-reported Arch↔Pornaul VM manual test is recorded in `docs/p2p-chat-v0.5.14.3.md`: no-argument launch, direct remote peer connection, bidirectional text, Cyrillic, application ACK and Chat TUI on both. It does not establish general NAT/CGNAT behavior or unreported transport/session outcomes.
+- Stage documents: `docs/connectivity-core-freeze-v0.5.15.md`, `docs/architecture/connectivity-core.md`, and `docs/known-issues.md`. Version update is limited to the application/default Core version and its help regression expectation.
+- Keep the DCUtR integration instability and other WAN/platform gaps as explicit release blockers. No SSH, WAN tests, VPS2, network-settings changes, or new network mechanisms are in scope.
+- Resource policy: reuse `go env` persistent caches, at least 5 GB free, check RAM/swap/tmpfs, then execute tests and builds sequentially using `GOMAXPROCS=1 GOMEMLIMIT=384MiB` and `-p 1`. Never delete caches or user profiles.
+- Final gate still required: full suite, focused Race Detector, vet, module verification, Linux/Windows amd64 builds and format/diff/secret checks. Preserve prior versioned artifacts and write only the requested v0.5.15 output names after checking they do not exist.
+
 ## v0.5.14.3 manual WAN preparation follow-up (2026-12-03)
 
 - The accepted P2P Chat stage received a narrow Startup UX/configuration follow-up on `feature/p2p-chat-application-data`. Existing Wizard options now expose per-profile Port Mapping, Relay policy, External STUN mode, Russian-provider permission/deny, and LAN Discovery; Settings distinguishes live controls from startup-only mapping/LAN Discovery and explains how to reconfigure safely using `M` and the existing profile.
@@ -11,9 +21,9 @@
 
 Updated 2026-12-03 for v0.5.14.3 P2P Chat & Application Data Proof.
 
-## Current v0.5.14.3 stage — local implementation
+## Historical v0.5.14.3 implementation record — accepted
 
-- Work is on `feature/p2p-chat-application-data`, based on accepted main checkpoint `2bee117e45d46f2b1e53cf043825562027feebef`. The tree began clean. This stage is not merged, pushed, or released; stop for joint review after local commits.
+- The implementation began on `feature/p2p-chat-application-data` from checkpoint `2bee117e45d46f2b1e53cf043825562027feebef`; it was later accepted, updated with the user's manual WAN result, and fast-forwarded/pushed to `main` at `f500190835717fe27818b90d6a213c72f6151e7e`.
 - Read `AGENTS.md`, `ARCHITECTURE.md`, `README.md`, `CHANGELOG.md`, `ROADMAP.md`, the previous handoff, and the accepted Windows TUI/launcher report before implementation. Prior topology cosmetic feedback was accepted and must not be reopened in this stage.
 - v0.5.14.3 adds bounded `/pornaul/chat/1.0.0` streams on the existing Host, process-local bounded histories, a Chat TUI tab, and `chat send|list|history` over the existing local IPC. No dependency, second Host/listener, Xray, VPN, group chat, file transfer, persistent message database, or multi-hop forwarding is part of the stage.
 - Service security bounds and wire schema are documented in `docs/chat-protocol.md`. The completed stage report is `docs/p2p-chat-v0.5.14.3.md`; it separates local integration evidence from the one bounded WAN path.
@@ -21,8 +31,8 @@ Updated 2026-12-03 for v0.5.14.3 P2P Chat & Application Data Proof.
 - Initial Linux preflight succeeded: CGO-disabled Linux build, `internal/tui` tests, and actual TUI start/quit on an isolated temporary profile. The temporary preflight binary/config were removed. Existing accepted Windows packaging and terminal files remain untouched.
 - Completed targeted tests, targeted Race Detector runs, one full `go test ./...` suite, `go vet ./...`, Linux amd64 and Windows amd64 CGO-disabled builds. The long full-suite `internal/node` package passed in 266.664 seconds. Build paths, SHA-256 values, and PE imports are in the stage report. The Windows EXE is a cross-build, not a physical Windows runtime result.
 - A bounded WAN check used only Arch and Pornaul VM with temporary profiles, no VPS2, port mapping disabled, Relay disabled, Russian STUN denied, and Cloudflare as the one observed external provider. Interactive Invite v2 established a Direct IPv4 QUIC connection; Ping and acknowledged Chat messages succeeded both ways. This is one path only, not general NAT/CGNAT evidence. All created processes were stopped through daemon IPC and task-owned remote/local temporary data was removed.
-- The stage report records no claim about the exact winning candidate source, WAN Recovery restart, Windows runtime, direct TCP, or WAN Relay. No dependency was changed. v0.5.14.3 is kept as a local checkpoint on this feature branch only; no merge, push, or release is authorized.
-- Future roadmap note `v0.7.1 — Traffic Aggregation & Multiplexing` is documentation only. Do not implement it, Feature Freeze, or v0.6/Xray. No merge, push, or release is authorized.
+- The stage report records no claim about the exact winning candidate source, WAN Recovery restart, Windows runtime, direct TCP, or WAN Relay. No dependency was changed. The additional user-reported Termius test confirms only the explicitly listed outcomes in that report.
+- v0.5.15 is the current local Feature Freeze stage. Do not start v0.5.16, v0.6/Xray or other future work until a separate task.
 
 ## Previous v0.5.14.2.3 stage — accepted Windows review
 

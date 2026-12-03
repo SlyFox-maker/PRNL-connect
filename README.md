@@ -1,8 +1,8 @@
 # PRNL CONNECT
 
-PRNL CONNECT v0.5.14.3 is a research-stage build that adds one-to-one P2P text messaging over the existing authenticated libp2p Host. The Chat Protocol works over established direct TCP/QUIC or Circuit Relay v2 connections; it does not create another listener or a second Core. Messages are acknowledged by the receiving application protocol, held in bounded process-local memory, and not persisted. This is not a production messenger. See the [v0.5.14.3 stage report](docs/p2p-chat-v0.5.14.3.md) and [Chat Protocol 1.0](docs/chat-protocol.md).
+PRNL CONNECT v0.5.15 is a Connectivity Core feature-freeze candidate. It documents and validates the current network core; it is not a production release. The previous v0.5.14.3 stage added one-to-one P2P text messaging over the existing authenticated libp2p Host. Chat works on established direct TCP/QUIC or Circuit Relay v2 connections, uses bounded process-local memory, and does not provide persistence or offline delivery. See the [v0.5.15 freeze report](docs/connectivity-core-freeze-v0.5.15.md), [Connectivity Core architecture](docs/architecture/connectivity-core.md), [Known Issues](docs/known-issues.md), and [Chat Protocol 1.0](docs/chat-protocol.md).
 
-The v0.5.14.3 work is isolated on `feature/p2p-chat-application-data`, based on main checkpoint `2bee117e45d46f2b1e53cf043825562027feebef`. It has not been merged or pushed. Previous Windows TUI and portable launcher work remains intact; this stage uses the shared Bubble Tea/Lip Gloss renderer and does not replace the optional Windows packaging.
+The accepted v0.5.14.3 checkpoint, including the user's narrowly scoped manual Arch Linux ↔ Pornaul VM Chat result, was fast-forwarded to `main` at `f500190835717fe27818b90d6a213c72f6151e7e`. The current freeze work is isolated on `feature/connectivity-core-freeze`; it is local-only and is not merged, pushed, or released. Previous Windows TUI and portable launcher work remains intact.
 
 The Chat Protocol is implemented in `internal/chat`; `internal/node` registers it on the existing host and exposes bounded methods to the TUI and local API. The existing profile-local IPC is used for Automation CLI. There is no message storage on disk, no offline queue, no groups, calls, file transfer, Xray, VPN, or multi-hop Data Plane. See the [stage report](docs/p2p-chat-v0.5.14.3.md) for completed checks and limits.
 
@@ -71,7 +71,7 @@ go build -o pornaul.exe ./cmd/pornaul
 ./pornaul.exe
 ```
 
-The v0.5.14.1 portable Windows amd64 research build is `dist/pornaul-v0.5.14.1-universal-clipboard-windows-amd64.exe` (42,688,512 bytes; SHA-256 `37c5cc46052467402d62c49f0bd0965a3111a04b082dfedc6395cf52ce6de690`). It is a `CGO_ENABLED=0` console cross-build and imports Windows system libraries only; physical Windows keyboard and clipboard behavior remain unverified. The v0.5.14.2.1 adaptive TUI work is Linux-only: a Windows amd64 cross-build passed, but no Windows artifact from this stage is being distributed and Windows runtime adaptation is deferred. Older binaries remain unchanged. See [Windows portable testing](docs/windows-portable-testing.md). Do not distribute this research candidate as a release.
+Previously recorded Windows artifacts remain versioned and unchanged. The v0.5.15 stage report records the newly built cross-platform candidates and exact hashes after validation. A successful Windows cross-build is not physical Windows runtime evidence. See [Windows portable testing](docs/windows-portable-testing.md). Do not distribute this research candidate as a production release.
 
 ## Startup wizard
 

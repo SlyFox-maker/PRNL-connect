@@ -1,5 +1,7 @@
 # PRNL CONNECT Architecture
 
+Current freeze reference: [v0.5.15 Connectivity Core architecture and protocol map](docs/architecture/connectivity-core.md). It inventories implemented subsystems, validation scope, trust boundaries and Data Plane integration recommendations. It does not change the protocol identifiers below.
+
 The Go network core in `internal/node` owns the libp2p host, DHT discovery, recovery, local peer registry, live neighbor state, route candidates, and reachability observations. `internal/control` exchanges bounded authenticated declarations over `/pornaul/control/1.0.0`. `internal/tui` reads core snapshots and events; it does not implement network decisions. `internal/config` and `internal/identity` manage startup configuration and persistent identity.
 
 Bootstrap is an entry-point role, not a central authority or a forced DHT mode. Every node uses Control Protocol and discovery. The existing DHT AutoServer policy follows libp2p's reachability signal independently of roles. Recovery uses bounded retries to known peers. Route candidates are descriptions of possible Control Plane paths, not working multi-hop data transport.

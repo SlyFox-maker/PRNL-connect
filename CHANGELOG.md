@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.15 — Connectivity Core Feature Freeze (research candidate)
+
+- Record the current Connectivity Core architecture, subsystem ownership, protocol IDs and compatibility rules, internal security/privacy review, lifecycle/resource bounds, dependency/licensing status, and Data Plane integration recommendations.
+- Consolidate known defects, limitations and unverified scenarios, including the DCUtR integration instability as a public-release blocker. No new network feature, protocol, dependency, or Data Plane component is introduced.
+- Update the displayed application and default Core version to `0.5.15`.
+- Preserve the user's narrowly scoped Arch Linux ↔ Pornaul VM manual Chat evidence in the v0.5.14.3 report and handoff; do not generalize it to all NATs or untested flows.
+- See [Connectivity Core Feature Freeze](docs/connectivity-core-freeze-v0.5.15.md), [architecture](docs/architecture/connectivity-core.md), and [known issues](docs/known-issues.md).
+
 ## v0.5.14.3 — P2P Chat & Application Data Proof (research candidate)
 
 - Add `/pornaul/chat/1.0.0` over the existing authenticated and encrypted libp2p Host; one message and its application acknowledgement are exchanged per bounded stream.

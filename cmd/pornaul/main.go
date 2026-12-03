@@ -23,7 +23,7 @@ import (
 	"github.com/pornaul/pornaul/internal/tui"
 )
 
-const version = "0.5.14.3"
+const version = "0.5.15"
 
 func run(args []string) error {
 	if len(args) > 0 && args[0] == "help" {

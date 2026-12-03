@@ -27,6 +27,9 @@ func TestStartListenAndClose(t *testing.T) {
 	if n.PeerID() == "" {
 		t.Fatal("peer ID is empty")
 	}
+	if state := n.control.LocalState(); state.Version != "0.5.15" {
+		t.Fatalf("default Core version = %q, want 0.5.15", state.Version)
+	}
 	addresses := n.ListenAddresses()
 	if len(addresses) != 1 {
 		t.Fatalf("got %d listen addresses, want 1", len(addresses))
