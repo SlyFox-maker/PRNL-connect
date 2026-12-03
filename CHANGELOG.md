@@ -2,6 +2,10 @@
 
 ## v0.5.14.2.3 — TUI Cleanup & UX Polish (cross-platform research candidate)
 
+- Final review reduces the shared Unicode node size by about one third, keeps selected nodes the same size, removes the second selection ring, and shows only peer number and a known IP beside each node. The local node uses a known local listener IP without calling it external; unknown IP labels are omitted.
+- Keep visible, label-aware Direct and real Relay paths across resize; use a compact selected-path view when a connection cannot fit in the full graph. Show the selected connection type in its details and explain decorative moving dots in Help.
+- Add a Windows-only `PRNL.exe` launcher. Interactive no-argument TTY launch opens Windows Terminal; explicit arguments, headless use, redirected I/O, daemon commands, and automation run the adjacent `pornaul.exe` Core directly.
+- Provide an optional portable ZIP kit containing the official Microsoft Windows Terminal unpackaged distribution, its `.portable` marker, upstream license/notice files, the launcher, and the Core. The launcher prefers an available `wt.exe` and falls back to the bundled copy.
 - Keep topology drawing, layout, selection, animation, and screen styling in the shared `internal/tui` renderer for Linux and Windows.
 - Restore dotted circular nodes, bright center markers, dotted moving connection indicators, selected-route emphasis, adaptive node radii, and label-aware edge routing without reverting paging or collision checks.
 - Keep the graph concise with participant numbers, IP endpoints, and confirmed Direct/Relay state; move technical Settings details behind an explicit view.

@@ -2929,6 +2929,7 @@ func (m model) renderHelp(width int) []string {
 	lines = append(lines, "D           Toggle technical Settings details")
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
+		lines = append(lines, "Animation    Moving dots are decorative connection indicators, not packet traffic")
 	}
 	for i := range lines {
 		lines[i] = truncateStyled(lines[i], width)

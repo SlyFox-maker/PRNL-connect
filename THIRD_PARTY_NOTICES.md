@@ -131,3 +131,9 @@ Purpose descriptions name the direct feature or the broad role of a transitive r
 | `gonum.org/v1/gonum` | Copyright ©2013 The Gonum Authors. All rights reserved. | [repository](https://github.com/gonum/gonum) | `v0.17.0` | BSD-3-Clause | Transitive runtime dependency used by the libp2p, DHT, or terminal dependency graph. | [LICENSE](LICENSES/gonum.org/v1/gonum@v0.17.0/LICENSE) |
 | `google.golang.org/protobuf` | Copyright (c) 2018 The Go Authors. All rights reserved. | [repository](https://github.com/protocolbuffers/protobuf-go) | `v1.36.12` | BSD-3-Clause | Transitive runtime dependency used by the libp2p, DHT, or terminal dependency graph. | [LICENSE](LICENSES/google.golang.org/protobuf@v1.36.12/LICENSE) |
 | `lukechampine.com/blake3` | Copyright (c) 2020 Luke Champine | [repository](https://github.com/lukechampine/blake3) | `v1.4.1` | MIT | Transitive runtime dependency used by the libp2p, DHT, or terminal dependency graph. | [LICENSE](LICENSES/lukechampine.com/blake3@v1.4.1/LICENSE) |
+
+## Bundled runtime software
+
+| Software | Author / copyright holder | Official source | Version / artifact | License | Purpose | Included notices |
+|---|---|---|---|---|---|---|
+| Microsoft Windows Terminal | Microsoft Corporation | [official repository](https://github.com/microsoft/terminal/tree/v1.25.3131.0) | `v1.25.3131.0`, x64 unpackaged ZIP; SHA-256 `273d6f1502eca1b5bd95c43f5d4d7ec72cc503df340102f8659717e5bead3437` | MIT | Optional portable Windows terminal for the PRNL interactive TUI launcher. | Upstream [LICENSE](LICENSES/Microsoft.WindowsTerminal-v1.25.3131.0-LICENSE.txt) and release-bundled [NOTICE.html](LICENSES/Microsoft.WindowsTerminal-v1.25.3131.0-NOTICE.html), copied verbatim. The portable kit retains the original `NOTICE.html` beside the terminal files. |

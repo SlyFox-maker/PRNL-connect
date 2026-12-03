@@ -934,7 +934,7 @@ func TestFooterKeepsImportantActionsWithinTerminalWidth(t *testing.T) {
 	m.width = 160
 	m.setTab(tabTopology)
 	help := strings.Join(m.renderHelp(158), "\n")
-	for _, action := range []string{"ARROWS", "Enter       Open selection or confirm", "Esc", "Y", "P", "C", "D", "Space", "H", "zoom"} {
+	for _, action := range []string{"ARROWS", "Enter       Open selection or confirm", "Esc", "Y", "P", "C", "D", "Space", "H", "zoom", "Moving dots are decorative"} {
 		if !strings.Contains(help, action) {
 			t.Errorf("Help omitted secondary action %q: %s", action, help)
 		}

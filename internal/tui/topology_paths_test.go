@@ -50,14 +50,17 @@ func TestTopologyRoutedEdgeAvoidsLabelBoxesAndClipsToNodeCircles(t *testing.T) {
 func TestTopologyNodeRadiiGrowWithAvailableSpace(t *testing.T) {
 	ids := []peer.ID{testPeerID(t), testPeerID(t)}
 	nodes := []topologyNode{{id: ids[0], local: true}, {id: ids[1]}}
-	compact, _ := topologyNodeRadii(80, 20, nodes, map[peer.ID]topologyPoint{
+	compact, compactSelected := topologyNodeRadii(80, 20, nodes, map[peer.ID]topologyPoint{
 		ids[0]: {x: 10, y: 10}, ids[1]: {x: 70, y: 10},
 	}, false)
-	large, _ := topologyNodeRadii(160, 28, nodes, map[peer.ID]topologyPoint{
+	large, largeSelected := topologyNodeRadii(160, 28, nodes, map[peer.ID]topologyPoint{
 		ids[0]: {x: 20, y: 14}, ids[1]: {x: 140, y: 14},
 	}, false)
 	if large <= compact {
 		t.Fatalf("large terminal node radius = %0.1f, compact radius = %0.1f", large, compact)
+	}
+	if large > 8.5 || compactSelected != compact || largeSelected != large {
+		t.Fatalf("node radii = compact %0.1f/%0.1f, large %0.1f/%0.1f; selected nodes should match and cap at 8.5", compact, compactSelected, large, largeSelected)
 	}
 }
 
@@ -122,6 +125,49 @@ func TestTopologyRoutedEdgesAvoidEveryVisibleLabel(t *testing.T) {
 	}
 }
 
+func TestTopologyActiveRoutesRemainVisibleAcrossResizeSizes(t *testing.T) {
+	localID := testPeerID(t)
+	core := testCore(localID)
+	for index := 0; index < 6; index++ {
+		id := testPeerID(t)
+		core.snapshot.KnownPeers = append(core.snapshot.KnownPeers, node.PeerSummary{
+			PeerID: id, Connected: true, DirectConnections: 1, ConnectionType: "Direct",
+			ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: fmt.Sprintf("/ip4/203.0.113.%d/udp/%d/quic-v1/p2p/%s", index+1, 4200+index, id)}},
+		})
+	}
+	m := newModel(t.Context(), core, "0.5.14.2.3")
+	m.setTab(tabTopology)
+	m.topologyShowHistory = true
+	m.topologyAnimations = false
+
+	for _, size := range [][2]int{{70, 22}, {96, 30}, {160, 50}} {
+		m.width, m.height = size[0], size[1]
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			width := m.width - 2
+			height := topologyGraphHeight(m.height)
+			peerIDs := m.topologyPeerIDs()
+			_, nodes, _, _ := m.topologyPageNodes(peerIDs, time.Now(), width)
+			positions := topologyLayout(width, height, nodes, 0)
+			for _, ascii := range []bool{false, true} {
+				labels, fits := topologyLabelPlacements(width, height, nodes, positions, ascii, topologySuffixes(m.peerIDs))
+				if !fits {
+					continue // The renderer uses its compact path view at this size.
+				}
+				nodeRadius, selectedRadius := topologyNodeRadii(width, height, nodes, positions, ascii)
+				for _, edge := range m.topologyEdgesAt(nodes, time.Now()) {
+					if edge.kind != "direct" && edge.kind != "relay" && edge.kind != "mixed" {
+						continue
+					}
+					path := topologyRoutedEdgePoints(width, height, edge, nodes, positions, labels, ascii, nodeRadius, selectedRadius)
+					if len(path) < 3 {
+						t.Fatalf("active %s path collapsed at %dx%d (ascii=%t)", edge.kind, m.width, m.height, ascii)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestTopologyAsciiPaginationKeepsCompleteEndpointLabels(t *testing.T) {
 	t.Setenv("PRNL_TUI_ASCII", "1")
 	localID := testPeerID(t)
@@ -150,7 +196,7 @@ func TestTopologyAsciiPaginationKeepsCompleteEndpointLabels(t *testing.T) {
 		plain := ansiEscapePattern.ReplaceAllString(strings.Join(lines, "\n"), "")
 		compact := strings.NewReplacer("\n", "", " ", "").Replace(plain)
 		for index := pageStart + 1; index <= pageStart+8; index++ {
-			want := fmt.Sprintf("IP203.0.113.%d", index)
+			want := fmt.Sprintf("203.0.113.%d", index)
 			if !strings.Contains(compact, want) {
 				t.Errorf("page starting at peer %d lost endpoint label %q:\n%s", pageStart+1, want, plain)
 			}

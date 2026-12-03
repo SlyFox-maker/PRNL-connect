@@ -69,6 +69,7 @@ type topologyPoint struct {
 type topologyLabelBox struct {
 	x, y, width int
 	lines       []string
+	selected    bool
 }
 
 type topologyCell struct {
@@ -507,6 +508,12 @@ func (m model) renderTopologyAt(width int, now time.Time) []string {
 	edges := m.topologyEdgesAt(nodes, now)
 	for _, edge := range edges {
 		path := topologyRoutedEdgePoints(canvas.width, canvas.height, edge, nodes, positions, labelBoxes, canvas.ascii, canvas.nodeRadius, canvas.selectedNodeRadius)
+		if len(path) < 3 && (edge.kind == "direct" || edge.kind == "relay" || edge.kind == "mixed") {
+			// A route that collapses into the endpoint circles is not a visible
+			// connection. The compact selected-path view removes peer-label
+			// obstacles and gives the active route more room.
+			return m.renderTopologyMicro(width, peerIDs, now)
+		}
 		if len(path) > 1 {
 			tone, fade := m.topologyEdgeAppearance(edge, now)
 			canvas.drawEdgePath(path, edge.kind, tone, fade, now, m.topologyEpoch, edge.selectedPath)
@@ -556,9 +563,7 @@ func (m model) renderTopologyAt(width int, now time.Time) []string {
 		legend = mutedStyle.Render("Legend  ") + connectedStyle.Render(directMark+" Direct") + mutedStyle.Render("  ") + lipgloss.NewStyle().Foreground(colorBlue).Render(relayMark+" Relay") + mutedStyle.Render("  ") + warningStyle.Render(candidateMark+" Candidate")
 	}
 	lines = append(lines, legend)
-	if m.topologyAnimations && !m.topologyPaused && m.topologyHasActiveEdges(nodes) {
-		lines = append(lines, mutedStyle.Render("Moving dots are decorative connection indicators; they do not represent packet traffic."))
-	} else if m.topologyPaused {
+	if m.topologyPaused {
 		lines = append(lines, mutedStyle.Render("Animation paused · network snapshots and events continue updating."))
 	}
 	if end-start < len(peerIDs) {
@@ -636,7 +641,7 @@ func (m model) renderTopologyMicro(width int, peerIDs []peer.ID, now time.Time) 
 			nodes[i].relayPath = true
 		}
 	}
-	canvas.nodeRadius, canvas.selectedNodeRadius = 2.5, 3.5
+	canvas.nodeRadius, canvas.selectedNodeRadius = 2.5, 2.5
 	for _, edge := range m.topologyEdgesAt(nodes, now) {
 		tone, fade := m.topologyEdgeAppearance(edge, now)
 		path := topologyRoutedEdgePoints(width, canvasHeight, edge, nodes, positions, nil, canvas.ascii, canvas.nodeRadius, canvas.selectedNodeRadius)
@@ -647,18 +652,17 @@ func (m model) renderTopologyMicro(width int, peerIDs []peer.ID, now time.Time) 
 	}
 	lines := []string{headingStyle.Render("NETWORK TOPOLOGY") + mutedStyle.Render(" · YOU at center")}
 	lines = append(lines, canvas.render()...)
+	if localIP := topologyListenerIP(m.status.ListeningAddresses); localIP != "" {
+		lines = append(lines, "YOU · "+localIP)
+	}
 	labelPeer := func(item topologyNode) {
 		if item.local {
 			return
 		}
 		endpoint := topologyPeerEndpoint(item.info)
-		addressLabel := "IP " + endpoint.ip
-		if endpoint.relayed {
-			addressLabel = "Relay IP " + endpoint.ip
-		}
-		label := fmt.Sprintf("#%02d · %s", item.number, addressLabel)
-		if item.id == m.selectedTopology {
-			label = topologySelectionMark(canvas.ascii) + " " + label
+		label := fmt.Sprintf("#%02d", item.number)
+		if endpoint.ip != "" {
+			label += " · " + endpoint.ip
 		}
 		for _, line := range topologyWrapCells(label, width) {
 			if item.id == m.selectedTopology {
@@ -666,10 +670,6 @@ func (m model) renderTopologyMicro(width int, peerIDs []peer.ID, now time.Time) 
 			} else {
 				lines = append(lines, truncateStyled("  "+line, width))
 			}
-		}
-		meta := topologyNodeMeta(item.info, endpoint, item.state, width)
-		if meta != "" && meta != "Unknown transport" {
-			lines = append(lines, truncateStyled("  "+meta, width))
 		}
 	}
 	for _, item := range nodes {
@@ -930,6 +930,28 @@ func topologyTransport(info node.PeerSummary) string {
 	return "unknown"
 }
 
+func topologyConnectionKind(info node.PeerSummary, state string) string {
+	direct := info.DirectConnections > 0
+	relayed := info.RelayedConnections > 0
+	for _, connection := range info.ActiveConnections {
+		if strings.EqualFold(connection.ConnectionType, "Relayed") {
+			relayed = true
+		} else if strings.EqualFold(connection.ConnectionType, "Direct") {
+			direct = true
+		}
+	}
+	if direct && relayed {
+		return "Direct + Relay"
+	}
+	if relayed || strings.EqualFold(info.ConnectionType, "Relayed") {
+		return "Relay"
+	}
+	if direct || strings.EqualFold(info.ConnectionType, "Direct") {
+		return "Direct"
+	}
+	return state
+}
+
 func topologyASCII() bool {
 	override, hasOverride := os.LookupEnv("PRNL_TUI_ASCII")
 	return topologyASCIIForEnvironment(runtime.GOOS, override, hasOverride, os.Getenv("TERM"), os.Getenv("WT_SESSION"), terminalUnicodeGlyphsAvailable())
@@ -946,7 +968,7 @@ func topologyASCIIForEnvironment(goos, override string, hasOverride bool, term, 
 }
 
 func newTopologyCanvas(width, height int, ascii bool) topologyCanvas {
-	canvas := topologyCanvas{width: max(1, width), height: max(1, height), ascii: ascii, nodeRadius: 6.5, selectedNodeRadius: 10.5}
+	canvas := topologyCanvas{width: max(1, width), height: max(1, height), ascii: ascii, nodeRadius: 8.5, selectedNodeRadius: 8.5}
 	canvas.cells = make([][]topologyCell, canvas.height)
 	canvas.blocked = make([][]bool, canvas.height)
 	for y := range canvas.cells {
@@ -1017,9 +1039,9 @@ func topologyNodeRect(center topologyPoint, item topologyNode, ascii bool) [4]in
 }
 
 func topologyNodeRectSized(center topologyPoint, item topologyNode, ascii, small bool) [4]int {
-	nodeRadius, selectedNodeRadius := 13.0, 16.5
+	nodeRadius, selectedNodeRadius := 8.5, 8.5
 	if small {
-		nodeRadius, selectedNodeRadius = 8, 10
+		nodeRadius, selectedNodeRadius = 6, 6
 	}
 	return topologyNodeRectWithRadii(center, item, ascii, nodeRadius, selectedNodeRadius)
 }
@@ -1028,7 +1050,7 @@ func topologyNodeRadii(width, height int, nodes []topologyNode, positions map[pe
 	if ascii {
 		return 0, 0
 	}
-	radius := 13.0
+	radius := 8.5
 	nearest := math.Inf(1)
 	for index, left := range nodes {
 		leftPoint, ok := positions[left.id]
@@ -1052,11 +1074,10 @@ func topologyNodeRadii(width, height int, nodes []topologyNode, positions map[pe
 		radius = math.Min(radius, nearest/2-1.5)
 	}
 	if width < 94 || height < 16 {
-		radius = math.Min(radius, 8)
+		radius = math.Min(radius, 6)
 	}
-	radius = math.Max(3.5, math.Min(13, radius))
-	selected := radius + math.Max(1.5, math.Min(4, radius*0.3))
-	return radius, selected
+	radius = math.Max(3, math.Min(8.5, radius))
+	return radius, radius
 }
 
 func topologyNodeRectWithRadii(center topologyPoint, item topologyNode, ascii bool, nodeRadius, selectedNodeRadius float64) [4]int {
@@ -1085,7 +1106,7 @@ func topologyLabelPlacements(width, height int, nodes []topologyNode, positions 
 	}
 	for _, item := range nodes {
 		center := positions[item.id]
-		labelWidth := min(28, max(13, topologyLabelWidth(center, positions, item.id, width)))
+		labelWidth := min(24, max(8, topologyLabelWidth(center, positions, item.id, width)))
 		labelLines := topologyNodeLabelLinesForMode(item, item.info, suffixes[item.id], labelWidth, ascii)
 		labelHeight := len(labelLines)
 		if labelHeight == 0 || labelHeight > height {
@@ -1137,7 +1158,7 @@ func topologyLabelPlacements(width, height int, nodes []topologyNode, positions 
 			if collision {
 				continue
 			}
-			boxes[item.id] = topologyLabelBox{x: x, y: y, width: labelWidth, lines: labelLines}
+			boxes[item.id] = topologyLabelBox{x: x, y: y, width: labelWidth, lines: labelLines, selected: item.selected}
 			placed = true
 			break
 		}
@@ -1185,32 +1206,25 @@ func topologySelectionMark(ascii bool) string {
 }
 
 func topologyNodeLabelLinesForMode(item topologyNode, info node.PeerSummary, suffix string, width int, ascii bool) []string {
-	endpoint := topologyPeerEndpoint(info)
-	identity := fmt.Sprintf("#%02d", item.number)
-	selectionMark := topologySelectionMark(ascii)
+	_ = suffix
+	_ = ascii
+	width = max(1, width)
 	if item.local {
-		identity = "YOU"
-		if item.localIP == "" {
-			item.localIP = "unavailable"
+		lines := []string{"YOU"}
+		if item.localIP != "" && item.localIP != "unavailable" {
+			lines = append(lines, truncateText(item.localIP, width))
 		}
-		if item.selected {
-			identity = selectionMark + " YOU"
-		}
-		return []string{identity, "IP " + item.localIP, "LOCAL"}
+		return lines
 	}
-	if item.selected {
-		identity = selectionMark + " " + identity
+	endpoint := topologyPeerEndpoint(info)
+	lines := []string{fmt.Sprintf("#%02d", item.number)}
+	if endpoint.ip != "" && endpoint.ip != "unavailable" {
+		lines = append(lines, truncateText(endpoint.ip, width))
 	}
-	address := "IP " + endpoint.ip
-	if endpoint.relayed {
-		address = "Relay IP " + endpoint.ip
+	for index := range lines {
+		lines[index] = truncateText(lines[index], width)
 	}
-	lines := []string{identity, address, topologyNodeMeta(info, endpoint, item.state, width)}
-	var wrapped []string
-	for _, line := range lines {
-		wrapped = append(wrapped, topologyWrapCells(line, width)...)
-	}
-	return wrapped
+	return lines
 }
 
 func topologyNodeMeta(info node.PeerSummary, endpoint topologyEndpoint, state string, width int) string {
@@ -1539,21 +1553,16 @@ func (c *topologyCanvas) drawNode(center topologyPoint, item topologyNode, tone 
 		return
 	}
 	baseRadius := c.nodeRadius
-	selectedRadius := c.selectedNodeRadius
 	if baseRadius <= 0 {
-		baseRadius, selectedRadius = 6.5, 10.5
+		baseRadius = 8.5
 	}
-	radius := baseRadius
-	if item.selected {
-		radius = selectedRadius
-	}
-	outer := int(math.Ceil(radius / 2))
-	vertical := int(math.Ceil(radius / 4))
+	outer := int(math.Ceil(baseRadius / 2))
+	vertical := int(math.Ceil(baseRadius / 4))
 	c.clearRect(center.x-outer, center.y-vertical, outer*2+1, vertical*2+1)
 	c.blockRect(center.x-outer, center.y-vertical, outer*2+1, vertical*2+1)
 	centerX, centerY := center.x*2+1, center.y*4+2
 	if item.pulse > 0 {
-		pulseRadius := baseRadius + (selectedRadius-baseRadius)*0.3*item.pulse
+		pulseRadius := baseRadius + 1.5*item.pulse
 		pulseTone := blendHex(tone, "#FFFFFF", item.pulse*0.65)
 		for step := 0; step < 48; step++ {
 			angle := float64(step) * math.Pi / 24
@@ -1568,14 +1577,6 @@ func (c *topologyCanvas) drawNode(center topologyPoint, item topologyNode, tone 
 		y := centerY + int(math.Round(baseRadius*math.Sin(angle)))
 		c.putPixel(x, y, tone)
 	}
-	if item.selected {
-		for step := 0; step < 48; step++ {
-			angle := float64(step) * math.Pi / 24
-			x := centerX + int(math.Round(selectedRadius*math.Cos(angle)))
-			y := centerY + int(math.Round(selectedRadius*math.Sin(angle)))
-			c.putPixel(x, y, tone)
-		}
-	}
 	marker := '●'
 	if item.state == "historical" || item.state == "known" || item.state == "indirect" {
 		marker = '○'
@@ -1587,11 +1588,12 @@ func (c *topologyCanvas) drawNode(center topologyPoint, item topologyNode, tone 
 	c.put(center.x, center.y, marker, markerTone)
 }
 
-func (c *topologyCanvas) drawLabel(center topologyPoint, lines [3]string, width int, tone string) {
+func (c *topologyCanvas) drawLabel(center topologyPoint, lines []string, width int, tone string) {
 	startX := center.x - width/2
-	startY := center.y + 3
+	vertical := int(math.Ceil(c.nodeRadius/4)) + 1
+	startY := center.y + vertical
 	if startY+len(lines) > c.height {
-		startY = center.y - 5
+		startY = center.y - vertical - len(lines)
 	}
 	// Clear the whole label area so connection lines cannot show through spaces.
 	c.clearRect(startX, startY, width, len(lines))
@@ -1611,7 +1613,7 @@ func (c *topologyCanvas) drawLabelAt(box topologyLabelBox, tone string) {
 			glyphWidth := lipgloss.Width(string(glyph))
 			for cell := 0; cell < glyphWidth; cell++ {
 				if x := box.x + column + cell; x >= 0 && x < c.width {
-					c.cells[box.y+row][x] = topologyCell{glyph: glyph, tone: tone, bold: strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "› ")}
+					c.cells[box.y+row][x] = topologyCell{glyph: glyph, tone: tone, bold: box.selected}
 				}
 			}
 			column += glyphWidth
@@ -1735,7 +1737,9 @@ func (m model) renderTopologyDetails(width int) []string {
 	if m.selectedTopology == m.status.PeerID {
 		lines := []string{headingStyle.Render("SELECTED · YOU") + mutedStyle.Render("  local node")}
 		if !m.topologyDetails {
-			lines = append(lines, mutedStyle.Render("Local identity and connectivity · Enter for details"))
+			if localIP := topologyListenerIP(m.status.ListeningAddresses); localIP != "" {
+				lines = append(lines, "Local IP  "+localIP)
+			}
 			return lines
 		}
 		lines = append(lines, "Peer ID")
@@ -1751,19 +1755,18 @@ func (m model) renderTopologyDetails(width int) []string {
 	state := topologyPeerState(info, record)
 	lines := []string{headingStyle.Render(fmt.Sprintf("SELECTED · %02d", m.peerNums[m.selectedTopology])) + mutedStyle.Render("  "+state+" · Enter for details")}
 	if !m.topologyDetails {
-		lines = append(lines, fmt.Sprintf("Path  %s · %s · RTT %s", state, topologyTransport(info), rttText(info.RTT)))
 		endpoint := topologyPeerEndpoint(info)
-		if endpoint.address != "Unknown" {
-			label := "Endpoint"
-			if endpoint.relayed {
-				label = "Relay server"
-			}
-			transport := endpoint.transport
-			if transport == "" {
-				transport = topologyTransport(info)
-			}
-			lines = append(lines, truncateStyled(fmt.Sprintf("%s  %s · %s", label, endpoint.address, transport), max(16, width)))
+		parts := []string{topologyConnectionKind(info, state)}
+		if endpoint.transport != "" && endpoint.transport != "unknown" && !strings.EqualFold(endpoint.transport, parts[0]) {
+			parts = append(parts, endpoint.transport)
 		}
+		if info.RTT > 0 {
+			parts = append(parts, rttText(info.RTT))
+		}
+		if endpoint.ip != "" {
+			parts = append(parts, endpoint.ip)
+		}
+		lines = append(lines, truncateStyled(strings.Join(parts, " · "), max(16, width)))
 		return lines
 	}
 	lines = append(lines, "Peer ID")

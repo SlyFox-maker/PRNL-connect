@@ -72,7 +72,7 @@ func topologyRoutedEdgePoints(width, height int, edge topologyEdge, nodes []topo
 	}
 	cells = simplifyTopologyCellPath(cells, blocked)
 	if ascii {
-		return cells
+		return topologyExpandCellPath(cells)
 	}
 	fromRadius, toRadius := nodeRadius, nodeRadius
 	for _, item := range nodes {
@@ -87,6 +87,18 @@ func topologyRoutedEdgePoints(width, height int, edge topologyEdge, nodes []topo
 	pixels = topologyClipPathToCircle(pixels, from, fromRadius, true)
 	pixels = topologyClipPathToCircle(pixels, to, toRadius, false)
 	return pixels
+}
+
+func topologyExpandCellPath(path []topologyPoint) []topologyPoint {
+	if len(path) < 2 {
+		return path
+	}
+	expanded := []topologyPoint{path[0]}
+	for index := 1; index < len(path); index++ {
+		segment := topologyLine(path[index-1], path[index])
+		expanded = append(expanded, segment[1:]...)
+	}
+	return expanded
 }
 
 func blockTopologyRect(blocked [][]bool, width, height int, rect [4]int) {

@@ -226,7 +226,7 @@ func TestTopologySyntheticPeerCountsRemainCircularAndPaged(t *testing.T) {
 					continue
 				}
 				label := fmt.Sprintf("#%02d", item.number)
-				endpoint := "IP " + topologyPeerEndpoint(item.info).ip
+				endpoint := topologyPeerEndpoint(item.info).ip
 				if !strings.Contains(view, label) || !strings.Contains(view, endpoint) {
 					t.Fatalf("visible peer label/IP missing for %d-peer fixture (%s, %s):\n%s", count, label, endpoint, view)
 				}
@@ -282,10 +282,13 @@ func TestTopologyRelayPathUsesAuthenticatedCircuitAndHighlightsSelectedRoute(t *
 	resizeTopologyModel(&m, 160, 50)
 	m.topologyAnimations = false
 	view := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(158), "\n"), "")
-	for _, want := range []string{"Relay IP 198.51.100.10", "RELAY", fmt.Sprintf("%s #02", topologySelectionMark(topologyASCII())), "Relay server  198.51.100.10:4001 · QUIC"} {
+	for _, want := range []string{"198.51.100.10", "Relay · QUIC", "#02"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("relay topology omitted %q:\n%s", want, view)
 		}
+	}
+	if strings.Contains(view, "Relay IP") || strings.Contains(view, "RELAY") {
+		t.Fatalf("peer label repeats connection metadata instead of keeping only number and IP:\n%s", view)
 	}
 
 	// When a real direct connection coexists, it is selected for new paths;
@@ -635,7 +638,7 @@ func TestTopologyLayoutIsDeterministicBoundedAndResizeSafe(t *testing.T) {
 		m.updateTopologyLayout(time.Now())
 		graph = ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(120), "\n"), "")
 		_, _, start, end := m.topologyPageNodes(m.topologyPeerIDs(), time.Now(), 120)
-		selectedLabel := fmt.Sprintf("%s #%02d", topologySelectionMark(topologyASCII()), m.peerNums[m.selectedTopology])
+		selectedLabel := fmt.Sprintf("#%02d", m.peerNums[m.selectedTopology])
 		if !strings.Contains(graph, selectedLabel) || !strings.Contains(graph, fmt.Sprintf("participants %d–%d of 30", start+1, end)) {
 			t.Fatalf("selected peer on later page was not browsable:\n%s", graph)
 		}
@@ -655,7 +658,7 @@ func TestTopologyMicroViewKeepsUnicodeRendererWhenAvailable(t *testing.T) {
 	m.topologyAnimations = false
 	resizeTopologyModel(&m, 60, 20)
 	graph := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopologyAt(58, time.Now()), "\n"), "")
-	for _, want := range []string{"NETWORK TOPOLOGY", "YOU", "#01", "IP 203.0.113.8", "◆"} {
+	for _, want := range []string{"NETWORK TOPOLOGY", "YOU", "#01", "203.0.113.8", "◆"} {
 		if !strings.Contains(graph, want) {
 			t.Errorf("Unicode micro topology omitted %q:\n%s", want, graph)
 		}
@@ -755,17 +758,29 @@ func TestTopologyEndpointLabelsUseAuthenticatedConnectionFacts(t *testing.T) {
 	}
 }
 
-func TestTopologyLabelCompactsSecondaryMetadataWithoutOrphanWraps(t *testing.T) {
+func TestTopologyLabelContainsOnlyNumberAndIP(t *testing.T) {
 	id := testPeerID(t)
 	info := node.PeerSummary{PeerID: id, Connected: true, ConnectionType: "Direct", DirectConnections: 1, RTT: 127 * time.Millisecond, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", RemoteAddress: "/ip4/203.0.113.7/udp/4001/quic-v1/p2p/" + id.String()}}}
 	lines := topologyNodeLabelLines(topologyNode{id: id, number: 1, state: "direct"}, info, "abcdef7", 20)
-	if got := lines[len(lines)-1]; got != "DIRECT" {
-		t.Fatalf("compact metadata = %q, want only the connection type", got)
+	if len(lines) != 2 || lines[0] != "#01" || lines[1] != "203.0.113.7" {
+		t.Fatalf("peer label = %#v, want only participant number and IP", lines)
 	}
 	for _, line := range topologyNodeLabelLines(topologyNode{id: id, number: 1}, info, "abcdef7", 20) {
 		if lipgloss.Width(line) > 20 {
 			t.Fatalf("label exceeds its terminal-cell width: %q", line)
 		}
+	}
+}
+
+func TestTopologyConnectionKindUsesConnectionFacts(t *testing.T) {
+	if got := topologyConnectionKind(node.PeerSummary{Connected: true}, "known"); got != "known" {
+		t.Fatalf("connection kind inferred from Connected alone = %q, want known", got)
+	}
+	if got := topologyConnectionKind(node.PeerSummary{Connected: true, DirectConnections: 1}, "direct"); got != "Direct" {
+		t.Fatalf("direct connection kind = %q, want Direct", got)
+	}
+	if got := topologyConnectionKind(node.PeerSummary{Connected: true, DirectConnections: 1, RelayedConnections: 1}, "mixed"); got != "Direct + Relay" {
+		t.Fatalf("mixed connection kind = %q, want Direct + Relay", got)
 	}
 }
 
@@ -777,13 +792,17 @@ func TestTopologyThreeParticipantGraphShowsCompactConnectionLabels(t *testing.T)
 	)
 	m := newModel(context.Background(), core, "0.5.11.10.1")
 	m.setTab(tabTopology)
+	m.selectedTopology = firstID
 	resizeTopologyModel(&m, 120, 30)
 	m.topologyAnimations = false
 	graph := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTopology(120), "\n"), "")
-	for _, want := range []string{"YOU", "IP unavailable", fmt.Sprintf("#%02d", m.peerNums[firstID]), "IP 72.56.124.34", "DIRECT", fmt.Sprintf("#%02d", m.peerNums[secondID]), "IP 2001:db8::34"} {
+	for _, want := range []string{"YOU", fmt.Sprintf("#%02d", m.peerNums[firstID]), "72.56.124.34", fmt.Sprintf("#%02d", m.peerNums[secondID]), "2001:db8::34", "Direct · QUIC"} {
 		if !strings.Contains(graph, want) {
 			t.Errorf("three-participant graph is missing %q:\n%s", want, graph)
 		}
+	}
+	if strings.Contains(graph, "IP unavailable") || strings.Contains(graph, "External") || strings.Contains(graph, "DIRECT") {
+		t.Fatalf("topology included unavailable or mislabeled IP/connection text:\n%s", graph)
 	}
 }
 
@@ -799,7 +818,7 @@ func TestTopologyIPv4LabelUsesWidthAvailableBetweenNodes(t *testing.T) {
 		ConnectionType: "Direct", Transport: "TCP", RemoteAddress: "/ip4/255.255.255.255/tcp/65535/p2p/" + remoteID.String(),
 	}}}
 	label := m.topologyNodeLabel(topologyNode{id: remoteID, number: 1, info: info, state: "direct"}, "1234567", width)
-	if width < len("IP 255.255.255.255") || !strings.Contains(label[1], "IP 255.255.255.255") {
+	if width < len("255.255.255.255") || len(label) < 2 || label[1] != "255.255.255.255" {
 		t.Fatalf("available label width %d truncated IPv4 address: %q", width, label[1])
 	}
 
@@ -998,6 +1017,22 @@ func TestTopologyLocalLabelRequiresConfirmedPublicAddress(t *testing.T) {
 	}
 }
 
+func TestTopologyLocalNodeShowsOnlyKnownLocalIP(t *testing.T) {
+	addresses := []string{"/ip4/0.0.0.0/tcp/4001", "/ip4/192.168.50.7/tcp/4002"}
+	localIP := topologyListenerIP(addresses)
+	if localIP != "192.168.50.7" {
+		t.Fatalf("local listener IP = %q, want 192.168.50.7", localIP)
+	}
+	lines := topologyNodeLabelLinesForMode(topologyNode{local: true, localIP: localIP}, node.PeerSummary{}, "", 20, false)
+	if len(lines) != 2 || lines[0] != "YOU" || lines[1] != "192.168.50.7" {
+		t.Fatalf("local topology label = %#v, want YOU and an unlabeled local IP", lines)
+	}
+	unknown := topologyNodeLabelLinesForMode(topologyNode{local: true}, node.PeerSummary{}, "", 20, false)
+	if len(unknown) != 1 || unknown[0] != "YOU" {
+		t.Fatalf("unknown local IP should be omitted, got %#v", unknown)
+	}
+}
+
 func TestTopologyCopiesConnectLinkAndCOpensManualLinkInputOnYOU(t *testing.T) {
 	localID := testPeerID(t)
 	address := "/ip4/8.8.4.4/udp/4102/quic-v1/p2p/" + localID.String()
@@ -1075,8 +1110,8 @@ func TestTopologyYOffersManualPublicInvitationAndKeepsItUnverified(t *testing.T)
 func TestTopologyLabelsMaskEdgesAndCanvasBounds(t *testing.T) {
 	canvas := newTopologyCanvas(20, 9, false)
 	canvas.drawEdge(topologyPoint{x: 1, y: 5}, topologyPoint{x: 18, y: 5}, "direct", time.Now(), time.Now())
-	canvas.drawLabel(topologyPoint{x: 10, y: 2}, [3]string{"PEER", "8.8.8.8", "QUIC · 163ms"}, 12, topologyAccentHex)
-	for y := 5; y < 8; y++ {
+	canvas.drawLabel(topologyPoint{x: 10, y: 2}, []string{"PEER", "8.8.8.8"}, 12, topologyAccentHex)
+	for y := 6; y < 9; y++ {
 		for x := 4; x < 16; x++ {
 			if canvas.cells[y][x].dots != 0 {
 				t.Fatalf("edge dots remained visible under label at %d,%d", x, y)

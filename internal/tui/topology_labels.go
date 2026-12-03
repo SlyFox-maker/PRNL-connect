@@ -61,37 +61,8 @@ func uniquePeerIDSuffixes(ids []string) []string {
 	return result
 }
 
-func (m model) topologyNodeLabel(item topologyNode, suffix string, width int) [3]string {
-	width = max(1, width)
-	if item.local {
-		ip := item.localIP
-		if ip == "" {
-			ip = "unavailable"
-		}
-		identity := "YOU"
-		if item.selected {
-			identity = topologySelectionMark(topologyASCII()) + " YOU"
-		}
-		return [3]string{
-			identity,
-			"IP " + ip,
-			"LOCAL",
-		}
-	}
-	endpoint := topologyPeerEndpoint(item.info)
-	identity := fmt.Sprintf("#%02d", item.number)
-	if item.selected {
-		identity = topologySelectionMark(topologyASCII()) + " " + identity
-	}
-	address := "IP " + endpoint.ip
-	if endpoint.relayed {
-		address = "Relay IP " + endpoint.ip
-	}
-	return [3]string{
-		identity,
-		address,
-		topologyNodeMeta(item.info, endpoint, item.state, width),
-	}
+func (m model) topologyNodeLabel(item topologyNode, suffix string, width int) []string {
+	return topologyNodeLabelLinesForMode(item, item.info, suffix, width, topologyASCII())
 }
 
 func topologyListenerIP(addresses []string) string {
@@ -115,7 +86,7 @@ func topologyListenerIP(addresses []string) string {
 	if loopback != "" {
 		return loopback
 	}
-	return "unavailable"
+	return ""
 }
 
 func topologyLocalAddress(snapshot node.Snapshot) string {
@@ -171,15 +142,12 @@ func topologyPeerEndpoint(info node.PeerSummary) topologyEndpoint {
 			bestRank = rank
 			bestAddress = full
 			ip := host
-			if !ok {
-				ip = "unavailable"
-			}
 			best = topologyEndpoint{address: full, ip: ip, transport: connection.Transport, relayed: relayed}
 		}
 		if bestRank < 100 {
 			return best
 		}
-		return topologyEndpoint{address: "Unknown", ip: "unavailable", transport: topologyTransport(info), relayed: info.RelayedConnections > 0}
+		return topologyEndpoint{address: "Unknown", transport: topologyTransport(info), relayed: info.RelayedConnections > 0}
 	}
 	for _, address := range info.AddressDetails {
 		if address.Source != "previous authenticated connection" || !strings.Contains(address.Status, "last successful") {
@@ -191,7 +159,7 @@ func topologyPeerEndpoint(info node.PeerSummary) topologyEndpoint {
 		}
 		return topologyEndpoint{address: net.JoinHostPort(ip, port), ip: ip, transport: topologyTransportFromAddress(address.Address), historical: true}
 	}
-	return topologyEndpoint{address: "Unknown", ip: "unavailable"}
+	return topologyEndpoint{address: "Unknown"}
 }
 
 func topologyConnectionMeta(info node.PeerSummary, endpoint topologyEndpoint) string {
