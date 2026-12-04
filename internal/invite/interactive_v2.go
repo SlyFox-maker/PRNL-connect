@@ -224,7 +224,7 @@ func NewInteractiveAcceptV2(key libcrypto.PrivKey, original InteractiveInviteV2,
 		return InteractiveAcceptV2{}, err
 	}
 	if now.After(time.UnixMilli(original.IssuedAt).Add(InteractiveInteractionTimeout)) {
-		return InteractiveAcceptV2{}, errors.New("Invite accept deadline expired; create a fresh session")
+		return InteractiveAcceptV2{}, fmt.Errorf("%w: Invite accept deadline expired; create a fresh session", ErrSessionExpired)
 	}
 	id, err := peer.IDFromPrivateKey(key)
 	if err != nil || id.String() == original.State.PeerID {
@@ -286,7 +286,7 @@ func verifyInteractiveAcceptV2(value InteractiveAcceptV2, original InteractiveIn
 		return err
 	}
 	if checkInteractionDeadline && !now.Before(issued.Add(InteractiveInteractionTimeout)) {
-		return errors.New("Accept import deadline expired; request a fresh signed candidate update")
+		return fmt.Errorf("%w: Accept import deadline expired; request a fresh signed candidate update", ErrSessionExpired)
 	}
 	digest, err := digestInteractive(original)
 	if err != nil || digest != value.InviteDigest {
@@ -530,10 +530,13 @@ func validateInteractiveV2Envelope(session string, issued, expires, now time.Tim
 		now = time.Now()
 	}
 	if issued.After(now.Add(interactiveClockSkew)) || now.Before(issued.Add(-interactiveClockSkew)) {
-		return errors.New("interactive v2 message clock is outside the allowed skew")
+		if issued.After(now.Add(interactiveClockSkew)) {
+			return fmt.Errorf("%w: interactive v2 message clock is outside the allowed skew", ErrIssuedInFuture)
+		}
+		return fmt.Errorf("%w: local clock is too far behind the interactive v2 message", ErrClockUncertain)
 	}
 	if !now.Before(expires) {
-		return errors.New("interactive v2 session has expired")
+		return fmt.Errorf("%w: interactive v2 session has expired", ErrSessionExpired)
 	}
 	return nil
 }

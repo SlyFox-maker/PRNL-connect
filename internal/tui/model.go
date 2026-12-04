@@ -108,6 +108,15 @@ type interactiveInviteContextCore interface {
 	CreateInteractiveInviteContext(context.Context) (string, invite.InteractiveSession, error)
 	AcceptInteractiveInviteContext(context.Context, string) (string, invite.InteractiveSession, error)
 }
+type interactiveInviteV2Creator interface {
+	CreateInteractiveInviteV2(context.Context) (string, invite.InteractiveSession, error)
+}
+type interactiveInviteV2Acceptor interface {
+	AcceptInteractiveInviteV2(context.Context, string) (string, invite.InteractiveSession, error)
+}
+type interactiveAcceptV2Importer interface {
+	ImportInteractiveAcceptV2(context.Context, string) (string, invite.InteractiveSession, error)
+}
 type advancedInviteContextCreator interface {
 	CreateAdvancedInviteContext(context.Context) (config.AdvancedInvite, error)
 }
@@ -556,6 +565,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addOutput(warningStyle.Render("The recipient receives signed candidate hints only. No dial starts until the initiator creates a Confirm."))
 			m.lastInvitationToken = msg.token
 			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+		}
+		if msg.operation == "interactive-v2" {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v2 created · %d candidate(s) · session expires in %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt))))
+			m.addOutput(warningStyle.Render("Share this Invite; the recipient explicitly accepts it and returns a signed Accept. Import that Accept with `session connect`. No third exchange is needed unless fresh candidates require an update."))
+			m.lastInvitationToken = msg.token
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+		}
+		if msg.operation == "interactive-v2-accept" {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v2 accepted · %s · %d candidate(s) · session expires in %s", shortID(peer.ID(msg.session.PeerID)), msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt))))
+			m.addOutput(warningStyle.Render("Deliver the signed Accept to the Invite creator. Bounded checks may start after this explicit responder acceptance."))
+			m.lastInvitationToken = msg.token
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+		}
+		if msg.operation == "interactive-v2-connect" {
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v2 Accept imported · session %s · %s", msg.session.ID, msg.session.State)))
+			m.refresh()
+			if msg.token != "" {
+				m.addOutput(warningStyle.Render("A signed Candidate Update was created. Deliver it through the existing out-of-band channel."))
+				m.lastInvitationToken = msg.token
+				return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+			}
+			m.addOutput("No additional exchange is required. Check progress with `session status`.")
+			return m, nil
 		}
 		if msg.operation == "candidate-update" {
 			m.addOutput(connectedStyle.Render(fmt.Sprintf("Signed candidate update created · sequence %d · session %s", msg.session.CandidateSequence, msg.session.ID)))
@@ -1399,10 +1431,14 @@ func (m *model) submit() tea.Cmd {
 	args := parts[1:]
 	if command != "clear" {
 		redacted := len(args) == 1 && isInvitationToken(args[0]) && (command == "connect" || command == "accept" || command == "confirm" || command == "connect-session")
-		redacted = redacted || command == "session" && len(args) == 2 && strings.EqualFold(args[0], "update") && isInvitationToken(args[1])
+		redacted = redacted || command == "session" && len(args) == 2 && (strings.EqualFold(args[0], "update") || strings.EqualFold(args[0], "connect")) && isInvitationToken(args[1])
 		if redacted {
 			if command == "session" {
-				m.addOutput(mutedStyle.Render("› session update <invitation token redacted>"))
+				subcommand := "update"
+				if len(args) > 0 && strings.EqualFold(args[0], "connect") {
+					subcommand = "connect"
+				}
+				m.addOutput(mutedStyle.Render("› session " + subcommand + " <invitation token redacted>"))
 			} else {
 				m.addOutput(mutedStyle.Render("› " + command + " <invitation token redacted>"))
 			}
@@ -1417,8 +1453,8 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all> · Peer numbers stay stable for this session.")
-		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive] · invite import <path> · invite show latest · invite export latest <path>")
-		m.addOutput("accept <interactive-invite> · confirm <interactive-accept> · connect-session <confirm-token> · session update <candidate-update> · status/start/cancel/refresh")
+		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive|interactive-v2] · invite import <path> · invite show latest · invite export latest <path>")
+		m.addOutput("accept <interactive-invite> · session connect <v2-Accept> · confirm <v1-Accept> · connect-session <v1-Confirm> · session update <candidate-update> · status/start/cancel/refresh")
 		m.addOutput("coordinate <number|peer-id> · stun <peer|external> · network import/export · dht · clear · exit")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
@@ -1552,6 +1588,20 @@ func (m *model) submit() tea.Cmd {
 			m.addOutput(errorStyle.Render("Usage: accept <interactive-Invite-URI>"))
 			return nil
 		}
+		if invite.InteractiveV2MessageType(args[0]) == "invite" {
+			api, ok := m.core.(interactiveInviteV2Acceptor)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v2."))
+				return nil
+			}
+			m.addOutput("Validating Interactive Invite v2 and preparing a signed Accept…")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+				defer cancel()
+				token, session, err := api.AcceptInteractiveInviteV2(ctx, args[0])
+				return inviteCreateResultMsg{operation: "interactive-v2-accept", token: token, session: session, err: err}
+			}
+		}
 		api, ok := m.core.(interactiveInviteCore)
 		if !ok {
 			m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite."))
@@ -1603,6 +1653,24 @@ func (m *model) submit() tea.Cmd {
 		m.pendingInteractiveConfirm = &interactiveConfirmReview{raw: args[0], value: value, session: session}
 		return nil
 	case "session":
+		if len(args) == 2 && strings.EqualFold(args[0], "connect") {
+			if invite.InteractiveV2MessageType(args[1]) != "accept" {
+				m.addOutput(errorStyle.Render("Usage: session connect <interactive-v2-Accept-URI>"))
+				return nil
+			}
+			api, ok := m.core.(interactiveAcceptV2Importer)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v2."))
+				return nil
+			}
+			m.addOutput("Importing the signed Interactive Invite v2 Accept and starting bounded checks…")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(m.ctx, 70*time.Second)
+				defer cancel()
+				update, session, err := api.ImportInteractiveAcceptV2(ctx, args[1])
+				return inviteCreateResultMsg{operation: "interactive-v2-connect", token: update, session: session, err: err}
+			}
+		}
 		if len(args) == 2 && strings.EqualFold(args[0], "refresh") {
 			api, ok := m.core.(interactiveCandidateUpdateCreator)
 			if !ok {
@@ -1678,7 +1746,7 @@ func (m *model) submit() tea.Cmd {
 				return inviteCreateResultMsg{operation: "refresh", token: uri, session: session, err: err}
 			}
 		}
-		m.addOutput(errorStyle.Render("Usage: session status | session start <id> | session cancel <id> | session refresh [<v2-session-id>]"))
+		m.addOutput(errorStyle.Render("Usage: session status | session connect <v2-Accept> | session start <id> | session cancel <id> | session refresh [<v2-session-id>]"))
 		return nil
 	case "stun":
 		if len(args) == 1 && strings.EqualFold(args[0], "external") {
@@ -1806,6 +1874,20 @@ func (m *model) submit() tea.Cmd {
 			return func() tea.Msg { return inviteExportResultMsg{path: path, err: writeInvitationToken(path, token)} }
 		}
 		if len(args) <= 1 {
+			if len(args) == 1 && strings.EqualFold(args[0], "interactive-v2") {
+				creator, ok := m.core.(interactiveInviteV2Creator)
+				if !ok {
+					m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v2."))
+					return nil
+				}
+				m.addOutput("Preparing signed Interactive Invite v2 candidates…")
+				return func() tea.Msg {
+					ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+					defer cancel()
+					token, session, err := creator.CreateInteractiveInviteV2(ctx)
+					return inviteCreateResultMsg{operation: "interactive-v2", token: token, session: session, err: err}
+				}
+			}
 			if len(args) == 1 && strings.EqualFold(args[0], "interactive") {
 				api, ok := m.core.(interactiveInviteCore)
 				if !ok {
@@ -1832,7 +1914,7 @@ func (m *model) submit() tea.Cmd {
 				format = strings.ToLower(args[0])
 			}
 			if format != "v1" && format != "v2" {
-				m.addOutput(errorStyle.Render("Usage: invite [v1|v2|interactive] or invite <public-ip> <tcp-port|-> <quic-port|->"))
+				m.addOutput(errorStyle.Render("Usage: invite [v1|v2|interactive|interactive-v2] or invite <public-ip> <tcp-port|-> <quic-port|->"))
 				return nil
 			}
 			if format == "v2" {
@@ -3370,7 +3452,7 @@ func clockJumpLabel(at time.Time, delta time.Duration) string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive v1 · invite interactive → accept → confirm → connect-session", "Interactive v2 · invite interactive-v2 → accept → session connect", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	lines = append(lines, "D           Toggle technical Settings details")
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")

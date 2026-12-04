@@ -513,13 +513,13 @@ func validateInteractiveEnvelope(schema int, session string, issuedMS, expiresMS
 	}
 	issued, expires := time.UnixMilli(issuedMS), time.UnixMilli(expiresMS)
 	if issued.After(now.Add(interactiveClockSkew)) {
-		return errors.New("interactive message issue time is too far in the future")
+		return fmt.Errorf("%w: interactive message issue time is too far in the future", ErrIssuedInFuture)
 	}
 	if now.Before(issued.Add(-interactiveClockSkew)) {
-		return errors.New("local clock is too far behind the interactive message")
+		return fmt.Errorf("%w: local clock is too far behind the interactive message", ErrClockUncertain)
 	}
 	if !now.Before(expires) {
-		return errors.New("interactive session has expired")
+		return fmt.Errorf("%w: interactive session has expired", ErrSessionExpired)
 	}
 	return nil
 }
@@ -591,7 +591,7 @@ func validateInteractiveCandidate(candidate InviteCandidate, expected peer.ID, i
 			return errors.New("interactive relay observation is newer than its signed state")
 		}
 		if checkExpiry && (!now.Before(time.UnixMilli(candidate.ExpiresAt)) || time.UnixMilli(candidate.ObservedAt).After(now.Add(interactiveClockSkew))) {
-			return errors.New("interactive relay candidate is stale or expired")
+			return fmt.Errorf("%w: interactive relay candidate is stale or expired", ErrCandidateStale)
 		}
 		return nil
 	}
@@ -666,7 +666,7 @@ func validateInteractiveCandidate(candidate InviteCandidate, expected peer.ID, i
 		return errors.New("interactive candidate observation is newer than its signed state")
 	}
 	if checkExpiry && (!now.Before(time.UnixMilli(candidate.ExpiresAt)) || time.UnixMilli(candidate.ObservedAt).After(now.Add(interactiveClockSkew))) {
-		return errors.New("interactive candidate is stale or expired")
+		return fmt.Errorf("%w: interactive candidate is stale or expired", ErrCandidateStale)
 	}
 	return nil
 }

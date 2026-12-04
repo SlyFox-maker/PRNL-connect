@@ -226,14 +226,14 @@ func validateAdvancedInvite(i AdvancedInvite, now time.Time, checkExpiry bool) e
 	issued := time.UnixMilli(i.IssuedAt)
 	expires := time.UnixMilli(i.ExpiresAt)
 	if issued.After(now.Add(advancedInviteClockSkew)) {
-		return errors.New("advanced invite issue time is too far in the future")
+		return fmt.Errorf("%w: advanced invite issue time is too far in the future", ErrIssuedInFuture)
 	}
 	if checkExpiry {
 		if now.Before(issued.Add(-advancedInviteClockSkew)) {
-			return errors.New("local clock is too far behind the advanced invite issue time")
+			return fmt.Errorf("%w: local clock is too far behind the advanced invite issue time", ErrClockUncertain)
 		}
 		if !now.Before(expires) {
-			return errors.New("advanced invite has expired")
+			return fmt.Errorf("%w: advanced invite has expired", ErrInviteExpired)
 		}
 	}
 	for _, list := range [][]string{i.Protocols, i.Transports, i.Capabilities, i.ProxyProtocols} {
@@ -353,7 +353,7 @@ func validateInviteCandidate(c InviteCandidate, target peer.ID, issued, inviteEx
 	}
 	if checkExpiry {
 		if observed.After(now.Add(advancedInviteClockSkew)) {
-			return errors.New("candidate observation time is too far in the future")
+			return fmt.Errorf("%w: candidate observation time is too far in the future", ErrIssuedInFuture)
 		}
 	}
 	return nil

@@ -309,7 +309,7 @@ type Node struct {
 	coordination          *coordination.Service
 	interactiveMu         sync.Mutex
 	interactiveSessions   map[string]*interactiveSessionEntry
-	interactiveStarted    map[string]time.Time
+	interactiveStarted    map[string]time.Duration
 	interactiveClosing    bool
 	eventHistoryMu        sync.Mutex
 	eventHistory          []EventSummary
@@ -569,7 +569,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		coordinationNegative:  make(map[string]coordinatorRejectionState),
 		recoveryPolicy:        recoveryPolicy,
 		interactiveSessions:   make(map[string]*interactiveSessionEntry),
-		interactiveStarted:    make(map[string]time.Time),
+		interactiveStarted:    make(map[string]time.Duration),
 		lanHints:              make(map[peer.ID]lanRecoveryHint),
 		recoveryWake:          make(chan struct{}, 1),
 		discoveryWake:         make(chan struct{}, 1),

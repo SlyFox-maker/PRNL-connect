@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.17.5 — Invite & Session Time Resilience (local development checkpoint)
+
+- Keep Advanced Invite v2, Interactive Invite v1/v2, and Candidate Update v2 signed fields, absolute issue/expiry validation, skew limits, candidate freshness, transcript binding, sequence checks, and Peer ID authentication unchanged.
+- Anchor already-validated local Interactive Session and candidate lifetimes, one-use Confirm tracking, and terminal retention to process-local monotonic elapsed time. Local sessions remain capped at the existing v1/v2 maximum lifetime; re-signing the same candidate observation cannot renew its local deadline, and per-session candidate deadline storage remains bounded. Interactive v2 rejects a repeated Accept/check sequence while permitting a new bounded attempt after a higher signed candidate-update sequence.
+- Classify clock uncertainty, future-issued values, expired Invite/session, stale candidates, and replay with stable errors. When a local jump coincides with a temporal rejection, preserve both the diagnostic and strict original rejection.
+- Fix deadline initialization for the legacy Interactive v1 responder's direct session insertion path, exposed by the round-trip integration regression test.
+- Add the `invite interactive-v2` TUI command and route Invite/Accept imports through the existing core APIs; preserve legacy v1 commands and the normal two-exchange v2 workflow.
+- No Invite or Control wire format, dependency, system clock, TLS verification, absolute timestamp check, or expiry bound changed. Interactive session/replay records remain process-local; after restart, an unexpired signed token may be re-imported if it passes the original validation. See [Invite & Session Time Resilience](docs/invite-session-time-resilience-v0.5.17.5.md).
+
 ## v0.5.17.1–v0.5.17.4 — Clock Resilience & Time Independence (local development checkpoint)
 
 - Audit time usage across the application and the installed libp2p v0.50.0 TLS/QUIC paths. Classify local elapsed timers, network freshness timestamps, and absolute cryptographic/protocol timestamps; do not treat the earlier TLS `bad_certificate` as a proven clock-skew failure.
@@ -9,7 +18,7 @@
 - Show peer estimate state and provenance in Settings details and emit state-change events. Relay connections remain eligible; observations use only authenticated existing connections and never cause a new dial.
 - The .1–.3 checkpoint passed its full suite, Race Detector, vet and Linux/Windows amd64 cross-builds; Windows evidence is cross-build only. The .4 update passed the full Go suite, targeted Race Detector and `go vet`; no separate binary or cross-build was required.
 - No system time change, external time service, WAN experiment, crypto relaxation, dependency update, or libp2p fork. The additive Control message extension is documented; existing Control State and Invite message schemas remain unchanged. TLS certificate validity still depends on the OS clock.
-- Invite/session time resilience, TLS/genesis research, and final integration remain future stages requiring separate review. See [the time audit and stage report](docs/time-dependency-audit-v0.5.17.md).
+- TLS/genesis clock research, clock-independent session design, and final integration remain future stages requiring separate review. See [the time audit and stage report](docs/time-dependency-audit-v0.5.17.md).
 
 ## v0.5.16.2 — Simplified Startup UX (development checkpoint)
 

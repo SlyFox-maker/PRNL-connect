@@ -163,7 +163,7 @@ func TestInvitationMessageMapsToExistingWorkflowCommands(t *testing.T) {
 		{"prnlconnect://session/v1/accept/value", "confirm"},
 		{"prnlconnect://session/v1/confirm/value", "connect-session"},
 		{"prnlconnect://session/v2/invite/value", "accept"},
-		{"prnlconnect://session/v2/accept/value", "confirm"},
+		{"prnlconnect://session/v2/accept/value", "session connect"},
 		{"prnlconnect://session/v2/candidate-update/value", "session update"},
 	}
 	for _, test := range tests {
@@ -171,6 +171,13 @@ func TestInvitationMessageMapsToExistingWorkflowCommands(t *testing.T) {
 		if err != nil || got != test.want {
 			t.Errorf("invitationCommandForToken(%q) = %q, %v; want %q", test.uri, got, err, test.want)
 		}
+	}
+}
+
+func TestInteractiveV2InviteFileRoutesAcceptToSessionConnect(t *testing.T) {
+	command, err := invitationCommandForToken("prnlconnect://session/v2/accept/opaque-value")
+	if err != nil || command != "session connect" {
+		t.Fatalf("v2 Accept import route = %q, %v; want session connect", command, err)
 	}
 }
 

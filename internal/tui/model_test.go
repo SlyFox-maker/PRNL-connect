@@ -73,6 +73,27 @@ type candidateUpdateFakeCore struct {
 	refreshedIDs []string
 }
 
+type interactiveInviteV2FakeCore struct {
+	*interactiveInviteFakeCore
+	createdURI string
+	acceptURI  string
+	connectURI string
+	acceptedV2 []string
+	importedV2 []string
+}
+
+func (f *interactiveInviteV2FakeCore) CreateInteractiveInviteV2(context.Context) (string, invite.InteractiveSession, error) {
+	return f.createdURI, invite.InteractiveSession{ID: "session-v2", State: "awaiting accept", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV2FakeCore) AcceptInteractiveInviteV2(_ context.Context, raw string) (string, invite.InteractiveSession, error) {
+	f.acceptedV2 = append(f.acceptedV2, raw)
+	return f.acceptURI, invite.InteractiveSession{ID: "session-v2", State: "awaiting initiator response", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV2FakeCore) ImportInteractiveAcceptV2(_ context.Context, raw string) (string, invite.InteractiveSession, error) {
+	f.importedV2 = append(f.importedV2, raw)
+	return f.connectURI, invite.InteractiveSession{ID: "session-v2", State: "checking direct candidates", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
 type chatFakeCore struct {
 	*fakeCore
 	chatSendErr       error
@@ -1015,6 +1036,60 @@ func TestInteractiveInviteTUIRequiresExplicitNetworkConfirmation(t *testing.T) {
 	}
 	if !slices.Equal(core.started, []string{core.confirmURI}) {
 		t.Fatalf("confirmed token was not started: %v", core.started)
+	}
+}
+
+func TestInteractiveInviteV2TUIUsesTwoExchangeWorkflow(t *testing.T) {
+	localID := testPeerID(t)
+	core := &interactiveInviteV2FakeCore{interactiveInviteFakeCore: &interactiveInviteFakeCore{fakeCore: testCore(localID)},
+		createdURI: "prnlconnect://session/v2/invite/signed-invite", acceptURI: "prnlconnect://session/v2/accept/signed-accept"}
+	clipboard := &fakeClipboard{}
+	m := newModel(context.Background(), core, "0.5.17.5")
+	m.clipboard = clipboard
+
+	m.input.Set("invite interactive-v2")
+	createCmd := m.submit()
+	if createCmd == nil {
+		t.Fatal("Interactive v2 Invite did not start")
+	}
+	created, ok := createCmd().(inviteCreateResultMsg)
+	if !ok || created.err != nil || created.operation != "interactive-v2" || created.token != core.createdURI {
+		t.Fatalf("Interactive v2 create result = %#v", created)
+	}
+	updated, copyInvite := m.Update(created)
+	m = updated.(model)
+	if copyInvite == nil || m.lastInvitationToken != core.createdURI {
+		t.Fatal("Interactive v2 Invite was not exposed through the existing copy flow")
+	}
+	copyInvite()
+
+	m.input.Set("accept " + core.createdURI)
+	acceptCmd := m.submit()
+	if acceptCmd == nil {
+		t.Fatal("Interactive v2 Invite was not routed to its existing Core API")
+	}
+	accepted, ok := acceptCmd().(inviteCreateResultMsg)
+	if !ok || accepted.err != nil || accepted.operation != "interactive-v2-accept" || accepted.token != core.acceptURI {
+		t.Fatalf("Interactive v2 Accept result = %#v", accepted)
+	}
+	updated, copyAccept := m.Update(accepted)
+	m = updated.(model)
+	if copyAccept == nil || m.lastInvitationToken != core.acceptURI || len(core.acceptedV2) != 1 {
+		t.Fatal("Interactive v2 Accept was not copied or did not use the existing API")
+	}
+	copyAccept()
+
+	m.input.Set("session connect " + core.acceptURI)
+	connectCmd := m.submit()
+	if connectCmd == nil {
+		t.Fatal("Interactive v2 Accept import did not start the existing connectivity flow")
+	}
+	connected, ok := connectCmd().(inviteCreateResultMsg)
+	if !ok || connected.err != nil || connected.operation != "interactive-v2-connect" || len(core.importedV2) != 1 || core.importedV2[0] != core.acceptURI {
+		t.Fatalf("Interactive v2 connect result = %#v; imported=%v", connected, core.importedV2)
+	}
+	if strings.Contains(strings.Join(m.output, "\n"), core.acceptURI) || strings.Contains(strings.Join(m.output, "\n"), core.createdURI) {
+		t.Fatal("TUI command output exposed an Interactive v2 token")
 	}
 }
 

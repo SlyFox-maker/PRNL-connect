@@ -1,0 +1,243 @@
+package node
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/invite"
+)
+
+const interactiveCandidateDeadlineLimit = 64
+
+// monotonicElapsed is process-local and must never be serialized. Production
+// nodes get it from the same injectable source used by NetworkClock.
+func (n *Node) monotonicElapsed() time.Duration {
+	if n != nil && n.clock != nil {
+		return n.clock.Point().Elapsed
+	}
+	// Partial test fixtures may not initialize NetworkClock. They still get a
+	// monotonic process duration from time.Now's monotonic component.
+	return time.Since(monotonicFallbackOrigin)
+}
+
+var monotonicFallbackOrigin = time.Now()
+
+func monotonicDeadline(nowWall time.Time, nowElapsed time.Duration, expires time.Time, maximum time.Duration) (time.Duration, bool) {
+	if nowWall.IsZero() || expires.IsZero() {
+		return 0, false
+	}
+	remaining := expires.Sub(nowWall)
+	if remaining <= 0 {
+		return 0, false
+	}
+	if maximum > 0 && remaining > maximum {
+		remaining = maximum
+	}
+	return nowElapsed + remaining, true
+}
+
+func (n *Node) invitationTimeError(err error) error {
+	if err == nil || n == nil || n.clock == nil {
+		return err
+	}
+	if invite.IsTemporalError(err) {
+		n.sampleClock()
+	}
+	if errors.Is(err, invite.ErrClockUncertain) {
+		return err
+	}
+	if n.clock.Snapshot().Status == "uncertain" && invite.IsTemporalError(err) {
+		return fmt.Errorf("%w after a detected clock jump; signed expiry checks were kept strict: %w", invite.ErrClockUncertain, err)
+	}
+	return err
+}
+
+func (n *Node) initializeInteractiveDeadlinesLocked(entry *interactiveSessionEntry, now time.Time) {
+	if entry == nil {
+		return
+	}
+	elapsed := n.monotonicElapsed()
+	if !entry.localExpirySet {
+		maximum := invite.InteractiveSessionLifetime
+		if entry.inviteV2 != nil || entry.acceptV2 != nil || entry.view.ProtocolVersion == invite.InteractiveSessionV2Schema {
+			maximum = invite.InteractiveSessionV2MaxLifetime
+		}
+		deadline, ok := monotonicDeadline(now, elapsed, entry.view.ExpiresAt, maximum)
+		if ok {
+			entry.localExpiryElapsed = deadline
+		} else {
+			entry.localExpiryElapsed = elapsed
+		}
+		entry.localExpirySet = true
+	}
+	if entry.candidateExpiryElapsed == nil {
+		entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	}
+	for _, state := range interactiveEntryCandidateStates(entry) {
+		n.anchorInteractiveCandidatesLocked(entry, state, now)
+	}
+}
+
+func interactiveEntryCandidateStates(entry *interactiveSessionEntry) []invite.InteractiveCandidateState {
+	if entry == nil {
+		return nil
+	}
+	var states []invite.InteractiveCandidateState
+	if entry.invite.SessionID != "" {
+		states = append(states, entry.invite.State)
+	}
+	if entry.accept != nil {
+		states = append(states, entry.accept.State)
+	}
+	if entry.confirm != nil {
+		states = append(states, entry.confirm.Invite.State, entry.confirm.Accept.State)
+	}
+	if entry.inviteV2 != nil {
+		states = append(states, entry.inviteV2.State)
+	}
+	if entry.acceptV2 != nil {
+		states = append(states, entry.acceptV2.State)
+	}
+	if entry.localV2State != nil {
+		states = append(states, *entry.localV2State)
+	}
+	if entry.remoteV2State != nil {
+		states = append(states, *entry.remoteV2State)
+	}
+	return states
+}
+
+func interactiveCandidateDeadlineKey(statePeer string, candidate invite.InviteCandidate) string {
+	// The observation identity deliberately excludes expiry. Re-signing the
+	// same endpoint/observation with a later expiry cannot renew its local TTL.
+	return fmt.Sprintf("%s\x00%s\x00%d", statePeer, candidate.Multiaddr, candidate.ObservedAt)
+}
+
+func (n *Node) anchorInteractiveCandidatesLocked(entry *interactiveSessionEntry, state invite.InteractiveCandidateState, now time.Time) {
+	if entry == nil {
+		return
+	}
+	if entry.candidateExpiryElapsed == nil {
+		entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	}
+	elapsed := n.monotonicElapsed()
+	for _, candidate := range state.Candidates {
+		key := interactiveCandidateDeadlineKey(state.PeerID, candidate)
+		deadline, ok := monotonicDeadline(now, elapsed, time.UnixMilli(candidate.ExpiresAt), invite.AdvancedCandidateMaxAge)
+		if !ok {
+			continue
+		}
+		if sessionDeadline := entry.localExpiryElapsed; entry.localExpirySet && deadline > sessionDeadline {
+			deadline = sessionDeadline
+		}
+		if previous, exists := entry.candidateExpiryElapsed[key]; exists {
+			if deadline > previous {
+				deadline = previous
+			}
+		} else if len(entry.candidateExpiryElapsed) >= interactiveCandidateDeadlineLimit {
+			for oldKey, oldDeadline := range entry.candidateExpiryElapsed {
+				if oldDeadline <= elapsed {
+					delete(entry.candidateExpiryElapsed, oldKey)
+				}
+			}
+			if len(entry.candidateExpiryElapsed) >= interactiveCandidateDeadlineLimit {
+				continue
+			}
+		}
+		entry.candidateExpiryElapsed[key] = deadline
+	}
+}
+
+func (n *Node) sessionExpiredLocked(entry *interactiveSessionEntry, now time.Time) bool {
+	if entry == nil {
+		return true
+	}
+	if !entry.localExpirySet {
+		return !now.Before(entry.view.ExpiresAt)
+	}
+	return n.monotonicElapsed() >= entry.localExpiryElapsed
+}
+
+func (n *Node) sessionViewLocked(entry *interactiveSessionEntry, now time.Time) invite.InteractiveSession {
+	view := entry.view
+	elapsed := n.monotonicElapsed()
+	if entry.localExpirySet {
+		remaining := entry.localExpiryElapsed - elapsed
+		if remaining < 0 {
+			remaining = 0
+		}
+		view.ExpiresAt = now.Add(remaining)
+	}
+	var candidateRemaining time.Duration
+	for _, deadline := range entry.candidateExpiryElapsed {
+		remaining := deadline - elapsed
+		if remaining > candidateRemaining {
+			candidateRemaining = remaining
+		}
+	}
+	if candidateRemaining > 0 {
+		view.CandidateFreshUntil = now.Add(candidateRemaining)
+	} else {
+		view.CandidateFreshUntil = now
+	}
+	return view
+}
+
+func (n *Node) sessionCandidatesHaveMinTTL(id string, state invite.InteractiveCandidateState, minimum time.Duration) bool {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[id]
+	if entry == nil {
+		return false
+	}
+	elapsed := n.monotonicElapsed()
+	for _, candidate := range state.Candidates {
+		if deadline, ok := entry.candidateExpiryElapsed[interactiveCandidateDeadlineKey(state.PeerID, candidate)]; ok && deadline > elapsed && deadline-elapsed >= minimum {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) interactiveAddressesForSession(id string, state invite.InteractiveCandidateState, target peer.ID) (direct, relay []ma.Multiaddr) {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[id]
+	if entry == nil {
+		n.interactiveMu.Unlock()
+		return nil, nil
+	}
+	elapsed := n.monotonicElapsed()
+	filtered := filteredSessionCandidates(entry, state, elapsed)
+	n.interactiveMu.Unlock()
+	return interactiveAddressesUnexpired(filtered, target)
+}
+
+func (n *Node) sessionHasCandidateWindowLocked(entry *interactiveSessionEntry, state invite.InteractiveCandidateState, minimum time.Duration) bool {
+	if entry == nil {
+		return false
+	}
+	elapsed := n.monotonicElapsed()
+	for _, candidate := range state.Candidates {
+		if deadline, ok := entry.candidateExpiryElapsed[interactiveCandidateDeadlineKey(state.PeerID, candidate)]; ok && deadline > elapsed && deadline-elapsed >= minimum {
+			return true
+		}
+	}
+	return false
+}
+
+func filteredSessionCandidates(entry *interactiveSessionEntry, state invite.InteractiveCandidateState, elapsed time.Duration) invite.InteractiveCandidateState {
+	filtered := state
+	filtered.Candidates = make([]invite.InviteCandidate, 0, len(state.Candidates))
+	if entry == nil {
+		return filtered
+	}
+	for _, candidate := range state.Candidates {
+		if deadline, ok := entry.candidateExpiryElapsed[interactiveCandidateDeadlineKey(state.PeerID, candidate)]; ok && deadline > elapsed {
+			filtered.Candidates = append(filtered.Candidates, candidate)
+		}
+	}
+	return filtered
+}

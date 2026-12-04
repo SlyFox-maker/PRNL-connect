@@ -144,7 +144,7 @@ func TestInteractiveInviteRoundTripConnectsTwoNodesWithoutCoordinator(t *testing
 			if _, err := a.Ping(ctx, idB); err != nil {
 				t.Fatalf("Ping after interactive connection: %v", err)
 			}
-			if _, err := a.StartInteractiveConnection(ctx, confirmURI); err == nil || !strings.Contains(err.Error(), "already used") {
+			if _, err := a.StartInteractiveConnection(ctx, confirmURI); !errors.Is(err, invite.ErrReplayDetected) || !strings.Contains(err.Error(), "already used") {
 				t.Fatalf("replayed Confirm was not rejected: %v", err)
 			}
 		})
@@ -179,6 +179,25 @@ func TestInteractiveInviteV2ConnectsAfterTwoManualExchanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	parsedInvite, err := invite.ParseInteractiveInviteV2URI(inviteURI, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflictingState := parsedInvite.State
+	conflictingState.Revision++
+	conflictIssuedAt := time.Now()
+	conflictingInvite, err := invite.SignInteractiveInviteV2(keyA, parsedInvite.SessionID, conflictingState,
+		conflictIssuedAt, conflictIssuedAt.Add(invite.InteractiveSessionV2MaxLifetime), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflictingURI, err := invite.FormatInteractiveInviteV2URI(conflictingInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.AcceptInteractiveInviteV2(ctx, conflictingURI); !errors.Is(err, invite.ErrReplayDetected) {
+		t.Fatalf("reused session ID with a different signed Invite was not classified as replay: %v", err)
+	}
 	if accepted.ProtocolVersion != invite.InteractiveSessionV2Schema || accepted.InteractionDeadline.IsZero() {
 		t.Fatalf("v2 Accept did not expose an interaction deadline: %+v", accepted)
 	}
@@ -209,6 +228,9 @@ func TestInteractiveInviteV2ConnectsAfterTwoManualExchanges(t *testing.T) {
 	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
 		t.Fatal("v2 session did not establish direct connections")
 	}
+	if _, _, err := a.ImportInteractiveAcceptV2(ctx, acceptURI); !errors.Is(err, invite.ErrReplayDetected) {
+		t.Fatalf("replayed Interactive v2 Accept did not reuse the bounded one-shot attempt: %v", err)
+	}
 	if _, err := a.Ping(ctx, idB); err != nil {
 		t.Fatalf("Ping over v2 session: %v", err)
 	}
@@ -231,7 +253,7 @@ func TestInteractiveInviteV2ConnectsAfterTwoManualExchanges(t *testing.T) {
 	if _, err := b.ApplyInteractiveCandidateUpdateV2(updateURI); err != nil {
 		t.Fatalf("apply signed candidate update: %v", err)
 	}
-	if _, err := b.ApplyInteractiveCandidateUpdateV2(updateURI); err == nil {
+	if _, err := b.ApplyInteractiveCandidateUpdateV2(updateURI); !errors.Is(err, invite.ErrReplayDetected) {
 		t.Fatal("replayed candidate update was accepted")
 	}
 }

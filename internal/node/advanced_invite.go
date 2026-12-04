@@ -519,7 +519,7 @@ func (n *Node) AddAdvancedInvite(value invite.AdvancedInvite) error {
 	}
 	now := time.Now()
 	if err := invite.VerifyAdvancedInvite(value, now); err != nil {
-		return err
+		return n.invitationTimeError(err)
 	}
 	id, err := peer.Decode(value.PeerID)
 	if err != nil || id == n.host.ID() {
@@ -527,7 +527,7 @@ func (n *Node) AddAdvancedInvite(value invite.AdvancedInvite) error {
 	}
 	candidates := value.UsableCandidates(now)
 	if len(candidates) == 0 {
-		return errors.New("valid advanced invite has no fresh candidates; request a newly generated invite")
+		return fmt.Errorf("%w: valid advanced invite has no fresh candidates; request a newly generated invite", invite.ErrCandidateStale)
 	}
 	hints := make([]PeerAddressHint, 0, min(len(candidates), maxRoutingAddressHints))
 	addrs := make([]multiaddr.Multiaddr, 0, cap(hints))

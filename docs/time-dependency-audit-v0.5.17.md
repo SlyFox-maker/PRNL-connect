@@ -1,6 +1,6 @@
-# v0.5.17.1–v0.5.17.4 — Time Dependency Audit and Clock Resilience
+# v0.5.17.1–v0.5.17.5 — Time Dependency Audit and Clock Resilience
 
-Status: implemented and locally validated on `feature/v0.5.17-clock-resilience`. This is a development candidate, not a production release; no merge or push is included.
+Status: .1–.5 implemented locally on `feature/v0.5.17-clock-resilience`; awaiting architecture review. This is a development candidate, not a production release; no merge or push is included.
 
 ## Scope and method
 
@@ -10,7 +10,7 @@ The audit searched `internal/` Go source and test files for wall-clock reads, el
 | --- | --- | --- |
 | A — Local elapsed time | `internal/node/recovery.go`, `recovery_policy.go`, `relay.go`, `external_stun.go`, `stun_state.go`; `internal/control`, `internal/localapi`, `internal/stunservice`, `internal/chat`, `internal/coordination`; port-mapping retry and renewal workers; TUI animation and display; libp2p AutoNAT, AutoRelay, swarm dial backoff and DHT maintenance | In-memory `time.Now().Add(...)`, `time.Since`, `time.Until`, `time.NewTimer`, and `time.NewTicker` preserve/use Go's monotonic reading when both operands originate from `time.Now`. Keep these APIs and their existing bounds; do not convert them to Unix timestamps. `coordination.CandidateManager` already derives candidate expiry from local receipt time, not a peer timestamp. |
 | B — Network freshness and local caches | Peer Registry (`LastSeen`, address observations, successful endpoints, routing hints, routes and revision tombstones); Advanced and Interactive Invite candidates; Control endpoint observations; AutoNAT and STUN observations; NAT profile records; Persistent Rendezvous; DHT/peerstore hints and DHT value-record receive time | Signed or received wall-clock values remain subject to their existing freshness checks. JSON and Unix encodings remove the monotonic component. Once persisted records pass the existing bounded validation on load, their local age/expiry is re-anchored to the current in-process monotonic base without extending the remaining TTL. Expired data is rejected; serialization remains wall-clock based and cannot preserve monotonic state across a restart. The installed Kademlia DHT v0.43.0 stamps value records with local RFC3339 `TimeReceived` and evaluates `maxRecordAge` with `time.Since` after persistence; that dependency-owned freshness rule still uses absolute wall time after deserialization and has no application-level clock injection here. |
-| C — Absolute or cryptographic protocol constraints | Signed Advanced Invite v1/v2 and Interactive Invite v1/v2 `issued_at`/`expires_at` fields; libp2p TLS certificate validity | Keep the current absolute-time checks, signatures, replay/freshness checks, and wire formats. Do not infer validity from arrival time alone or relax checks. These constraints are not made independent of the system clock by the four completed sub-stages. |
+| C — Absolute or cryptographic protocol constraints | Signed Advanced Invite v2 and Interactive Invite v1/v2 `issued_at`/`expires_at` fields; libp2p TLS certificate validity | Keep the current absolute-time checks, signatures, replay/freshness checks, and wire formats. Do not infer validity from arrival time alone or relax checks. v0.5.17.5 makes already-accepted local session and candidate deadlines monotonic but does not remove cross-peer absolute-time validation. |
 
 Additional findings:
 
@@ -62,6 +62,16 @@ Portable outputs are ignored by Git and were built from the same application sou
 
 No system time was changed. There was no WAN test, no Pornaul VM/VPS2 use, and no real TLS/QUIC clock-skew validation. Passing fake-clock tests does not demonstrate that libp2p TLS/QUIC is independent of system time.
 
+## v0.5.17.5 — Invite & Session Time Resilience
+
+Implemented locally without a wire-format or dependency change. A signed offline Invite cannot safely become clock-independent from its local receipt timestamp or peer-relative consensus: neither establishes UTC nor proves freshness. Advanced Invite v2 remains a signed, bounded, offline hint; its issue/expiry and candidate checks remain strict. Interactive Invite v1/v2 and Candidate Update signatures, skew limits, session/transcript binding, candidate TTL, update sequence, and Peer ID checks are unchanged.
+
+Once a signed Interactive session/candidate set has passed those existing checks, its local lifetime now uses an injectable monotonic elapsed deadline. The same applies to the Confirm one-use marker and terminal retention. Re-signing an unchanged endpoint/observation cannot extend its local candidate deadline. A legacy Interactive v1 responder insertion path initially missed deadline initialization; the Direct QUIC/TCP round-trip regression test exposed it and the insertion path now anchors both Invite and Accept candidates. TUI adds `invite interactive-v2`; Accept and v2 Accept import use existing Node APIs, retaining the normal two-exchange flow.
+
+Stable error categories distinguish local clock uncertainty, future-issued values, expired Invite/session, stale candidates, and replay. If a validation failure follows a detected local jump, the diagnostic wraps both the clock warning and strict original rejection. No timestamp comparison, skew bound, candidate TTL, or signed field was relaxed or rewritten.
+
+The active session/replay table remains process-local. A restart discards active session and Confirm-use state; a still-valid old token may be re-imported if the original absolute checks pass. Durable replay tombstones under an untrusted wall clock need a separately reviewed bounded storage design. See the [v0.5.17.5 stage report](invite-session-time-resilience-v0.5.17.5.md) for the format matrix, clock-offset test matrix, and proposed live challenge design. TLS/QUIC clock independence remains unresolved; the prior `bad_certificate` has no confirmed clock-related cause.
+
 ## Restart and suspend/resume limits
 
 Monotonic readings are process-local and are not serialized. Local caches can preserve only a bounded wall-clock remainder across a restart; without a trusted absolute-time source, the application cannot determine how much real time elapsed while it was stopped. Existing protocol bounds and conservative stale-data handling remain in force. A forward/backward clock discontinuity relative to monotonic elapsed time is observable, but on some platforms a long suspend can produce a similar signal. The event intentionally reports the cause as unknown.
@@ -105,6 +115,8 @@ All network tests here are local integration tests. They do not validate WAN/NAT
 
 ## Remaining stages — separate review required
 
-1. **v0.5.17.5 Invite & Session Time Resilience:** design a versioned future option only if absolute expiry causes demonstrated false rejection. Preserve existing invite formats and checks. Consider nonce/challenge/session identifiers and bounded replay state, but local receipt alone is not freshness proof. Any new wire format or security model requires separate approval.
-2. **v0.5.17.6 TLS & Genesis Clock Research:** first identify a reproducible TLS error and isolate certificate-generation versus verification time. Review public libp2p APIs and upstream options. Do not bypass X.509 validity, trust certificate-supplied time, or fork libp2p without separate agreement.
-3. **v0.5.17.7 Integration:** only after the above designs are reviewed; validate startup, active connections, recovery, persistence/restart, and cross-platform behavior. Separate unit/integration evidence from WAN validation.
+1. **v0.5.17.6 TLS & Genesis Clock Research:** first identify a reproducible TLS error and isolate certificate-generation versus verification time. Review public libp2p APIs and upstream options. Do not bypass X.509 validity, trust certificate-supplied time, or fork libp2p without separate agreement.
+2. **v0.5.17.7 Integration:** only after the remaining time/security design questions are reviewed; validate startup, active sessions, restart, Recovery, and cross-platform behavior. Keep deterministic tests, runtime clock changes, and WAN evidence separate.
+3. **v0.5.17.8:** scope is not defined in this checkpoint and requires a separate task.
+
+Any clock-independent Invite/session wire design is an unnumbered proposal in the v0.5.17.5 report, not an approved protocol or implementation plan.

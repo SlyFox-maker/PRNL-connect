@@ -55,7 +55,7 @@ func invitationCommandForToken(token string) (string, error) {
 		case "invite":
 			return "accept", nil
 		case "accept":
-			return "confirm", nil
+			return "session connect", nil
 		case "confirm":
 			return "connect-session", nil
 		case "candidate-update":
