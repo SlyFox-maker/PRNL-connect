@@ -119,4 +119,4 @@ All network tests here are local integration tests. They do not validate WAN/NAT
 2. **v0.5.17.7 Integration:** only after the remaining time/security design questions are reviewed; validate startup, active sessions, restart, Recovery, and cross-platform behavior. Keep deterministic tests, runtime clock changes, and WAN evidence separate.
 3. **v0.5.17.8:** scope is not defined in this checkpoint and requires a separate task.
 
-Any clock-independent Invite/session wire design is an unnumbered proposal in the v0.5.17.5 report, not an approved protocol or implementation plan.
+The clock-independent Interactive Invite v3 Core was implemented locally in v0.5.17.5.2 under `/pornaul/interactive-invite/3.0.0`; it does not change v1/v2 or Advanced Invite. This protocol-specific result does not alter or resolve TLS/QUIC dependence on OS time. See [the v3 Core contract](interactive-invite-v3-core-v0.5.17.5.2.md). UI/Automation CLI/IPC integration remains a separately reviewed v0.5.17.5.3 proposal.

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.17.5.2 — Clock-Independent Interactive Invite v3 Core (local checkpoint)
+
+- Add timestamp-free signed v3 Invite, Accept, Candidate Update, and online Session Proof messages under `/pornaul/interactive-invite/3.0.0`, with separate signature domains, typed Go JSON serialization, exact transcript hashing, strict parsing, and golden vectors. The serialization is not claimed to implement RFC 8785 or cross-language compatibility.
+- Add internal Core APIs for explicit Invite import/accept, unknown-responder identity confirmation, candidate update exchange/approval, bounded connectivity checks, and one-way proof completion over an already authenticated existing connection.
+- Keep ephemeral replay/session state in process memory; cap local session/candidate/proof work; use local monotonic deadlines and owner-local candidate retention. Network-generation changes cancel checks and stale the local snapshot.
+- Preserve Advanced Invite and Interactive Invite v1/v2 formats, strict legacy time checks, defaults, Control, Recovery, IPC, and Chat. No dependency, TUI, Automation CLI, or IPC workflow changed.
+- This is a local architecture-review checkpoint, not a public release. OS TLS/QUIC time dependence, cross-platform suspend semantics, restart replay limits, and lack of UI integration remain documented. See [Interactive Invite v3 Core](docs/interactive-invite-v3-core-v0.5.17.5.2.md).
+
 ## v0.5.17.5 — Invite & Session Time Resilience (local development checkpoint)
 
 - Keep Advanced Invite v2, Interactive Invite v1/v2, and Candidate Update v2 signed fields, absolute issue/expiry validation, skew limits, candidate freshness, transcript binding, sequence checks, and Peer ID authentication unchanged.
@@ -18,7 +26,7 @@
 - Show peer estimate state and provenance in Settings details and emit state-change events. Relay connections remain eligible; observations use only authenticated existing connections and never cause a new dial.
 - The .1–.3 checkpoint passed its full suite, Race Detector, vet and Linux/Windows amd64 cross-builds; Windows evidence is cross-build only. The .4 update passed the full Go suite, targeted Race Detector and `go vet`; no separate binary or cross-build was required.
 - No system time change, external time service, WAN experiment, crypto relaxation, dependency update, or libp2p fork. The additive Control message extension is documented; existing Control State and Invite message schemas remain unchanged. TLS certificate validity still depends on the OS clock.
-- TLS/genesis clock research, clock-independent session design, and final integration remain future stages requiring separate review. See [the time audit and stage report](docs/time-dependency-audit-v0.5.17.md).
+- TLS/genesis clock research remains future work requiring separate review. v0.5.17.5.2 adds a Core-only clock-independent Interactive Invite v3; it does not alter the TLS or QUIC clock dependencies. See [the time audit and stage report](docs/time-dependency-audit-v0.5.17.md) and [v3 Core contract](docs/interactive-invite-v3-core-v0.5.17.5.2.md).
 
 ## v0.5.16.2 — Simplified Startup UX (development checkpoint)
 

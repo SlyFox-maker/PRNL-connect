@@ -1,6 +1,6 @@
 # v0.5.17.5.1 — Clock-Independent Interactive Invite Research
 
-Status: architecture research proposal only. No production code, wire format, dependency, profile, clock, network configuration, or running process was changed. Interactive Invite v3 is not implemented or approved.
+Status: historical architecture research written before v0.5.17.5.2. The follow-up Core implementation is recorded in [Interactive Invite v3 Core](interactive-invite-v3-core-v0.5.17.5.2.md). This research remains the design basis, but is not an exact description of all implementation choices: v0.5.17.5.2 selected ephemeral replay option A instead of the recommended optional persistent digest ring, made proof initiation asymmetric, and exposed Core APIs without UI/CLI/IPC. No TLS/QUIC clock independence is claimed.
 
 Baseline reviewed: commit ec28d036199fcfbc5b9ace7d5f0918f1da72db3a on feature/v0.5.17-clock-resilience.
 

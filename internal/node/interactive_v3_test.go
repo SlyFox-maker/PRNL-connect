@@ -1,0 +1,552 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/networkclock"
+)
+
+func TestInteractiveV3ObservationIDCacheNeverReissuesEvictedIdentity(t *testing.T) {
+	n := &Node{}
+	first := invite.InviteCandidate{Multiaddr: "/ip4/192.0.2.1/udp/1000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed"}
+	firstID, err := n.interactiveV3ObservationID(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < interactiveV3ObservationIDLimit-1; i++ {
+		candidate := invite.InviteCandidate{Multiaddr: fmt.Sprintf("/ip4/192.0.2.%d/udp/%d/quic-v1", i%254+1, i+1001), Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed"}
+		if _, err := n.interactiveV3ObservationID(candidate); err != nil {
+			t.Fatalf("fill observation ID cache at %d: %v", i, err)
+		}
+	}
+	if got, err := n.interactiveV3ObservationID(first); err != nil || got != firstID {
+		t.Fatalf("existing observation ID changed at capacity: id=%q err=%v", got, err)
+	}
+	newCandidate := invite.InviteCandidate{Multiaddr: "/ip4/198.51.100.1/udp/3000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed"}
+	if _, err := n.interactiveV3ObservationID(newCandidate); err == nil || !strings.Contains(err.Error(), "capacity reached") {
+		t.Fatalf("new observation beyond bounded cache capacity was not rejected: %v", err)
+	}
+}
+
+func TestInteractiveV3ImportConsentConnectionAndOnlineProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: idB, Addrs: b.host.Addrs()}); err != nil {
+		t.Fatalf("prepare existing authenticated Direct QUIC connection: %v", err)
+	}
+	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
+		t.Fatal("test setup did not establish a Direct QUIC connection")
+	}
+	connectionsBeforeImport := b.ConnectionCount()
+	inviteURI, issued, err := a.CreateInteractiveInviteV3(ctx, idB.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued.ProtocolVersion != invite.InteractiveSessionV3Schema || issued.State != "awaiting v3 accept" {
+		t.Fatalf("unexpected v3 issued state: %+v", issued)
+	}
+	if strings.Contains(inviteURI, "issued_at") || strings.Contains(inviteURI, "expires_at") {
+		t.Fatal("v3 Invite leaked a calendar timestamp")
+	}
+	if _, err := b.ImportInteractiveInviteV3(inviteURI); err != nil {
+		t.Fatal(err)
+	}
+	if b.ConnectionCount() != connectionsBeforeImport {
+		t.Fatal("importing an Invite performed an additional dial")
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV3(ctx, issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.ConnectionCount() != connectionsBeforeImport {
+		t.Fatalf("Accept unexpectedly replaced the existing connection count: before=%d after=%d", connectionsBeforeImport, b.ConnectionCount())
+	}
+	acceptResults := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, importErr := a.ImportInteractiveAcceptV3(ctx, acceptURI)
+			acceptResults <- importErr
+		}()
+	}
+	for range 2 {
+		if err := <-acceptResults; err != nil {
+			t.Fatalf("concurrent duplicate Accept import failed: %v", err)
+		}
+	}
+	if err := waitFor(10*time.Second, func() bool { return a.interactiveSession(issued.ID).State == "session authenticated" }); err != nil {
+		t.Fatalf("online proof did not authenticate the active v3 session: state=%+v err=%v A_events=%+v B_events=%+v", a.interactiveSession(issued.ID), err, drainNodeEvents(a), drainNodeEvents(b))
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		return b.interactiveSession(issued.ID).State == "proof response sent · peer receipt unknown"
+	}); err != nil {
+		t.Fatalf("responder did not report the one-way proof response accurately: state=%+v events=%+v", b.interactiveSession(issued.ID), drainNodeEvents(b))
+	}
+	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
+		t.Fatal("v3 checks did not establish a direct authenticated transport")
+	}
+	// Sender sequence spaces are independent; a remote sequence does not
+	// constrain the first locally generated Candidate Update.
+	b.interactiveMu.Lock()
+	b.interactiveSessions[issued.ID].v3.remoteSequence = 91
+	remoteInvite := *b.interactiveSessions[issued.ID].v3.invite
+	remoteAccept := *b.interactiveSessions[issued.ID].v3.accept
+	b.interactiveMu.Unlock()
+	proofRequest, err := invite.NewInteractiveSessionProofRequestV3(keyA, remoteInvite, remoteAccept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofFrame, err := invite.MarshalInteractiveProofRequestV3(proofRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.interactiveMu.Lock()
+	b.v3Runtime.proofLast[idA] = b.monotonicElapsed() - 2*time.Second
+	b.interactiveMu.Unlock()
+	proofResults := make(chan invite.InteractiveSessionProofResponseV3, 2)
+	proofErrors := make(chan error, 2)
+	for range 2 {
+		go func() {
+			response, proofErr := b.acceptInteractiveV3ProofRequest(proofRequest, proofFrame, idA)
+			proofResults <- response
+			proofErrors <- proofErr
+		}()
+	}
+	response1, response2 := <-proofResults, <-proofResults
+	for range 2 {
+		if err := <-proofErrors; err != nil {
+			t.Fatalf("identical proof retry was not idempotent: %v", err)
+		}
+	}
+	encoded1, _ := json.Marshal(response1)
+	encoded2, _ := json.Marshal(response2)
+	if string(encoded1) != string(encoded2) {
+		t.Fatal("identical proof retry did not return the cached response")
+	}
+	if got := b.interactiveSession(issued.ID).State; got == "session authenticated" {
+		// The responder cannot infer that its proof response was received. It
+		// may reach this state only if it separately received a valid response.
+		t.Log("both sides independently completed online proof")
+	}
+	beforeAttempts := a.interactiveSession(issued.ID).Attempts
+	updateURI, _, err := b.CreateInteractiveCandidateUpdateV3(ctx, issued.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateValue, err := invite.ParseInteractiveCandidateUpdateV3URI(updateURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.interactiveMu.Lock()
+	deadlineBefore := a.interactiveSessions[issued.ID].candidateExpiryElapsed["v3:"+updateValue.State.Candidates[0].ObservationID]
+	a.interactiveMu.Unlock()
+	if _, err := a.ImportInteractiveCandidateUpdateV3(updateURI); err != nil {
+		t.Fatal(err)
+	}
+	a.interactiveMu.Lock()
+	deadlineAfter := a.interactiveSessions[issued.ID].candidateExpiryElapsed["v3:"+updateValue.State.Candidates[0].ObservationID]
+	a.interactiveMu.Unlock()
+	if deadlineBefore != deadlineAfter {
+		t.Fatal("repeated candidate observation renewed its local monotonic TTL")
+	}
+	if got := a.interactiveSession(issued.ID); got.State != "candidate update awaiting local consent" || got.Attempts != beforeAttempts {
+		t.Fatalf("signed candidate update caused a dial or lost pending-consent state: %+v", got)
+	}
+	if _, err := b.SendInteractiveCandidateUpdateV3(ctx, issued.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		got := a.interactiveSession(issued.ID)
+		return got.State == "candidate update awaiting local consent" && got.CandidateSequence == 2
+	}); err != nil {
+		t.Fatalf("candidate update was not delivered over existing authenticated connection: %v", err)
+	}
+	if got := a.interactiveSession(issued.ID); got.Attempts != beforeAttempts {
+		t.Fatalf("automatic update delivery started a dial without consent: %+v", got)
+	}
+	conflictingState := updateValue.State
+	conflictingState.Candidates = append([]invite.InteractiveCandidateV3(nil), updateValue.State.Candidates...)
+	conflictingState.Candidates[0].Multiaddr = strings.Replace(conflictingState.Candidates[0].Multiaddr, "/ip4/127.0.0.1", "/ip4/127.0.0.2", 1)
+	conflict, err := invite.NewInteractiveCandidateUpdateV3(keyB, remoteInvite, remoteAccept, 3, conflictingState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflictURI, err := invite.FormatInteractiveCandidateUpdateV3URI(conflict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.interactiveMu.Lock()
+	beforeConflict := a.interactiveSessions[issued.ID].v3
+	remoteSequenceBefore, updateCountBefore, seenBefore := beforeConflict.remoteSequence, beforeConflict.updateCount, len(beforeConflict.seenCandidatePayloads)
+	a.interactiveMu.Unlock()
+	if _, err := a.ImportInteractiveCandidateUpdateV3(conflictURI); err == nil || !strings.Contains(err.Error(), "conflicting address or provenance") {
+		t.Fatalf("same observation ID with changed candidate data was accepted: %v", err)
+	}
+	a.interactiveMu.Lock()
+	afterConflict := a.interactiveSessions[issued.ID].v3
+	remoteSequenceAfter, updateCountAfter, seenAfter := afterConflict.remoteSequence, afterConflict.updateCount, len(afterConflict.seenCandidatePayloads)
+	a.interactiveMu.Unlock()
+	if remoteSequenceAfter != remoteSequenceBefore || updateCountAfter != updateCountBefore || seenAfter != seenBefore {
+		t.Fatal("rejected conflicting candidate update partially mutated active session state")
+	}
+	if _, err := a.ApproveInteractiveCandidateUpdateV3(ctx, issued.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.interactiveSession(issued.ID); got.Attempts != beforeAttempts {
+		t.Fatalf("approving candidates for an existing connection consumed dial budget: %+v", got)
+	}
+}
+
+func TestInteractiveV3UnknownResponderRequiresExplicitIdentityPin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	_, otherID := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+	uri, session, err := a.CreateInteractiveInviteV3(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.interactiveMu.Lock()
+	manualDeadline := a.interactiveSessions[session.ID].v3.manualDeadlineElapsed
+	a.interactiveMu.Unlock()
+	if _, err := b.ImportInteractiveInviteV3(uri); err != nil {
+		t.Fatal(err)
+	}
+	accept, _, err := b.AcceptInteractiveInviteV3(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := a.ImportInteractiveAcceptV3(ctx, accept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.State != "awaiting responder identity confirmation" {
+		t.Fatalf("unpinned responder was accepted without confirmation: %+v", view)
+	}
+	a.interactiveMu.Lock()
+	unchangedManualDeadline := a.interactiveSessions[session.ID].v3.manualDeadlineElapsed
+	identityConfirmDeadline := a.interactiveSessions[session.ID].v3.identityConfirmUntil
+	a.interactiveMu.Unlock()
+	if unchangedManualDeadline != manualDeadline || identityConfirmDeadline <= a.monotonicElapsed() {
+		t.Fatal("Accept reset the original action deadline or omitted the separate bounded identity-confirmation window")
+	}
+	if _, err := a.ConfirmInteractiveInviteV3Responder(ctx, session.ID, otherID); err == nil {
+		t.Fatal("a different responder identity replaced the first Accept")
+	}
+	if _, err := a.ConfirmInteractiveInviteV3Responder(ctx, session.ID, idB); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(10*time.Second, func() bool { return a.interactiveSession(session.ID).State == "session authenticated" }); err != nil {
+		t.Fatalf("explicit responder identity confirmation did not start proof workflow: %v state=%+v", err, a.interactiveSession(session.ID))
+	}
+}
+
+func TestInteractiveV3DirectTCPProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
+	b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+	uri, session, err := a.CreateInteractiveInviteV3(ctx, idB.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ImportInteractiveInviteV3(uri); err != nil {
+		t.Fatal(err)
+	}
+	accept, _, err := b.AcceptInteractiveInviteV3(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ImportInteractiveAcceptV3(ctx, accept); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(10*time.Second, func() bool { return a.interactiveSession(session.ID).State == "session authenticated" }); err != nil {
+		t.Fatalf("v3 TCP session proof failed: %v state=%+v", err, a.interactiveSession(session.ID))
+	}
+	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
+		t.Fatal("v3 session did not establish a direct TCP connection")
+	}
+}
+
+func TestInteractiveV3ProofOverRelayCircuit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	relayNode := relayTestNode(t, Options{Relay: true, DisableHolePunching: true})
+	options := Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RelayDiagnostic: true, ForceRelay: relayNode.ListenAddresses()[0], RelayOnlyPeer: relayNode.PeerID(), DisableHolePunching: true,
+		STUNMode: "disabled", Version: "0.5.17.5.2"}
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	start := func(key libcrypto.PrivKey) *Node {
+		t.Helper()
+		n, err := StartWithOptions(ctx, key, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := start(keyA), start(keyB)
+	if err := waitFor(12*time.Second, func() bool { return a.Snapshot().Relay.ForcedAddress != "" && b.Snapshot().Relay.ForcedAddress != "" }); err != nil {
+		t.Fatalf("test relay reservations were not ready: %v", err)
+	}
+	if err := a.AddEntryPoint(ctx, b.Snapshot().Relay.ForcedAddress); err != nil {
+		t.Fatalf("initial relayed connection: %v", err)
+	}
+	if a.connectionType(idB) != "Relayed" || b.connectionType(idA) != "Relayed" {
+		t.Fatalf("test peers did not connect exclusively through relay: A=%s B=%s", a.connectionType(idB), b.connectionType(idA))
+	}
+	for _, connection := range a.host.Network().ConnsToPeer(idB) {
+		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" {
+			t.Fatalf("unexpected direct connection before v3 proof: %s", connection.RemoteMultiaddr())
+		}
+	}
+	uri, session, err := a.CreateInteractiveInviteV3(ctx, idB.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ImportInteractiveInviteV3(uri); err != nil {
+		t.Fatal(err)
+	}
+	accept, _, err := b.AcceptInteractiveInviteV3(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ImportInteractiveAcceptV3(ctx, accept); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(10*time.Second, func() bool { return a.interactiveSession(session.ID).State == "session authenticated" }); err != nil {
+		t.Fatalf("online proof over relay circuit failed: %v state=%+v", err, a.interactiveSession(session.ID))
+	}
+	if a.connectionType(idB) != "Relayed" || b.connectionType(idA) != "Relayed" {
+		t.Fatal("v3 proof unexpectedly replaced the relay transport")
+	}
+	if _, err := b.SendInteractiveCandidateUpdateV3(ctx, session.ID); err != nil {
+		t.Fatalf("candidate update did not use the existing authenticated relay circuit: %v", err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		return a.interactiveSession(session.ID).State == "candidate update awaiting local consent"
+	}); err != nil {
+		t.Fatalf("candidate update was not delivered over the existing relay circuit: %v state=%+v", err, a.interactiveSession(session.ID))
+	}
+}
+
+func TestInteractiveV3SessionStateDoesNotSurviveRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+	uri, session, err := a.CreateInteractiveInviteV3(ctx, idB.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ImportInteractiveInviteV3(uri); err != nil {
+		t.Fatal(err)
+	}
+	if b.ConnectionCount() != 0 {
+		t.Fatal("Invite import dialed before explicit Accept")
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV3(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := startV3DiagnosticNode(t, ctx, keyA)
+	if _, err := restarted.ImportInteractiveAcceptV3(ctx, acceptURI); err == nil || !strings.Contains(err.Error(), "no active local v3 Invite") {
+		t.Fatalf("old Accept restored state after restart: %v", err)
+	}
+	if restarted.interactiveSession(session.ID).ID != "" {
+		t.Fatal("restart unexpectedly retained ephemeral session state")
+	}
+}
+
+func TestInteractiveV3SameProcessReplayRemainsBlockedAfterViewPruning(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+	uri, session, err := a.CreateInteractiveInviteV3(ctx, idB.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ImportInteractiveInviteV3(uri); err != nil {
+		t.Fatal(err)
+	}
+	if !b.CancelInteractiveSession(session.ID) {
+		t.Fatal("pending v3 Invite could not be cancelled")
+	}
+	b.interactiveMu.Lock()
+	entry := b.interactiveSessions[session.ID]
+	entry.terminalRetainUntilElapsed = b.monotonicElapsed() - time.Second
+	entry.terminalRetentionSet = true
+	b.pruneInteractiveLocked(b.wallNow())
+	_, stillActive := b.interactiveSessions[session.ID]
+	b.interactiveMu.Unlock()
+	if stillActive {
+		t.Fatal("cancelled session view was not pruned")
+	}
+	if _, err := b.ImportInteractiveInviteV3(uri); err == nil || !strings.Contains(err.Error(), "already used in this process") {
+		t.Fatalf("pruned same-process Session ID became reusable: %v", err)
+	}
+}
+
+func startV3DiagnosticNode(t *testing.T, ctx context.Context, key libcrypto.PrivKey) *Node {
+	return startV3DiagnosticNodeOn(t, ctx, key, "/ip4/127.0.0.1/udp/0/quic-v1")
+}
+
+func startV3DiagnosticNodeOn(t *testing.T, ctx context.Context, key libcrypto.PrivKey, listen string) *Node {
+	t.Helper()
+	n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{listen},
+		RelayDiagnostic: true, STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true, Version: "0.5.17.5.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	return n
+}
+
+func TestInteractiveV3NetworkGenerationInvalidatesLocalCandidateSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	key, peerID := newInteractiveNodeKey(t)
+	n := startV3DiagnosticNode(t, ctx, key)
+	if err := waitFor(10*time.Second, func() bool {
+		return n.reachability.snapshot(n.wallNow()).NetworkGeneration > 0
+	}); err != nil {
+		t.Fatalf("network monitor did not establish a generation: %v", err)
+	}
+	generation := n.reachability.snapshot(n.wallNow()).NetworkGeneration
+	entry := &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: "generation-change", PeerID: peerID.String(), Direction: "initiator", State: "bounded connectivity checks"},
+		v3: &interactiveV3Session{localCandidateState: &invite.InteractiveCandidateStateV3{
+			PeerID: peerID.String(), NetworkGeneration: generation,
+			Candidates: []invite.InteractiveCandidateV3{{ObservationID: "0102030405060708090a0b0c0d0e0f10", NetworkGeneration: generation, SocketGeneration: 1}},
+		}},
+		localExpirySet:     true,
+		localExpiryElapsed: n.monotonicElapsed() + time.Hour,
+	}
+	var cancelled bool
+	entry.cancel = func() { cancelled = true }
+	n.interactiveMu.Lock()
+	n.interactiveSessions[entry.view.ID] = entry
+	n.interactiveMu.Unlock()
+	n.reachability.setNetworkGeneration(generation + 1)
+	n.invalidateInteractiveSessions(generation + 1)
+	got := n.interactiveSession(entry.view.ID)
+	if !cancelled || got.State != "waiting for fresh local candidates" || !strings.Contains(got.LastError, "network generation changed") {
+		t.Fatalf("network generation change did not cancel checks and stale the local candidate snapshot: cancelled=%v session=%+v", cancelled, got)
+	}
+}
+
+func TestInteractiveV3ExchangeIgnoresLargePeerWallClockOffsets(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	base := time.Now().UTC().Round(time.Second)
+	clockA := networkclock.NewManualSource(base.Add(30 * 24 * time.Hour))
+	clockB := networkclock.NewManualSource(base.Add(-30 * 24 * time.Hour))
+	start := func(key libcrypto.PrivKey, source *networkclock.ManualSource) *Node {
+		t.Helper()
+		n, err := StartWithOptions(ctx, key, Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true, Version: "0.5.17.5.2", ClockSource: source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := start(keyA, clockA), start(keyB, clockB)
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: idB, Addrs: b.host.Addrs()}); err != nil {
+		t.Fatalf("prepare existing authenticated connection: %v", err)
+	}
+	uri, session, err := a.CreateInteractiveInviteV3(ctx, idB.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clockB.JumpWall(40 * 365 * 24 * time.Hour)
+	if _, err := b.ImportInteractiveInviteV3(uri); err != nil {
+		t.Fatalf("peer with a large independent wall-clock offset rejected timestamp-free Invite: %v", err)
+	}
+	accept, _, err := b.AcceptInteractiveInviteV3(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clockA.JumpWall(-60 * 365 * 24 * time.Hour)
+	if _, err := a.ImportInteractiveAcceptV3(ctx, accept); err != nil {
+		t.Fatalf("initiator with a large backward wall-clock jump rejected timestamp-free Accept: %v", err)
+	}
+	if err := waitFor(10*time.Second, func() bool { return a.interactiveSession(session.ID).State == "session authenticated" }); err != nil {
+		t.Fatalf("online proof depended on peer calendar clocks: %v state=%+v", err, a.interactiveSession(session.ID))
+	}
+	clockB.JumpWall(-50 * 365 * 24 * time.Hour)
+	update, _, err := b.CreateInteractiveCandidateUpdateV3(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("candidate update creation after a wall-clock jump: %v", err)
+	}
+	clockA.JumpWall(70 * 365 * 24 * time.Hour)
+	if _, err := a.ImportInteractiveCandidateUpdateV3(update); err != nil {
+		t.Fatalf("candidate update validation depended on peer calendar clocks: %v", err)
+	}
+	if got := a.interactiveSession(session.ID); got.State != "candidate update awaiting local consent" {
+		t.Fatalf("candidate update did not remain pending explicit local approval: %+v", got)
+	}
+	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
+		t.Fatal("clock-offset test did not retain its already authenticated direct transport")
+	}
+}
+
+func TestInteractiveV3SessionAndActionDeadlinesIgnoreWallClockJumps(t *testing.T) {
+	base := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	source := networkclock.NewManualSource(base)
+	n := &Node{clock: networkclock.NewMonitor(source), interactiveSessions: make(map[string]*interactiveSessionEntry), v3Runtime: &interactiveV3Runtime{proofLast: make(map[peer.ID]time.Duration)}}
+	entry := &interactiveSessionEntry{v3: &interactiveV3Session{}, view: invite.InteractiveSession{ID: "session", State: "pending explicit accept", ExpiresAt: base.Add(invite.InteractiveSessionV3MaxLifetime)}}
+	n.interactiveMu.Lock()
+	if err := n.initializeV3EntryLocked(entry, base, nil); err != nil {
+		n.interactiveMu.Unlock()
+		t.Fatal(err)
+	}
+	n.interactiveSessions["session"] = entry
+	n.interactiveMu.Unlock()
+	actionDeadline := entry.v3.manualDeadlineElapsed
+	source.JumpWall(10 * 365 * 24 * time.Hour)
+	if n.sessionExpiredLocked(entry, source.WallNow()) || n.monotonicElapsed() >= actionDeadline {
+		t.Fatal("wall-clock jump expired a monotonic v3 session or manual action")
+	}
+	source.JumpWall(-20 * 365 * 24 * time.Hour)
+	if n.sessionExpiredLocked(entry, source.WallNow()) || n.monotonicElapsed() >= actionDeadline {
+		t.Fatal("backward wall-clock jump changed v3 authorization state")
+	}
+	source.Advance(invite.InteractiveSessionV3ActionLimit)
+	if n.sessionExpiredLocked(entry, source.WallNow()) {
+		t.Fatal("manual action deadline incorrectly expired the whole session")
+	}
+	if n.monotonicElapsed() < actionDeadline {
+		t.Fatal("manual action deadline did not advance with monotonic time")
+	}
+	source.Advance(invite.InteractiveSessionV3MaxLifetime - invite.InteractiveSessionV3ActionLimit)
+	if !n.sessionExpiredLocked(entry, source.WallNow()) {
+		t.Fatal("90-minute monotonic session lifetime did not expire")
+	}
+}

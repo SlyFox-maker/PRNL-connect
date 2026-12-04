@@ -36,6 +36,7 @@ type interactiveSessionEntry struct {
 	confirm                    *invite.InteractiveConfirm
 	inviteV2                   *invite.InteractiveInviteV2
 	acceptV2                   *invite.InteractiveAcceptV2
+	v3                         *interactiveV3Session
 	localV2State               *invite.InteractiveCandidateState
 	remoteV2State              *invite.InteractiveCandidateState
 	localV2Sequence            uint64
@@ -51,6 +52,43 @@ type interactiveSessionEntry struct {
 	acceptURI                  string
 	confirmURI                 string
 	cancel                     context.CancelFunc
+}
+
+// interactiveV3Session stores only ephemeral, process-local protocol state.
+// None of its nonces, deadlines, replay entries or candidate approvals persist.
+type interactiveV3Session struct {
+	invite                *invite.InteractiveInviteV3
+	accept                *invite.InteractiveAcceptV3
+	transcript            string
+	localCandidateState   *invite.InteractiveCandidateStateV3
+	responderConfirmed    bool
+	remoteSequence        uint64
+	localSequence         uint64
+	pendingUpdate         *invite.InteractiveCandidateUpdateV3
+	updateCount           uint8
+	dialAttempts          int
+	outgoingProofs        uint8
+	manualDeadlineElapsed time.Duration
+	updateDeadlineElapsed time.Duration
+	proofRequests         map[string]interactiveV3ProofReplay
+	seenCandidatePayloads map[string]string
+	checksRunning         bool
+	updateCreating        bool
+	checkRunID            uint64
+	identityConfirmUntil  time.Duration
+}
+
+// interactiveV3Runtime contains bounded process-wide v3 bookkeeping. It is
+// separate from per-session state and is never persisted.
+type interactiveV3Runtime struct {
+	observationIDs map[string]string
+	proofLast      map[peer.ID]time.Duration
+	handlerSem     chan struct{}
+}
+
+type interactiveV3ProofReplay struct {
+	requestDigest string
+	response      invite.InteractiveSessionProofResponseV3
 }
 
 // CreateInteractiveInvite creates a fresh signed candidate exchange using the
@@ -718,6 +756,21 @@ func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
 		if interactiveTerminal(entry.view.State) || n.sessionExpiredLocked(entry, now) {
 			continue
 		}
+		if entry.v3 != nil {
+			local := entry.v3.localCandidateState
+			if local == nil || local.NetworkGeneration == 0 || local.NetworkGeneration == networkGeneration {
+				continue
+			}
+			if entry.cancel != nil {
+				entry.cancel()
+				entry.cancel = nil
+			}
+			entry.view.State = "waiting for fresh local candidates"
+			entry.view.UpdatedAt = now
+			entry.view.LastError = "local network generation changed; v3 candidate refresh and new local consent are required"
+			invalidated = append(invalidated, entry.view)
+			continue
+		}
 		localState := entry.invite.State
 		if localState.PeerID != n.host.ID().String() {
 			if entry.accept == nil {
@@ -746,6 +799,8 @@ func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
 func interactiveTerminal(state string) bool {
 	switch state {
 	case "connected direct", "connected via relay", "already connected directly", "relay fallback retained", "unreachable", "expired", "cancelled", "rejected":
+		return true
+	case "proof failed", "connectivity budget exhausted":
 		return true
 	}
 	return false

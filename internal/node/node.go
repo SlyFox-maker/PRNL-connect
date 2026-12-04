@@ -310,6 +310,7 @@ type Node struct {
 	interactiveMu         sync.Mutex
 	interactiveSessions   map[string]*interactiveSessionEntry
 	interactiveStarted    map[string]time.Duration
+	v3Runtime             *interactiveV3Runtime
 	interactiveClosing    bool
 	eventHistoryMu        sync.Mutex
 	eventHistory          []EventSummary
@@ -570,6 +571,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		recoveryPolicy:        recoveryPolicy,
 		interactiveSessions:   make(map[string]*interactiveSessionEntry),
 		interactiveStarted:    make(map[string]time.Duration),
+		v3Runtime:             &interactiveV3Runtime{observationIDs: make(map[string]string), proofLast: make(map[peer.ID]time.Duration), handlerSem: make(chan struct{}, 2)},
 		lanHints:              make(map[peer.ID]lanRecoveryHint),
 		recoveryWake:          make(chan struct{}, 1),
 		discoveryWake:         make(chan struct{}, 1),
@@ -675,6 +677,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		version = "0.5.15"
 	}
 	n.control = control.New(h, version, roles)
+	h.SetStreamHandler(invite.InteractiveSessionV3ProtocolID, n.handleInteractiveV3Proof)
 	n.control.ConfigureClock(func() (networkclock.Point, uint64) {
 		point := n.clock.Point()
 		return point, n.reachability.snapshot(point.Wall).NetworkGeneration
