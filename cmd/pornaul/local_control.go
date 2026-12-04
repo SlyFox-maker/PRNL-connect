@@ -160,6 +160,114 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 				return failure("invite_create_failed", err)
 			}
 			return ok(map[string]any{"token": token, "session": session})
+		case "invite.v3.create":
+			if len(args) > 1 {
+				return failure("usage", errors.New("invite create v3 accepts at most one expected responder Peer ID"))
+			}
+			expected := ""
+			if len(args) == 1 {
+				expected = args[0]
+			}
+			token, session, err := core.CreateInteractiveInviteV3(ctx, expected)
+			if err != nil {
+				return failure("invite_v3_create_failed", err)
+			}
+			return ok(interactiveV3Result(session, map[string]any{"token": token}))
+		case "invite.v3.import-invite":
+			if len(args) != 0 || request.Input == "" {
+				return failure("usage", errors.New("invite import v3 requires one complete token through --input FILE|-"))
+			}
+			session, err := core.ImportInteractiveInviteV3(request.Input)
+			if err != nil {
+				return failure("invite_v3_import_failed", err)
+			}
+			return ok(interactiveV3Result(session, nil))
+		case "invite.v3.accept":
+			if len(args) != 1 {
+				return failure("usage", errors.New("invite accept v3 requires a session ID"))
+			}
+			token, session, err := core.AcceptInteractiveInviteV3(ctx, args[0])
+			if err != nil {
+				response := failure("invite_v3_accept_failed", err)
+				if token != "" {
+					response.Data = interactiveV3Result(session, map[string]any{"token": token})
+				}
+				return response
+			}
+			return ok(interactiveV3Result(session, map[string]any{"token": token}))
+		case "invite.v3.import-accept":
+			if len(args) != 0 || request.Input == "" {
+				return failure("usage", errors.New("invite import-accept v3 requires one complete token through --input FILE|-"))
+			}
+			session, err := core.ImportInteractiveAcceptV3(ctx, request.Input)
+			if err != nil {
+				return failure("invite_v3_import_accept_failed", err)
+			}
+			return ok(interactiveV3Result(session, nil))
+		case "invite.v3.confirm-responder":
+			if len(args) != 2 {
+				return failure("usage", errors.New("invite confirm-responder v3 requires a session ID and exact responder Peer ID"))
+			}
+			responder, err := peer.Decode(args[1])
+			if err != nil {
+				return failure("invalid_peer_id", err)
+			}
+			session, err := core.ConfirmInteractiveInviteV3Responder(ctx, args[0], responder)
+			if err != nil {
+				return failure("invite_v3_identity_confirmation_failed", err)
+			}
+			return ok(interactiveV3Result(session, nil))
+		case "invite.v3.decline":
+			if len(args) != 1 {
+				return failure("usage", errors.New("invite decline v3 requires a session ID"))
+			}
+			if session := findInteractiveSession(core, args[0]); session.ProtocolVersion != invite.InteractiveSessionV3Schema {
+				return failure("session_not_found", errors.New("no Interactive Invite v3 session has that ID"))
+			}
+			if !core.CancelInteractiveSession(args[0]) {
+				return failure("session_not_cancellable", errors.New("no cancellable v3 session has that ID"))
+			}
+			return ok(interactiveV3Result(findInteractiveSession(core, args[0]), nil))
+		case "invite.v3.update-create":
+			if len(args) != 1 {
+				return failure("usage", errors.New("invite update v3 create requires a session ID"))
+			}
+			token, session, err := core.CreateInteractiveCandidateUpdateV3(ctx, args[0])
+			if err != nil {
+				return failure("invite_v3_update_create_failed", err)
+			}
+			return ok(interactiveV3Result(session, map[string]any{"candidate_update": token}))
+		case "invite.v3.update-import":
+			if len(args) != 0 || request.Input == "" {
+				return failure("usage", errors.New("invite update v3 import requires one complete token through --input FILE|-"))
+			}
+			session, err := core.ImportInteractiveCandidateUpdateV3(request.Input)
+			if err != nil {
+				return failure("invite_v3_update_import_failed", err)
+			}
+			return ok(interactiveV3Result(session, nil))
+		case "invite.v3.update-send":
+			if len(args) != 1 {
+				return failure("usage", errors.New("invite update v3 send requires a session ID"))
+			}
+			session, err := core.SendInteractiveCandidateUpdateV3(ctx, args[0])
+			if err != nil {
+				response := failure("invite_v3_update_send_failed", err)
+				if session.ID != "" {
+					response.Data = interactiveV3Result(session, nil)
+				}
+				return response
+			}
+			return ok(interactiveV3Result(session, nil))
+		case "invite.v3.update-approve":
+			if len(args) != 1 {
+				return failure("usage", errors.New("invite update v3 approve requires a session ID"))
+			}
+			session, err := core.ApproveInteractiveCandidateUpdateV3(ctx, args[0])
+			if err != nil {
+				return failure("invite_v3_update_approval_failed", err)
+			}
+			return ok(interactiveV3Result(session, nil))
 		case "invite.accept":
 			if request.Input == "" {
 				return failure("usage", errors.New("invite accept requires an input token"))
@@ -224,6 +332,15 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			return ok(session)
 		case "session.status":
 			return ok(core.Snapshot().InteractiveSessions)
+		case "session.v3.status":
+			sessions := core.Snapshot().InteractiveSessions
+			result := make([]map[string]any, 0, len(sessions))
+			for _, session := range sessions {
+				if session.ProtocolVersion == invite.InteractiveSessionV3Schema {
+					result = append(result, interactiveV3Result(session, nil))
+				}
+			}
+			return ok(result)
 		case "session.cancel":
 			if len(args) != 1 {
 				return failure("usage", errors.New("session cancel requires a session ID"))
@@ -232,6 +349,17 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 				return failure("session_not_cancellable", errors.New("no cancellable interactive session has that ID"))
 			}
 			return ok(map[string]string{"session_id": args[0], "state": "cancelled"})
+		case "session.v3.cancel":
+			if len(args) != 1 {
+				return failure("usage", errors.New("session cancel v3 requires a session ID"))
+			}
+			if session := findInteractiveSession(core, args[0]); session.ProtocolVersion != invite.InteractiveSessionV3Schema {
+				return failure("session_not_found", errors.New("no Interactive Invite v3 session has that ID"))
+			}
+			if !core.CancelInteractiveSession(args[0]) {
+				return failure("session_not_cancellable", errors.New("no cancellable v3 session has that ID"))
+			}
+			return ok(interactiveV3Result(findInteractiveSession(core, args[0]), nil))
 		case "session.refresh":
 			if len(args) != 1 {
 				return failure("usage", errors.New("session refresh requires a v2 session ID"))
@@ -304,6 +432,131 @@ func parseEventLimit(args []string) (int, error) {
 		limit = parsed
 	}
 	return limit, nil
+}
+
+func findInteractiveSession(core *node.Node, id string) invite.InteractiveSession {
+	if core == nil {
+		return invite.InteractiveSession{}
+	}
+	for _, session := range core.Snapshot().InteractiveSessions {
+		if session.ID == id {
+			return session
+		}
+	}
+	return invite.InteractiveSession{}
+}
+
+// interactiveV3Result adds interface-facing facts to the Core's authoritative
+// session view. It does not interpret candidate reachability or create a
+// second session state machine.
+func interactiveV3Result(session invite.InteractiveSession, extra map[string]any) map[string]any {
+	transport := session.Transport
+	if transport == "" {
+		transport = "unknown"
+	}
+	transportAuthenticated := session.Transport != ""
+	action := "none"
+	switch session.State {
+	case "awaiting v3 accept":
+		action = "deliver_invite_and_wait_for_accept"
+	case "pending explicit accept":
+		action = "explicitly_accept_or_cancel"
+	case "awaiting responder identity confirmation":
+		action = "confirm_exact_responder_peer_id_or_cancel"
+	case "candidate update awaiting local consent":
+		action = "approve_candidate_update_or_cancel"
+	case "waiting for fresh local candidates":
+		action = "create_candidate_update_or_cancel"
+	}
+	proof := "not_started"
+	outcome := "pending"
+	acceptance := "unknown"
+	switch session.State {
+	case "awaiting v3 accept":
+		outcome = "awaiting_accept"
+		acceptance = "not_received"
+	case "pending explicit accept":
+		outcome = "awaiting_local_accept"
+		acceptance = "awaiting_local_accept"
+	case "awaiting responder identity confirmation":
+		outcome = "awaiting_identity_confirmation"
+		acceptance = "received_identity_unconfirmed"
+	case "candidate update awaiting local consent":
+		outcome = "awaiting_candidate_update_consent"
+		acceptance = "accepted"
+	case "waiting for fresh local candidates":
+		outcome = "awaiting_fresh_candidates"
+		acceptance = "accepted"
+	case "accepted · checking candidates", "accepted · bounded checks pending", "bounded connectivity checks", "candidate update approved · bounded checks pending":
+		outcome = "accepted_connecting"
+		acceptance = "accepted"
+	case "authenticated transport · proof pending", "authenticated transport · awaiting initiator proof":
+		outcome = "proof_pending"
+		acceptance = "accepted"
+	case "proof response sent · peer receipt unknown":
+		outcome = "proof_response_sent_receipt_unknown"
+		acceptance = "accepted"
+	case "session authenticated":
+		outcome = "authenticated"
+		acceptance = "accepted"
+	case "connectivity budget exhausted":
+		outcome = "connectivity_budget_exhausted"
+		acceptance = "accepted"
+	case "unreachable", "proof failed":
+		outcome = "failed"
+		acceptance = "accepted"
+	case "cancelled":
+		outcome = "cancelled"
+	case "expired":
+		outcome = "expired"
+	default:
+		if session.Direction == "initiator" {
+			acceptance = "not_received"
+		} else if session.Direction == "responder" {
+			acceptance = "awaiting_local_accept"
+		}
+	}
+	switch session.State {
+	case "authenticated transport · proof pending":
+		proof = "pending"
+	case "authenticated transport · awaiting initiator proof":
+		proof = "waiting_for_initiator_proof"
+	case "proof response sent · peer receipt unknown":
+		proof = "response_sent_peer_receipt_unknown"
+	case "session authenticated":
+		proof = "completed"
+	case "proof failed":
+		proof = "failed"
+	case "accepted · checking candidates", "accepted · bounded checks pending", "bounded connectivity checks", "connectivity budget exhausted", "unreachable", "cancelled", "expired":
+		proof = "not_completed"
+	}
+	remaining := time.Duration(0)
+	if !session.ExpiresAt.IsZero() {
+		remaining = time.Until(session.ExpiresAt)
+		if remaining < 0 {
+			remaining = 0
+		}
+	}
+	result := map[string]any{
+		"protocol_version":             invite.InteractiveSessionV3Schema,
+		"session":                      session,
+		"session_state":                session.State,
+		"action_required":              action,
+		"transport":                    transport,
+		"transport_authenticated":      transportAuthenticated,
+		"proof_state":                  proof,
+		"session_outcome":              outcome,
+		"acceptance_state":             acceptance,
+		"local_time_remaining_seconds": int64(remaining / time.Second),
+		"remote_candidate_age":         "unknown",
+		"session_failure":              session.State == "unreachable" || session.State == "proof failed" || session.State == "connectivity budget exhausted",
+		"cancelled":                    session.State == "cancelled",
+		"expired":                      session.State == "expired",
+	}
+	for key, value := range extra {
+		result[key] = value
+	}
+	return result
 }
 
 type candidateDiagnostic struct {
@@ -411,13 +664,19 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 	if options.output != "" && !strings.HasPrefix(requestCommand, "invite.") {
 		return &automationExitError{code: 2, err: errors.New("--output is only valid for invitation commands")}
 	}
+	if options.input != "" && strings.HasPrefix(requestCommand, "invite.") && !automationCommandConsumesToken(requestCommand) {
+		return &automationExitError{code: 2, err: errors.New("--input is not used by this invitation command")}
+	}
+	if options.output != "" && strings.HasPrefix(requestCommand, "invite.") && !automationCommandReturnsToken(requestCommand) {
+		return &automationExitError{code: 2, err: errors.New("--output is not used by this invitation command")}
+	}
 	if requestCommand == "chat.send" {
 		request.Input, err = readChatInput(options.input, options.message, options.messageSet)
 		if err != nil {
 			return &automationExitError{code: 2, err: err}
 		}
 	}
-	if strings.HasPrefix(requestCommand, "invite.") && requestCommand != "invite.create" {
+	if automationCommandConsumesToken(requestCommand) {
 		request.Input, err = readAutomationInput(options.input, positional)
 		if err != nil {
 			return &automationExitError{code: 2, err: err}
@@ -474,6 +733,18 @@ func prepareAutomationToken(response *localapi.Response, options automationOptio
 		return nil
 	}
 	if options.output == "" {
+		if data, ok := response.Data.(map[string]any); ok && data["protocol_version"] == invite.InteractiveSessionV3Schema {
+			hasToken := token != ""
+			safe := redactAutomationToken(data)
+			if hasToken {
+				safe["token_output_hint"] = "repeat with --output FILE to create without overwrite, or --output - for explicit raw output"
+				if !response.OK {
+					response.Error += "; the signed v3 token remains available with --output FILE or explicit --output -"
+				}
+			}
+			response.Data = safe
+			return nil
+		}
 		if !response.OK {
 			data, _ := response.Data.(map[string]any)
 			response.Data = redactAutomationToken(data)
@@ -582,19 +853,65 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 func mapAutomationCommand(command string, args []string) (string, []string, error) {
 	if command == "invite" {
 		if len(args) == 0 {
-			return "", nil, errors.New("usage: invite create|accept|confirm|connect|update")
+			return "", nil, errors.New("usage: invite create|import|accept|import-accept|confirm-responder|decline|connect|update")
 		}
 		verb, rest := args[0], args[1:]
 		switch verb {
 		case "create":
+			if len(rest) > 0 && strings.EqualFold(rest[0], "v3") {
+				return "invite.v3.create", rest[1:], nil
+			}
 			return "invite.create", rest, nil
+		case "import":
+			if len(rest) == 1 && strings.EqualFold(rest[0], "v3") {
+				return "invite.v3.import-invite", nil, nil
+			}
+			return "", nil, errors.New("usage: invite import v3 --input FILE|-")
 		case "accept":
+			if len(rest) > 0 && strings.EqualFold(rest[0], "v3") {
+				return "invite.v3.accept", rest[1:], nil
+			}
 			return "invite.accept", rest, nil
+		case "import-accept":
+			if len(rest) == 1 && strings.EqualFold(rest[0], "v3") {
+				return "invite.v3.import-accept", nil, nil
+			}
+			return "", nil, errors.New("usage: invite import-accept v3 --input FILE|-")
+		case "confirm-responder":
+			if len(rest) > 0 && strings.EqualFold(rest[0], "v3") {
+				return "invite.v3.confirm-responder", rest[1:], nil
+			}
+			return "", nil, errors.New("usage: invite confirm-responder v3 <session-id> <peer-id>")
+		case "decline":
+			if len(rest) > 0 && strings.EqualFold(rest[0], "v3") {
+				return "invite.v3.decline", rest[1:], nil
+			}
+			return "", nil, errors.New("usage: invite decline v3 <session-id>")
 		case "confirm":
 			return "invite.confirm", rest, nil
 		case "connect":
 			return "invite.connect", rest, nil
 		case "update":
+			if len(rest) > 0 && strings.EqualFold(rest[0], "v3") {
+				if len(rest) < 2 {
+					return "", nil, errors.New("usage: invite update v3 create|import|send|approve [session-id]")
+				}
+				switch strings.ToLower(rest[1]) {
+				case "create":
+					return "invite.v3.update-create", rest[2:], nil
+				case "import":
+					if len(rest) != 2 {
+						return "", nil, errors.New("usage: invite update v3 import --input FILE|-")
+					}
+					return "invite.v3.update-import", nil, nil
+				case "send":
+					return "invite.v3.update-send", rest[2:], nil
+				case "approve":
+					return "invite.v3.update-approve", rest[2:], nil
+				default:
+					return "", nil, fmt.Errorf("unknown v3 candidate update operation %q", rest[1])
+				}
+			}
 			return "invite.update", rest, nil
 		default:
 			return "", nil, fmt.Errorf("unknown invite command %q", verb)
@@ -602,13 +919,22 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	}
 	if command == "session" {
 		if len(args) == 0 {
-			return "", nil, errors.New("usage: session status|cancel|refresh")
+			return "", nil, errors.New("usage: session status [v3]|cancel [v3]|refresh")
 		}
 		verb, rest := args[0], args[1:]
 		switch verb {
 		case "status":
+			if len(rest) == 1 && strings.EqualFold(rest[0], "v3") {
+				return "session.v3.status", nil, nil
+			}
+			if len(rest) != 0 {
+				return "", nil, errors.New("usage: session status [v3]")
+			}
 			return "session.status", nil, nil
 		case "cancel":
+			if len(rest) > 0 && strings.EqualFold(rest[0], "v3") {
+				return "session.v3.cancel", rest[1:], nil
+			}
 			return "session.cancel", rest, nil
 		case "refresh":
 			return "session.refresh", rest, nil
@@ -663,6 +989,26 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 		return command, args, nil
 	default:
 		return "", nil, fmt.Errorf("unknown automation command %q", command)
+	}
+}
+
+func automationCommandConsumesToken(command string) bool {
+	switch command {
+	case "invite.accept", "invite.confirm", "invite.connect", "invite.update",
+		"invite.v3.import-invite", "invite.v3.import-accept", "invite.v3.update-import":
+		return true
+	default:
+		return false
+	}
+}
+
+func automationCommandReturnsToken(command string) bool {
+	switch command {
+	case "invite.create", "invite.accept", "invite.confirm", "invite.connect", "invite.update",
+		"invite.v3.create", "invite.v3.accept", "invite.v3.update-create":
+		return true
+	default:
+		return false
 	}
 }
 

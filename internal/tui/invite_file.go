@@ -50,6 +50,15 @@ func readInvitationTokenFile(path string) (string, error) {
 }
 
 func invitationCommandForToken(token string) (string, error) {
+	if strings.HasPrefix(token, invite.InteractiveSessionV3URIPath+"invite/") {
+		return "invite import-v3", nil
+	}
+	if strings.HasPrefix(token, invite.InteractiveSessionV3URIPath+"accept/") {
+		return "invite import-accept-v3", nil
+	}
+	if strings.HasPrefix(token, invite.InteractiveSessionV3URIPath+"candidate-update/") {
+		return "invite update-v3 import", nil
+	}
 	if kind := invite.InteractiveV2MessageType(token); kind != "" {
 		switch kind {
 		case "invite":

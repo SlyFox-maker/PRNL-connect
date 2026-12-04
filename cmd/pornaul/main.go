@@ -174,7 +174,12 @@ Commands:
   connect <peer-id>, disconnect <peer-id>, ping <peer-id>
   wait peer-connected <peer-id>
   invite create|accept|confirm|connect|update
-  session status|cancel|refresh
+  invite create v3 [expected-peer-id]
+  invite import v3 --input FILE|-
+  invite accept v3 <session-id> | import-accept v3 --input FILE|-
+  invite confirm-responder v3 <session-id> <peer-id> | decline v3 <session-id>
+  invite update v3 create <session-id> | import --input FILE|- | send <session-id> | approve <session-id>
+  session status|cancel|refresh; session status v3 | cancel v3 <session-id>
   stun status|external
   chat send <peer-id> --message "Hello"
   chat send <peer-id> --input FILE|-
@@ -183,8 +188,11 @@ Commands:
   daemon start|stop|status
 
 Node commands use the named profile through local IPC. Daemon start restores an existing profile.
-Invitation input must contain one complete value on one line. Token output is not
-printed when --output is used; existing files are never overwritten.
+Invitation input must contain one complete value on one line. Use --output FILE
+to create a token file without replacing an existing file, or --output - for
+explicit raw output. Interactive Invite v3 JSON responses redact token values
+unless an output destination is selected. Unknown v3 responder identities need
+the explicit confirm-responder command before candidate checks begin.
 Chat is one-to-one, in-memory for the current Core process, and Delivered means a
 remote Chat Protocol acknowledgement. Use chat history only when message contents
 are explicitly requested.

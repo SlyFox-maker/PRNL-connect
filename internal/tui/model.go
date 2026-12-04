@@ -114,6 +114,17 @@ type interactiveInviteV2Creator interface {
 type interactiveInviteV2Acceptor interface {
 	AcceptInteractiveInviteV2(context.Context, string) (string, invite.InteractiveSession, error)
 }
+type interactiveInviteV3Core interface {
+	CreateInteractiveInviteV3(context.Context, string) (string, invite.InteractiveSession, error)
+	ImportInteractiveInviteV3(string) (invite.InteractiveSession, error)
+	AcceptInteractiveInviteV3(context.Context, string) (string, invite.InteractiveSession, error)
+	ImportInteractiveAcceptV3(context.Context, string) (invite.InteractiveSession, error)
+	ConfirmInteractiveInviteV3Responder(context.Context, string, peer.ID) (invite.InteractiveSession, error)
+	CreateInteractiveCandidateUpdateV3(context.Context, string) (string, invite.InteractiveSession, error)
+	ImportInteractiveCandidateUpdateV3(string) (invite.InteractiveSession, error)
+	SendInteractiveCandidateUpdateV3(context.Context, string) (invite.InteractiveSession, error)
+	ApproveInteractiveCandidateUpdateV3(context.Context, string) (invite.InteractiveSession, error)
+}
 type interactiveAcceptV2Importer interface {
 	ImportInteractiveAcceptV2(context.Context, string) (string, invite.InteractiveSession, error)
 }
@@ -155,17 +166,19 @@ type advancedInviteConnectResultMsg struct {
 	err    error
 }
 type interactiveSessionResultMsg struct {
-	session invite.InteractiveSession
-	err     error
+	session   invite.InteractiveSession
+	operation string
+	err       error
 }
 type inviteExportResultMsg struct {
 	path string
 	err  error
 }
 type inviteImportResultMsg struct {
-	path  string
-	token string
-	err   error
+	path     string
+	token    string
+	protocol string
+	err      error
 }
 type inviteCreateResultMsg struct {
 	operation string
@@ -443,6 +456,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addOutput(errorStyle.Render("Invitation import failed: " + msg.err.Error()))
 			return m, nil
 		}
+		if msg.protocol == "v3" {
+			m.addOutput("Interactive Invite v3 loaded from " + msg.path + "; validating and storing it without dialing.")
+			return m, m.interactiveV3ImportInviteCommand(msg.token)
+		}
 		command, err := invitationCommandForToken(msg.token)
 		if err != nil {
 			m.addOutput(errorStyle.Render("Invitation import failed: " + err.Error()))
@@ -536,6 +553,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, nil
 	case interactiveSessionResultMsg:
+		if strings.HasPrefix(msg.operation, "interactive-v3") {
+			if msg.err != nil {
+				m.addOutput(errorStyle.Render("Interactive Invite v3 " + msg.session.State + ": " + msg.err.Error()))
+			} else {
+				m.displayInteractiveV3Session(msg.session)
+			}
+			m.refresh()
+			return m, nil
+		}
 		if msg.err != nil {
 			m.addOutput(errorStyle.Render("Interactive session " + msg.session.State + ": " + msg.err.Error()))
 		} else {
@@ -545,6 +571,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case inviteCreateResultMsg:
 		if msg.err != nil {
+			if strings.HasPrefix(msg.operation, "interactive-v3") && msg.token != "" {
+				m.addOutput(errorStyle.Render("Interactive Invite v3 " + msg.session.State + ": " + msg.err.Error()))
+				m.addOutput(warningStyle.Render("A signed v3 token was still created; choose Copy, Export, or View to deliver it."))
+				m.displayInteractiveV3Session(msg.session)
+				m.lastInvitationToken = msg.token
+				return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+			}
 			m.addOutput(errorStyle.Render("Invite " + msg.operation + " failed: " + msg.err.Error()))
 			return m, nil
 		}
@@ -588,6 +621,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.addOutput("No additional exchange is required. Check progress with `session status`.")
 			return m, nil
+		}
+		if msg.operation == "interactive-v3-created" || msg.operation == "interactive-v3-accepted" || msg.operation == "interactive-v3-update-created" {
+			m.displayInteractiveV3Session(msg.session)
+			if msg.operation == "interactive-v3-created" {
+				m.addOutput("Share this Invite. Importing it does not start a connection; the recipient must explicitly accept it.")
+			} else if msg.operation == "interactive-v3-accepted" {
+				m.addOutput("Share this signed Accept with the Invite initiator. The existing Core has started its bounded checks.")
+			} else {
+				m.addOutput("Share this signed Candidate Update. Importing it does not authorize dialing; the recipient must approve it locally.")
+			}
+			m.lastInvitationToken = msg.token
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
 		}
 		if msg.operation == "candidate-update" {
 			m.addOutput(connectedStyle.Render(fmt.Sprintf("Signed candidate update created · sequence %d · session %s", msg.session.CandidateSequence, msg.session.ID)))
@@ -1432,6 +1477,14 @@ func (m *model) submit() tea.Cmd {
 	if command != "clear" {
 		redacted := len(args) == 1 && isInvitationToken(args[0]) && (command == "connect" || command == "accept" || command == "confirm" || command == "connect-session")
 		redacted = redacted || command == "session" && len(args) == 2 && (strings.EqualFold(args[0], "update") || strings.EqualFold(args[0], "connect")) && isInvitationToken(args[1])
+		if command == "invite" {
+			for _, arg := range args {
+				if isInvitationToken(arg) {
+					redacted = true
+					break
+				}
+			}
+		}
 		if redacted {
 			if command == "session" {
 				subcommand := "update"
@@ -1453,8 +1506,10 @@ func (m *model) submit() tea.Cmd {
 			return nil
 		}
 		m.addOutput("help · status · peers · connections · peer <number|id> · ping <number|id|all> · Peer numbers stay stable for this session.")
-		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive|interactive-v2] · invite import <path> · invite show latest · invite export latest <path>")
-		m.addOutput("accept <interactive-invite> · session connect <v2-Accept> · confirm <v1-Accept> · connect-session <v1-Confirm> · session update <candidate-update> · status/start/cancel/refresh")
+		m.addOutput("connect <multiaddress-or-link> · invite [v1|v2|interactive|interactive-v2|interactive-v3] · invite import <path> · invite show latest · invite export latest <path>")
+		m.addOutput("v3: invite import-v3 <URI> · invite accept-v3 <session-id> · invite import-accept-v3 <Accept-URI> · invite confirm-v3 <session-id> <peer-id> · invite decline-v3 <session-id>")
+		m.addOutput("v3 updates: invite update-v3 create|import|send|approve <session-id|URI> · session status v3 · session cancel v3 <session-id>")
+		m.addOutput("Legacy: accept <interactive-invite> · session connect <v2-Accept> · confirm <v1-Accept> · connect-session <v1-Confirm> · session update <candidate-update>")
 		m.addOutput("coordinate <number|peer-id> · stun <peer|external> · network import/export · dht · clear · exit")
 		m.addOutput("Network invitations contain compatible protocol settings and entry points, never identity keys or local paths.")
 	case "status":
@@ -1653,6 +1708,24 @@ func (m *model) submit() tea.Cmd {
 		m.pendingInteractiveConfirm = &interactiveConfirmReview{raw: args[0], value: value, session: session}
 		return nil
 	case "session":
+		if len(args) == 2 && strings.EqualFold(args[0], "status") && strings.EqualFold(args[1], "v3") {
+			m.refresh()
+			found := false
+			for _, session := range m.status.InteractiveSessions {
+				if session.ProtocolVersion != invite.InteractiveSessionV3Schema {
+					continue
+				}
+				found = true
+				m.displayInteractiveV3Session(session)
+			}
+			if !found {
+				m.addOutput("No local Interactive Invite v3 sessions.")
+			}
+			return nil
+		}
+		if len(args) == 3 && strings.EqualFold(args[0], "cancel") && strings.EqualFold(args[1], "v3") {
+			return m.interactiveV3CancelCommand(args[2])
+		}
 		if len(args) == 2 && strings.EqualFold(args[0], "connect") {
 			if invite.InteractiveV2MessageType(args[1]) != "accept" {
 				m.addOutput(errorStyle.Render("Usage: session connect <interactive-v2-Accept-URI>"))
@@ -1746,7 +1819,7 @@ func (m *model) submit() tea.Cmd {
 				return inviteCreateResultMsg{operation: "refresh", token: uri, session: session, err: err}
 			}
 		}
-		m.addOutput(errorStyle.Render("Usage: session status | session connect <v2-Accept> | session start <id> | session cancel <id> | session refresh [<v2-session-id>]"))
+		m.addOutput(errorStyle.Render("Usage: session status [v3] | session connect <v2-Accept> | session start <id> | session cancel [v3] <id> | session refresh [<v2-session-id>]"))
 		return nil
 	case "stun":
 		if len(args) == 1 && strings.EqualFold(args[0], "external") {
@@ -1834,17 +1907,22 @@ func (m *model) submit() tea.Cmd {
 		}
 	case "invite":
 		if len(args) >= 2 && strings.EqualFold(args[0], "import") {
-			path := strings.TrimSpace(strings.Join(args[1:], " "))
+			protocol, pathArgs := "", args[1:]
+			if len(pathArgs) >= 1 && strings.EqualFold(pathArgs[0], "v3") {
+				protocol = "v3"
+				pathArgs = pathArgs[1:]
+			}
+			path := strings.TrimSpace(strings.Join(pathArgs, " "))
 			if len(path) >= 2 && (path[0] == '"' && path[len(path)-1] == '"' || path[0] == '\'' && path[len(path)-1] == '\'') {
 				path = path[1 : len(path)-1]
 			}
 			if path == "" {
-				m.addOutput(errorStyle.Render("Usage: invite import <path>"))
+				m.addOutput(errorStyle.Render("Usage: invite import [v3] <path>"))
 				return nil
 			}
 			return func() tea.Msg {
 				token, err := readInvitationTokenFile(path)
-				return inviteImportResultMsg{path: path, token: token, err: err}
+				return inviteImportResultMsg{path: path, token: token, protocol: protocol, err: err}
 			}
 		}
 		if len(args) == 2 && strings.EqualFold(args[0], "show") && strings.EqualFold(args[1], "latest") {
@@ -1872,6 +1950,63 @@ func (m *model) submit() tea.Cmd {
 			}
 			token := m.lastInvitationToken
 			return func() tea.Msg { return inviteExportResultMsg{path: path, err: writeInvitationToken(path, token)} }
+		}
+		if len(args) >= 1 && strings.EqualFold(args[0], "interactive-v3") {
+			if len(args) > 2 {
+				m.addOutput(errorStyle.Render("Usage: invite interactive-v3 [expected-responder-peer-id]"))
+				return nil
+			}
+			expected := ""
+			if len(args) == 2 {
+				expected = args[1]
+			}
+			return m.interactiveV3CreateInviteCommand(expected)
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "import-v3") {
+			return m.interactiveV3ImportInviteCommand(args[1])
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "accept-v3") {
+			return m.interactiveV3AcceptCommand(args[1])
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "import-accept-v3") {
+			return m.interactiveV3ImportAcceptCommand(args[1])
+		}
+		if len(args) == 3 && strings.EqualFold(args[0], "confirm-v3") {
+			return m.interactiveV3ConfirmResponderCommand(args[1], args[2])
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "decline-v3") {
+			return m.interactiveV3CancelCommand(args[1])
+		}
+		if len(args) >= 2 && strings.EqualFold(args[0], "update-v3") {
+			switch strings.ToLower(args[1]) {
+			case "create":
+				if len(args) != 3 {
+					m.addOutput(errorStyle.Render("Usage: invite update-v3 create <session-id>"))
+					return nil
+				}
+				return m.interactiveV3CreateUpdateCommand(args[2])
+			case "import":
+				if len(args) != 3 {
+					m.addOutput(errorStyle.Render("Usage: invite update-v3 import <candidate-update-URI>"))
+					return nil
+				}
+				return m.interactiveV3ImportUpdateCommand(args[2])
+			case "send":
+				if len(args) != 3 {
+					m.addOutput(errorStyle.Render("Usage: invite update-v3 send <session-id>"))
+					return nil
+				}
+				return m.interactiveV3SendUpdateCommand(args[2])
+			case "approve":
+				if len(args) != 3 {
+					m.addOutput(errorStyle.Render("Usage: invite update-v3 approve <session-id>"))
+					return nil
+				}
+				return m.interactiveV3ApproveUpdateCommand(args[2])
+			default:
+				m.addOutput(errorStyle.Render("Usage: invite update-v3 create|import|send|approve <session-id|URI>"))
+				return nil
+			}
 		}
 		if len(args) <= 1 {
 			if len(args) == 1 && strings.EqualFold(args[0], "interactive-v2") {
@@ -2117,6 +2252,232 @@ func (m *model) interactiveSessionStartCommand(id string) tea.Cmd {
 	}
 }
 
+func (m *model) interactiveV3CreateInviteCommand(expectedPeerID string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3."))
+		return nil
+	}
+	m.addOutput("Preparing a signed Interactive Invite v3 with current local candidates…")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
+		defer cancel()
+		token, session, err := api.CreateInteractiveInviteV3(ctx, expectedPeerID)
+		return inviteCreateResultMsg{operation: "interactive-v3-created", token: token, session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3ImportInviteCommand(raw string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3."))
+		return nil
+	}
+	m.addOutput("Validating and importing Interactive Invite v3. Import does not dial or trigger probes.")
+	return func() tea.Msg {
+		session, err := api.ImportInteractiveInviteV3(raw)
+		return interactiveSessionResultMsg{operation: "interactive-v3-import-invite", session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3AcceptCommand(sessionID string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3."))
+		return nil
+	}
+	m.addOutput("Explicitly accepting this v3 Invite; the existing Core will run its bounded checks.")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV3ActionLimit)
+		defer cancel()
+		token, session, err := api.AcceptInteractiveInviteV3(ctx, sessionID)
+		return inviteCreateResultMsg{operation: "interactive-v3-accepted", token: token, session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3ImportAcceptCommand(raw string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3."))
+		return nil
+	}
+	m.addOutput("Validating the signed v3 Accept against the pending Invite…")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
+		defer cancel()
+		session, err := api.ImportInteractiveAcceptV3(ctx, raw)
+		return interactiveSessionResultMsg{operation: "interactive-v3-import-accept", session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3ConfirmResponderCommand(sessionID, responderText string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3."))
+		return nil
+	}
+	responder, err := peer.Decode(responderText)
+	if err != nil {
+		m.addOutput(errorStyle.Render("Invalid responder Peer ID: " + err.Error()))
+		return nil
+	}
+	m.addOutput("Pinning the exact responder identity you confirmed; bounded checks will begin.")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV3ActionLimit)
+		defer cancel()
+		session, err := api.ConfirmInteractiveInviteV3Responder(ctx, sessionID, responder)
+		return interactiveSessionResultMsg{operation: "interactive-v3-confirm-responder", session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3CreateUpdateCommand(sessionID string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3 candidate updates."))
+		return nil
+	}
+	m.addOutput("Creating a signed Candidate Update for the existing v3 transcript…")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
+		defer cancel()
+		token, session, err := api.CreateInteractiveCandidateUpdateV3(ctx, sessionID)
+		return inviteCreateResultMsg{operation: "interactive-v3-update-created", token: token, session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3ImportUpdateCommand(raw string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3 candidate updates."))
+		return nil
+	}
+	m.addOutput("Validating and importing the signed Candidate Update without dialing. Local approval is still required.")
+	return func() tea.Msg {
+		session, err := api.ImportInteractiveCandidateUpdateV3(raw)
+		return interactiveSessionResultMsg{operation: "interactive-v3-update-import", session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3SendUpdateCommand(sessionID string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3 candidate updates."))
+		return nil
+	}
+	m.addOutput("Sending a Candidate Update through the existing authenticated connection only…")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV3ProofLimit+2*time.Second)
+		defer cancel()
+		session, err := api.SendInteractiveCandidateUpdateV3(ctx, sessionID)
+		return interactiveSessionResultMsg{operation: "interactive-v3-update-send", session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3ApproveUpdateCommand(sessionID string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV3Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v3 candidate updates."))
+		return nil
+	}
+	m.addOutput("Approving this exact signed Candidate Update; the existing Core will run bounded checks.")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV3ActionLimit)
+		defer cancel()
+		session, err := api.ApproveInteractiveCandidateUpdateV3(ctx, sessionID)
+		return interactiveSessionResultMsg{operation: "interactive-v3-update-approve", session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV3CancelCommand(sessionID string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteCore)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite session cancellation."))
+		return nil
+	}
+	isV3 := false
+	for _, session := range m.core.Snapshot().InteractiveSessions {
+		if session.ID == sessionID && session.ProtocolVersion == invite.InteractiveSessionV3Schema {
+			isV3 = true
+			break
+		}
+	}
+	if !isV3 {
+		m.addOutput(errorStyle.Render("No Interactive Invite v3 session with that ID."))
+		return nil
+	}
+	if !api.CancelInteractiveSession(sessionID) {
+		m.addOutput(errorStyle.Render("No cancellable Interactive Invite v3 session with that ID."))
+		return nil
+	}
+	m.addOutput("This v3 session was cancelled. An established connection, peer registry entry, and independent Recovery remain unchanged.")
+	m.refresh()
+	return nil
+}
+
+func (m *model) displayInteractiveV3Session(session invite.InteractiveSession) {
+	peerLabel := "unknown"
+	if session.PeerID != "" {
+		peerLabel = shortID(peer.ID(session.PeerID))
+	}
+	if session.State == "awaiting responder identity confirmation" {
+		peerLabel = session.PeerID
+	}
+	transport := session.Transport
+	if transport == "" {
+		transport = "not authenticated"
+	} else {
+		transport = "authenticated · " + transport
+	}
+	m.addOutput(headingStyle.Render("INTERACTIVE INVITE v3") + fmt.Sprintf(" · session %s · peer %s", session.ID, peerLabel))
+	m.addOutput("Core state · " + session.State)
+	m.addOutput("Transport · " + transport + " · proof · " + interactiveV3ProofLabel(session.State))
+	m.addOutput("Local time remaining · " + remainingDuration(session.ExpiresAt) + " · remote candidate age · unknown")
+	m.addOutput("Action required · " + interactiveV3ActionLabel(session.State))
+	if session.LastError != "" {
+		m.addOutput(errorStyle.Render("Reason · " + session.LastError))
+	}
+}
+
+func interactiveV3ActionLabel(state string) string {
+	switch state {
+	case "awaiting v3 accept":
+		return "deliver the Invite and wait for the recipient's explicit Accept"
+	case "pending explicit accept":
+		return "review the initiator Peer ID, then run invite accept-v3 <session-id> or decline-v3"
+	case "awaiting responder identity confirmation":
+		return "confirm the displayed exact Peer ID with invite confirm-v3, or cancel the session"
+	case "candidate update awaiting local consent":
+		return "review the sender, then run invite update-v3 approve <session-id> or cancel"
+	case "waiting for fresh local candidates":
+		return "create and share a signed update with invite update-v3 create <session-id>"
+	case "proof response sent · peer receipt unknown":
+		return "none; peer receipt cannot be inferred from this response"
+	case "session authenticated", "proof failed", "cancelled", "expired", "unreachable", "connectivity budget exhausted":
+		return "none"
+	default:
+		return "wait for the existing bounded Core operation or inspect session status v3"
+	}
+}
+
+func interactiveV3ProofLabel(state string) string {
+	switch state {
+	case "authenticated transport · proof pending":
+		return "pending"
+	case "authenticated transport · awaiting initiator proof":
+		return "waiting for initiator proof"
+	case "proof response sent · peer receipt unknown":
+		return "response sent; peer receipt unknown"
+	case "session authenticated":
+		return "completed"
+	case "proof failed":
+		return "failed"
+	case "accepted · checking candidates", "accepted · bounded checks pending", "bounded connectivity checks", "connectivity budget exhausted", "unreachable", "cancelled", "expired":
+		return "not completed"
+	default:
+		return "not started"
+	}
+}
+
 func advancedInviteSummary(value config.AdvancedInvite) []string {
 	candidates := value.UsableCandidates(time.Now())
 	families, transports, sources, claims := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -2178,7 +2539,7 @@ func advancedInviteSummary(value config.AdvancedInvite) []string {
 
 func isInvitationToken(value string) bool {
 	lower := strings.ToLower(value)
-	return strings.HasPrefix(lower, config.ConnectURIScheme+"://invite/") || strings.HasPrefix(lower, "prnlconnect://session/v1/") || strings.HasPrefix(lower, "prnlconnect://session/v2/")
+	return strings.HasPrefix(lower, config.ConnectURIScheme+"://invite/") || strings.HasPrefix(lower, "prnlconnect://session/v1/") || strings.HasPrefix(lower, "prnlconnect://session/v2/") || strings.HasPrefix(lower, "prnlconnect://session/v3/")
 }
 
 func sessionErrorSuffix(value string) string {
@@ -3452,7 +3813,7 @@ func clockJumpLabel(at time.Time, delta time.Duration) string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive v1 · invite interactive → accept → confirm → connect-session", "Interactive v2 · invite interactive-v2 → accept → session connect", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive v1 · invite interactive → accept → confirm → connect-session", "Interactive v2 · invite interactive-v2 → accept → session connect", "Interactive v3 · invite interactive-v3 → accept-v3 → import-accept-v3", "V3 identity · confirm-v3 <session-id> <peer-id> · decline-v3 <session-id>", "V3 update · invite update-v3 create|import|send|approve · session status v3", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	lines = append(lines, "D           Toggle technical Settings details")
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")
@@ -3979,6 +4340,34 @@ func formatEvent(at time.Time, event node.Event) string {
 		label = "Interactive direct checks failed · Relay retained"
 	case "interactive-session-cancelled":
 		label = "Interactive session cancelled"
+	case "interactive-v3-invite-created":
+		label = "Interactive Invite v3 created"
+	case "interactive-v3-invite-imported":
+		label = "Interactive Invite v3 imported · awaiting explicit acceptance"
+	case "interactive-v3-accept-created":
+		label = "Interactive Invite v3 Accept created"
+	case "interactive-v3-accept-imported":
+		label = "Interactive Invite v3 Accept imported"
+	case "interactive-v3-responder-confirmed":
+		label = "Interactive Invite v3 responder identity confirmed"
+	case "interactive-v3-checks-started":
+		label = "Interactive Invite v3 bounded checks started"
+	case "interactive-v3-connectivity-attempt":
+		label = "Interactive Invite v3 candidate check started"
+	case "interactive-v3-connectivity-failed":
+		label = "Interactive Invite v3 candidate check failed"
+	case "interactive-v3-budget-exhausted":
+		label = "Interactive Invite v3 connectivity budget exhausted"
+	case "interactive-v3-transport-authenticated":
+		label = "Interactive Invite v3 authenticated transport established"
+	case "interactive-v3-session-authenticated":
+		label = "Interactive Invite v3 session proof completed"
+	case "interactive-v3-candidate-update-pending":
+		label = "Interactive Invite v3 Candidate Update awaits local approval"
+	case "interactive-v3-candidates-stale":
+		label = "Interactive Invite v3 candidates stale"
+	case "interactive-v3-state-changed":
+		label = "Interactive Invite v3 state updated"
 	case "disconnected":
 		label = "Disconnected"
 	case "bootstrap-connected":

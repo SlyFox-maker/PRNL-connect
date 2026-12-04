@@ -4,16 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/identity"
+	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/localapi"
 	"github.com/pornaul/pornaul/internal/node"
 )
@@ -53,6 +56,292 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	}
 	if localapi.MaxRequestTimeout != 5*time.Minute {
 		t.Fatalf("unexpected bounded IPC maximum: %s", localapi.MaxRequestTimeout)
+	}
+}
+
+func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
+	cases := []struct {
+		args    []string
+		command string
+		want    []string
+	}{
+		{[]string{"invite", "create", "v3", "peer"}, "invite.v3.create", []string{"peer"}},
+		{[]string{"invite", "import", "v3"}, "invite.v3.import-invite", nil},
+		{[]string{"invite", "accept", "v3", "session"}, "invite.v3.accept", []string{"session"}},
+		{[]string{"invite", "import-accept", "v3"}, "invite.v3.import-accept", nil},
+		{[]string{"invite", "confirm-responder", "v3", "session", "peer"}, "invite.v3.confirm-responder", []string{"session", "peer"}},
+		{[]string{"invite", "decline", "v3", "session"}, "invite.v3.decline", []string{"session"}},
+		{[]string{"invite", "update", "v3", "create", "session"}, "invite.v3.update-create", []string{"session"}},
+		{[]string{"invite", "update", "v3", "import"}, "invite.v3.update-import", nil},
+		{[]string{"invite", "update", "v3", "send", "session"}, "invite.v3.update-send", []string{"session"}},
+		{[]string{"invite", "update", "v3", "approve", "session"}, "invite.v3.update-approve", []string{"session"}},
+		{[]string{"session", "status", "v3"}, "session.v3.status", nil},
+		{[]string{"session", "cancel", "v3", "session"}, "session.v3.cancel", []string{"session"}},
+	}
+	for _, tc := range cases {
+		command, args, err := mapAutomationCommand(tc.args[0], tc.args[1:])
+		if err != nil || command != tc.command || strings.Join(args, "\x00") != strings.Join(tc.want, "\x00") {
+			t.Errorf("mapAutomationCommand(%v) = %q %v %v; want %q %v", tc.args, command, args, err, tc.command, tc.want)
+		}
+	}
+	if !automationCommandConsumesToken("invite.v3.import-invite") || !automationCommandConsumesToken("invite.v3.update-import") || automationCommandConsumesToken("invite.v3.create") {
+		t.Fatal("v3 CLI token input classification is incorrect")
+	}
+	if !automationCommandReturnsToken("invite.v3.create") || !automationCommandReturnsToken("invite.v3.update-create") || automationCommandReturnsToken("invite.v3.update-send") {
+		t.Fatal("v3 CLI token output classification is incorrect")
+	}
+	for _, tc := range []struct {
+		state, outcome, acceptance string
+	}{
+		{"awaiting v3 accept", "awaiting_accept", "not_received"},
+		{"pending explicit accept", "awaiting_local_accept", "awaiting_local_accept"},
+		{"awaiting responder identity confirmation", "awaiting_identity_confirmation", "received_identity_unconfirmed"},
+		{"session authenticated", "authenticated", "accepted"},
+		{"connectivity budget exhausted", "connectivity_budget_exhausted", "accepted"},
+		{"unreachable", "failed", "accepted"},
+		{"proof failed", "failed", "accepted"},
+		{"cancelled", "cancelled", "unknown"},
+		{"expired", "expired", "unknown"},
+	} {
+		result := interactiveV3Result(invite.InteractiveSession{ProtocolVersion: invite.InteractiveSessionV3Schema, Direction: "initiator", State: tc.state}, nil)
+		if result["session_outcome"] != tc.outcome || result["acceptance_state"] != tc.acceptance {
+			t.Errorf("interactiveV3Result(%q) outcome/acceptance = %v/%v; want %s/%s", tc.state, result["session_outcome"], result["acceptance_state"], tc.outcome, tc.acceptance)
+		}
+	}
+
+	secret := "prnlconnect://session/v3/invite/signed-secret"
+	response := localapi.Response{OK: true, Data: map[string]any{"protocol_version": invite.InteractiveSessionV3Schema, "token": secret, "action_required": "deliver_invite"}}
+	if err := prepareAutomationToken(&response, automationOptions{json: true}); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil || strings.Contains(string(encoded), secret) || !strings.Contains(string(encoded), `"token_available":true`) {
+		t.Fatalf("v3 JSON result leaked or lost token availability: %s %v", encoded, err)
+	}
+}
+
+func TestInteractiveInviteV3AutomationCLIAndIPCWorkflow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	userConfig, err := os.MkdirTemp("/var/tmp", "prnl-v3-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	t.Setenv("XDG_CONFIG_HOME", userConfig)
+	t.Setenv("APPDATA", userConfig)
+
+	keyA, idA := cliNodeKey(t)
+	keyB, idB := cliNodeKey(t)
+	startCore := func(keyIndex int) *node.Node {
+		t.Helper()
+		key := keyA
+		if keyIndex == 1 {
+			key = keyB
+		}
+		core, err := node.StartWithOptions(ctx, key, node.Options{
+			ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, RelayMode: "disabled", STUNMode: "disabled", PortMappingMode: "disabled",
+			DisableHolePunching: true, Version: version,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		return core
+	}
+	a, b := startCore(0), startCore(1)
+	profiles := map[string]string{}
+	var servers []*localapi.Server
+	var serveWG sync.WaitGroup
+	serverCtx, stopServers := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		stopServers()
+		for _, server := range servers {
+			_ = server.Close()
+		}
+		serveWG.Wait()
+	})
+	for name, core := range map[string]*node.Node{"v3-cli-a": a, "v3-cli-b": b} {
+		profileDir, err := config.ProfileDir(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profiles[name] = profileDir
+		server, err := localapi.Listen(profileDir, automationHandler(core, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, server)
+		serveWG.Add(1)
+		go func(server *localapi.Server) {
+			defer serveWG.Done()
+			_ = server.Serve(serverCtx)
+		}(server)
+	}
+
+	// runAutomationCLI writes user-facing output to stdout. Sink it for the test;
+	// all signed tokens are passed through exclusive temporary files.
+	sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = sink
+	t.Cleanup(func() { os.Stdout = oldStdout; _ = sink.Close() })
+	outputDir := t.TempDir()
+	runCLI := func(profile string, args ...string) {
+		t.Helper()
+		argv := append([]string{"--profile", profile, "--json"}, args...)
+		if err := runAutomationCLI(ctx, argv); err != nil {
+			t.Fatalf("Automation CLI %s %v: %v", profile, args, err)
+		}
+	}
+
+	invitePath := filepath.Join(outputDir, "invite-v3.txt")
+	acceptPath := filepath.Join(outputDir, "accept-v3.txt")
+	runCLI("v3-cli-a", "invite", "create", "v3", idB.String(), "--output", invitePath)
+	inviteURI, err := readAutomationInput(invitePath, nil)
+	if err != nil || !strings.HasPrefix(inviteURI, invite.InteractiveSessionV3URIPath+"invite/") {
+		t.Fatalf("CLI did not export a complete v3 Invite: prefix=%q err=%v", inviteURI[:min(len(inviteURI), 40)], err)
+	}
+	runCLI("v3-cli-b", "invite", "import", "v3", "--input", invitePath)
+	if a.Connected(idB) || b.Connected(idA) {
+		t.Fatal("importing a v3 Invite created a network connection before explicit acceptance")
+	}
+	sessionA, err := v3SessionFromIPC(ctx, profiles["v3-cli-a"], "")
+	if err != nil || sessionA == nil {
+		t.Fatalf("initiator session missing after creation: session=%v err=%v", sessionA, err)
+	}
+	sessionB, err := v3SessionFromIPC(ctx, profiles["v3-cli-b"], "")
+	if err != nil || sessionB == nil {
+		t.Fatalf("responder session missing after import: session=%v err=%v", sessionB, err)
+	}
+	idBSession, _ := nestedV3Session(sessionB)
+	sessionID, _ := idBSession["id"].(string)
+	if sessionID == "" || sessionB["action_required"] != "explicitly_accept_or_cancel" {
+		t.Fatalf("import did not leave an explicit accept action: %#v", sessionB)
+	}
+	runCLI("v3-cli-b", "invite", "accept", "v3", sessionID, "--output", acceptPath)
+	runCLI("v3-cli-a", "invite", "import-accept", "v3", "--input", acceptPath)
+	if err := waitV3CLIState(ctx, profiles["v3-cli-a"], sessionID, "session authenticated"); err != nil {
+		t.Fatalf("v3 transport/proof did not finish through profile IPC: %v", err)
+	}
+	status, err := v3SessionFromIPC(ctx, profiles["v3-cli-a"], sessionID)
+	if err != nil || status == nil || status["transport_authenticated"] != true || status["proof_state"] != "completed" || status["session_outcome"] != "authenticated" || status["acceptance_state"] != "accepted" || status["remote_candidate_age"] != "unknown" {
+		t.Fatalf("structured v3 status did not expose separate transport/proof facts: %#v err=%v", status, err)
+	}
+	runCLI("v3-cli-a", "ping", idB.String())
+
+	// Candidate Updates use the already-authenticated stream. Receiving the
+	// update is observable but must remain pending local approval.
+	runCLI("v3-cli-b", "invite", "update", "v3", "send", sessionID)
+	if err := waitV3CLIState(ctx, profiles["v3-cli-a"], sessionID, "candidate update awaiting local consent"); err != nil {
+		t.Fatalf("Candidate Update did not arrive over the existing connection: %v", err)
+	}
+	pending, err := v3SessionFromIPC(ctx, profiles["v3-cli-a"], sessionID)
+	if err != nil || pending["action_required"] != "approve_candidate_update_or_cancel" {
+		t.Fatalf("Candidate Update did not require explicit local consent: %#v err=%v", pending, err)
+	}
+	runCLI("v3-cli-a", "invite", "update", "v3", "approve", sessionID)
+
+	// Exercise an unpinned identity path. Importing the unknown responder's
+	// Accept must wait for the exact Peer ID to be confirmed before checks start.
+	secondInvite := filepath.Join(outputDir, "second-invite-v3.txt")
+	secondAccept := filepath.Join(outputDir, "second-accept-v3.txt")
+	runCLI("v3-cli-b", "invite", "create", "v3", "--output", secondInvite)
+	runCLI("v3-cli-a", "invite", "import", "v3", "--input", secondInvite)
+	second, err := v3SessionFromIPC(ctx, profiles["v3-cli-a"], "")
+	if err != nil || second == nil {
+		t.Fatalf("second pending v3 session missing: %#v %v", second, err)
+	}
+	secondCoreSession, _ := nestedV3Session(second)
+	secondID, _ := secondCoreSession["id"].(string)
+	runCLI("v3-cli-a", "invite", "accept", "v3", secondID, "--output", secondAccept)
+	runCLI("v3-cli-b", "invite", "import-accept", "v3", "--input", secondAccept)
+	pendingIdentity, err := v3SessionFromIPC(ctx, profiles["v3-cli-b"], secondID)
+	if err != nil || pendingIdentity == nil || pendingIdentity["session_state"] != "awaiting responder identity confirmation" || pendingIdentity["action_required"] != "confirm_exact_responder_peer_id_or_cancel" || pendingIdentity["acceptance_state"] != "received_identity_unconfirmed" {
+		t.Fatalf("unknown responder identity was not held for explicit confirmation: %#v err=%v", pendingIdentity, err)
+	}
+	identitySession, _ := nestedV3Session(pendingIdentity)
+	if attempts, _ := identitySession["attempts"].(float64); attempts != 0 {
+		t.Fatalf("unknown responder initiated checks before confirmation: attempts=%v", attempts)
+	}
+	_, wrongID := cliNodeKey(t)
+	wrong := automationHandler(b, nil)(ctx, localapi.Request{Command: "invite.v3.confirm-responder", Args: []string{secondID, wrongID.String()}})
+	if wrong.OK || wrong.Code != "invite_v3_identity_confirmation_failed" {
+		t.Fatalf("wrong responder identity was not rejected by Core: %+v", wrong)
+	}
+	runCLI("v3-cli-b", "invite", "confirm-responder", "v3", secondID, idA.String())
+	if err := waitV3CLIState(ctx, profiles["v3-cli-b"], secondID, "session authenticated"); err != nil {
+		t.Fatalf("confirmed unknown responder did not complete v3 proof: %v", err)
+	}
+
+	// Cancel a separate pending session and verify it does not close an already
+	// established connection or globally disable ordinary Recovery/connectivity.
+	thirdInvite := filepath.Join(outputDir, "third-invite-v3.txt")
+	runCLI("v3-cli-b", "invite", "create", "v3", idA.String(), "--output", thirdInvite)
+	runCLI("v3-cli-a", "invite", "import", "v3", "--input", thirdInvite)
+	third, err := v3SessionFromIPC(ctx, profiles["v3-cli-a"], "")
+	if err != nil || third == nil {
+		t.Fatalf("third pending v3 session missing: %#v %v", third, err)
+	}
+	thirdCoreSession, _ := nestedV3Session(third)
+	thirdID, _ := thirdCoreSession["id"].(string)
+	runCLI("v3-cli-a", "session", "cancel", "v3", thirdID)
+	if !a.Connected(idB) {
+		t.Fatal("cancelling a pending v3 session closed an independent authenticated connection")
+	}
+}
+
+func v3SessionFromIPC(ctx context.Context, profileDir, id string) (map[string]any, error) {
+	response, err := localapi.Call(ctx, profileDir, localapi.Request{Command: "session.v3.status"})
+	if err != nil {
+		return nil, err
+	}
+	if !response.OK {
+		return nil, fmt.Errorf("session v3 status: %s", response.Error)
+	}
+	items, ok := response.Data.([]any)
+	if !ok {
+		return nil, fmt.Errorf("session v3 status returned %T", response.Data)
+	}
+	var latest map[string]any
+	for _, item := range items {
+		result, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		coreSession, _ := nestedV3Session(result)
+		if id != "" && coreSession["id"] == id {
+			return result, nil
+		}
+		latest = result
+	}
+	return latest, nil
+}
+
+func nestedV3Session(result map[string]any) (map[string]any, bool) {
+	session, ok := result["session"].(map[string]any)
+	return session, ok
+}
+
+func waitV3CLIState(ctx context.Context, profileDir, id, state string) error {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		result, err := v3SessionFromIPC(ctx, profileDir, id)
+		if err != nil {
+			return err
+		}
+		if result != nil && result["session_state"] == state {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for %q: %w", state, ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 

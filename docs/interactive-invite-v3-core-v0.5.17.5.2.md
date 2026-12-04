@@ -1,6 +1,6 @@
 # Interactive Invite v3 Core — v0.5.17.5.2
 
-Status: local core implementation awaiting architecture acceptance. The TUI, Automation CLI, and IPC do not expose v3 yet. This is not a public release and does not make TLS or QUIC independent of the operating-system clock.
+Status: Core contract and implementation checkpoint for v0.5.17.5.2. The v0.5.17.5.3 follow-up exposes these APIs through the TUI and profile-local Automation CLI/IPC; see [the integration contract](interactive-invite-v3-integration-v0.5.17.5.3.md). This is not a public release and does not make TLS or QUIC independent of the operating-system clock.
 
 ## 1. Scope and compatibility
 
@@ -154,7 +154,7 @@ Suspend/resume accounting depends on the OS monotonic source. Existing network-g
 - The proof handler never creates a Host, dials, starts Recovery, restores a missing session, or extends a deadline.
 - A proof only demonstrates that the transcript-bound peer was live on the authenticated path used for that request. It does not prove other candidates, future reachability, public endpoint status, or trusted time.
 - Existing Control/DHT/Registry/Recovery/Chat behavior is not blocked until proof. v3 is not application-wide authorization.
-- No TUI, Automation CLI, or IPC command is wired to these APIs. v3 is Core-only in this checkpoint.
+- At the v0.5.17.5.2 checkpoint, no TUI, Automation CLI, or IPC command was wired to these APIs. The v0.5.17.5.3 follow-up now provides adapters; see [the integration report](interactive-invite-v3-integration-v0.5.17.5.3.md).
 - Candidate Update receipt is automatic only over an already-authenticated connection; offline transfer still needs the separate user action, and new candidates require local approval.
 - Peer-relative clock observation remains untrusted diagnostic data. No NTP, UTC service, clock change, TLS bypass, external provider, WAN experiment, or Windows runtime test was performed.
 - Go `encoding/json` canonicalization has not been proven interoperable with another implementation or language.
@@ -165,7 +165,7 @@ Suspend/resume accounting depends on the OS monotonic source. Existing network-g
 - Only the Invite initiator starts the proof exchange. A symmetric double request caused both peers to race their terminal state and reset a valid proof stream. The responder verifies the initiator's signed request and returns one signed response; it does not claim receipt. This keeps completion intentionally asymmetric.
 - Observation-ID storage is bounded to 256 process-local fingerprints and fails closed at capacity instead of evicting an old mapping and potentially assigning a fresh ID to unchanged data.
 - The aggregate v3 dial budget is exactly six `Host.Connect` calls per session, reusing the existing limit, rather than a per-candidate-revision budget.
-- The stage stops at the Core API. TUI/Automation CLI/IPC workflows remain proposed for v0.5.17.5.3 and are not implemented.
+- This section records the v0.5.17.5.2 boundary. The proposed TUI/Automation CLI/IPC workflows were implemented in v0.5.17.5.3 without changing this Core protocol or its validation; see the follow-up report.
 
 ## 9. Verification record
 
@@ -186,6 +186,6 @@ Commands and results for this checkpoint:
 
 The local integration suite does not change system time and is not evidence of OS clock independence for TLS/QUIC, WAN/NAT behavior, Windows runtime, cross-language canonicalization, or persistence across restart.
 
-## 10. Proposed v0.5.17.5.3 scope
+## 10. v0.5.17.5.3 interface follow-up
 
-If accepted, add version-explicit TUI and profile-local Automation CLI/IPC workflows that call only these Core APIs: create/import Invite, explicit Accept, pin unknown responder identity, import/send/approve Candidate Update, status, and cancellation. Keep full tokens on bounded file/stdin paths; do not log token values. Show local monotonic time remaining, remote observation age as unknown, actual Direct/Relayed path, transport-vs-proof state, and asymmetric proof receipt semantics. Preserve v1/v2 defaults and parser behavior. No automatic protocol downgrade, public listener, new manager, WAN experiment, or TLS change.
+The version-explicit TUI and profile-local Automation CLI/IPC adapters now call only these Core APIs for Invite create/import, explicit Accept, unknown responder identity confirmation, Candidate Update create/import/send/approve, status, and cancellation. Full tokens use the existing bounded file/stdin and clipboard/file workflows; ordinary output and Events redact token contents. The interfaces distinguish local session time, unknown remote candidate age, authenticated Direct/Relay transport, proof progress, and responder-side unknown receipt. v1/v2 defaults and parsers remain unchanged. Exact commands, IPC operations, tests, and limitations are recorded in the [v0.5.17.5.3 integration report](interactive-invite-v3-integration-v0.5.17.5.3.md).

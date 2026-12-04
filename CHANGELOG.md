@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.17.5.3 — Interactive Invite v3 TUI, CLI & IPC Integration (local checkpoint)
+
+- Expose the existing v3 Core operations from the TUI and version-explicit Automation CLI/profile-local IPC commands: create/import Invite, explicit Accept, exact responder confirmation or cancellation, status, and signed Candidate Update create/import/send/approve.
+- Keep Invite import and Candidate Update import non-dialing; Core consent is still required before checks for unknown responder identity or new Candidate Update addresses. Online proof/transport status and responder receipt-unknown are reported separately; remote candidate age remains unknown.
+- Keep v1/v2 defaults and commands, Core validation, local IPC protocol version and limits, and all wire schemas unchanged. Redact v3 tokens from ordinary CLI/TUI output; support complete bounded file/stdin input and exclusive file output. No WAN, Windows runtime, binary build, dependency, or network-core changes.
+- Record the bounded 256-entry observation-ID fail-closed behavior and session-only cancellation/independent Recovery semantics as open architecture questions. See [v3 interface integration](docs/interactive-invite-v3-integration-v0.5.17.5.3.md).
+
 ## v0.5.17.5.2 — Clock-Independent Interactive Invite v3 Core (local checkpoint)
 
 - Add timestamp-free signed v3 Invite, Accept, Candidate Update, and online Session Proof messages under `/pornaul/interactive-invite/3.0.0`, with separate signature domains, typed Go JSON serialization, exact transcript hashing, strict parsing, and golden vectors. The serialization is not claimed to implement RFC 8785 or cross-language compatibility.

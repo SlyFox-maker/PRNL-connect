@@ -208,6 +208,58 @@ func TestInteractiveV3ImportConsentConnectionAndOnlineProof(t *testing.T) {
 	}
 }
 
+func TestInteractiveV3CandidateUpdateSendWithoutExistingPathDoesNotDial(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+	inviteURI, session, err := a.CreateInteractiveInviteV3(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := invite.ParseInteractiveInviteV3URI(inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateB, _, err := b.localInteractiveCandidateStateV3(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := invite.NewInteractiveAcceptV3(keyB, original, stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript, err := invite.InteractiveTranscriptDigestV3(original, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Install only the already-validated transcript state needed to exercise
+	// the public send precondition, without running any dial/check workflow.
+	a.interactiveMu.Lock()
+	entry := a.interactiveSessions[session.ID]
+	entry.v3.accept = &answer
+	entry.v3.transcript = transcript
+	entry.v3.responderConfirmed = true
+	entry.v3.localCandidateState = &original.State
+	entry.view.PeerID = idB.String()
+	entry.view.State = "bounded connectivity checks"
+	beforeAttempts := entry.view.Attempts
+	a.interactiveMu.Unlock()
+
+	if a.Connected(idB) || b.Connected(peer.ID(a.PeerID())) {
+		t.Fatal("no-path test unexpectedly has an authenticated connection")
+	}
+	view, err := a.SendInteractiveCandidateUpdateV3(ctx, session.ID)
+	if err == nil || !strings.Contains(err.Error(), "no dial was attempted") {
+		t.Fatalf("candidate update send without a path did not return the bounded no-dial error: view=%+v err=%v", view, err)
+	}
+	if a.Connected(idB) || view.Attempts != beforeAttempts {
+		t.Fatalf("candidate update send initiated a dial or consumed attempt budget: connected=%t before=%d after=%d", a.Connected(idB), beforeAttempts, view.Attempts)
+	}
+}
+
 func TestInteractiveV3UnknownResponderRequiresExplicitIdentityPin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

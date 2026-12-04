@@ -82,6 +82,64 @@ type interactiveInviteV2FakeCore struct {
 	importedV2 []string
 }
 
+type interactiveInviteV3FakeCore struct {
+	*fakeCore
+	responder      peer.ID
+	createdToken   string
+	acceptToken    string
+	updateToken    string
+	imported       []string
+	accepted       []string
+	importedAccept []string
+	confirmed      []peer.ID
+	importedUpdate []string
+	createdUpdate  []string
+	sentUpdate     []string
+	approved       []string
+	cancelled      []string
+}
+
+func (f *interactiveInviteV3FakeCore) CancelInteractiveSession(id string) bool {
+	f.cancelled = append(f.cancelled, id)
+	return true
+}
+
+func (f *interactiveInviteV3FakeCore) CreateInteractiveInviteV3(_ context.Context, expected string) (string, invite.InteractiveSession, error) {
+	return f.createdToken, invite.InteractiveSession{ID: "v3-session", ProtocolVersion: invite.InteractiveSessionV3Schema, PeerID: expected, Direction: "initiator", State: "awaiting v3 accept", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) ImportInteractiveInviteV3(raw string) (invite.InteractiveSession, error) {
+	f.imported = append(f.imported, raw)
+	return invite.InteractiveSession{ID: "v3-session", ProtocolVersion: invite.InteractiveSessionV3Schema, PeerID: f.responder.String(), Direction: "responder", State: "pending explicit accept", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) AcceptInteractiveInviteV3(context.Context, string) (string, invite.InteractiveSession, error) {
+	f.accepted = append(f.accepted, "v3-session")
+	return f.acceptToken, invite.InteractiveSession{ID: "v3-session", ProtocolVersion: invite.InteractiveSessionV3Schema, Direction: "responder", State: "accepted · bounded checks pending", Transport: "quic", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) ImportInteractiveAcceptV3(_ context.Context, raw string) (invite.InteractiveSession, error) {
+	f.importedAccept = append(f.importedAccept, raw)
+	return invite.InteractiveSession{ID: "v3-session", ProtocolVersion: invite.InteractiveSessionV3Schema, PeerID: f.responder.String(), Direction: "initiator", State: "awaiting responder identity confirmation", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) ConfirmInteractiveInviteV3Responder(_ context.Context, _ string, id peer.ID) (invite.InteractiveSession, error) {
+	f.confirmed = append(f.confirmed, id)
+	return invite.InteractiveSession{ID: "v3-session", ProtocolVersion: invite.InteractiveSessionV3Schema, PeerID: id.String(), State: "accepted · bounded checks pending", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) CreateInteractiveCandidateUpdateV3(_ context.Context, id string) (string, invite.InteractiveSession, error) {
+	f.createdUpdate = append(f.createdUpdate, id)
+	return f.updateToken, invite.InteractiveSession{ID: id, ProtocolVersion: invite.InteractiveSessionV3Schema, State: "bounded connectivity checks", CandidateSequence: 1, ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) ImportInteractiveCandidateUpdateV3(raw string) (invite.InteractiveSession, error) {
+	f.importedUpdate = append(f.importedUpdate, raw)
+	return invite.InteractiveSession{ID: "v3-session", ProtocolVersion: invite.InteractiveSessionV3Schema, State: "candidate update awaiting local consent", CandidateSequence: 2, ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) SendInteractiveCandidateUpdateV3(_ context.Context, id string) (invite.InteractiveSession, error) {
+	f.sentUpdate = append(f.sentUpdate, id)
+	return invite.InteractiveSession{ID: id, ProtocolVersion: invite.InteractiveSessionV3Schema, State: "candidate update sent", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+func (f *interactiveInviteV3FakeCore) ApproveInteractiveCandidateUpdateV3(_ context.Context, id string) (invite.InteractiveSession, error) {
+	f.approved = append(f.approved, id)
+	return invite.InteractiveSession{ID: id, ProtocolVersion: invite.InteractiveSessionV3Schema, State: "candidate update approved · bounded checks pending", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
 func (f *interactiveInviteV2FakeCore) CreateInteractiveInviteV2(context.Context) (string, invite.InteractiveSession, error) {
 	return f.createdURI, invite.InteractiveSession{ID: "session-v2", State: "awaiting accept", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
@@ -1090,6 +1148,127 @@ func TestInteractiveInviteV2TUIUsesTwoExchangeWorkflow(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(m.output, "\n"), core.acceptURI) || strings.Contains(strings.Join(m.output, "\n"), core.createdURI) {
 		t.Fatal("TUI command output exposed an Interactive v2 token")
+	}
+}
+
+func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) {
+	localID, responder := testPeerID(t), testPeerID(t)
+	core := &interactiveInviteV3FakeCore{
+		fakeCore: testCore(localID), responder: responder,
+		createdToken: "prnlconnect://session/v3/invite/private-invite-token",
+		acceptToken:  "prnlconnect://session/v3/accept/private-accept-token",
+		updateToken:  "prnlconnect://session/v3/candidate-update/private-update-token",
+	}
+	m := newModel(context.Background(), core, "0.5.17.5.3")
+	m.width, m.height = 100, 30
+	help := strings.Join(m.renderHelp(160), "\n")
+	for _, command := range []string{"Interactive v3", "confirm-v3", "decline-v3", "update-v3", "status v3"} {
+		if !strings.Contains(help, command) {
+			t.Fatalf("TUI help omitted v3 command %q", command)
+		}
+	}
+	issue := func(line string) tea.Cmd {
+		t.Helper()
+		m.commandMode = true
+		m.input.Set(line)
+		cmd := m.submit()
+		m.commandMode = false
+		return cmd
+	}
+
+	cmd := issue("invite interactive-v3 " + responder.String())
+	created, ok := cmd().(inviteCreateResultMsg)
+	if !ok || created.operation != "interactive-v3-created" || created.token != core.createdToken {
+		t.Fatalf("v3 Invite creation did not use the Core API: %#v", created)
+	}
+	updated, _ := m.Update(created)
+	m = updated.(model)
+	if m.lastInvitationToken != core.createdToken || strings.Contains(strings.Join(m.output, "\n"), core.createdToken) {
+		t.Fatal("v3 token was not retained for clipboard actions or leaked into ordinary TUI output")
+	}
+	if !strings.Contains(strings.Join(m.output, "\n"), "Interactive Invite v3") {
+		t.Fatal("TUI did not describe the v3 Invite creation")
+	}
+
+	inviteToken := "prnlconnect://session/v3/invite/long-private-token"
+	cmd = issue("invite import-v3 " + inviteToken)
+	if strings.Contains(strings.Join(m.output, "\n"), inviteToken) {
+		t.Fatal("pasted v3 Invite token was echoed to TUI output")
+	}
+	imported, ok := cmd().(interactiveSessionResultMsg)
+	if !ok || imported.operation != "interactive-v3-import-invite" || imported.session.State != "pending explicit accept" || len(core.imported) != 1 || core.imported[0] != inviteToken {
+		t.Fatalf("v3 Invite import did not preserve the full token or pending-consent state: %#v imported=%v", imported, core.imported)
+	}
+	updated, _ = m.Update(imported)
+	m = updated.(model)
+	if !strings.Contains(strings.Join(m.output, "\n"), "pending explicit accept") || !strings.Contains(strings.Join(m.output, "\n"), responder.String()) {
+		t.Fatal("TUI did not show the inviter identity and explicit Accept action")
+	}
+
+	cmd = issue("invite accept-v3 v3-session")
+	accepted, ok := cmd().(inviteCreateResultMsg)
+	if !ok || accepted.operation != "interactive-v3-accepted" || len(core.accepted) != 1 {
+		t.Fatalf("explicit v3 Accept did not use the Core API: %#v", accepted)
+	}
+	updated, _ = m.Update(accepted)
+	m = updated.(model)
+	if m.lastInvitationToken != core.acceptToken || strings.Contains(strings.Join(m.output, "\n"), core.acceptToken) {
+		t.Fatal("v3 Accept was not routed through protected copy actions")
+	}
+
+	acceptToken := "prnlconnect://session/v3/accept/private-accept-token"
+	cmd = issue("invite import-accept-v3 " + acceptToken)
+	importedAccept, ok := cmd().(interactiveSessionResultMsg)
+	if !ok || importedAccept.operation != "interactive-v3-import-accept" || importedAccept.session.State != "awaiting responder identity confirmation" || len(core.importedAccept) != 1 {
+		t.Fatalf("unknown responder Accept did not remain pending explicit identity confirmation: %#v", importedAccept)
+	}
+	updated, _ = m.Update(importedAccept)
+	m = updated.(model)
+	visible := strings.Join(m.output, "\n")
+	if !strings.Contains(visible, responder.String()) || !strings.Contains(visible, "confirm the displayed exact Peer ID") || strings.Contains(visible, acceptToken) {
+		t.Fatal("unknown responder details or token redaction are incorrect")
+	}
+	cmd = issue("invite confirm-v3 v3-session " + responder.String())
+	confirmed, ok := cmd().(interactiveSessionResultMsg)
+	if !ok || confirmed.operation != "interactive-v3-confirm-responder" || len(core.confirmed) != 1 || core.confirmed[0] != responder {
+		t.Fatalf("identity confirmation did not pin the exact displayed Peer ID: %#v", confirmed)
+	}
+
+	cmd = issue("invite update-v3 create v3-session")
+	updateCreated, ok := cmd().(inviteCreateResultMsg)
+	if !ok || updateCreated.operation != "interactive-v3-update-created" || updateCreated.token != core.updateToken {
+		t.Fatalf("v3 Candidate Update creation did not use Core: %#v", updateCreated)
+	}
+	updated, _ = m.Update(updateCreated)
+	m = updated.(model)
+	if m.lastInvitationToken != core.updateToken || strings.Contains(strings.Join(m.output, "\n"), core.updateToken) {
+		t.Fatal("Candidate Update token was not protected by clipboard/file/view actions")
+	}
+	updateURI := "prnlconnect://session/v3/candidate-update/private-update-token"
+	cmd = issue("invite update-v3 import " + updateURI)
+	updateImported, ok := cmd().(interactiveSessionResultMsg)
+	if !ok || updateImported.session.State != "candidate update awaiting local consent" || len(core.importedUpdate) != 1 || core.importedUpdate[0] != updateURI {
+		t.Fatalf("Candidate Update import bypassed Core or local consent state: %#v", updateImported)
+	}
+	cmd = issue("invite update-v3 send v3-session")
+	sent, ok := cmd().(interactiveSessionResultMsg)
+	if !ok || sent.operation != "interactive-v3-update-send" || len(core.sentUpdate) != 1 {
+		t.Fatalf("v3 Candidate Update send did not use the Core's existing-connection operation: %#v", sent)
+	}
+	cmd = issue("invite update-v3 approve v3-session")
+	approved, ok := cmd().(interactiveSessionResultMsg)
+	if !ok || approved.operation != "interactive-v3-update-approve" || len(core.approved) != 1 {
+		t.Fatalf("v3 Candidate Update approval did not use the Core consent API: %#v", approved)
+	}
+
+	if command, err := invitationCommandForToken(inviteToken); err != nil || command != "invite import-v3" {
+		t.Fatalf("file import v3 Invite routing = %q, %v", command, err)
+	}
+	if command, err := invitationCommandForToken(acceptToken); err != nil || command != "invite import-accept-v3" {
+		t.Fatalf("file import v3 Accept routing = %q, %v", command, err)
+	}
+	if command, err := invitationCommandForToken(updateURI); err != nil || command != "invite update-v3 import" {
+		t.Fatalf("file import v3 Candidate Update routing = %q, %v", command, err)
 	}
 }
 
