@@ -2,7 +2,11 @@
 
 **v0.5 feature work is complete; the line remains a research candidate, not a public production release.** WAN bulk throughput remains unmeasured, and the public-release blockers in [Known Issues](docs/known-issues.md) remain open.
 
-## Current local checkpoint — v0.5.17 Clock Resilience
+## Current local checkpoint — Graphify Integration
+
+The local branch `feature/graphify-integration` is based on accepted checkpoint `dda83c6227002a1d7d2bcc5885af0bf23e7c711b`. Graphify `0.9.53` is integrated as project-local development infrastructure: a Codex skill under `.agents/skills/graphify/`, a reviewed allowlist builder, defensive exclusions, ignored local graph/report/interactive HTML/cache artifacts, and a working-tree hash freshness check. Only deterministic local extraction is used; generated graph files are not committed. This checkpoint is local and awaits joint acceptance; it is not merged, pushed, tagged, or released. See [the integration report](docs/graphify-integration.md).
+
+## Previous accepted base — v0.5.17 Clock Resilience
 
 The local branch `feature/v0.5.17-clock-resilience` contains the v0.5.17.1–.7 work: clock dependency audit and injectable diagnostics; local monotonic handling for validated TTLs and revision continuity; optional untrusted peer-relative time observations; Interactive Invite v3 Core and existing TUI/Automation CLI/profile-local IPC integration; TLS/Genesis research and stock Noise-first TCP negotiation while preserving strict TLS and QUIC behavior; and final integration validation.
 
@@ -14,7 +18,7 @@ The branch is local and awaits joint architecture acceptance. It is not merged, 
 
 These are separate future gates. None is included in the current checkpoint, and the ordering does not authorize work to begin without a separate task.
 
-1. **Graphify Integration — Planned.** Evaluate/install/integrate only through a separately authorized task; no Graphify package or workflow has been added.
+1. **Graphify Integration — Implemented locally, awaiting acceptance.** Project-local workflow and scoped generated graph are available on the current feature branch; this development-tooling checkpoint is not merged or published.
 2. **Full Connectivity Core Architecture Audit — Planned.** Audit trust boundaries, lifecycle, persistence, recovery, transport behavior, resources, and platform evidence across the Core.
 3. **Connectivity Core remediation and freeze — Planned.** Address accepted audit findings, run the agreed validation matrix, and establish a reviewed Core freeze checkpoint.
 4. **v0.6 Multi-Transport & Xray — Planned.** Begin design only after the preceding review gates and separate scope approval. No Xray, Multi-Transport, Multi-Hop Data Plane, or VPN implementation is present.

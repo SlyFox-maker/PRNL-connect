@@ -43,3 +43,5 @@ coverage.*
 /tmp/
 /temp/
 /PRNL-connect/
+/graphify-out/
+/.graphify-source/

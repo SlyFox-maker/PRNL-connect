@@ -300,6 +300,19 @@ rm /tmp/pornaul-linux-amd64 /tmp/pornaul-windows-amd64.exe
 
 Use the existing `GOCACHE` and `GOMODCACHE`. Run the Race Detector only when investigating a concurrency risk and after checking disk and memory headroom.
 
+## Local architecture navigation
+
+Graphify is an optional local development tool, not an application dependency. The project-local Codex skill is in `.agents/skills/graphify/`. Install the compatible isolated tool with `uv tool install graphifyy==0.9.53`, then build and verify the scoped local graph:
+
+```sh
+python -B scripts/graphify_project.py --check
+python -B scripts/graphify_project.py build
+python -B scripts/graphify_project.py --freshness
+GRAPHIFY_QUERY_LOG_DISABLE=1 graphify query "<architecture question>" --graph graphify-out/graph.json
+```
+
+The builder indexes only its reviewed source/document allowlist. It uses local AST and Markdown structure extraction; it does not run semantic/LLM extraction or publish repository contents. Generated graph, interactive `graph.html`, and cache files remain ignored. Graphify's HTML embeds the graph locally but loads its visualization library from a pinned CDN URL with SRI; graph data is not sent to that service, but the page is not fully offline if the library is uncached. See [Graphify integration](docs/graphify-integration.md) and [AGENTS.md](AGENTS.md) for the exclusion policy and update workflow.
+
 ## Third-party software
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency versions, project repositories, licenses, and copied upstream license/notice files.

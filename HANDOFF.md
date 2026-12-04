@@ -1,5 +1,12 @@
 # PRNL CONNECT Handoff
 
+## Current local task — Graphify Integration
+
+- Work is isolated on `feature/graphify-integration`, based on accepted local `main` checkpoint `dda83c6227002a1d7d2bcc5885af0bf23e7c711b`. The locally observed `origin/main` is `8ea0f54ed5c47dc257a08c198908e875f201414f` and is behind; no fetch, push, merge, tag, or release is part of this task.
+- Graphify `0.9.53` is a separate isolated local development tool, not a Go/runtime dependency. The project-local Codex skill is `.agents/skills/graphify/SKILL.md`; the updater and freshness check are `scripts/graphify_project.py`. The builder regenerates `graph.json`, `GRAPH_REPORT.md`, and native interactive `graph.html` from one Graphify graph. Exact scope, privacy/CDN caveat, graph statistics, QA, benchmark limits, and setup/update commands are in `docs/graphify-integration.md`.
+- The Graphify-managed `graphify-out/` contains local ignored graph/report/cache only. `docs.zip` remains untouched and excluded. No `.codex` hook, watcher, MCP service, hosted graph, LLM extraction, or global Codex setting is part of this checkpoint.
+- No PRNL production Go code, dependency, or protocol changed. No Go build/test/race/vet/cross-build, WAN, SSH, or clock experiment is authorized by this stage. The full Connectivity Core Architecture Audit and v0.6 remain unstarted and gated by joint acceptance.
+
 ## v0.5.17.7 — Clock Resilience Final Integration (local checkpoint)
 
 - Current source checkpoint: `33be73fd09c46ffb9846d815bb837870bbb6dbd7` on `feature/v0.5.17-clock-resilience`; `main` and `origin/main` were both `8ea0f54ed5c47dc257a08c198908e875f201414f`. The feature has eight linear commits after that base. No merge, rebase, push, tag, or release was performed.
