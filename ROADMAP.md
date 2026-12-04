@@ -2,9 +2,9 @@
 
 **v0.5 feature work is complete; the line remains a research candidate, not a public production release.** WAN bulk throughput remains unmeasured, and the public-release blockers in [Known Issues](docs/known-issues.md) remain open.
 
-## Current local checkpoint — Graphify Integration
+## Current local checkpoint — Full Connectivity Core Architecture Audit
 
-The local branch `feature/graphify-integration` is based on accepted checkpoint `dda83c6227002a1d7d2bcc5885af0bf23e7c711b`. Graphify `0.9.53` is integrated as project-local development infrastructure: a Codex skill under `.agents/skills/graphify/`, a reviewed allowlist builder, defensive exclusions, ignored local graph/report/interactive HTML/cache artifacts, and a working-tree hash freshness check. Only deterministic local extraction is used; generated graph files are not committed. This checkpoint is local and awaits joint acceptance; it is not merged, pushed, tagged, or released. See [the integration report](docs/graphify-integration.md).
+The documentation-only audit is on `feature/connectivity-core-audit`, based on `cf2be0f20255ed986c0e2c5c3c574f6b8ec6c2c4`. The reports are in [`docs/audit/`](docs/audit/connectivity-core-architecture-audit.md). Source review identified two per-peer metadata caches without an apparent lifecycle bound (AUD-01 and AUD-02) and analyzed the existing KI-19 fail-closed cap. No source, dependency, protocol, test, build, WAN or platform validation was changed or run for the audit. It awaits joint architectural review; no merge, push, tag, release or v0.6 implementation is authorized by this checkpoint.
 
 ## Previous accepted base — v0.5.17 Clock Resilience
 
@@ -18,9 +18,9 @@ The branch is local and awaits joint architecture acceptance. It is not merged, 
 
 These are separate future gates. None is included in the current checkpoint, and the ordering does not authorize work to begin without a separate task.
 
-1. **Graphify Integration — Implemented locally, awaiting acceptance.** Project-local workflow and scoped generated graph are available on the current feature branch; this development-tooling checkpoint is not merged or published.
-2. **Full Connectivity Core Architecture Audit — Planned.** Audit trust boundaries, lifecycle, persistence, recovery, transport behavior, resources, and platform evidence across the Core.
-3. **Connectivity Core remediation and freeze — Planned.** Address accepted audit findings, run the agreed validation matrix, and establish a reviewed Core freeze checkpoint.
+1. **Graphify Integration — Accepted and integrated locally at `cf2be0f`.** Project-local workflow and scoped generated graph are development infrastructure, not a runtime dependency.
+2. **Full Connectivity Core Architecture Audit — Documentation complete, awaiting joint review.** Findings and manual WAN plan are local on `feature/connectivity-core-audit`; see the current checkpoint above. No remediation has started.
+3. **Connectivity Core remediation and freeze — Planned, gated.** Address only jointly accepted audit findings and run the agreed validation matrix after a separate task authorizes implementation.
 4. **v0.6 Multi-Transport & Xray — Planned.** Begin design only after the preceding review gates and separate scope approval. No Xray, Multi-Transport, Multi-Hop Data Plane, or VPN implementation is present.
 
 ## Later roadmap

@@ -1,11 +1,11 @@
 # PRNL CONNECT Handoff
 
-## Current local task — Graphify Integration
+## Current local task — Full Connectivity Core Architecture Audit
 
-- Work is isolated on `feature/graphify-integration`, based on accepted local `main` checkpoint `dda83c6227002a1d7d2bcc5885af0bf23e7c711b`. The locally observed `origin/main` is `8ea0f54ed5c47dc257a08c198908e875f201414f` and is behind; no fetch, push, merge, tag, or release is part of this task.
-- Graphify `0.9.53` is a separate isolated local development tool, not a Go/runtime dependency. The project-local Codex skill is `.agents/skills/graphify/SKILL.md`; the updater and freshness check are `scripts/graphify_project.py`. The builder regenerates `graph.json`, `GRAPH_REPORT.md`, and native interactive `graph.html` from one Graphify graph. Exact scope, privacy/CDN caveat, graph statistics, QA, benchmark limits, and setup/update commands are in `docs/graphify-integration.md`.
-- The Graphify-managed `graphify-out/` contains local ignored graph/report/cache only. `docs.zip` remains untouched and excluded. No `.codex` hook, watcher, MCP service, hosted graph, LLM extraction, or global Codex setting is part of this checkpoint.
-- No PRNL production Go code, dependency, or protocol changed. No Go build/test/race/vet/cross-build, WAN, SSH, or clock experiment is authorized by this stage. The full Connectivity Core Architecture Audit and v0.6 remain unstarted and gated by joint acceptance.
+- Work is isolated on `feature/connectivity-core-audit`, based on `main` checkpoint `cf2be0f20255ed986c0e2c5c3c574f6b8ec6c2c4`. The audit deliverables are under `docs/audit/`; source code and dependencies are unchanged.
+- The source-level review found two bounded-lifecycle gaps for peer metadata (AUD-01 Snapshot/discovery bookkeeping and AUD-02 Control remote State cache) and completed the requested analysis of existing KI-19. Scope, evidence, unknowns, and recommended sequencing are in `docs/audit/connectivity-core-architecture-audit.md`, `connectivity-core-findings.md`, and `connectivity-core-remediation-roadmap.md`.
+- The reproducible Arch/Windows/Ubuntu WAN matrix is documented in `docs/audit/manual-wan-validation-plan.md`; no WAN, SSH, remote operation, Go test/build/race/vet, cross-build, or clock experiment was performed during this audit.
+- Graphify was queried as a navigation aid, then conclusions were checked in source. The docs-triggered graph and HTML refresh is complete and CURRENT; generated artifacts remain local/ignored. No merge, push, tag, release, or v0.6 implementation is authorized before joint review.
 
 ## v0.5.17.7 — Clock Resilience Final Integration (local checkpoint)
 
