@@ -34,12 +34,37 @@ type wizardModel struct {
 	quit           bool
 	width          int
 	height         int
+	deletePending  bool
 }
 
 type profileLoadResultMsg struct {
 	name string
 	config.Config
 	err error
+}
+
+type profileDeleteResultMsg struct {
+	name     string
+	profiles []config.LocalProfile
+	active   string
+	err      error
+}
+
+func deleteProfileCmd(name string) tea.Cmd {
+	return func() tea.Msg {
+		if err := config.DeleteProfile(name); err != nil {
+			return profileDeleteResultMsg{name: name, err: err}
+		}
+		profiles, err := config.ListProfiles()
+		if err != nil {
+			return profileDeleteResultMsg{name: name, err: err}
+		}
+		active := ""
+		if cfg, found, err := config.LoadStartupConfig(); err == nil && found {
+			active = cfg.Profile
+		}
+		return profileDeleteResultMsg{name: name, profiles: profiles, active: active}
+	}
 }
 
 func loadProfileCmd(name string) tea.Cmd {
@@ -145,12 +170,31 @@ func (m *wizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.result, m.selected = msg.Config, true
 		return m, tea.Quit
+	case profileDeleteResultMsg:
+		m.deletePending = false
+		if msg.err != nil {
+			m.message = "Could not delete profile: " + msg.err.Error()
+			return m, nil
+		}
+		oldIndex := m.choices
+		m.profiles = msg.profiles
+		m.activeProfile = msg.active
+		if count := len(m.visibleProfiles()); count == 0 {
+			oldIndex = 0
+		} else if oldIndex >= count {
+			oldIndex = count - 1
+		}
+		m.choices = oldIndex
+		m.message = fmt.Sprintf("Profile %q deleted.", msg.name)
 	}
 	return m, nil
 }
 
 func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
+	if m.deletePending {
+		return m, nil
+	}
 	if m.screen == wizardProfile {
 		switch {
 		case key.Code == tea.KeyEscape:
@@ -196,6 +240,16 @@ func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Code == tea.KeyEscape:
 		m.message = ""
+	case key.Code == tea.KeyDelete:
+		profiles := m.visibleProfiles()
+		if m.choices >= len(profiles) {
+			m.message = "Select a profile to delete."
+			return m, nil
+		}
+		name := profiles[m.choices].Name
+		m.deletePending = true
+		m.message = "Deleting profile…"
+		return m, deleteProfileCmd(name)
 	case strings.EqualFold(key.Text, "q"):
 		m.quit = true
 	case key.Code == tea.KeyUp:
@@ -206,6 +260,18 @@ func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.choices < m.choiceCount()-1 {
 			m.choices++
 		}
+	case key.Code == tea.KeyPgUp:
+		m.movePage(-1)
+	case key.Code == tea.KeyPgDown:
+		m.movePage(1)
+	case key.Code == tea.KeyHome:
+		m.choices = 0
+	case key.Code == tea.KeyEnd:
+		if count := len(m.visibleProfiles()); count > 0 {
+			m.choices = count - 1
+		} else {
+			m.choices = 0
+		}
 	case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
 		return m, m.accept()
 	}
@@ -213,6 +279,48 @@ func (m *wizardModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *wizardModel) choiceCount() int { return len(m.visibleProfiles()) + 2 }
+
+func (m *wizardModel) profilePageSize() int {
+	height := m.height
+	if height <= 0 {
+		height = 24
+	}
+	footerLines := len(wizardFooterLines(max(16, m.width-4)))
+	reserved := 9 + footerLines
+	if height < 14 {
+		reserved = 4 + footerLines
+	}
+	if m.message != "" {
+		reserved++
+	}
+	return max(1, height-reserved)
+}
+
+func (m *wizardModel) profilePageCount() int {
+	count, pageSize := len(m.visibleProfiles()), m.profilePageSize()
+	if count == 0 {
+		return 1
+	}
+	return (count + pageSize - 1) / pageSize
+}
+
+func (m *wizardModel) currentProfilePage() int {
+	count, pageSize := len(m.visibleProfiles()), m.profilePageSize()
+	if count == 0 || m.choices >= count {
+		return m.profilePageCount() - 1
+	}
+	return m.choices / pageSize
+}
+
+func (m *wizardModel) movePage(direction int) {
+	profiles := m.visibleProfiles()
+	if len(profiles) == 0 {
+		m.choices = 0
+		return
+	}
+	page := min(max(0, m.currentProfilePage()+direction), m.profilePageCount()-1)
+	m.choices = min(page*m.profilePageSize(), len(profiles)-1)
+}
 
 func (m *wizardModel) visibleProfiles() []config.LocalProfile {
 	profiles := make([]config.LocalProfile, 0, len(m.profiles))
@@ -244,13 +352,23 @@ func (m *wizardModel) accept() tea.Cmd {
 func (m *wizardModel) View() tea.View {
 	width := max(16, m.width-4)
 	var body []string
-	body = append(body, brandStyle.Render("PRNL CONNECT")+mutedStyle.Render("  v"+m.version), headingStyle.Render("STARTUP"), "")
 	if m.screen == wizardProfile {
+		body = append(body, brandStyle.Render("PRNL CONNECT")+mutedStyle.Render("  v"+m.version), headingStyle.Render("STARTUP"), "")
 		body = append(body, "Enter a name for the new profile:", activeFieldStyle.Render(m.profile.View(width-4)), mutedStyle.Render("A persistent Peer identity and automatic TCP/UDP ports will be created."))
 	} else {
-		body = append(body, "Select profile:", "")
+		compact := m.height > 0 && m.height < 14
+		if compact {
+			body = append(body, brandStyle.Render("PRNL CONNECT")+mutedStyle.Render("  v"+m.version)+"  "+headingStyle.Render("STARTUP"))
+		} else {
+			body = append(body, brandStyle.Render("PRNL CONNECT")+mutedStyle.Render("  v"+m.version), headingStyle.Render("STARTUP"), "", "Select profile:")
+		}
 		profiles := m.visibleProfiles()
-		for index, profile := range profiles {
+		pageSize := m.profilePageSize()
+		page := m.currentProfilePage()
+		start := min(page*pageSize, len(profiles))
+		end := min(start+pageSize, len(profiles))
+		for index := start; index < end; index++ {
+			profile := profiles[index]
 			label := profile.Name
 			if profile.Name == m.activeProfile {
 				label += " · last used"
@@ -258,25 +376,36 @@ func (m *wizardModel) View() tea.View {
 			body = append(body, wizardChoice(index, m.choices, label))
 		}
 		createIndex := len(profiles)
+		if !compact {
+			body = append(body, "")
+		}
 		if len(profiles) == 0 {
 			body = append(body, wizardChoice(createIndex, m.choices, "Create first profile"))
 		} else {
 			body = append(body, wizardChoice(createIndex, m.choices, "Create new profile"))
 		}
 		body = append(body, wizardChoice(createIndex+1, m.choices, "Quit"))
+		if m.message != "" {
+			body = append(body, errorStyle.Render(m.message))
+		}
+		if !compact {
+			body = append(body, "")
+		}
+		body = append(body,
+			mutedStyle.Render(fmt.Sprintf("Page %d/%d · %d profiles", page+1, m.profilePageCount(), len(profiles))),
+		)
+		for _, line := range wizardFooterLines(width) {
+			body = append(body, mutedStyle.Render(line))
+		}
 	}
-	if m.message != "" {
+	if m.screen == wizardProfile && m.message != "" {
 		body = append(body, "", errorStyle.Render(m.message))
 	}
-	body = append(body, "", mutedStyle.Render("↑/↓ select · Enter start · Q quit"))
 	for index := range body {
 		body[index] = truncateStyled(body[index], width)
 	}
 	content := strings.Join(body, "\n")
-	if m.height > 0 {
-		content = trimView(content, m.height-2)
-	}
-	view := tea.NewView(lipgloss.NewStyle().Padding(1, 2).Render(content))
+	view := tea.NewView(lipgloss.NewStyle().Padding(0, 2).Render(content))
 	view.AltScreen = true
 	return view
 }
@@ -286,4 +415,32 @@ func wizardChoice(index, selected int, label string) string {
 		return lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Render("› " + label)
 	}
 	return "  " + label
+}
+
+func wizardFooterLines(width int) []string {
+	lines := wrapWizardWords("↑/↓ select · PgUp/PgDn page · Enter start · Del delete profile · Q quit", width)
+	return append(lines, wrapWizardWords("Del immediately removes identity, settings and local state.", width)...)
+}
+
+func wrapWizardWords(value string, width int) []string {
+	width = max(1, width)
+	words := strings.Fields(value)
+	lines := make([]string, 0, 2)
+	line := ""
+	for _, word := range words {
+		candidate := word
+		if line != "" {
+			candidate = line + " " + word
+		}
+		if line != "" && lipgloss.Width(candidate) > width {
+			lines = append(lines, line)
+			line = word
+			continue
+		}
+		line = candidate
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }

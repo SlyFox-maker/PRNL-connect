@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/node"
 	"github.com/pornaul/pornaul/internal/portmapping"
@@ -1692,6 +1694,163 @@ func TestWizardMenuShowsCreateFirstProfileWhenEmpty(t *testing.T) {
 	}
 }
 
+func TestWizardProfilePaginationAndResize(t *testing.T) {
+	setTestUserConfigDir(t)
+	for _, count := range []int{0, 1, 10, 25, 50, 100} {
+		profiles := make([]config.LocalProfile, count)
+		for i := range profiles {
+			profiles[i] = config.LocalProfile{Name: fmt.Sprintf("peer-%03d", i)}
+		}
+		for _, height := range []int{10, 24, 50} {
+			m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+			m.profiles, m.width, m.height = profiles, 100, height
+			view := m.View().Content
+			if lines := strings.Split(view, "\n"); len(lines) > height {
+				t.Fatalf("count=%d height=%d rendered %d lines", count, height, len(lines))
+			}
+			for _, required := range []string{"Create", "Quit", "PgUp/PgDn", "profiles"} {
+				if !strings.Contains(view, required) {
+					t.Fatalf("count=%d height=%d omitted %q:\n%s", count, height, required, view)
+				}
+			}
+			if count == 0 {
+				continue
+			}
+			m.handleKey(press(tea.KeyEnd, ""))
+			view = m.View().Content
+			if !strings.Contains(view, profiles[count-1].Name) {
+				t.Fatalf("End did not keep last profile visible (count=%d height=%d):\n%s", count, height, view)
+			}
+			if !strings.Contains(view, fmt.Sprintf("%d profiles", count)) {
+				t.Fatalf("profile total missing (count=%d height=%d):\n%s", count, height, view)
+			}
+			m.handleKey(press(tea.KeyHome, ""))
+			if m.choices != 0 {
+				t.Fatalf("Home selected %d, want first profile", m.choices)
+			}
+			m.handleKey(press(tea.KeyPgDown, ""))
+			if count > m.profilePageSize() && m.currentProfilePage() != 1 {
+				t.Fatalf("PageDown selected page %d, want 1 (count=%d height=%d)", m.currentProfilePage(), count, height)
+			}
+			m.handleKey(press(tea.KeyPgUp, ""))
+			if m.currentProfilePage() != 0 {
+				t.Fatalf("PageUp selected page %d, want 0", m.currentProfilePage())
+			}
+			m.choices = count - 1
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+			view = m.View().Content
+			if !strings.Contains(view, profiles[count-1].Name) || len(strings.Split(view, "\n")) > 10 {
+				t.Fatalf("resize hid selection or overflowed terminal (count=%d):\n%s", count, view)
+			}
+		}
+	}
+	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+	m.width, m.height = 180, 24
+	if view := m.View().Content; !strings.Contains(view, "↑/↓ select · PgUp/PgDn page · Enter start · Del delete profile · Q quit") || !strings.Contains(view, "Del immediately removes identity, settings and local state.") {
+		t.Fatalf("wide-terminal footer omitted required key help or deletion warning:\n%s", view)
+	}
+}
+
+func TestWizardDeletesProfilesAndKeepsSelectionInRange(t *testing.T) {
+	setTestUserConfigDir(t)
+	var dirs []string
+	for _, name := range []string{"alpha", "bravo", "charlie"} {
+		cfg, err := config.NewPeerProfileConfig(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.SaveLastRun(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg.IdentityPath, []byte("test identity"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		dir, err := config.ProfileDir(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+	if len(m.profiles) != 3 {
+		t.Fatalf("profiles=%d, want 3", len(m.profiles))
+	}
+	m.choices = 0
+	for _, want := range []string{"alpha", "bravo"} {
+		selected := m.visibleProfiles()[m.choices].Name
+		if selected != want {
+			t.Fatalf("selected=%q, want %q", selected, want)
+		}
+		_, cmd := m.handleKey(press(tea.KeyDelete, ""))
+		if cmd == nil || !m.deletePending {
+			t.Fatal("Delete did not start profile deletion")
+		}
+		updated, _ := m.Update(cmd())
+		m = updated.(*wizardModel)
+	}
+	if len(m.profiles) != 1 || m.profiles[0].Name != "charlie" || m.choices != 0 {
+		t.Fatalf("profile list/cursor after consecutive deletion: names=%v choice=%d", profileNames(m.profiles), m.choices)
+	}
+	if _, err := os.Stat(dirs[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first selected profile still exists: %v", err)
+	}
+	if _, err := os.Stat(dirs[1]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second selected profile still exists: %v", err)
+	}
+	if _, err := os.Stat(dirs[2]); err != nil {
+		t.Fatalf("neighbor profile was removed: %v", err)
+	}
+	_, cmd := m.handleKey(press(tea.KeyDelete, ""))
+	if cmd == nil {
+		t.Fatal("Delete did not remove the last profile")
+	}
+	updated, _ := m.Update(cmd())
+	m = updated.(*wizardModel)
+	if len(m.profiles) != 0 || m.choices != 0 {
+		t.Fatalf("single-profile deletion left stale selection: profiles=%d choice=%d", len(m.profiles), m.choices)
+	}
+	if !strings.Contains(m.View().Content, "Create first profile") || !strings.Contains(m.View().Content, "Quit") {
+		t.Fatal("empty profile chooser lost create or quit actions")
+	}
+}
+
+func TestWizardDeleteReportsBusyProfileWithoutRemovingIt(t *testing.T) {
+	setTestUserConfigDir(t)
+	cfg, err := config.NewPeerProfileConfig("busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveLastRun(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.IdentityPath, []byte("test identity"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := identity.AcquireProfileLock(cfg.IdentityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+	_, cmd := m.handleKey(press(tea.KeyDelete, ""))
+	updated, _ := m.Update(cmd())
+	m = updated.(*wizardModel)
+	if len(m.profiles) != 1 || !strings.Contains(strings.ToLower(m.message), "in use") {
+		t.Fatalf("busy profile deletion not reported safely: profiles=%d message=%q", len(m.profiles), m.message)
+	}
+	if _, err := os.Stat(cfg.IdentityPath); err != nil {
+		t.Fatalf("busy profile identity was removed: %v", err)
+	}
+}
+
+func profileNames(profiles []config.LocalProfile) []string {
+	names := make([]string, len(profiles))
+	for i, profile := range profiles {
+		names[i] = profile.Name
+	}
+	return names
+}
+
 func TestCommandPasteDoesNotTriggerNavigation(t *testing.T) {
 	m := newModel(context.Background(), testCore(testPeerID(t)), "0.2.2")
 	sendKey(&m, press(':', ":"))
@@ -1816,11 +1975,24 @@ func sendKey(m *model, msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func TestWizardViewFitsResizedTerminal(t *testing.T) {
+	setTestUserConfigDir(t)
 	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
 	m.width, m.height = 38, 10
+	for i := 0; i < 100; i++ {
+		m.profiles = append(m.profiles, config.LocalProfile{Name: fmt.Sprintf("profile-%03d", i)})
+	}
+	m.choices = 42
 	view := m.View()
 	if len(strings.Split(view.Content, "\n")) > m.height {
 		t.Fatalf("wizard has more than %d lines:\n%s", m.height, view.Content)
+	}
+	if !strings.Contains(view.Content, "profile-042") {
+		t.Fatalf("compact view hid the selected profile or current page:\n%s", view.Content)
+	}
+	for _, required := range []string{"Create new profile", "Quit", "Page", "Del", "identity", "local state"} {
+		if !strings.Contains(view.Content, required) {
+			t.Fatalf("compact view omitted %q:\n%s", required, view.Content)
+		}
 	}
 	for i, line := range strings.Split(view.Content, "\n") {
 		if width := lipgloss.Width(line); width > m.width {

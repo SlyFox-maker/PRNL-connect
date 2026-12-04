@@ -2,6 +2,7 @@
 
 ## v0.5.16.2 — Simplified Startup UX (development checkpoint)
 
+- Polish profile management with terminal-height-aware paging, PgUp/PgDn and Home/End navigation, and fixed Create/Quit actions. Delete removes only the selected profile after acquiring its OS identity lock; active profiles and identity paths outside the profile folder are protected. Deletion is immediate and documented as destructive.
 - Replace the multi-step Bootstrap/Peer startup flow with a profile chooser. Selecting a saved profile starts it directly; a new profile asks only for its name and starts as a persistent Peer with OS-assigned TCP/UDP ports.
 - Keep interactive profile selection on ordinary no-argument TTY launch. Preserve no-argument headless resume/network-config behavior and all explicit CLI flags.
 - Move Port Mapping and LAN Discovery changes into Settings with an explicit restart confirmation. The same profile restarts only after its Core, IPC endpoint, and identity lock have closed.
