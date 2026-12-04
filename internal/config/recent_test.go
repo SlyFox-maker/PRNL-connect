@@ -1,7 +1,10 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -35,6 +38,57 @@ func TestStartupConfigRestoresMostRecentlyUsedProfile(t *testing.T) {
 	}
 	if got.Profile != "peer-b" || got.IdentityPath != second.IdentityPath || got.RelayMode != "disabled" || got.PortMappingMode != "disabled" || !reflect.DeepEqual(got.EntryPoints, second.EntryPoints) || got.NetworkID != NetworkID || got.ExternalSTUNMode != "auto" || !got.ExternalSTUNAllowRussian || !got.EnableLANDiscovery || !reflect.DeepEqual(got.ExternalSTUNProviders, first.ExternalSTUNProviders) {
 		t.Fatalf("startup config did not restore selected profile: %#v", got)
+	}
+}
+
+func TestListProfilesReturnsStableNamesAndPreservesSavedIdentity(t *testing.T) {
+	setTestUserConfigDir(t)
+	alpha := Config{Profile: "alpha", IdentityPath: filepath.Join(t.TempDir(), "custom-alpha.key"), NetworkID: NetworkID, ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}}
+	zulu := Config{Profile: "zulu", IdentityPath: filepath.Join(t.TempDir(), "custom-zulu.key"), NetworkID: NetworkID, ListenAddresses: []string{"/ip4/0.0.0.0/tcp/1234"}}
+	if err := SaveLastRun(zulu); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLastRun(alpha); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := ListProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, profile := range profiles {
+		names = append(names, profile.Name)
+		if profile.Name == "alpha" && profile.Config.IdentityPath != alpha.IdentityPath {
+			t.Fatalf("profile identity path changed: got %q want %q", profile.Config.IdentityPath, alpha.IdentityPath)
+		}
+	}
+	if !slices.Equal(names, []string{"alpha", "zulu"}) {
+		t.Fatalf("profile order = %v, want [alpha zulu]", names)
+	}
+}
+
+func TestListProfilesIncludesIdentityOnlyDirectoryWithoutMigratingIt(t *testing.T) {
+	setTestUserConfigDir(t)
+	dir, err := ProfileDir("identity-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identityPath := filepath.Join(dir, "identity.key")
+	if err := os.WriteFile(identityPath, []byte("test identity bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := ListProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 1 || profiles[0].Name != "identity-only" || profiles[0].Config.IdentityPath != identityPath {
+		t.Fatalf("identity-only profile was not exposed: %+v", profiles)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "last-run.json")); !os.IsNotExist(err) {
+		t.Fatalf("listing profiles wrote or changed settings: stat err=%v", err)
 	}
 }
 

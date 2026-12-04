@@ -291,7 +291,13 @@ func defaultListenAddresses(bootstrap bool) []string {
 
 // DefaultPeerConfig creates a new peer profile with an OS-assigned listening port.
 func DefaultPeerConfig() (Config, error) {
-	profileDir, err := ProfileDir("default")
+	return NewPeerProfileConfig("default")
+}
+
+// NewPeerProfileConfig returns conservative peer defaults for a new named
+// profile. It does not create the profile directory or identity file.
+func NewPeerProfileConfig(profile string) (Config, error) {
+	profileDir, err := ProfileDir(profile)
 	if err != nil {
 		return Config{}, err
 	}
@@ -299,11 +305,12 @@ func DefaultPeerConfig() (Config, error) {
 		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/udp/0/quic-v1"},
 		PortMappingMode: DefaultPortMappingMode,
 		IdentityPath:    filepath.Join(profileDir, "identity.key"),
-		Profile:         "default",
+		Profile:         profile,
 		NetworkID:       NetworkID, RelayMode: "auto",
-		STUNMode:             "auto",
-		ExternalSTUNMode:     "disabled",
-		RelayMaxReservations: 128, RelayMaxCircuits: 16, RelayCircuitsPerPeer: 4,
+		STUNMode:                "auto",
+		ExternalSTUNMode:        "disabled",
+		ExternalSTUNDenyRussian: true,
+		RelayMaxReservations:    128, RelayMaxCircuits: 16, RelayCircuitsPerPeer: 4,
 		RelayReservationTTL: time.Hour, RelayCircuitDuration: 2 * time.Minute, RelayCircuitBytes: 128 * 1024,
 	}, nil
 }

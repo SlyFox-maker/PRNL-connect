@@ -64,6 +64,9 @@ func run(args []string) error {
 		return runAutomationCLI(ctx, args)
 	}
 	if len(args) == 0 {
+		if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+			return runStartupWizard(ctx)
+		}
 		cfg, configured, err := resolveNoArgumentStartup()
 		if err != nil {
 			return err
@@ -322,11 +325,37 @@ func runStartupWizardLoop(ctx context.Context, profile string, identityConflict 
 		if errors.Is(err, tui.ErrReturnToWizard) {
 			continue
 		}
+		if errors.Is(err, identity.ErrProfileInUse) {
+			profile, identityConflict, first = cfg.Profile, true, true
+			continue
+		}
 		return err
 	}
 }
 
 func startConfigured(ctx context.Context, cfg config.Config) error {
+	for {
+		err := startConfiguredOnce(ctx, cfg)
+		if !errors.Is(err, tui.ErrRestartCore) {
+			return err
+		}
+		if cfg.Profile == "" {
+			return errors.New("cannot restart an unnamed CLI configuration; save this node as a profile first")
+		}
+		profileName := cfg.Profile
+		reloaded, found, err := config.LoadProfile(profileName)
+		if err != nil {
+			return fmt.Errorf("reload profile after Settings change: %w", err)
+		}
+		if !found {
+			return fmt.Errorf("profile %q disappeared before restart", profileName)
+		}
+		reloaded.Profile = profileName
+		cfg = reloaded
+	}
+}
+
+func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 	nodeCtx, cancelNode := context.WithCancel(ctx)
 	defer cancelNode()
 	if cfg.NetworkID == "" {
@@ -477,6 +506,8 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 	if !cfg.Headless && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
 		if err := tui.Run(nodeCtx, peer, version, cfg); errors.Is(err, tui.ErrReturnToWizard) {
 			return tui.ErrReturnToWizard
+		} else if errors.Is(err, tui.ErrRestartCore) {
+			return tui.ErrRestartCore
 		} else if err != nil {
 			return err
 		}

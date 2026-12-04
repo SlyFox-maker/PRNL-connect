@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,6 +39,100 @@ type recentConfig struct {
 
 type activeProfileConfig struct {
 	Profile string `json:"profile"`
+}
+
+// LocalProfile describes a locally persisted profile without exposing any
+// identity key material. Config contains only settings and paths.
+type LocalProfile struct {
+	Name   string
+	Config Config
+}
+
+// ListProfiles returns saved profiles in stable name order. It only reads the
+// local profile directory and does not create, migrate, or modify user data.
+func ListProfiles() ([]LocalProfile, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return nil, fmt.Errorf("locate user configuration directory: %w", err)
+	}
+	root := filepath.Join(base, "pornaul", "profiles")
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("list local profiles: %w", err)
+	}
+	byName := make(map[string]LocalProfile)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if _, err := ProfileDir(name); err != nil {
+			continue
+		}
+		cfg, found, err := LoadProfile(name)
+		if err != nil {
+			return nil, fmt.Errorf("load profile %q: %w", name, err)
+		}
+		identityPath := filepath.Join(root, name, "identity.key")
+		if !found {
+			if _, err := os.Stat(identityPath); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return nil, fmt.Errorf("inspect identity for profile %q: %w", name, err)
+			}
+			cfg, err = NewPeerProfileConfig(name)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			cfg.Profile = name
+			if cfg.IdentityPath == "" {
+				cfg.IdentityPath = identityPath
+			}
+			if len(cfg.ListenAddresses) == 0 {
+				defaults, err := NewPeerProfileConfig(name)
+				if err != nil {
+					return nil, err
+				}
+				cfg.ListenAddresses = defaults.ListenAddresses
+			}
+			if cfg.NetworkID == "" {
+				cfg.NetworkID = NetworkID
+			}
+		}
+		byName[name] = LocalProfile{Name: name, Config: cfg}
+	}
+	// Older releases could save a named profile in the legacy top-level
+	// last-run file. Make it selectable without moving or rewriting that file.
+	legacy, found, err := LoadLastRun()
+	if err != nil {
+		return nil, err
+	}
+	if found && legacy.Profile != "" {
+		if _, exists := byName[legacy.Profile]; !exists {
+			if _, err := ProfileDir(legacy.Profile); err == nil {
+				legacy.Profile = strings.TrimSpace(legacy.Profile)
+				if legacy.IdentityPath == "" {
+					legacy.IdentityPath = filepath.Join(root, legacy.Profile, "identity.key")
+				}
+				if legacy.NetworkID == "" {
+					legacy.NetworkID = NetworkID
+				}
+				byName[legacy.Profile] = LocalProfile{Name: legacy.Profile, Config: legacy}
+			}
+		}
+	}
+	profiles := make([]LocalProfile, 0, len(byName))
+	for _, profile := range byName {
+		profiles = append(profiles, profile)
+	}
+	slices.SortFunc(profiles, func(a, b LocalProfile) int {
+		if order := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return profiles, nil
 }
 
 // LoadLastRun reads the most recently confirmed interactive startup settings.
@@ -284,6 +379,23 @@ func ProfileDir(profile string) (string, error) {
 		return "", fmt.Errorf("locate user configuration directory: %w", err)
 	}
 	return filepath.Join(dir, "pornaul", "profiles", profile), nil
+}
+
+// ProfileDirectoryExists reports whether a profile name already has a local
+// directory, including an incomplete profile, without creating or modifying it.
+func ProfileDirectoryExists(profile string) (bool, error) {
+	dir, err := ProfileDir(profile)
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect profile directory: %w", err)
+	}
+	return true, nil
 }
 
 func saveRecentRun(path string, cfg Config) error {

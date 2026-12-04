@@ -234,6 +234,9 @@ type model struct {
 	pasteRequestID              uint64
 	showHelp                    bool
 	returnToMenu                bool
+	restartPrompt               bool
+	restartPrevious             config.Config
+	restartCore                 bool
 	activeTab                   tab
 	focusTabs                   bool
 	overviewScroll              int
@@ -293,6 +296,10 @@ type model struct {
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
 var ErrReturnToWizard = errors.New("return to startup wizard")
 
+// ErrRestartCore signals that a confirmed startup-only Settings change should
+// restart the same profile after its current Core and identity lock are closed.
+var ErrRestartCore = errors.New("restart core with saved profile settings")
+
 // Run starts the Bubble Tea dashboard and returns when the user exits or ctx is cancelled.
 func Run(ctx context.Context, networkCore core, version string, settings ...config.Config) error {
 	if ctx == nil {
@@ -309,9 +316,15 @@ func Run(ctx context.Context, networkCore core, version string, settings ...conf
 			if value.returnToMenu {
 				return ErrReturnToWizard
 			}
+			if value.restartCore {
+				return ErrRestartCore
+			}
 		case *model:
 			if value.returnToMenu {
 				return ErrReturnToWizard
+			}
+			if value.restartCore {
+				return ErrRestartCore
 			}
 		}
 	}
@@ -579,6 +592,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			if msg.role == "relay" && msg.mode != "" {
 				m.settings.RelayMode = msg.mode
+				m.settings.Relay = msg.mode == "enabled"
 			} else if msg.role == "stun" && msg.mode != "" {
 				m.settings.STUNMode = msg.mode
 			} else if msg.role == "bootstrap" {
@@ -683,6 +697,25 @@ func (m model) View() tea.View {
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.Key()
+	if m.restartPrompt {
+		switch {
+		case key.Code == tea.KeyEscape || strings.EqualFold(topologyKeyText(key), "n"):
+			m.settings = m.restartPrevious
+			m.restartPrompt = false
+			m.addOutput("Restart cancelled; the running Core was not changed.")
+		case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn || strings.EqualFold(topologyKeyText(key), "y"):
+			if err := config.SaveLastRun(m.settings); err != nil {
+				m.settings = m.restartPrevious
+				m.restartPrompt = false
+				m.addOutput(errorStyle.Render("Could not save profile settings; Core was not restarted: " + err.Error()))
+				return *m, nil
+			}
+			m.restartPrompt = false
+			m.restartCore = true
+			return *m, tea.Quit
+		}
+		return *m, nil
+	}
 	if m.showClipboardActions {
 		switch strings.ToLower(topologyKeyText(key)) {
 		case "c":
@@ -2188,7 +2221,17 @@ func (m *model) connectCommand(id peer.ID) tea.Cmd {
 
 func (m *model) toggleSelectedRole() tea.Cmd {
 	if m.selectedSetting == 7 || m.selectedSetting == 8 {
-		m.addOutput("This startup-only setting requires a restart. Press M, choose the profile, then select Configure this profile in the Startup Wizard.")
+		m.restartPrevious = m.settings
+		if m.selectedSetting == 7 {
+			if m.settings.PortMappingMode == "enabled" {
+				m.settings.PortMappingMode = "disabled"
+			} else {
+				m.settings.PortMappingMode = "enabled"
+			}
+		} else {
+			m.settings.EnableLANDiscovery = !m.settings.EnableLANDiscovery
+		}
+		m.restartPrompt = true
 		return nil
 	}
 	if m.selectedSetting == 3 {
@@ -3222,7 +3265,10 @@ func (m model) renderSettings(width int) []string {
 		styleSetting(6, "Deny Russian · "+enabledLabel(external.DenyRussian)+" · Enter toggle"),
 		styleSetting(7, "Port Mapping · "+portMappingLabel(m.settings.PortMappingMode)+" · restart required"),
 		styleSetting(8, "LAN Discovery · "+enabledLabel(m.settings.EnableLANDiscovery)+" · restart required"),
-		mutedStyle.Render("M returns to the Startup Wizard to edit startup-only settings; D toggles details."),
+		mutedStyle.Render("M switches profile · D toggles details · Enter edits selected setting"),
+	}
+	if m.restartPrompt {
+		lines[len(lines)-1] = warningStyle.Render("Restart Core? Y/Enter confirm · N/Esc cancel")
 	}
 	for index := range lines {
 		lines[index] = truncateStyled(lines[index], width)
@@ -3242,7 +3288,7 @@ func (m model) renderSettings(width int) []string {
 		headingStyle.Render("TECHNICAL DETAILS · READ ONLY"),
 		"Port Mapping · "+portMappingLabel(m.settings.PortMappingMode)+" · restart required",
 		"LAN Discovery · "+enabledLabel(m.settings.EnableLANDiscovery)+" · restart required",
-		mutedStyle.Render("Press M, then choose Configure this profile to edit these settings."),
+		mutedStyle.Render("Select either item and press Enter; confirm the Core restart to apply."),
 		headingStyle.Render("RELAY LIMITS · RESTART TO CHANGE"),
 		fmt.Sprintf("Reservations · %d max", m.status.Relay.Limits.MaxReservations),
 		fmt.Sprintf("Circuits · %d total · %d per peer", m.status.Relay.Limits.MaxCircuits, m.status.Relay.Limits.MaxCircuitsPerPeer),

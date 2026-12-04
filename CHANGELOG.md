@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.16.2 — Simplified Startup UX (development checkpoint)
+
+- Replace the multi-step Bootstrap/Peer startup flow with a profile chooser. Selecting a saved profile starts it directly; a new profile asks only for its name and starts as a persistent Peer with OS-assigned TCP/UDP ports.
+- Keep interactive profile selection on ordinary no-argument TTY launch. Preserve no-argument headless resume/network-config behavior and all explicit CLI flags.
+- Move Port Mapping and LAN Discovery changes into Settings with an explicit restart confirmation. The same profile restarts only after its Core, IPC endpoint, and identity lock have closed.
+- Preserve saved identity paths, settings, entry points, known peer state, and existing profile data. External STUN remains disabled for new profiles; Russian providers are explicitly denied unless allowed later.
+- Keep profile switching on `M`; preserve post-start invitation import and connection through the existing dashboard commands.
+- No Connectivity Core, discovery, invite wire format, network identity, NAT traversal, Automation CLI, IPC, or headless protocol behavior is changed.
+- This is a local feature-branch checkpoint awaiting manual acceptance; it is not merged, pushed, tagged, or released.
+
 ## v0.5.15 — Connectivity Core Feature Freeze (research candidate)
 
 - Record the current Connectivity Core architecture, subsystem ownership, protocol IDs and compatibility rules, internal security/privacy review, lifecycle/resource bounds, dependency/licensing status, and Data Plane integration recommendations.

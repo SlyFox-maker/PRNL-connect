@@ -552,19 +552,77 @@ func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
 }
 
 func TestSettingsExplainsStartupOnlyChanges(t *testing.T) {
+	setTestUserConfigDir(t)
 	core := testCore(testPeerID(t))
-	m := newModel(context.Background(), core, "0.5.14.3", config.Config{Profile: "local", PortMappingMode: "disabled", EnableLANDiscovery: true})
+	profileConfig := config.Config{Profile: "local", IdentityPath: filepath.Join(t.TempDir(), "id.key"), ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, PortMappingMode: "disabled", EnableLANDiscovery: true}
+	if err := config.SaveLastRun(profileConfig); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(context.Background(), core, "0.5.16.2", profileConfig)
 	m.setTab(tabSettings)
 	settings := strings.Join(m.renderSettings(120), "\n")
-	for _, value := range []string{"Port Mapping · disabled", "LAN Discovery · enabled", "M returns to the Startup Wizard"} {
+	for _, value := range []string{"Port Mapping · disabled", "LAN Discovery · enabled", "M switches profile"} {
 		if !strings.Contains(settings, value) {
 			t.Fatalf("Settings omitted %q:\n%s", value, settings)
 		}
 	}
 	m.selectedSetting = 7
 	m.toggleSelectedRole()
-	if len(m.output) == 0 || !strings.Contains(m.output[len(m.output)-1], "Configure this profile") {
-		t.Fatalf("startup-only setting did not explain how to change it: %v", m.output)
+	if !m.restartPrompt || m.settings.PortMappingMode != "enabled" {
+		t.Fatalf("startup-only change did not stage a value and request confirmation: %+v", m)
+	}
+	if !strings.Contains(strings.Join(m.renderSettings(120), "\n"), "Restart Core?") {
+		t.Fatal("Settings did not show the restart confirmation instructions")
+	}
+	_, cmd := m.handleKey(press('y', "y"))
+	if !m.restartCore {
+		t.Fatal("confirmed startup-only change did not request a Core restart")
+	}
+	if cmd == nil {
+		t.Fatal("confirmed restart did not close the TUI")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("confirmed restart command did not return a quit message")
+	}
+	restored, found, err := config.LoadProfile("local")
+	if err != nil || !found || restored.PortMappingMode != "enabled" {
+		t.Fatalf("confirmed setting was not saved to the selected profile: found=%t cfg=%+v err=%v", found, restored, err)
+	}
+}
+
+func TestRelayPolicyChangeClearsLegacyEnabledFlag(t *testing.T) {
+	setTestUserConfigDir(t)
+	settings := config.Config{Profile: "relay", IdentityPath: filepath.Join(t.TempDir(), "id.key"), ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, Relay: true, RelayMode: "enabled"}
+	if err := config.SaveLastRun(settings); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.16.2", settings)
+	updated, _ := m.Update(roleResultMsg{role: "relay", mode: "disabled"})
+	m = updated.(model)
+	if m.settings.RelayMode != "disabled" || m.settings.Relay {
+		t.Fatalf("Relay legacy flag conflicts with updated policy: mode=%q enabled=%t", m.settings.RelayMode, m.settings.Relay)
+	}
+	restored, found, err := config.LoadProfile("relay")
+	if err != nil || !found || restored.RelayMode != "disabled" || restored.Relay {
+		t.Fatalf("Relay policy was not persisted consistently: found=%t cfg=%+v err=%v", found, restored, err)
+	}
+}
+
+func TestStartupOnlySettingsCanCancelRestartAndMReturnsToProfileChooser(t *testing.T) {
+	settings := config.Config{Profile: "local", PortMappingMode: "disabled", EnableLANDiscovery: false}
+	m := newModel(context.Background(), testCore(testPeerID(t)), "0.5.16.2", settings)
+	m.selectedSetting = 8
+	m.toggleSelectedRole()
+	if !m.restartPrompt || !m.settings.EnableLANDiscovery {
+		t.Fatal("LAN Discovery change did not request restart confirmation")
+	}
+	_, _ = m.handleKey(press(tea.KeyEscape, ""))
+	if m.restartPrompt || m.restartCore || m.settings.EnableLANDiscovery {
+		t.Fatal("cancelled restart changed the live or saved settings")
+	}
+	_, cmd := m.handleKey(press('m', "m"))
+	if !m.returnToMenu || cmd == nil {
+		t.Fatal("M did not stop the node and request profile selection")
 	}
 }
 
@@ -1541,59 +1599,96 @@ func TestInvitationExportCreatesNewFileAndNeverOverwrites(t *testing.T) {
 	}
 }
 
-func TestWizardPasteAndEditBootstrapAddress(t *testing.T) {
-	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
-	m.screen = wizardBootstrapAddress
-	address := "/ip4/127.0.0.1/tcp/4001/p2p/" + testPeerID(t).String()
-	m.Update(tea.PasteMsg{Content: address + "\n"})
-	if got := m.address.String(); got != address {
-		t.Fatalf("pasted address = %q", got)
+func TestWizardProfileMenuAndDirectSelection(t *testing.T) {
+	setTestUserConfigDir(t)
+	customIdentity := filepath.Join(t.TempDir(), "preserved-identity.key")
+	profile := config.Config{
+		Profile: "alpha", IdentityPath: customIdentity,
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/4211", "/ip4/0.0.0.0/udp/4212/quic-v1"},
+		PortMappingMode: "disabled", RelayMode: "disabled", ExternalSTUNMode: "disabled",
+		NetworkID: config.NetworkID, EntryPoints: []string{"/ip4/192.0.2.10/tcp/4001/p2p/" + testPeerID(t).String()},
 	}
-	m.Update(press(tea.KeyLeft, ""))
-	m.Update(press(tea.KeyDelete, ""))
-	m.Update(press('q', "q"))
-	if m.quit || !strings.HasSuffix(m.address.String(), "q") {
-		t.Fatal("typing inside address field triggered global quit")
+	if err := config.SaveLastRun(profile); err != nil {
+		t.Fatal(err)
 	}
-	m.Update(press(tea.KeyBackspace, ""))
-	m.Update(tea.PasteMsg{Content: address[len(address)-1:]})
-	if got := m.address.String(); got != address {
-		t.Fatalf("edited address = %q", got)
+	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+	view := m.View().Content
+	for _, forbidden := range []string{"Bootstrap Node", "Peer Node", "bootstrap multiaddress", "Port Mapping", "External STUN"} {
+		if strings.Contains(view, forbidden) {
+			t.Fatalf("startup menu exposed configuration step %q:\n%s", forbidden, view)
+		}
 	}
-	m.Update(press(tea.KeyEnter, ""))
-	wizardContinueToConfirm(t, m)
-	if m.screen != wizardConfirm || m.port.String() != "0" {
-		t.Fatalf("pasted address rejected: %s", m.message)
+	if !strings.Contains(view, "alpha") || !strings.Contains(view, "Create new profile") {
+		t.Fatalf("startup menu omitted existing profile or create action:\n%s", view)
 	}
-}
-
-func TestWizardDirectSystemClipboardPaste(t *testing.T) {
-	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
-	m.screen = wizardBootstrapAddress
-	address := "/ip4/127.0.0.1/tcp/4001/p2p/" + testPeerID(t).String()
-	m.clipboard = &fakeClipboard{value: address}
-	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
+	_, cmd := m.Update(press(tea.KeyEnter, ""))
 	if cmd == nil {
-		t.Fatal("Ctrl+V did not request system clipboard")
+		t.Fatal("selecting an existing profile did not start profile loading")
 	}
-	m.Update(cmd())
-	if got := m.address.String(); got != address {
-		t.Fatalf("system clipboard paste = %q, want %q", got, address)
+	msg := cmd()
+	updated, quit := m.Update(msg)
+	m = updated.(*wizardModel)
+	if !m.selected || m.result.Profile != "alpha" || m.result.IdentityPath != customIdentity || !slices.Equal(m.result.ListenAddresses, profile.ListenAddresses) || !slices.Equal(m.result.EntryPoints, profile.EntryPoints) {
+		t.Fatalf("existing profile was changed or not selected directly: %+v", m.result)
 	}
-	if m.quit {
-		t.Fatal("clipboard paste triggered global quit")
+	if quit == nil {
+		t.Fatal("existing profile selection did not exit the chooser")
+	}
+	if _, ok := quit().(tea.QuitMsg); !ok {
+		t.Fatal("profile selection command did not return a quit message")
 	}
 }
 
-func TestWizardIgnoresClipboardResultAfterLeavingField(t *testing.T) {
-	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
-	m.screen = wizardBootstrapAddress
-	m.clipboard = &fakeClipboard{value: "stale address"}
-	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
-	m.Update(press(tea.KeyEscape, ""))
-	m.Update(cmd())
-	if m.address.String() != "" || m.screen != wizardMode {
-		t.Fatal("stale clipboard response changed the wizard")
+func TestWizardCreatesPeerProfileUsingOnlyName(t *testing.T) {
+	setTestUserConfigDir(t)
+	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+	m.Update(press(tea.KeyEnter, ""))
+	if m.screen != wizardProfile {
+		t.Fatal("Create profile did not open the name field")
+	}
+	m.profile.Set("new-peer")
+	m.Update(press(tea.KeyEnter, ""))
+	if !m.selected {
+		t.Fatalf("new named profile was not accepted: %s", m.message)
+	}
+	got := m.result
+	if got.Profile != "new-peer" || got.Bootstrap || got.IdentityPath == "" || got.NetworkID != config.NetworkID {
+		t.Fatalf("new profile defaults are incomplete or not an ordinary Peer: %+v", got)
+	}
+	if len(got.ListenAddresses) < 4 || got.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" || !slices.Contains(got.ListenAddresses, "/ip4/0.0.0.0/udp/0/quic-v1") {
+		t.Fatalf("new profile did not request automatic TCP/UDP ports: %v", got.ListenAddresses)
+	}
+	if got.ExternalSTUNMode != "disabled" || got.ExternalSTUNAllowRussian || !got.ExternalSTUNDenyRussian {
+		t.Fatalf("new profile enabled external STUN without consent: %+v", got)
+	}
+}
+
+func TestWizardRejectsCreatingAnExistingOrBlockedProfile(t *testing.T) {
+	setTestUserConfigDir(t)
+	profile := config.Config{Profile: "busy", IdentityPath: filepath.Join(t.TempDir(), "busy.key"), ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}}
+	if err := config.SaveLastRun(profile); err != nil {
+		t.Fatal(err)
+	}
+	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+	m.blockedProfile = "busy"
+	m.screen = wizardProfile
+	m.profile.Set("busy")
+	_, cmd := m.Update(press(tea.KeyEnter, ""))
+	if cmd != nil || m.selected || !strings.Contains(m.message, "already running") {
+		t.Fatalf("locked profile was not rejected: selected=%t message=%q", m.selected, m.message)
+	}
+	m.screen = wizardMenu
+	if len(m.visibleProfiles()) != 0 {
+		t.Fatal("locked profile remained selectable")
+	}
+}
+
+func TestWizardMenuShowsCreateFirstProfileWhenEmpty(t *testing.T) {
+	setTestUserConfigDir(t)
+	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)
+	view := m.View().Content
+	if !strings.Contains(view, "Create first profile") || !strings.Contains(view, "Quit") {
+		t.Fatalf("empty profile menu did not offer first profile creation:\n%s", view)
 	}
 }
 
@@ -1605,232 +1700,6 @@ func TestCommandPasteDoesNotTriggerNavigation(t *testing.T) {
 	sendKey(&m, press('q', "q"))
 	if !m.commandMode || m.input.String() != "statusq" {
 		t.Fatalf("command field lost paste or intercepted q: %q", m.input.String())
-	}
-}
-
-func TestWizardBootstrapFlowUsesPersistentIdentityAndDefaultPort(t *testing.T) {
-	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
-	m.screen = wizardMode
-	m.profileName = "bootstrap"
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardPort || m.port.String() != "4001" {
-		t.Fatalf("bootstrap choice screen=%v port=%q", m.screen, m.port.String())
-	}
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardOptions {
-		t.Fatalf("port confirmation moved to screen %v", m.screen)
-	}
-	wizardContinueToConfirm(t, m)
-	_, cmd := m.Update(press(tea.KeyEnter, ""))
-	if !m.selected || m.result.IdentityPath != m.identityPath || m.result.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/4001" || !m.result.Bootstrap {
-		t.Fatalf("unexpected wizard config: %#v", m.result)
-	}
-	if _, ok := cmd().(tea.QuitMsg); !ok {
-		t.Fatal("confirmed wizard did not exit")
-	}
-}
-
-func TestWizardPeerFlowValidatesBootstrapAndPort(t *testing.T) {
-	m := newWizardModel(context.Background(), "0.2.2", config.Config{IdentityPath: "state/node.key"}, false)
-	m.screen = wizardMode
-	m.Update(press(tea.KeyDown, ""))
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardBootstrapAddress {
-		t.Fatalf("peer choice screen = %v", m.screen)
-	}
-	m.address.Set("invalid")
-	m.Update(press(tea.KeyEnter, ""))
-	if m.message == "" || m.screen != wizardBootstrapAddress {
-		t.Fatal("wizard accepted an invalid bootstrap multiaddress")
-	}
-	bootstrapID := testPeerID(t)
-	m.address.Set("/ip4/127.0.0.1/tcp/4001/p2p/" + bootstrapID.String())
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardOptions || m.port.String() != "0" {
-		t.Fatal("peer did not choose automatic port")
-	}
-	wizardContinueToConfirm(t, m)
-	m.Update(press(tea.KeyEnter, ""))
-	if !m.selected || m.result.Bootstrap || m.result.BootstrapPeer != "/ip4/127.0.0.1/tcp/4001/p2p/"+bootstrapID.String() || m.result.IdentityPath != "state/node.key" {
-		t.Fatalf("unexpected peer wizard result: %#v", m.result)
-	}
-}
-
-func TestWizardPeerFlowAcceptsConnectURIWithMultipleAddresses(t *testing.T) {
-	bootstrapID := testPeerID(t)
-	addresses := []string{
-		"/ip4/203.0.113.12/tcp/4101/p2p/" + bootstrapID.String(),
-		"/ip6/2001:db8::12/udp/4102/quic-v1/p2p/" + bootstrapID.String(),
-	}
-	link, err := config.FormatConnectURI(bootstrapID, addresses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := newWizardModel(context.Background(), "0.5.11.10.1", config.Config{IdentityPath: "state/node.key"}, false)
-	m.screen = wizardMode
-	m.Update(press(tea.KeyDown, ""))
-	m.Update(press(tea.KeyEnter, ""))
-	m.address.Set(link)
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardOptions {
-		t.Fatalf("wizard did not accept connect link settings: screen=%v message=%q", m.screen, m.message)
-	}
-	wizardContinueToConfirm(t, m)
-	if m.screen != wizardConfirm {
-		t.Fatalf("wizard did not accept connect link: screen=%v message=%q", m.screen, m.message)
-	}
-	m.Update(press(tea.KeyEnter, ""))
-	if !m.selected || m.result.BootstrapPeer != addresses[0] || !slices.Equal(m.result.EntryPoints, addresses) {
-		t.Fatalf("wizard invitation config = %#v, want all link endpoints", m.result)
-	}
-}
-
-func TestWizardPeerFlowReviewsSignedV2AndKeepsInviteEphemeral(t *testing.T) {
-	_, value, link := makeAdvancedInviteForTUI(t)
-	m := newWizardModel(context.Background(), "0.5.13.2", config.Config{IdentityPath: "state/node.key"}, false)
-	m.screen = wizardMode
-	m.Update(press(tea.KeyDown, ""))
-	m.Update(press(tea.KeyEnter, ""))
-	m.address.Set(link)
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardOptions || m.advancedInvite == nil {
-		t.Fatalf("wizard did not stage the v2 invite: screen=%d message=%q", m.screen, m.message)
-	}
-	wizardContinueToConfirm(t, m)
-	view := m.View().Content
-	for _, want := range []string{"signature valid", value.PeerID, "Observed", "claims unverified locally", "does not prove reachability"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("wizard confirmation omitted %q:\n%s", want, view)
-		}
-	}
-	m.Update(press(tea.KeyEnter, ""))
-	if !m.selected || m.result.AdvancedInvite == nil || m.result.BootstrapPeer != "" || len(m.result.EntryPoints) != 0 {
-		t.Fatalf("wizard persisted v2 hints as plain entry points: %#v", m.result)
-	}
-}
-
-func TestWizardOffersPreviousConfiguration(t *testing.T) {
-	previous := config.Config{ListenAddresses: []string{"/ip4/0.0.0.0/tcp/4101"}, IdentityPath: "state/id.key", Bootstrap: true}
-	m := newWizardModel(context.Background(), "0.2.2", previous, true)
-	m.screen = wizardPrevious
-	m.Update(press(tea.KeyEnter, ""))
-	if !m.selected || m.result.IdentityPath != previous.IdentityPath || m.result.ListenAddresses[0] != previous.ListenAddresses[0] {
-		t.Fatalf("previous configuration was not reused: %#v", m.result)
-	}
-}
-
-func TestWizardLoadsNamedProfile(t *testing.T) {
-	setTestUserConfigDir(t)
-	previous := config.Config{Profile: "alpha", Bootstrap: true, ListenAddresses: []string{"/ip4/0.0.0.0/tcp/4201"}, IdentityPath: "ignored"}
-	if err := config.SaveLastRun(previous); err != nil {
-		t.Fatal(err)
-	}
-	m := newWizardModel(context.Background(), "0.2.2", config.Config{}, false)
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardProfile {
-		t.Fatal("profile field did not open")
-	}
-	m.profile.Set("alpha")
-	_, cmd := m.Update(press(tea.KeyEnter, ""))
-	if cmd == nil {
-		t.Fatal("profile load did not start")
-	}
-	m.Update(cmd())
-	if m.screen != wizardPrevious || m.last.Profile != "alpha" {
-		t.Fatalf("profile not loaded: %#v", m.last)
-	}
-	m.Update(press(tea.KeyEnter, ""))
-	if !m.selected || m.result.IdentityPath == "ignored" || m.result.Profile != "alpha" {
-		t.Fatalf("wrong profile identity: %#v", m.result)
-	}
-}
-
-func TestWizardRejectsLockedProfileAndAllowsAnotherProfile(t *testing.T) {
-	m := newWizardModel(context.Background(), "0.5.5", config.Config{}, false)
-	m.screen = wizardProfile
-	m.blockedProfile = "busy"
-	m.profile.Set("busy")
-	_, cmd := m.Update(press(tea.KeyEnter, ""))
-	if cmd != nil || m.screen != wizardProfile || !strings.Contains(m.message, "already running") {
-		t.Fatalf("wizard did not reject locked profile: screen=%v message=%q", m.screen, m.message)
-	}
-	m.profile.Set("new-peer")
-	_, cmd = m.Update(press(tea.KeyEnter, ""))
-	if cmd == nil || m.message != "Loading profile…" {
-		t.Fatalf("wizard did not allow selecting a different profile: message=%q", m.message)
-	}
-}
-
-func TestWizardImportsPortableNetworkInvitation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "network.json")
-	invitation := config.DefaultNetworkConfig([]string{"/ip4/203.0.113.8/tcp/4001/p2p/" + testPeerID(t).String()})
-	if err := config.WriteNetworkConfig(path, invitation); err != nil {
-		t.Fatal(err)
-	}
-	m := newWizardModel(context.Background(), "0.5.5", config.Config{}, false)
-	m.screen = wizardNetworkPath
-	m.networkPath.Set(path)
-	_, cmd := m.Update(press(tea.KeyEnter, ""))
-	if cmd == nil {
-		t.Fatal("network file validation did not start")
-	}
-	m.Update(cmd())
-	if m.screen != wizardOptions || m.network.NetworkID != config.NetworkID {
-		t.Fatalf("invitation not loaded: screen=%d error=%q network=%+v", m.screen, m.message, m.network)
-	}
-	wizardContinueToConfirm(t, m)
-	m.Update(press(tea.KeyEnter, ""))
-	if !m.selected || m.result.NetworkID != invitation.NetworkID || !slices.Equal(m.result.EntryPoints, invitation.EntryPoints) || m.result.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" {
-		t.Fatalf("unexpected imported wizard config: %+v", m.result)
-	}
-}
-
-func wizardContinueToConfirm(t *testing.T, m *wizardModel) {
-	t.Helper()
-	if m.screen != wizardOptions {
-		t.Fatalf("expected startup options screen, got %d", m.screen)
-	}
-	for m.choices < 6 {
-		m.Update(press(tea.KeyDown, ""))
-	}
-	m.Update(press(tea.KeyEnter, ""))
-	if m.screen != wizardConfirm {
-		t.Fatalf("startup options did not continue to confirmation: screen=%d message=%q", m.screen, m.message)
-	}
-}
-
-func TestWizardStartupOptionsPersistInConfirmedConfig(t *testing.T) {
-	setTestUserConfigDir(t)
-	m := newWizardModel(context.Background(), "0.5.14.3", config.Config{
-		Profile: "opts", IdentityPath: "state/opts.key", Bootstrap: true,
-		PortMappingMode: "disabled", RelayMode: "disabled", ExternalSTUNMode: "auto",
-		ExternalSTUNDenyRussian: true, EnableLANDiscovery: true,
-	}, true)
-	m.profileName = "opts"
-	m.bootstrap = true
-	m.port.Set("4001")
-	m.screen = wizardOptions
-	m.choices = 3
-	m.Update(press(tea.KeyEnter, "")) // Allow Russian providers.
-	m.choices = 6
-	m.Update(press(tea.KeyEnter, ""))
-	m.Update(press(tea.KeyEnter, ""))
-	if !m.selected {
-		t.Fatalf("wizard did not confirm options: %s", m.message)
-	}
-	got := m.result
-	if got.PortMappingMode != "disabled" || got.RelayMode != "disabled" || got.Relay || got.ExternalSTUNMode != "auto" || !got.ExternalSTUNDenyRussian || !got.ExternalSTUNAllowRussian || !got.EnableLANDiscovery {
-		t.Fatalf("startup options lost or changed: %+v", got)
-	}
-	if err := config.SaveLastRun(got); err != nil {
-		t.Fatal(err)
-	}
-	restored, found, err := config.LoadProfile("opts")
-	if err != nil || !found {
-		t.Fatalf("restore saved options: found=%t err=%v", found, err)
-	}
-	if restored.PortMappingMode != got.PortMappingMode || restored.RelayMode != got.RelayMode || restored.ExternalSTUNMode != got.ExternalSTUNMode || restored.ExternalSTUNDenyRussian != got.ExternalSTUNDenyRussian || restored.ExternalSTUNAllowRussian != got.ExternalSTUNAllowRussian || restored.EnableLANDiscovery != got.EnableLANDiscovery {
-		t.Fatalf("confirmed startup options did not persist: got=%+v restored=%+v", got, restored)
 	}
 }
 
