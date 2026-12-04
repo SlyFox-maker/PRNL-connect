@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.17.7 — Clock Resilience Final Integration & Validation (local checkpoint)
+
+- Audit the complete v0.5.17 branch and document the boundaries between wall time, monotonic elapsed time, serialized timestamps, peer-relative estimates, Invite session deadlines, and strict TLS/QUIC certificate validation.
+- Extend the existing research harness with one bounded `local-v3` mode that uses production daemon, Automation CLI, and profile-local IPC commands for pinned and unpinned Invite v3 scenarios. The harness does not implement an Invite parser or connection coordinator.
+- Validate local Invite/Accept, no-dial import, explicit responder confirmation, online proof, authenticated Direct paths, Control, bidirectional Ping/Chat, Candidate Update consent, and session-scoped cancellation. Record observed QUIC/TLS and TCP/Noise paths without claiming OS-clock or WAN behavior.
+- Record KI-19 through KI-22 gate assessments and the planned Graphify, Connectivity Core audit/remediation/freeze, and v0.6 stages.
+- No Go runtime code, dependency, wire schema, TLS verifier, system clock, profile, Network Core policy, or Git history changed in this final-integration stage. This remains a review candidate, not a production release.
+- See [Clock Resilience Final Integration & Validation](docs/clock-resilience-final-integration-v0.5.17.7.md).
+
 ## v0.5.17.6.1 — Noise-First Security & Genesis Connectivity (local checkpoint)
 
 - Register stock libp2p Noise before TLS on the single Host, making Noise the preferred security protocol for upgraded transports while retaining TLS compatibility. The preference is not a retry after a TLS handshake failure.

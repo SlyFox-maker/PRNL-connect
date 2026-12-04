@@ -304,8 +304,9 @@ def active_path(snapshot: dict[str, Any], remote: str) -> dict[str, str]:
             return {
                 "connection_type": str(field(conn, "connectiontype", "unknown")),
                 "transport": str(field(conn, "transport", "unknown")),
+                "security_protocol": str(field(conn, "securityprotocol", "unknown")),
             }
-    return {"connection_type": "unknown", "transport": "unknown"}
+    return {"connection_type": "unknown", "transport": "unknown", "security_protocol": "unknown"}
 
 
 def has_control_record(snapshot: dict[str, Any], remote: str) -> bool:
@@ -355,6 +356,229 @@ def run_chat_check(h: ResearchHarness, sender: str, recipient: str, sender_id: s
     return {"status": "PASS", "duration_ms": round((time.monotonic() - start) * 1000),
             "payload_bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
             "delivery_ack": True, "application": "bounded-chat"}
+
+
+def v3_session(h: ResearchHarness, profile: str, session_id: str | None = None) -> dict[str, Any]:
+    response = h.cli(profile, ["session", "status", "v3"], timeout=8)
+    sessions = field(response, "data", []) or []
+    for item in sessions:
+        session = field(item, "session", {}) or {}
+        if session_id is None or field(session, "id", "") == session_id:
+            return item
+    raise HarnessError("Interactive Invite v3 session was not present in structured IPC status", "v3_session_missing")
+
+
+def wait_v3_state(h: ResearchHarness, profile: str, session_id: str, wanted: str,
+                  timeout: float = 30.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = v3_session(h, profile, session_id)
+        if field(current, "session_state", "") == wanted:
+            return current
+        if field(current, "session_failure", False):
+            raise HarnessError("Interactive Invite v3 session reached a failure state before the expected transition",
+                               "v3_session_failed")
+        time.sleep(0.2)
+    raise HarnessError("Interactive Invite v3 did not reach the expected state before its bounded deadline",
+                       "v3_state_timeout")
+
+
+def wait_v3_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
+                         session_profile: str, session_id: str,
+                         timeout: float = 45.0) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        sa = field(h.cli(a, ["status"], timeout=4), "data", {})
+        sb = field(h.cli(b, ["status"], timeout=4), "data", {})
+        session = v3_session(h, session_profile, session_id)
+        if field(session, "session_failure", False):
+            raise HarnessError("Interactive Invite v3 proof/checks failed", "v3_session_failed")
+        if (is_connected(sa, bid) and is_connected(sb, aid) and has_control_record(sa, bid)
+                and has_control_record(sb, aid) and field(session, "transport_authenticated", False)
+                and field(session, "proof_state", "") == "completed"
+                and field(session, "session_outcome", "") == "authenticated"
+                and field(session, "remote_candidate_age", "") == "unknown"):
+            return sa, sb, session
+        time.sleep(0.2)
+    raise HarnessError("authenticated v3 transport, Control synchronization, and proof did not complete within the bound",
+                       "v3_connectivity_timeout")
+
+
+def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dict[str, Any]:
+    """Exercise the production CLI/IPC v3 workflow over two isolated Cores."""
+    a, b = f"v3-{scenario}-a", f"v3-{scenario}-b"
+    started = time.monotonic()
+    try:
+        h.start_core(a)
+        h.start_core(b)
+        sa, sb = h.wait_ready(a), h.wait_ready(b)
+        config_a = verify_startup_config(sa, "disabled")
+        config_b = verify_startup_config(sb, "disabled")
+        aid, bid = peer_id(sa), peer_id(sb)
+        if not aid or not bid or aid == bid:
+            raise HarnessError("temporary v3 profiles did not create independent identities", "identity_check_failed")
+        h.emit(f"{scenario}.readiness", "PASS", started, profile_count=2, max_parallel_cores=2,
+               config_a=config_a, config_b=config_b, temporary_profiles=True)
+
+        initiator, responder = (a, b) if scenario == "pinned" else (b, a)
+        responder_id = bid if scenario == "pinned" else aid
+        expected = [responder_id] if scenario == "pinned" else []
+        invite_path = h.config_root / f"{scenario}.v3-invite"
+        accept_path = h.config_root / f"{scenario}.v3-accept"
+        create_args = ["invite", "create", "v3", *expected, "--output", str(invite_path)]
+        created = h.cli(initiator, create_args, timeout=20)
+        invite_meta = validate_token_file(invite_path, "prnlconnect://session/v3/invite/")
+        invite_session = field(field(created, "data", {}), "session", {}) or {}
+        session_id = str(field(invite_session, "id", ""))
+        if not session_id:
+            raise HarnessError("v3 Invite creation returned no session identifier", "v3_session_missing")
+        h.cli(responder, ["invite", "import", "v3", "--input", str(invite_path)], timeout=15)
+        imported = v3_session(h, responder, session_id)
+        if field(imported, "action_required", "") != "explicitly_accept_or_cancel":
+            raise HarnessError("v3 Invite import did not leave an explicit Accept action", "v3_import_state_invalid")
+        before_accept_a = field(h.cli(a, ["status"], timeout=4), "data", {})
+        before_accept_b = field(h.cli(b, ["status"], timeout=4), "data", {})
+        if is_connected(before_accept_a, bid) or is_connected(before_accept_b, aid):
+            raise HarnessError("importing a v3 Invite created a connection before explicit acceptance",
+                               "v3_import_dialed")
+        h.emit(f"{scenario}.invite_import", "PASS", started, invite_bytes=invite_meta["bytes"],
+               invite_sha256=invite_meta["sha256"], import_did_not_connect=True, explicit_accept_required=True)
+
+        accept_result = h.cli(responder, ["invite", "accept", "v3", session_id,
+                                          "--output", str(accept_path)], timeout=30)
+        accept_meta = validate_token_file(accept_path, "prnlconnect://session/v3/accept/")
+        accepted = field(field(accept_result, "data", {}), "session", {}) or {}
+        if field(accepted, "id", "") != session_id:
+            raise HarnessError("v3 Accept was not bound to the imported session", "v3_session_mismatch")
+        imported_accept = h.cli(initiator, ["invite", "import-accept", "v3", "--input", str(accept_path)], timeout=20)
+        import_data = field(imported_accept, "data", {}) or {}
+        if scenario == "unpinned":
+            pending = v3_session(h, initiator, session_id)
+            core_session = field(pending, "session", {}) or {}
+            if (field(pending, "session_state", "") != "awaiting responder identity confirmation"
+                    or field(pending, "action_required", "") != "confirm_exact_responder_peer_id_or_cancel"
+                    or int(field(core_session, "attempts", 0) or 0) != 0):
+                raise HarnessError("unpinned Accept did not wait for explicit responder identity confirmation",
+                                   "v3_identity_confirmation_missing")
+            h.cli(initiator, ["invite", "confirm-responder", "v3", session_id, responder_id], timeout=15)
+            h.emit(f"{scenario}.identity_confirmation", "PASS", started,
+                   exact_responder_confirmation_required=True, attempts_before_confirmation=0)
+        elif field(import_data, "session_outcome", "") not in ("accepted_connecting", "authenticated", "proof_pending"):
+            raise HarnessError("pinned responder was not accepted by the expected Peer ID", "v3_pinned_identity_invalid")
+
+        sa, sb, session = wait_v3_connectivity(h, a, b, aid, bid, initiator, session_id, timeout)
+        path_a, path_b = active_path(sa, bid), active_path(sb, aid)
+        if (path_a["connection_type"].casefold() != "direct"
+                or path_b["connection_type"].casefold() != "direct"):
+            raise HarnessError("local v3 scenario did not use authenticated direct paths", "v3_path_not_direct")
+        ping_a = h.cli(a, ["ping", bid], timeout=15)
+        ping_b = h.cli(b, ["ping", aid], timeout=15)
+        ping_rtt = [field(field(ping_a, "data", {}), "rtt_ms", None),
+                    field(field(ping_b, "data", {}), "rtt_ms", None)]
+        h.emit(f"{scenario}.authentication", "PASS", started,
+               expected_peer_authenticated=True, transport_authenticated=True,
+               proof_complete=(field(session, "proof_state", "") == "completed"),
+               control_synced_both_directions=True, ping_both_directions=True, ping_rtt_ms=ping_rtt,
+               path_a=path_a, path_b=path_b, accept_bytes=accept_meta["bytes"],
+               invite_exchange_count=2, relay="disabled", port_mapping="disabled")
+
+        chat_a = run_chat_check(h, a, b, aid, bid, f"{scenario}-chat-ab")
+        chat_b = run_chat_check(h, b, a, bid, aid, f"{scenario}-chat-ba")
+        h.emit(f"{scenario}.chat", "PASS", started, bidirectional=True, acknowledged=True,
+               payload_bytes_each_direction=chat_a["payload_bytes"], sha256_verified=True)
+
+        if scenario == "pinned":
+            # Candidate Update is sent through the already authenticated Core
+            # path. Import creates a pending action; only explicit approval
+            # can start checks for the updated set.
+            h.cli(responder, ["invite", "update", "v3", "send", session_id], timeout=20)
+            pending_update = wait_v3_state(h, initiator, session_id,
+                                           "candidate update awaiting local consent", 15)
+            if field(pending_update, "action_required", "") != "approve_candidate_update_or_cancel":
+                raise HarnessError("Candidate Update did not require explicit local approval",
+                                   "v3_update_approval_missing")
+            approved = h.cli(initiator, ["invite", "update", "v3", "approve", session_id], timeout=20)
+            approved_state = field(field(approved, "data", {}), "session_state", "")
+            if approved_state == "candidate update awaiting local consent":
+                raise HarnessError("Candidate Update remained pending after explicit approval",
+                                   "v3_update_not_approved")
+            h.emit(f"{scenario}.candidate_update", "PASS", started,
+                   sent_over_existing_authenticated_path=True, explicit_local_approval=True,
+                   freshness="existing Core fake-clock tests verify the original observation deadline is not renewed")
+
+            # Cancel a separate pending session and prove it does not tear down
+            # the established connection. Expiry itself is covered by fake-clock
+            # tests; this run never waits for the real 90-minute lifetime.
+            cancel_invite = h.config_root / "pending-cancel.v3-invite"
+            cancel_created = h.cli(a, ["invite", "create", "v3", bid, "--output", str(cancel_invite)], timeout=20)
+            cancel_meta = validate_token_file(cancel_invite, "prnlconnect://session/v3/invite/")
+            h.cli(b, ["invite", "import", "v3", "--input", str(cancel_invite)], timeout=15)
+            cancel_core = field(field(cancel_created, "data", {}), "session", {}) or {}
+            cancel_id = str(field(cancel_core, "id", ""))
+            if not cancel_id:
+                raise HarnessError("pending cancellation scenario has no v3 session", "v3_session_missing")
+            h.cli(a, ["session", "cancel", "v3", cancel_id], timeout=15)
+            cancelled = wait_v3_state(h, a, cancel_id, "cancelled", 5)
+            post_cancel = field(h.cli(a, ["status"], timeout=4), "data", {})
+            if not is_connected(post_cancel, bid):
+                raise HarnessError("cancelling a pending v3 session disrupted the independent authenticated peer",
+                                   "v3_cancel_disrupted_connection")
+            h.emit(f"{scenario}.cancellation", "PASS", started,
+                   selected_session_cancelled=True, existing_connection_preserved=True,
+                   token_bytes=cancel_meta["bytes"], state=field(cancelled, "session_state", ""))
+
+        h.emit(f"{scenario}.expiry", "NOT_RUN", started,
+               reason="real 90-minute expiry was not awaited; application expiry is covered by fake-clock regressions",
+               system_clock_unchanged=True)
+        return {"scenario": scenario, "status": "PASS",
+                "transport_a": path_a["transport"], "transport_b": path_b["transport"],
+                "security_a": path_a["security_protocol"], "security_b": path_b["security_protocol"]}
+    finally:
+        clean_a = h.stop_core(a)
+        clean_b = h.stop_core(b)
+        if not (clean_a and clean_b):
+            raise HarnessError("one or more v3 harness-owned Core processes did not stop cleanly", "cleanup_failed")
+
+
+def local_v3_suite(args: argparse.Namespace) -> int:
+    owned_root = not args.work_dir
+    run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp("prnl-v05177-v3-")
+    run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config_root = run_root / "config"
+    h = ResearchHarness(Path(args.binary), config_root, Path(args.results).resolve())
+    started = time.monotonic()
+    binary = Path(args.binary).resolve()
+    h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
+           binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
+           config_isolated=True, max_parallel_cores=2, invite_protocol="v3",
+           resources=local_resource_summary(binary.parent))
+    outcomes: list[dict[str, Any]] = []
+    failed = False
+    try:
+        for scenario in ("pinned", "unpinned"):
+            outcomes.append(run_v3_pair(h, scenario, args.connect_timeout))
+    except HarnessError as exc:
+        failed = True
+        h.emit("local-v3.failure", "FAIL", started,
+               error=exc.diagnostic or safe_error(exc.code, str(exc)))
+    except Exception as exc:
+        failed = True
+        h.emit("local-v3.failure", "FAIL", started,
+               error=safe_error("harness_internal_error", str(exc)))
+    finally:
+        for log in h.logs:
+            log.close()
+    live = [name for name, process in h.processes.items() if process.poll() is None]
+    final = "FAIL" if failed or live else "PASS" if len(outcomes) == 2 else "INCONCLUSIVE"
+    removed = False
+    if not args.keep and owned_root and not live:
+        shutil.rmtree(run_root, ignore_errors=True)
+        removed = not run_root.exists()
+    h.emit("local-v3", final, started, scenarios=outcomes, config_root_removed_after_run=removed,
+           leftover_process_count=len(live), bounded_scenarios=2)
+    if args.keep or not owned_root or live:
+        print(f"Research data retained at {run_root}")
+    return 0 if final == "PASS" else 1
 
 
 def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0) -> dict[str, Any]:
@@ -1405,6 +1629,15 @@ def main() -> int:
     local.add_argument("--connect-timeout", type=float, default=45.0)
     local.add_argument("--keep", action="store_true")
     local.set_defaults(func=local_suite)
+    local_v3 = subs.add_parser("local-v3", help="run bounded pinned and unpinned Interactive Invite v3 CLI/IPC scenarios")
+    local_v3.add_argument("--binary", required=True)
+    local_v3.add_argument("--results", required=True)
+    local_v3.add_argument("--work-dir")
+    local_v3.add_argument("--commit", default="unknown")
+    local_v3.add_argument("--source-state", default="working-tree-with-local-changes")
+    local_v3.add_argument("--connect-timeout", type=float, default=45.0)
+    local_v3.add_argument("--keep", action="store_true")
+    local_v3.set_defaults(func=local_v3_suite)
     existing = subs.add_parser("existing", help="test only an already running, explicitly named profile pair")
     existing.add_argument("--binary", required=True)
     existing.add_argument("--config-root", required=True)
@@ -1443,6 +1676,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.mode == "local-suite" and (args.runs < 1 or args.runs > 20 or args.connect_timeout < 5 or args.connect_timeout > 180):
         parser.error("runs must be 1..20 and connect-timeout must be 5..180 seconds")
+    if args.mode == "local-v3" and (args.connect_timeout < 5 or args.connect_timeout > 90):
+        parser.error("connect-timeout must be 5..90 seconds")
     try:
         return args.func(args)
     except HarnessError as exc:

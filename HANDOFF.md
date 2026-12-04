@@ -1,5 +1,14 @@
 # PRNL CONNECT Handoff
 
+## v0.5.17.7 — Clock Resilience Final Integration (local checkpoint)
+
+- Current source checkpoint: `33be73fd09c46ffb9846d815bb837870bbb6dbd7` on `feature/v0.5.17-clock-resilience`; `main` and `origin/main` were both `8ea0f54ed5c47dc257a08c198908e875f201414f`. The feature has eight linear commits after that base. No merge, rebase, push, tag, or release was performed.
+- Added a bounded `local-v3` mode to the existing `scripts/research_harness.py`. It starts temporary profiles through production `daemon start` and operates through Automation CLI/profile IPC; it adds no parser, validator, session coordinator, Host, or test protocol.
+- The local run passed pinned A→B Direct QUIC/TLS and unpinned B→A Direct TCP/Noise. In both, the initiating side reported proof complete; responder receipt remains unconfirmed by the protocol. Control, bidirectional Ping and Chat passed. Candidate Update required explicit approval. Cancelling a separate pending session preserved the existing connection. Two full token-file transfers modeled each normal Invite/Accept flow.
+- The Core and Go tests were not changed in .7. Exact-checkpoint full suite and vet results are reused from `.6.1`; targeted Race Detector records for clock, v3 Core, CLI/IPC, and TUI are cited in the stage report. Real 90-minute expiry was not awaited; fake-clock expiry tests are the evidence. No OS clock, WAN, SSH/VPS, VM, or physical Windows test was performed.
+- `docs/clock-resilience-final-integration-v0.5.17.7.md` is the authoritative audit and merge-readiness report. Verdict: READY FOR REVIEW WITH KNOWN LIMITATIONS. KI-19..22 and the pre-existing release blockers remain tracked. The branch still awaits joint architecture acceptance; do not merge or start the planned phases automatically.
+- The existing untracked `docs.zip` is user data and remains untouched. Task-owned temporary build/E2E artifacts are outside the repository and will be removed after final checks.
+
 ## v0.5.17.6.1 — Noise-First Security & Genesis Connectivity (local checkpoint)
 
 - Based on the accepted v0.5.17.6 source research. The single Host now registers stock libp2p Noise before TLS using `libp2p.Security`; it retains both transports and the persistent identity. This is a preference on transport-upgrader paths, not retry-after-TLS-failure behavior.
@@ -8,7 +17,7 @@
 - Typed transport failure categories are additive to local Automation connect, ping, and interactive-connect errors. Error text alone is not used to infer security or clock failures. The previous `bad_certificate` remains unknown.
 - Targeted security, direct TCP/QUIC, relay Control/Interactive Invite v3, Chat, TUI detail, and Automation JSON tests passed. The full `GOMAXPROCS=1 GOMEMLIMIT=1200MiB go test -p 1 ./...` suite passed (`internal/node` 274.963 s), and `go vet -p 1 ./cmd/pornaul ./internal/node ./internal/tui` passed. The final QUIC `ConnState` assertion was rerun after the full suite; no production source changed after it. No owned concurrent subsystem was added or changed, so a Race Detector run was not indicated. No OS-clock, WAN, SSH/VPS, cross-build, or physical Windows test was performed.
 - Confirmed residual wall-time dependencies include TLS/QUIC certificate validation, Relay reservation expiry, DHT persisted-record freshness, restored Registry freshness, and legacy Invite absolute expiry. QUIC token-age behavior under clock steps and platform suspend/resume remain untested. KI-19 and KI-20 remain open; KI-21 and KI-22 record this stage's clock-related validation gaps.
-- No dependency, wire format, TLS verifier, QUIC configuration, identity/profile data, Recovery policy, Relay policy, or DHT policy changed. `docs/noise-first-genesis-v0.5.17.6.1.md` contains the matrix, source references, test plan, and limitations. The work remains local on `feature/v0.5.17-clock-resilience`; do not merge, push, tag, release, or start v0.5.17.7 before joint architecture acceptance.
+- No dependency, wire format, TLS verifier, QUIC configuration, identity/profile data, Recovery policy, Relay policy, or DHT policy changed in .6.1. `docs/noise-first-genesis-v0.5.17.6.1.md` contains the matrix, source references, test plan, and limitations. At that checkpoint, v0.5.17.7 awaited joint architecture acceptance; its subsequent final-integration status is recorded above.
 
 ## Prior v0.5.17.6 — TLS & Genesis Clock Research (documentation-only)
 

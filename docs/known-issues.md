@@ -1,6 +1,6 @@
 # Known Issues and Validation Gaps
 
-Status updated for the local v0.5.17.6.1 Noise-first implementation checkpoint. This is an internal engineering register, not a claim that all listed cases are reproducible in every environment. “Public release blocker” refers to making broad reliability claims; it does not prevent bounded development-only measurements. “Data Plane blocker” identifies missing prerequisite design/implementation, not a defect in the current Core.
+Status updated for the local v0.5.17.7 final-integration review checkpoint. This is an internal engineering register, not a claim that all listed cases are reproducible in every environment. “Public release blocker” refers to making broad reliability claims; it does not prevent bounded development-only measurements. “Data Plane blocker” identifies missing prerequisite design/implementation, not a defect in the current Core.
 
 | ID | Category | Priority / gate | Impact | Evidence now available | Closure condition |
 |---|---|---|---|---|---|
@@ -27,6 +27,15 @@ Status updated for the local v0.5.17.6.1 Noise-first implementation checkpoint. 
 | KI-21 | Validation gap | P1 — no general incorrect-clock guarantee | Noise-first makes a stock Noise TCP path preferred when that path is available and mutually supported. QUIC remains strict TLS 1.3 and certificate validity depends on local OS time; TLS is still available for compatibility and may be chosen by a TLS-first initiator. No isolated Linux/Windows OS-clock matrix has been run. The historical `bad_certificate` cause remains unknown. | v0.5.17.6.1 local protocol negotiation tests plus the source audit in `docs/tls-genesis-clock-research-v0.5.17.6.md`; no OS clock was changed. | Run the documented isolated VM matrix in `docs/noise-first-genesis-v0.5.17.6.1.md`; keep strict verification and report route failures separately from certificate failures. Do not infer clock skew from an alert label. |
 | KI-22 | Confirmed time dependency / validation gap | P2 — persisted state and lifecycle under clock changes | Noise-first does not remove absolute-time dependencies in Circuit Relay reservation expiry, AutoRelay reservation refresh inputs, persisted DHT record freshness, restored Peer Registry hint freshness, legacy Advanced/Interactive v1/v2 Invite expiry, QUIC server-local token-age handling, or platform-specific suspend/resume monotonic behavior. These were not changed by v0.5.17.6.1; suspend/resume behavior remains unverified. | Pinned go-libp2p/quic-go source audit in `docs/tls-genesis-clock-research-v0.5.17.6.md` and unchanged PRNL clock audit. | Treat each subsystem's own freshness/expiry validation independently. Test changed-clock and suspend/resume behavior only in approved disposable environments; do not widen TTLs or relax validation as part of the Noise-first change. |
 
+## v0.5.17.7 gate assessment — KI-19 through KI-22
+
+| ID | Priority and proposed follow-up | Reproducibility / current handling | Merge blocker | v0.6 blocker | Production-release blocker |
+|---|---|---|---|---|---|
+| KI-19 | P2; long-running observation-ID capacity and safe cleanup remain for a separate Core lifecycle review. | Capacity/fail-closed behavior has a regression test. No long-running growth profile was run. Current 256-entry cap intentionally refuses new IDs rather than evicting and renewing an old observation. | No. The behavior is bounded and fail-closed. | No by itself; include lifecycle implications in the planned Full Connectivity Core Architecture Audit. | Blocks an unqualified claim of indefinite v3 observation capacity, not a bounded-use statement. |
+| KI-20 | P2; any future peer-wide block/revocation requires a separate authorization design. | Session-scoped cancellation was exercised through production CLI/IPC; the direct connection remained active. This is the current contract, not an accidental recovery failure. | No. | No unless a later stage claims session cancellation globally revokes a peer. | No by itself if user-facing text says cancellation is local to one Invite session. |
+| KI-21 | P1 for incorrect-clock reliability claims; run the isolated Linux/Windows clock matrix only in separately approved disposable environments. | Normal-clock negotiation and source inspection are documented; actual OS-clock offset behavior is **NOT RUN**. TCP `/noise` is conditional on a reachable path and protocol negotiation; TLS and QUIC remain strict. Historical `bad_certificate` is `unknown`. | No known source defect; retain the limitation for architecture review. | Not a blocker to design Multi-Transport, but do not claim QUIC/TLS independence from OS time. The planned Core audit/freeze remains a project gate before v0.6 implementation. | Yes for broad wrong-clock or clock-independent connectivity claims. |
+| KI-22 | P2; each persisted subsystem needs its own freshness/lifecycle review and approved changed-clock/suspend tests. | Source dependencies are established; this stage did not change those systems. Suspend/resume and changed-clock runtime are **NOT RUN**. | No; these subsystems were not rewritten in this branch. | Not individually; retain as design constraints in the planned Core audit and v0.6 lifecycle work. | Yes for a claim that the whole network stack is independent of calendar time; no such claim is made here. |
+
 ## Release gates
 
 ### Public-release blockers
@@ -36,7 +45,7 @@ Status updated for the local v0.5.17.6.1 Noise-first implementation checkpoint. 
 - Validate the final Chat/Core runtime on physical Windows before claiming cross-platform runtime support (KI-08); similarly qualify the optional bundled terminal kit (KI-09).
 - Keep candidate freshness and the current out-of-band refresh limitation visible in user-facing guidance (KI-03).
 
-Completion and publication of v0.5.16.1 do not close these gates or make the v0.5 line a production release. The Connectivity Core remains a research candidate.
+Completion of v0.5.17.7 does not close these gates or make the v0.5 line a production release. The Connectivity Core remains a research candidate.
 
 ### Data Plane blockers
 
