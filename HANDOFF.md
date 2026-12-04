@@ -1,6 +1,16 @@
 # PRNL CONNECT Handoff
 
-## v0.5.17.6 — TLS & Genesis Clock Research (documentation-only)
+## v0.5.17.6.1 — Noise-First Security & Genesis Connectivity (local checkpoint)
+
+- Based on the accepted v0.5.17.6 source research. The single Host now registers stock libp2p Noise before TLS using `libp2p.Security`; it retains both transports and the persistent identity. This is a preference on transport-upgrader paths, not retry-after-TLS-failure behavior.
+- Direct TCP locally negotiated `/noise`; compatibility fixtures verified Noise-first→TLS-first, TLS-first→Noise-first, TLS-only, Noise-only, and no-common-protocol cases. The “legacy” fixture uses the pinned v0.50.0 `DefaultSecurity` ordering and is not an old PRNL binary.
+- Direct QUIC still succeeds with Control and Ping and keeps the same `QUICReuse` configuration. Its `ConnState` omits a security ID, so the snapshot labels the source-confirmed built-in TLS 1.3 as implicit. Circuit Relay v3 proof and Chat tests pass; the Relay client wrapper can omit the negotiated ID for the outbound circuit even though its transport uses the Host upgrader. TUI displays that field as not reported rather than guessing.
+- Typed transport failure categories are additive to local Automation connect, ping, and interactive-connect errors. Error text alone is not used to infer security or clock failures. The previous `bad_certificate` remains unknown.
+- Targeted security, direct TCP/QUIC, relay Control/Interactive Invite v3, Chat, TUI detail, and Automation JSON tests passed. The full `GOMAXPROCS=1 GOMEMLIMIT=1200MiB go test -p 1 ./...` suite passed (`internal/node` 274.963 s), and `go vet -p 1 ./cmd/pornaul ./internal/node ./internal/tui` passed. The final QUIC `ConnState` assertion was rerun after the full suite; no production source changed after it. No owned concurrent subsystem was added or changed, so a Race Detector run was not indicated. No OS-clock, WAN, SSH/VPS, cross-build, or physical Windows test was performed.
+- Confirmed residual wall-time dependencies include TLS/QUIC certificate validation, Relay reservation expiry, DHT persisted-record freshness, restored Registry freshness, and legacy Invite absolute expiry. QUIC token-age behavior under clock steps and platform suspend/resume remain untested. KI-19 and KI-20 remain open; KI-21 and KI-22 record this stage's clock-related validation gaps.
+- No dependency, wire format, TLS verifier, QUIC configuration, identity/profile data, Recovery policy, Relay policy, or DHT policy changed. `docs/noise-first-genesis-v0.5.17.6.1.md` contains the matrix, source references, test plan, and limitations. The work remains local on `feature/v0.5.17-clock-resilience`; do not merge, push, tag, release, or start v0.5.17.7 before joint architecture acceptance.
+
+## Prior v0.5.17.6 — TLS & Genesis Clock Research (documentation-only)
 
 - Source review completed on `feature/v0.5.17-clock-resilience` at base checkpoint `f709ee62548e6d95ade329fe9e58da69ff3b52b9`; details and exact pinned source references are in [`docs/tls-genesis-clock-research-v0.5.17.6.md`](docs/tls-genesis-clock-research-v0.5.17.6.md).
 - `go-libp2p v0.50.0` registers TLS before Noise by default. The current Host has no custom security order. A TCP dial negotiates one security protocol; TLS failure does not trigger a Noise retry. QUIC uses the same strict libp2p TLS identity and has no stock Noise substitution. Do not weaken X.509 checks or treat `bad_certificate` as a proven clock error.

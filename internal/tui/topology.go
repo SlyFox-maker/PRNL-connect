@@ -1780,7 +1780,14 @@ func (m model) renderTopologyDetails(width int) []string {
 			if !connection.Opened.IsZero() && !connection.Opened.After(time.Now()) {
 				age = time.Since(connection.Opened).Round(time.Second).String()
 			}
-			lines = append(lines, fmt.Sprintf("Connection       %s · %s · %s · open %s", connection.ConnectionType, connection.Transport, connection.Direction, age))
+			securityProtocol := connection.SecurityProtocol
+			if securityProtocol == "" {
+				securityProtocol = "not reported"
+				if connection.ConnectionType == "Relayed" {
+					securityProtocol = "not reported (circuit)"
+				}
+			}
+			lines = append(lines, fmt.Sprintf("Connection       %s · %s · %s · %s · open %s", connection.ConnectionType, connection.Transport, securityProtocol, connection.Direction, age))
 		}
 	}
 	lines = append(lines, "Last success     "+timeText(record.LastConnected), "RTT              "+rttText(info.RTT)+" · "+m.topologyRTTAge(m.selectedTopology), "Reachability     "+reportedReachability(record), "Recovery         "+topologyRecoveryText(info.Recovery), "Address source   "+nonempty(record.Source)+" · "+nonempty(record.Confidence), "Address age      "+timeAge(record.AddressesObservedAt))

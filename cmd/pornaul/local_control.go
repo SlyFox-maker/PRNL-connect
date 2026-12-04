@@ -58,6 +58,11 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			}
 			return localapi.Response{OK: false, Code: code, Error: err.Error()}
 		}
+		transportFailure := func(code string, err error) localapi.Response {
+			response := failure(code, err)
+			response.Data = map[string]any{"failure_category": node.TransportFailureCategory(err)}
+			return response
+		}
 		ok := func(data any) localapi.Response { return localapi.Response{OK: true, Data: data} }
 		args := request.Args
 		switch request.Command {
@@ -122,7 +127,7 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			switch request.Command {
 			case "connect":
 				if err := core.Connect(ctx, id); err != nil {
-					return failure("connect_failed", err)
+					return transportFailure("connect_failed", err)
 				}
 				return ok(map[string]any{"peer_id": id.String(), "connected": core.Connected(id)})
 			case "disconnect":
@@ -133,7 +138,7 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			default:
 				rtt, err := core.Ping(ctx, id)
 				if err != nil {
-					return failure("ping_failed", err)
+					return transportFailure("ping_failed", err)
 				}
 				return ok(map[string]any{"peer_id": id.String(), "rtt_ms": float64(rtt) / float64(time.Millisecond)})
 			}
@@ -301,9 +306,9 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			case "accept":
 				update, session, err := core.ImportInteractiveAcceptV2(ctx, request.Input)
 				if err != nil {
-					response := failure("invite_connect_failed", err)
+					response := transportFailure("invite_connect_failed", err)
 					if update != "" {
-						response.Data = map[string]any{"candidate_update": update, "session": session}
+						response.Data = map[string]any{"failure_category": node.TransportFailureCategory(err), "candidate_update": update, "session": session}
 					}
 					return response
 				}
@@ -317,7 +322,7 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			default:
 				session, err := core.StartInteractiveConnection(ctx, request.Input)
 				if err != nil {
-					return failure("invite_connect_failed", err)
+					return transportFailure("invite_connect_failed", err)
 				}
 				return ok(map[string]any{"session": session})
 			}

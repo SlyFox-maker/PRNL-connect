@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.17.6.1 — Noise-First Security & Genesis Connectivity (local checkpoint)
+
+- Register stock libp2p Noise before TLS on the single Host, making Noise the preferred security protocol for upgraded transports while retaining TLS compatibility. The preference is not a retry after a TLS handshake failure.
+- Keep QUIC's built-in TLS 1.3, shared UDP socket, certificate verification, persistent Peer ID, and existing network services unchanged.
+- Show negotiated security protocol IDs in existing peer/topology details and Automation `connections` output when the API reports them. For QUIC, show the known implicit TLS 1.3 transport property; leave Circuit Relay protocol IDs unreported where its wrapper hides them.
+- Add typed-cause transport failure categories to local Automation connect, ping, and interactive-connect errors. Unknown causes remain unknown; `bad_certificate` is not classified as clock skew.
+- Test Noise/TLS negotiation compatibility, wrong expected Peer ID rejection, direct TCP/QUIC Control and Ping, Relay/Interactive Invite v3, Chat, Automation output, and TUI details. Real OS-clock, WAN, physical Windows, and broad historical-binary compatibility remain unverified.
+- No dependency, wire schema, TLS verifier, identity, profile, Recovery, Relay, DCUtR, or DHT policy changes. See the [v0.5.17.6.1 report](docs/noise-first-genesis-v0.5.17.6.1.md).
+
 ## v0.5.17.5.3 — Interactive Invite v3 TUI, CLI & IPC Integration (local checkpoint)
 
 - Expose the existing v3 Core operations from the TUI and version-explicit Automation CLI/profile-local IPC commands: create/import Invite, explicit Accept, exact responder confirmation or cancellation, status, and signed Candidate Update create/import/send/approve.

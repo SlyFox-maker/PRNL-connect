@@ -483,6 +483,53 @@ func TestNATProfileIsAvailableThroughLocalControlAndDiagnostics(t *testing.T) {
 	}
 }
 
+func TestConnectionsAutomationCommandShowsNegotiatedSecurityProtocol(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := func() *node.Node {
+		t.Helper()
+		key, _ := cliNodeKey(t)
+		core, err := node.StartWithOptions(ctx, key, node.Options{
+			ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RegistryPath: filepath.Join(t.TempDir(), "network-state.json"),
+			RelayMode: "disabled", STUNMode: "disabled", PortMappingMode: "disabled", DisableHolePunching: true,
+		})
+		if err != nil {
+			t.Fatalf("start test Core: %v", err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		return core
+	}
+	a, b := start(), start()
+	if err := a.AddEntryPoint(ctx, b.ListenAddresses()[0]); err != nil {
+		t.Fatalf("connect test profiles: %v", err)
+	}
+	response := automationHandler(a, nil)(ctx, localapi.Request{Command: "connections"})
+	if !response.OK {
+		t.Fatalf("connections command failed: %+v", response)
+	}
+	peers, ok := response.Data.([]node.PeerSummary)
+	if !ok {
+		t.Fatalf("connections command returned %T, want []node.PeerSummary", response.Data)
+	}
+	for _, peerInfo := range peers {
+		if peerInfo.PeerID.String() != b.PeerID() {
+			continue
+		}
+		if len(peerInfo.ActiveConnections) == 0 || peerInfo.ActiveConnections[0].SecurityProtocol != "/noise" {
+			t.Fatalf("Automation CLI omitted negotiated Noise: %+v", peerInfo.ActiveConnections)
+		}
+		encoded, err := json.Marshal(response.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(encoded), `"SecurityProtocol":"/noise"`) {
+			t.Fatalf("JSON connections output omitted the selected protocol: %s", encoded)
+		}
+		return
+	}
+	t.Fatalf("Automation CLI connections omitted peer %s: %+v", b.PeerID(), peers)
+}
+
 func TestDaemonStartupRestoresNamedProfileWithoutChangingItsListenPorts(t *testing.T) {
 	userConfig := t.TempDir()
 	if runtime.GOOS == "windows" {

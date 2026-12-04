@@ -620,6 +620,9 @@ func recoveryFailureClass(err error) string {
 	case strings.Contains(message, "no dht routing peers"), strings.Contains(message, "dht address refresh failed"):
 		return "DHT refresh unavailable"
 	default:
+		if category := TransportFailureCategory(err); category != "unknown" {
+			return category
+		}
 		return "connection attempt failed"
 	}
 }

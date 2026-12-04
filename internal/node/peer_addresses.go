@@ -110,6 +110,19 @@ func summarizePeerConnections(connections []network.Conn) []PeerConnectionSummar
 		if transport == "unknown" && conn.ConnState().Transport != "" {
 			transport = conn.ConnState().Transport
 		}
+		securityProtocol := string(conn.ConnState().Security)
+		if securityProtocol == "" {
+			switch {
+			case connectionType == "Relayed":
+				// The dialing endpoint's stock Circuit Relay v2 wrapper exposes
+				// only the circuit transport. Do not report the hop connection's
+				// security as the endpoint security protocol.
+			case transport == "QUIC":
+				// go-libp2p's QUIC transport uses its built-in TLS 1.3 handshake,
+				// but does not expose a security protocol ID in ConnState.
+				securityProtocol = "TLS 1.3 (QUIC; implicit)"
+			}
+		}
 		direction := "unknown"
 		switch stats.Direction {
 		case network.DirInbound:
@@ -125,14 +138,15 @@ func summarizePeerConnections(connections []network.Conn) []PeerConnectionSummar
 			remoteAddress = remote.String()
 		}
 		result = append(result, PeerConnectionSummary{
-			ConnectionType: connectionType,
-			Transport:      transport,
-			Direction:      direction,
-			Opened:         stats.Opened,
-			LocalAddress:   localAddress,
-			RemoteAddress:  remoteAddress,
-			Streams:        stats.NumStreams,
-			Limited:        stats.Limited,
+			ConnectionType:   connectionType,
+			Transport:        transport,
+			SecurityProtocol: securityProtocol,
+			Direction:        direction,
+			Opened:           stats.Opened,
+			LocalAddress:     localAddress,
+			RemoteAddress:    remoteAddress,
+			Streams:          stats.NumStreams,
+			Limited:          stats.Limited,
 		})
 	}
 	sort.Slice(result, func(i, j int) bool {

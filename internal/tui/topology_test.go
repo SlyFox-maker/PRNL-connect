@@ -138,7 +138,7 @@ func TestTopologyRecoveryAnimationRequiresHistoryVisibility(t *testing.T) {
 
 func TestTopologySelectionSurvivesSnapshotsAndShowsConnectionFacts(t *testing.T) {
 	localID, first, second := testPeerID(t), testPeerID(t), testPeerID(t)
-	core := testCore(localID, node.PeerSummary{PeerID: first, Connected: true, DirectConnections: 1, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", Direction: "inbound", Opened: time.Now().Add(-2 * time.Minute), LocalAddress: "/ip4/192.0.2.1/udp/1/quic-v1", RemoteAddress: "/ip4/198.51.100.2/udp/2/quic-v1"}}})
+	core := testCore(localID, node.PeerSummary{PeerID: first, Connected: true, DirectConnections: 1, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", SecurityProtocol: "TLS 1.3 (QUIC; implicit)", Direction: "inbound", Opened: time.Now().Add(-2 * time.Minute), LocalAddress: "/ip4/192.0.2.1/udp/1/quic-v1", RemoteAddress: "/ip4/198.51.100.2/udp/2/quic-v1"}}})
 	m := newModel(context.Background(), core, "0.5.11.10.1")
 	m.setTab(tabTopology)
 	m.moveTopologySelection(1)
@@ -152,7 +152,7 @@ func TestTopologySelectionSurvivesSnapshotsAndShowsConnectionFacts(t *testing.T)
 	}
 	m.topologyDetails = true
 	details := strings.Join(m.renderTopologyDetails(120), "\n")
-	for _, expected := range []string{first.String(), "inbound", "QUIC", "open 2m", "Last success     unknown", "RTT              not measured"} {
+	for _, expected := range []string{first.String(), "inbound", "QUIC", "TLS 1.3 (QUIC; implicit)", "open 2m", "Last success     unknown", "RTT              not measured"} {
 		if !strings.Contains(details, expected) {
 			t.Errorf("peer details missing %q:\n%s", expected, details)
 		}

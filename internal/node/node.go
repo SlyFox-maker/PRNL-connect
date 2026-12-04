@@ -34,6 +34,8 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	"github.com/libp2p/go-libp2p/p2p/protocol/identify"
 	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
+	"github.com/libp2p/go-libp2p/p2p/security/noise"
+	libp2ptls "github.com/libp2p/go-libp2p/p2p/security/tls"
 	"github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/chat"
@@ -144,16 +146,19 @@ type PeerSummary struct {
 }
 
 // PeerConnectionSummary contains facts about a currently authenticated local
-// libp2p connection. It is not propagated to other peers.
+// libp2p connection. SecurityProtocol is the negotiated ConnState ID when the
+// transport exposes it; QUIC uses a descriptive implicit-TLS value because its
+// ConnState omits that ID. It is not propagated to other peers.
 type PeerConnectionSummary struct {
-	ConnectionType string
-	Transport      string
-	Direction      string
-	Opened         time.Time
-	LocalAddress   string
-	RemoteAddress  string
-	Streams        int
-	Limited        bool
+	ConnectionType   string
+	Transport        string
+	SecurityProtocol string
+	Direction        string
+	Opened           time.Time
+	LocalAddress     string
+	RemoteAddress    string
+	Streams          int
+	Limited          bool
 }
 
 // PeerAddressSummary labels a dial hint without treating it as a live path.
@@ -500,7 +505,10 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}()
 	// Enable libp2p's bounded AutoNAT v1 dial-back service as well as the v2
 	// service. The default service rate limits remain in effect.
-	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.SwarmOpts(libp2pswarm.WithDialRanker(recoveryPolicy.rank)), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second))}
+	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.SwarmOpts(libp2pswarm.WithDialRanker(recoveryPolicy.rank)), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second)),
+		// Security order applies to connections using libp2p's transport upgrader.
+		// QUIC performs its own TLS 1.3 handshake and is not changed by this order.
+		libp2p.Security(noise.ID, noise.New), libp2p.Security(libp2ptls.ID, libp2ptls.New)}
 	var portMappingManager *portmapping.Manager
 	if portMappingMode == "enabled" {
 		hostOptions = append(hostOptions, libp2p.NATManager(func(network network.Network) basichost.NATManager {

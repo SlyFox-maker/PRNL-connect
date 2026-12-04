@@ -3426,6 +3426,16 @@ func (m model) renderPeerDetails(width int, id peer.ID) []string {
 	lines = append(lines, wrapText("Peer ID        "+id.String(), width-2)...)
 	lines = append(lines, "Status         "+connectionStatusStyle(info.Connected), "Knowledge      "+peerClass(info, record), "RTT            "+durationString(info.RTT), "Last activity  "+activityString(info.LastActivity))
 	lines = append(lines, "Connection     "+nonempty(info.ConnectionType))
+	for _, connection := range info.ActiveConnections {
+		securityProtocol := connection.SecurityProtocol
+		if securityProtocol == "" {
+			securityProtocol = "not reported"
+			if connection.ConnectionType == "Relayed" {
+				securityProtocol = "not reported (circuit)"
+			}
+		}
+		lines = append(lines, fmt.Sprintf("Security       %s · %s %s", securityProtocol, connection.ConnectionType, connection.Transport))
+	}
 	for _, path := range info.ActivePaths {
 		lines = append(lines, wrapText("Active path    "+path, width-2)...)
 	}

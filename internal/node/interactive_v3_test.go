@@ -363,6 +363,29 @@ func TestInteractiveV3ProofOverRelayCircuit(t *testing.T) {
 	if a.connectionType(idB) != "Relayed" || b.connectionType(idA) != "Relayed" {
 		t.Fatalf("test peers did not connect exclusively through relay: A=%s B=%s", a.connectionType(idB), b.connectionType(idA))
 	}
+	observedRelayedNoise := false
+	for _, pair := range []struct {
+		node *Node
+		peer peer.ID
+	}{{a, idB}, {b, idA}} {
+		connections := pair.node.host.Network().ConnsToPeer(pair.peer)
+		if len(connections) == 0 {
+			t.Fatalf("missing authenticated circuit connection for %s", pair.peer)
+		}
+		for _, connection := range connections {
+			state := connection.ConnState()
+			if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
+				if state.Security == "/noise" {
+					observedRelayedNoise = true
+				} else if state.Security != "" {
+					t.Fatalf("Circuit Relay ConnState reports unexpected security protocol %q", state.Security)
+				}
+			}
+		}
+	}
+	if !observedRelayedNoise {
+		t.Fatal("neither relay endpoint exposed the negotiated Noise protocol through ConnState")
+	}
 	for _, connection := range a.host.Network().ConnsToPeer(idB) {
 		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" {
 			t.Fatalf("unexpected direct connection before v3 proof: %s", connection.RemoteMultiaddr())
