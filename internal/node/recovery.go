@@ -233,6 +233,7 @@ func hasSupportedDialTransport(address multiaddr.Multiaddr) bool {
 func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 	var candidates []recoveryCandidate
 	var cold []PeerRecord
+	discoveredEntries, _ := n.discoveryMetadataSnapshot()
 	n.recoveryMu.Lock()
 	retryStates := make(map[peer.ID]retryState, len(n.retries))
 	for id, state := range n.retries {
@@ -301,16 +302,54 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 			}
 		}
 	}
-	n.discoveredMu.Lock()
-	for i := range candidates {
-		if seen, ok := n.discovered[candidates[i].id]; ok && now.Sub(seen) < 10*time.Minute {
-			candidates[i].source = "dht"
-			candidates[i].confidence = "indirect"
+	candidateIndexes := make(map[peer.ID]int, len(candidates))
+	for index := range candidates {
+		if _, exists := candidateIndexes[candidates[index].id]; !exists {
+			candidateIndexes[candidates[index].id] = index
 		}
 	}
-	n.discoveredMu.Unlock()
+	for _, entry := range discoveredEntries {
+		id := entry.id
+		if id == n.host.ID() || n.interactivePeerChecking(id) {
+			continue
+		}
+		addresses := n.discoveryRecoveryAddresses(entry, now)
+		if len(addresses) == 0 {
+			continue
+		}
+		if index, exists := candidateIndexes[id]; exists {
+			candidate := &candidates[index]
+			candidate.info.Addrs = uniqueMultiaddrs(append(candidate.info.Addrs, addresses...))
+			candidate.info.Addrs = candidate.info.Addrs[:min(len(candidate.info.Addrs), recoveryMaxAddressesPerPeer)]
+			if len(candidate.info.Addrs) > 0 {
+				candidate.relayPath = candidate.relayPath || hasRelayPath(candidate.info.Addrs)
+				if candidate.source == "dht-peer-routing" && candidate.observedAt.IsZero() {
+					candidate.source = "dht"
+					candidate.confidence = "indirect"
+					candidate.observedAt = entry.metadata.observedAt
+					candidate.lastSeen = entry.metadata.observedAt
+					candidate.priority = 3
+				}
+			}
+			continue
+		}
+		record := PeerRecord{PeerID: id.String(), Source: "dht", Confidence: "indirect", LastSeen: entry.metadata.observedAt}
+		candidate := makeRecoveryCandidate(record, id, addresses, hasRelayPath(addresses), retryStates[id], now)
+		candidate.priority = 3
+		candidates = append(candidates, candidate)
+		candidateIndexes[id] = len(candidates) - 1
+	}
 	sortRecoveryCandidates(candidates)
 	return candidates
+}
+
+func hasRelayPath(addresses []multiaddr.Multiaddr) bool {
+	for _, address := range addresses {
+		if transportFor(address) == "libp2p-relay-v2" {
+			return true
+		}
+	}
+	return false
 }
 
 func makeRecoveryCandidate(record PeerRecord, id peer.ID, addresses []multiaddr.Multiaddr, relayPath bool, retry retryState, now time.Time) recoveryCandidate {

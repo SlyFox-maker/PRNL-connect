@@ -1,22 +1,24 @@
 # Roadmap исправлений Connectivity Core по результатам аудита
 
-Это предложение по очередности, а не разрешение на реализацию. Ни один этап ниже не начат. Исходный код в аудиторской ветке не изменялся.
+Это последовательность принятых audit/remediation gates. Этап 1.1 (AUD-01) выполнен локально на `feature/connectivity-core-remediation`; см. [отчёт](remediation-aud-01-discovery-metadata.md). Остальные этапы не начаты этим заданием.
 
 ## Этап 0 — Совместное решение по findings
 
-**Вход:** принятие архитектурного отчёта и реестра находок.
-**Объём:** согласовать retention semantics и приоритет AUD-01/AUD-02; сохранить fail-closed KI-19 до появления доказанного безопасного решения.
-**Выход:** закрытые/принятые finding IDs и тестовые критерии.
+**Статус:** audit report/findings приняты checkpoint `80919c7a099471698eeeacb913e6b7b34ba465a4`.
+**Объём:** AUD-01 semantics локально реализованы; AUD-02 и KI-19 остаются следующими отдельными заданиями.
+**Выход:** AUD-01 regression tests, bounded Snapshot measurements и remediation report.
 **Не входит:** пакетный rewrite, удаление старых profiles/peer history, изменения wire format без отдельного решения.
 
 ## 1. Перед Core Freeze
 
 ### 1.1 Ограничить Snapshot discovery metadata — AUD-01
 
-- Разделить «недавно встречен» для DHT event dedup и долгоживущий peer metadata для UI/Recovery.
-- Ввести явный лимит и expiry для DHT-only records/metadata; активные peers, ручные entry points и подтверждённый Registry не вытеснять произвольным порядком.
-- Отображать truncation/limit state в diagnostics, если Snapshot неполон.
-- Тесты: N уникальных synthetic discoveries, deterministic eviction, active-peer retention, Registry independence, bounded Snapshot size/time, shutdown.
+**Статус: COMPLETED locally, awaiting architecture review.**
+
+- DHT-only hints разделены на bounded process-local metadata; discovery не создаёт persistent Registry entry.
+- Capacity 256 peers, monotonic TTL 10 минут, до 8 addresses на peer; deterministic eviction затрагивает только временный cache.
+- Snapshot включает bounded peer metadata и aggregate diagnostic counts. Evicted history не представлен как актуальная запись.
+- Targeted cap/expiry/address tests, registry independence, manual/recovery path, connection lifecycle, concurrent Snapshot, saturation measurement и targeted Race прошли. Подробности и результаты — в отчёте AUD-01.
 
 ### 1.2 Ограничить Control remote state — AUD-02
 

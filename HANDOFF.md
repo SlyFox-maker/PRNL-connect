@@ -1,11 +1,12 @@
 # PRNL CONNECT Handoff
 
-## Current local task — Full Connectivity Core Architecture Audit
+## Current local task — AUD-01 Bounded Discovery Metadata Lifecycle
 
-- Work is isolated on `feature/connectivity-core-audit`, based on `main` checkpoint `cf2be0f20255ed986c0e2c5c3c574f6b8ec6c2c4`. The audit deliverables are under `docs/audit/`; source code and dependencies are unchanged.
-- The source-level review found two bounded-lifecycle gaps for peer metadata (AUD-01 Snapshot/discovery bookkeeping and AUD-02 Control remote State cache) and completed the requested analysis of existing KI-19. Scope, evidence, unknowns, and recommended sequencing are in `docs/audit/connectivity-core-architecture-audit.md`, `connectivity-core-findings.md`, and `connectivity-core-remediation-roadmap.md`.
-- The reproducible Arch/Windows/Ubuntu WAN matrix is documented in `docs/audit/manual-wan-validation-plan.md`; no WAN, SSH, remote operation, Go test/build/race/vet, cross-build, or clock experiment was performed during this audit.
-- Graphify was queried as a navigation aid, then conclusions were checked in source. The docs-triggered graph and HTML refresh is complete and CURRENT; generated artifacts remain local/ignored. No merge, push, tag, release, or v0.6 implementation is authorized before joint review.
+- Work is isolated on `feature/connectivity-core-remediation`, based on accepted audit checkpoint `80919c7a099471698eeeacb913e6b7b34ba465a4`. AUD-01 is implemented locally and awaits architecture acceptance; no merge, push, tag or release was performed.
+- DHT-only Discovery metadata is now a process-local cache (256 peers, 10-minute monotonic TTL, up to 8 supported addresses per peer). Discovery no longer creates persistent Peer Registry records. Recovery uses only fresh hints passing the existing address policy; manual Connect retains its path. `lastActivity`/`latencies` track live peers and clear on last disconnect.
+- Snapshot exposes bounded aggregate cache counts. No new worker, protocol, dependency, profile data, WAN behavior or platform behavior was added. Existing DHT-derived Registry records are not migrated/deleted.
+- Targeted AUD-01 tests, targeted Race, full `internal/node` package tests and package vet passed; no full `./...`, build, cross-build or WAN test was run. Synthetic Snapshot sizes/timings and limitations are in `docs/audit/remediation-aud-01-discovery-metadata.md`.
+- Graphify was used before source changes and rebuilt after implementation, tests and documentation; its generated graph and HTML are CURRENT and ignored by Git. AUD-02 and KI-19 remain open. Do not begin them, WAN/Windows/Long-Term Recovery validation or v0.6 without separate authorization.
 
 ## v0.5.17.7 — Clock Resilience Final Integration (local checkpoint)
 

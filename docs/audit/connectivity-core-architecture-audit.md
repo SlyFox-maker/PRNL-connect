@@ -5,6 +5,8 @@
 **Статус:** source-level review завершён; ожидает совместной архитектурной приёмки.
 **Граница:** исходный код, зависимости и сетевое окружение не изменялись. WAN, Windows runtime, Go tests, Race Detector, vet и сборки не запускались.
 
+**Последующий статус:** архитектурный аудит был принят на checkpoint `80919c7a099471698eeeacb913e6b7b34ba465a4`. AUD-01 позднее исправлен на отдельной ветке; актуальный implementation и validation status находится в [отчёте remediation](remediation-aud-01-discovery-metadata.md). Этот исходный аудит остаётся исторической фиксацией baseline. AUD-02 и KI-19 остаются открытыми.
+
 ## Резюме
 
 Connectivity Core уже имеет ясную базовую границу: один libp2p Host на identity, отдельные пакеты для конфигурации, identity, Control Protocol, Coordination, Invite, IPC и TUI; сетевые решения остаются в `internal/node`. Peer Registry, live neighbors и route candidates различаются, а неизвестные адреса и заявления удалённых узлов сами по себе не подтверждают достижимость или разрешение на транзит.

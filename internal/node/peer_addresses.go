@@ -74,6 +74,40 @@ func makePeerAddressDetails(connections []network.Conn, peerstoreAddrs []ma.Mult
 	return result
 }
 
+func addDiscoveryAddressHints(existing []PeerAddressSummary, addresses []ma.Multiaddr) []PeerAddressSummary {
+	byAddress := make(map[string]PeerAddressSummary, len(existing)+len(addresses))
+	for _, entry := range existing {
+		byAddress[entry.Address] = entry
+	}
+	for _, address := range addresses {
+		if address == nil {
+			continue
+		}
+		key := address.String()
+		if _, exists := byAddress[key]; !exists {
+			byAddress[key] = PeerAddressSummary{Address: key, Status: "candidate · unverified", Source: "DHT Discovery"}
+		}
+	}
+	result := make([]PeerAddressSummary, 0, min(len(byAddress), maxPeerAddressDetails))
+	for _, entry := range byAddress {
+		result = append(result, entry)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		ri, rj := peerAddressRank(result[i]), peerAddressRank(result[j])
+		if ri != rj {
+			return ri < rj
+		}
+		if result[i].Address != result[j].Address {
+			return result[i].Address < result[j].Address
+		}
+		return result[i].Source < result[j].Source
+	})
+	if len(result) > maxPeerAddressDetails {
+		result = result[:maxPeerAddressDetails]
+	}
+	return result
+}
+
 func activeConnectionPaths(connections []network.Conn) []string {
 	paths := make([]string, 0, len(connections))
 	for _, conn := range connections {

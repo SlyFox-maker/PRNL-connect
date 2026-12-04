@@ -193,6 +193,7 @@ type Snapshot struct {
 	ConfiguredListenAddresses []string
 	ListenAddresses           []string // Compatibility alias for advertised host addresses.
 	ListeningAddresses        []string // Actual active network listener addresses.
+	DiscoveryMetadata         DiscoveryMetadataSnapshot
 	TransportDiagnostics      []string
 	ObservedExternalAddresses []ObservedExternalAddress
 	AdvertisedAddresses       []AddressReachability // host.Addrs with local source and verification status.
@@ -260,7 +261,8 @@ type Node struct {
 	notifier              *network.NotifyBundle
 	workers               sync.WaitGroup
 	discoveredMu          sync.Mutex
-	discovered            map[peer.ID]time.Time
+	discovered            map[peer.ID]discoveredPeerMetadata
+	discoveredStats       discoveryMetadataCounters
 	pingedMu              sync.Mutex
 	pinged                map[peer.ID]struct{}
 	stateMu               sync.RWMutex
@@ -569,7 +571,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		events:                make(chan Event, 128),
 		pingQueue:             make(chan peer.ID, 128),
 		syncQueue:             make(chan syncRequest, 128),
-		discovered:            make(map[peer.ID]time.Time),
+		discovered:            make(map[peer.ID]discoveredPeerMetadata),
 		pinged:                make(map[peer.ID]struct{}),
 		lastActivity:          make(map[peer.ID]time.Time),
 		latencies:             make(map[peer.ID]time.Duration),
@@ -1035,6 +1037,7 @@ func (n *Node) ConnectionCount() int { return len(n.host.Network().Peers()) }
 
 // Snapshot gathers current routing, address, connection, and latency information.
 func (n *Node) Snapshot() Snapshot {
+	discoveryEntries, discoveryMetadata := n.discoveryMetadataSnapshot()
 	n.dhtMu.RLock()
 	routes := n.dht.RoutingTable().ListPeers()
 	bootstrapActive := n.isBootstrap
@@ -1114,6 +1117,7 @@ func (n *Node) Snapshot() Snapshot {
 		ConfiguredListenAddresses: slices.Clone(n.configuredListen),
 		ListenAddresses:           listenAddresses,
 		ListeningAddresses:        listeningAddresses(n.host.Network().ListenAddresses(), n.host.ID()),
+		DiscoveryMetadata:         discoveryMetadata,
 		ObservedExternalAddresses: reachability.Observed,
 		AdvertisedAddresses:       statuses,
 		RoutingPeers:              routes,
@@ -1163,6 +1167,7 @@ func (n *Node) Snapshot() Snapshot {
 
 	ids := make(map[peer.ID]struct{})
 	registryByID := make(map[peer.ID]PeerRecord, len(peerRecords))
+	discoveredByID := make(map[peer.ID]discoveredPeerMetadata, len(discoveryEntries))
 	for _, record := range peerRecords {
 		id, err := peer.Decode(record.PeerID)
 		if err == nil {
@@ -1170,11 +1175,10 @@ func (n *Node) Snapshot() Snapshot {
 			registryByID[id] = record
 		}
 	}
-	n.discoveredMu.Lock()
-	for id := range n.discovered {
-		ids[id] = struct{}{}
+	for _, entry := range discoveryEntries {
+		ids[entry.id] = struct{}{}
+		discoveredByID[entry.id] = entry.metadata
 	}
-	n.discoveredMu.Unlock()
 	for _, id := range result.RoutingPeers {
 		ids[id] = struct{}{}
 	}
@@ -1195,6 +1199,7 @@ func (n *Node) Snapshot() Snapshot {
 		peerInfo := n.host.Peerstore().PeerInfo(id)
 		connections := n.host.Network().ConnsToPeer(id)
 		addressDetails := makePeerAddressDetails(connections, peerInfo.Addrs, registryByID[id].Addresses, registryByID[id].LastSuccessfulAddresses, registryByID[id].Source, time.Now())
+		addressDetails = addDiscoveryAddressHints(addressDetails, discoveredByID[id].addresses)
 		addressDetails = addRoutingAddressHints(addressDetails, registryByID[id].RoutingAddressHints, id.String(), time.Now())
 		addresses := make([]string, 0, len(addressDetails))
 		for _, detail := range addressDetails {
@@ -1203,6 +1208,10 @@ func (n *Node) Snapshot() Snapshot {
 		connected := n.Connected(id)
 		if connected {
 			result.ConnectedPeers++
+		}
+		lastActivity := n.lastActivity[id]
+		if lastActivity.IsZero() {
+			lastActivity = registryByID[id].LastSeen
 		}
 		result.KnownPeers = append(result.KnownPeers, PeerSummary{
 			PeerID:             id,
@@ -1218,7 +1227,7 @@ func (n *Node) Snapshot() Snapshot {
 			Recovery:           n.peerRecoverySnapshot(id),
 			Bootstrap:          id == n.bootstrap,
 			RTT:                n.latencies[id],
-			LastActivity:       n.lastActivity[id],
+			LastActivity:       lastActivity,
 		})
 	}
 	return result
@@ -1327,7 +1336,7 @@ func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explici
 	}
 	info := peer.AddrInfo{ID: id}
 	if explicit {
-		info.Addrs = n.host.Peerstore().Addrs(id)
+		info.Addrs = append(n.currentDiscoveredAddresses(id), n.host.Peerstore().Addrs(id)...)
 	}
 	var foundRecord bool
 	for _, record := range n.registry.peerSnapshot() {
@@ -1354,9 +1363,10 @@ func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explici
 		}
 	}
 	if !explicit {
+		info.Addrs = append(info.Addrs, n.currentDiscoveryAddresses(id, time.Now())...)
 		info.Addrs = append(info.Addrs, n.localLANAddresses(id, time.Now())...)
 		if !foundRecord && len(info.Addrs) == 0 {
-			return fmt.Errorf("no local peer record or fresh LAN hint for %s; refresh it through DHT or add an entry point", id)
+			return fmt.Errorf("no local peer record or fresh policy-approved DHT/LAN hint for %s; refresh discovery or add an entry point", id)
 		}
 	}
 	info.Addrs = uniqueMultiaddrs(info.Addrs)
@@ -1403,8 +1413,10 @@ func (n *Node) Ping(ctx context.Context, id peer.ID) (time.Duration, error) {
 			return 0, result.Error
 		}
 		n.stateMu.Lock()
-		n.latencies[id] = result.RTT
-		n.lastActivity[id] = time.Now()
+		if n.Connected(id) {
+			n.latencies[id] = result.RTT
+			n.lastActivity[id] = time.Now()
+		}
 		n.stateMu.Unlock()
 		n.registry.updateRTT(id.String(), result.RTT, time.Now())
 		return result.RTT, nil
@@ -1550,7 +1562,12 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		n.refreshNeighbor(id)
 	}
 	n.stateMu.Lock()
-	n.lastActivity[id] = time.Now()
+	if kind == "connected" {
+		n.lastActivity[id] = time.Now()
+	} else if kind == "disconnected" {
+		delete(n.lastActivity, id)
+		delete(n.latencies, id)
+	}
 	n.stateMu.Unlock()
 	if kind == "disconnected" {
 		n.pingedMu.Lock()
@@ -1629,6 +1646,7 @@ func (n *Node) runDiscovery(runCtx context.Context, active *dht.IpfsDHT, discove
 	nextAdvertisement := time.Time{}
 	lastAdvertisement := time.Time{}
 	for runCtx.Err() == nil {
+		n.pruneDiscoveryMetadata()
 		if active.RoutingTable().Size() > 0 {
 			if nextAdvertisement.IsZero() || time.Now().After(nextAdvertisement) {
 				ctx, cancel := context.WithTimeout(runCtx, operationTimeout)
@@ -1662,8 +1680,6 @@ func (n *Node) runDiscovery(runCtx context.Context, active *dht.IpfsDHT, discove
 							continue
 						}
 						n.noteDiscovered(info)
-						n.host.Peerstore().AddAddrs(info.ID, info.Addrs, peerstore.TempAddrTTL)
-						n.wakeRecovery()
 					}
 				}
 			}
@@ -1726,27 +1742,17 @@ func (n *Node) runPingQueue() {
 
 func (n *Node) noteDiscovered(info peer.AddrInfo) {
 	id := info.ID
-	addresses := make([]string, 0, len(info.Addrs))
-	for _, address := range info.Addrs {
-		addresses = append(addresses, address.String())
+	if id == "" || id == n.host.ID() {
+		return
 	}
-	now := time.Now()
-	updated := n.registry.observeHint(control.PeerHint{PeerID: id.String(), Addresses: addresses}, "dht", now)
-	updated = n.registry.observeRoutingAddressHints(id.String(), addresses, "dht-provider", now) || updated
-	if updated {
-		n.requestRegistrySave()
+	metadata, isNew, changed := n.noteDiscoveryMetadata(id, info.Addrs)
+	if len(metadata.addresses) > 0 {
+		n.host.Peerstore().AddAddrs(id, metadata.addresses, peerstore.TempAddrTTL)
 	}
-	n.stateMu.Lock()
-	n.lastActivity[id] = time.Now()
-	n.stateMu.Unlock()
-	n.discoveredMu.Lock()
-	_, known := n.discovered[id]
-	n.discovered[id] = time.Now()
-	n.discoveredMu.Unlock()
-	if !known {
+	if isNew {
 		n.emit(Event{Kind: "peer-discovered", PeerID: id, Connections: n.ConnectionCount()})
 	}
-	if updated {
+	if changed && len(metadata.addresses) > 0 {
 		n.wakeRecovery()
 	}
 }

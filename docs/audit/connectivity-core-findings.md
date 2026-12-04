@@ -1,28 +1,29 @@
 # Реестр находок аудита Connectivity Core
 
-Этот документ содержит только конкретные дефекты/ограничения с доказательствами. Архитектурные рекомендации без подтверждённой неисправности находятся в roadmap и основном отчёте. Измерений потребления ресурсов в этой задаче не проводилось.
+Этот документ содержит конкретные дефекты/ограничения с доказательствами. AUD-01 позднее исправлен и проверен на локальной ветке; измерения его bounded synthetic Snapshot приведены в [отчёте remediation](remediation-aud-01-discovery-metadata.md). AUD-02 и KI-19 остаются открытыми. Архитектурные рекомендации без подтверждённой неисправности находятся в roadmap и основном отчёте.
 
 ## AUD-01 — Peer discovery metadata не ограничена временем жизни процесса
 
 | Поле | Значение |
 |---|---|
 | Finding ID | AUD-01 |
-| Title | Карты `discovered` и Snapshot metadata не имеют видимого cap/expiry |
+| Title | Карты `discovered` и Snapshot metadata не имели видимого cap/expiry — исправлено локально |
 | Component | DHT Discovery, peer Snapshot, Recovery metadata |
 | Severity | P2 — Medium |
-| Confidence | STRONGLY SUPPORTED (отсутствие cap/удаления подтверждено кодом; реальное влияние на ресурсы не измерено) |
-| Evidence | `runDiscovery()` вызывает `noteDiscovered()` для каждого нового DHT peer и записывает адреса в Peerstore. `noteDiscovered()` обновляет `lastActivity` и сохраняет peer ID в `discovered`. В просмотренных путях нет TTL/cap/удаления этих записей. `Snapshot()` объединяет все ключи `discovered` в список `KnownPeers`, поэтому ограничение Registry в 256 peer records не ограничивает весь отображаемый/обрабатываемый список. |
+| Status | RESOLVED locally; awaiting review. No merge/push. |
+| Confidence | CONFIRMED (первопричина подтверждена исходным кодом; bounds и regression tests проверены локально) |
+| Evidence | Ранее `noteDiscovered()` записывал DHT hints в Registry, `discovered` и `lastActivity` без собственного lifecycle; Snapshot расширял KnownPeers через `discovered`; `latencies`/`lastActivity` не удалялись при последнем disconnect. Исправление вводит cache cap 256, monotonic TTL 10 минут и 8 адресов на peer; DHT-only discovery больше не пишет Registry, а live maps очищаются при последнем disconnect. Подробный code path и результаты — в [отчёте AUD-01](remediation-aud-01-discovery-metadata.md). |
 | Affected files/functions | `internal/node/node.go`: `Node.discovered`, `lastActivity`, `latencies`; `runDiscovery()` (~1627), `noteDiscovered()` (~1727), `Snapshot()` (~1037); `internal/node/recovery.go:recoveryCandidates()` использует timestamps `discovered`. |
-| Existing tests | `internal/node/node_test.go` включает discovery/Ping smoke test; `cold_join_test.go` покрывает cold join. Найденного churn/saturation regression test для этих map не обнаружено. Тесты не запускались в рамках аудита. |
-| Reproduction status | Воспроизводимость именно массовым DHT churn не проверялась. Рост ключей следует из кода при последовательном обнаружении уникальных ID. |
+| Existing tests | Добавлены `discovery_metadata_test.go` capacity/expiry/address-limit/temporary-Recovery/concurrent-Snapshot/disconnect tests. Весь `internal/node` package test suite также прошёл. |
+| Reproduction status | Bounded synthetic saturation воспроизводит capacity eviction и фиксирует Snapshot size/time; WAN/high-churn soak не выполнялся. |
 | Potential consequences | Со временем растут память и стоимость обхода Snapshot; интерфейс может удерживать множество peer rows, хотя bounded Registry отказал в новых записях. При большом числе уникальных hints возможна деградация обновления Snapshot/Recovery. Порог практического воздействия неизвестен. |
-| Recommended remediation | Ввести явную bounded/expiring metadata policy. Разделить краткосрочную дедупликацию событий Discovery и данные, нужные Recovery/Snapshot. Не evict-ить Registry records/identity без существующей политики; выбирать детерминированный лимит и отражать truncation в Snapshot. Удаление по TTL должно учитывать активные соединения и текущие registry peers. |
-| Proposed validation | Unit test на cap/expiry и сохранение активных peers; stress test с уникальными синтетическими discoveries проверяет верхнюю границу `discovered`/Snapshot и время Snapshot; targeted Race; локальный CLI test с DHT churn и штатным shutdown. Не создавать отдельную invite parser/harness. |
+| Remediation | Введён process-local cache: 256 records, monotonic TTL 10 минут, до 8 supported addresses на peer; deterministic oldest eviction с Peer ID tie-break. Expired entries удаляются до eviction. Registry/config/identity/live connections независимы. Snapshot сообщает aggregate counts; существующий Discovery worker и Snapshot выполняют opportunistic cleanup. |
+| Validation | Targeted tests PASS; targeted Race PASS; `go test -p 1 ./internal/node -count=1` PASS; `go vet -p 1 ./internal/node` PASS; `git diff --check` PASS. Без WAN, full `./...`, build/cross-build. Saturation цифры см. в отчёте. |
 | Estimated complexity | M — локальное изменение состояния и тестов; необходимо определить ожидаемую UX/Recovery retention. |
-| Dependencies | Согласование retention/eviction semantics между Snapshot, Recovery и Registry. |
-| v0.6 blocker | YES — закрыть либо принять измеренный cap до freeze/длительной эксплуатации Core перед Data Plane. |
-| Field testing blocker | NO для ограниченной ручной WAN матрицы; YES для claims о длительной автономности/высоком peer churn. |
-| Production release blocker | YES для заявления о неограниченной длительности/масштабе; закрытие не заменяет существующие WAN/Windows/DCUtR gates. |
+| Dependencies | Retention/eviction semantics согласованы для temporary DHT cache; общий Core Freeze и другие findings остаются отдельными gates. |
+| v0.6 blocker | AUD-01 больше не является открытым blocker в этой локальной реализации; v0.6 остаётся закрытым до отдельной общей architecture acceptance. |
+| Field testing blocker | Нет для этого bounded lifecycle изменения; этот этап не тестировал WAN или длительный peer churn. |
+| Production release blocker | AUD-01 локально устранён, но public release blockers по WAN/Windows/DCUtR/clock и другие Known Issues не изменились. |
 
 ## AUD-02 — Control Protocol remote State cache не имеет видимого cap/TTL
 
