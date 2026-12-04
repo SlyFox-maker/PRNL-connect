@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/event"
@@ -100,9 +101,25 @@ func (n *Node) runReachability(sub event.Subscription) {
 			}
 			n.publishReachability()
 		case <-networkTicker.C:
+			n.sampleClock()
 			n.pollNetworkChange()
 		}
 	}
+}
+
+func (n *Node) sampleClock() {
+	if n.clock == nil {
+		return
+	}
+	jump, detected := n.clock.Sample()
+	if !detected {
+		return
+	}
+	n.emit(Event{
+		At:               jump.At,
+		Kind:             "clock-discontinuity-detected",
+		ConnectionDetail: fmt.Sprintf("wall clock differed from monotonic elapsed time by %s; manual change versus suspend/resume is unknown", jump.Delta),
+	})
 }
 
 func (n *Node) pollNetworkChange() {

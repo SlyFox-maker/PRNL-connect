@@ -41,6 +41,7 @@ import (
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/netpolicy"
+	"github.com/pornaul/pornaul/internal/networkclock"
 	"github.com/pornaul/pornaul/internal/portmapping"
 	"github.com/pornaul/pornaul/internal/stunservice"
 )
@@ -79,6 +80,7 @@ type Options struct {
 	STUNMode            string
 	ExternalSTUN        ExternalSTUNPolicy
 	EnableLANDiscovery  bool
+	ClockSource         networkclock.Source
 }
 
 // Event describes a connection or discovery event for the CLI or a future local API.
@@ -224,6 +226,7 @@ type Snapshot struct {
 	CoordinationCoordinators  int
 	CoordinationStats         coordination.Stats
 	InteractiveSessions       []invite.InteractiveSession
+	Clock                     networkclock.Snapshot
 }
 
 // RouteSummary is a route candidate with a status computed by the network core.
@@ -316,6 +319,7 @@ type Node struct {
 	portMapping          *portmapping.Manager
 	externalSTUN         *externalSTUNState
 	natProfiler          *natBehaviorProfiler
+	clock                *networkclock.Monitor
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -570,6 +574,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		reachability:         newReachabilityManager(),
 		natProfiler:          newNATBehaviorProfiler(),
 		networkMonitor:       newNetworkChangeMonitor(nil),
+		clock:                networkclock.NewMonitor(options.ClockSource),
 		networkReady:         make(chan struct{}),
 		dialSem:              make(chan struct{}, 2),
 		relayLimits:          limits,
@@ -1114,6 +1119,7 @@ func (n *Node) Snapshot() Snapshot {
 		CoordinationCoordinators:  coordinatorCount,
 		CoordinationStats:         n.coordination.Stats(),
 		InteractiveSessions:       n.interactiveSnapshot(),
+		Clock:                     n.clock.Snapshot(),
 	}
 	result.TransportDiagnostics = transportDiagnostics(result.ConfiguredListenAddresses, result.ListeningAddresses, result.STUN.UnavailableReason)
 	result.Relay.PolicyEligible, result.Relay.PolicyReason = n.autoRelayEligibilityWithResources(time.Now(), result.Relay.Resources)

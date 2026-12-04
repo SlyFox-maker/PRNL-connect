@@ -3253,6 +3253,7 @@ func (m model) renderSettings(width int) []string {
 	}
 	lines := []string{
 		headingStyle.Render("SETTINGS · LIVE CONTROLS"),
+		"  Clock · " + nonempty(m.status.Clock.Status) + " · absolute offset unverified",
 		headingStyle.Render("ROLES"),
 		styleSetting(0, "Peer · active (required)"),
 		styleSetting(1, "Bootstrap · "+bootstrap+" · Enter toggle"),
@@ -3285,6 +3286,18 @@ func (m model) renderSettings(width int) []string {
 		dhtStatus = "serving"
 	}
 	lines = append(lines,
+		headingStyle.Render("CLOCK DIAGNOSTICS · LOCAL ONLY"),
+		"Status · "+nonempty(m.status.Clock.Status),
+		"Local wall · "+clockWallLabel(m.status.Clock.LocalWall),
+		"Monotonic elapsed · "+m.status.Clock.MonotonicElapsed.Round(time.Second).String(),
+		"Offset · "+clockDurationLabel(m.status.Clock.EstimatedOffset),
+		"Uncertainty · "+clockDurationLabel(m.status.Clock.Uncertainty),
+		"Confidence · "+nonempty(m.status.Clock.Confidence),
+		"Source · "+nonempty(m.status.Clock.SourceProvenance),
+		"Last successful sync · "+clockWallLabel(m.status.Clock.LastSuccessfulSync),
+		fmt.Sprintf("Detected clock jumps · %d", m.status.Clock.DetectedJumps),
+		"Last jump · "+clockJumpLabel(m.status.Clock.LastJumpAt, m.status.Clock.LastJumpDelta),
+		mutedStyle.Render("Local clock agreement does not establish trusted UTC; suspend/resume can resemble a clock jump."),
 		headingStyle.Render("TECHNICAL DETAILS · READ ONLY"),
 		"Port Mapping · "+portMappingLabel(m.settings.PortMappingMode)+" · restart required",
 		"LAN Discovery · "+enabledLabel(m.settings.EnableLANDiscovery)+" · restart required",
@@ -3326,6 +3339,28 @@ func (m model) renderSettings(width int) []string {
 	}
 	return lines
 }
+
+func clockDurationLabel(value *time.Duration) string {
+	if value == nil {
+		return "unknown"
+	}
+	return value.String()
+}
+
+func clockWallLabel(value time.Time) string {
+	if value.IsZero() {
+		return "unknown"
+	}
+	return value.Local().Format("2006-01-02 15:04:05 MST")
+}
+
+func clockJumpLabel(at time.Time, delta time.Duration) string {
+	if at.IsZero() {
+		return "none detected"
+	}
+	return fmt.Sprintf("%s · %s wall/monotonic difference", clockWallLabel(at), delta)
+}
+
 func (m model) renderHelp(width int) []string {
 	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Import      invite import <path>; Automation CLI accepts --input FILE or -", "Interactive invite · invite interactive → accept → confirm → connect-session", "Session       status · start <id> · cancel <id> · refresh [v2-session-id]", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	lines = append(lines, "D           Toggle technical Settings details")
@@ -3903,6 +3938,8 @@ func formatEvent(at time.Time, event node.Event) string {
 		if event.ReachabilitySource != "" {
 			label += " · source " + event.ReachabilitySource
 		}
+	case "clock-discontinuity-detected":
+		label = "Clock discontinuity detected · " + event.ConnectionDetail
 	case "reachability-subscription-failed":
 		label = "Reachability updates unavailable"
 	case "network-changed":
@@ -4003,7 +4040,7 @@ func formatEvent(at time.Time, event node.Event) string {
 	style := mutedStyle
 	if event.Kind == "connected" || event.Kind == "bootstrap-connected" || event.Kind == "ping-succeeded" || event.Kind == "peer-discovered" || event.Kind == "peer-indirect" || event.Kind == "route-added" || event.Kind == "recovery-address-refreshed" || event.Kind == "recovery-connected" || event.Kind == "peer-assisted-endpoint-observed" || event.Kind == "interactive-connectivity-succeeded" || event.Kind == "interactive-invite-accepted" {
 		style = connectedStyle
-	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "unavailable") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
+	} else if strings.Contains(event.Kind, "failed") || strings.Contains(event.Kind, "unavailable") || strings.Contains(event.Kind, "rejected") || strings.Contains(event.Kind, "disconnected") || strings.Contains(event.Kind, "discontinuity") || event.Kind == "route-withdrawn" || event.Kind == "route-unavailable" || event.Kind == "relay-policy-wait" {
 		style = warningStyle
 	} else if strings.Contains(event.Kind, "changed") {
 		style = headingStyle

@@ -326,6 +326,58 @@ func TestAuthenticatedEndpointSurvivesStateReplacementAndRegistryRestart(t *test
 	}
 }
 
+func TestRegistryRestoreAnchorsPersistedTimesToMonotonicBase(t *testing.T) {
+	local, remote := registryTestID(t), registryTestID(t)
+	r := newRegistry(local)
+	now := time.Now()
+	used := "/ip4/198.51.100.21/udp/43430/quic-v1"
+	if !r.markConnected(remote, []string{used}, now.Add(-5*time.Minute)) {
+		t.Fatal("authenticated address was not recorded")
+	}
+	path := filepath.Join(t.TempDir(), "network-state.json")
+	if err := r.save(path, now); err != nil {
+		t.Fatal(err)
+	}
+	loaded := newRegistry(local)
+	loadAt := time.Now()
+	if err := loaded.load(path, loadAt); err != nil {
+		t.Fatal(err)
+	}
+	peers := loaded.peerSnapshot()
+	if len(peers) != 1 || len(peers[0].LastSuccessfulAddresses) != 1 {
+		t.Fatalf("restored peer metadata missing: %+v", peers)
+	}
+	got := peers[0].LastSuccessfulAddresses[0].LastSuccessful
+	persistedWall := time.Unix(0, now.Add(-5*time.Minute).UnixNano())
+	want := loadAt.Add(-loadAt.Sub(persistedWall))
+	if !got.Equal(want) || got != want {
+		t.Fatalf("restored timestamp was not re-anchored from its persisted age: got %v want %v", got, want)
+	}
+}
+
+func TestLocalRouteRevisionSurvivesWallRollbackAndRestart(t *testing.T) {
+	local := registryTestID(t)
+	base := time.Now()
+	r := newRegistry(local)
+	first := r.nextLocalRouteRevision(base)
+	second := r.nextLocalRouteRevision(base.Add(-24 * time.Hour))
+	if second <= first {
+		t.Fatalf("route revision went backwards after wall rollback: %d then %d", first, second)
+	}
+	path := filepath.Join(t.TempDir(), "network-state.json")
+	if err := r.save(path, base); err != nil {
+		t.Fatal(err)
+	}
+	loaded := newRegistry(local)
+	if err := loaded.load(path, base.Add(-365*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	third := loaded.nextLocalRouteRevision(base.Add(-365 * 24 * time.Hour))
+	if third <= second {
+		t.Fatalf("route revision went backwards after restart with an old wall clock: %d then %d", second, third)
+	}
+}
+
 func TestRegistryRetainsPeerHistoryAfterEndpointExpiry(t *testing.T) {
 	local, remote, malformed := registryTestID(t), registryTestID(t), registryTestID(t)
 	r := newRegistry(local)

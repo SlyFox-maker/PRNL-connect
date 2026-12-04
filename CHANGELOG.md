@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.17.1–v0.5.17.3 — Clock Resilience & Time Independence (local development checkpoint)
+
+- Audit time usage across the application and the installed libp2p v0.50.0 TLS/QUIC paths. Classify local elapsed timers, network freshness timestamps, and absolute cryptographic/protocol timestamps; do not treat the earlier TLS `bad_certificate` as a proven clock-skew failure.
+- Add an injectable wall/monotonic clock source, deterministic test clock, bounded discontinuity monitor, and local-only clock diagnostics in Settings and Events. Unknown offset, uncertainty, confidence, and synchronization remain explicitly unknown.
+- Re-anchor already validated local TTLs to an in-process monotonic base after receipt or restore; preserve original signed/serialized timestamps and existing freshness bounds. Persist a logical route revision high-water to survive wall-clock rollback and restart.
+- Validate targeted tests, the full Go test suite, targeted Race Detector, `go vet`, and Linux/Windows amd64 cross-builds. The Windows build is not physical runtime evidence.
+- No system time change, external time service, WAN experiment, protocol/wire-format change, crypto relaxation, dependency update, or libp2p fork. TLS certificate validity still depends on the OS clock.
+- First three sub-stages only. Peer-assisted time estimation, invite/session wire design, and TLS/genesis remediation remain proposals pending review. See [the time audit and stage report](docs/time-dependency-audit-v0.5.17.md).
+
 ## v0.5.16.2 — Simplified Startup UX (development checkpoint)
 
 - Polish profile management with terminal-height-aware paging, PgUp/PgDn and Home/End navigation, and fixed Create/Quit actions. Delete removes only the selected profile after acquiring its OS identity lock; active profiles and identity paths outside the profile folder are protected. Deletion is immediate and documented as destructive.

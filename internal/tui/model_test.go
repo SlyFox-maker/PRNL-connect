@@ -21,6 +21,7 @@ import (
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/networkclock"
 	"github.com/pornaul/pornaul/internal/node"
 	"github.com/pornaul/pornaul/internal/portmapping"
 )
@@ -2045,5 +2046,29 @@ func TestCommandOutputWrapsAndScrollsFullDiagnostics(t *testing.T) {
 	view = ansiEscapePattern.ReplaceAllString(m.View().Content, "")
 	if !strings.Contains(view, "context deadline exceeded") {
 		t.Fatalf("Overview scroll did not expose the end of the diagnostic:\n%s", view)
+	}
+}
+
+func TestSettingsExposeClockUncertaintyAndProvenance(t *testing.T) {
+	m := model{
+		status: node.Snapshot{Clock: networkclock.Snapshot{
+			Status: "uncertain", Confidence: "unknown", SourceProvenance: "local system wall clock · unverified",
+			DetectedJumps: 2, LastJumpAt: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), LastJumpDelta: -5 * time.Minute,
+		}},
+		settingsDetails: true,
+	}
+	plain := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderSettings(140), "\n"), "")
+	for _, want := range []string{"Clock · uncertain", "Offset · unknown", "Uncertainty · unknown", "Confidence · unknown", "Detected clock jumps · 2", "local system wall clock", "suspend/resume can resemble a clock jump"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("Settings clock diagnostics missing %q:\n%s", want, plain)
+		}
+	}
+}
+
+func TestClockDiscontinuityEventIsVisibleInEnglish(t *testing.T) {
+	event := node.Event{Kind: "clock-discontinuity-detected", ConnectionDetail: "wall clock diverged from monotonic elapsed by -6h; cause unknown"}
+	plain := ansiEscapePattern.ReplaceAllString(formatEvent(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), event), "")
+	if !strings.Contains(plain, "Clock discontinuity detected") || !strings.Contains(plain, "-6h") || !strings.Contains(plain, "cause unknown") {
+		t.Fatalf("clock event is not informative: %q", plain)
 	}
 }

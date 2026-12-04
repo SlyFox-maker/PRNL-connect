@@ -189,7 +189,8 @@ func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertiseme
 	}
 	id := n.PeerID()
 	// Only self is advertised. There is no transit forwarding service yet.
-	routes := []control.RouteAdvertisement{{Destination: id, Advertiser: id, Path: []string{id}, Hops: 0, Cost: 1, Plane: "control", Revision: uint64(time.Now().UnixNano()), Expires: time.Now().Add(2 * time.Minute), State: "reachable", TransitAllowed: false}}
+	routes := []control.RouteAdvertisement{{Destination: id, Advertiser: id, Path: []string{id}, Hops: 0, Cost: 1, Plane: "control", Revision: n.registry.nextLocalRouteRevision(now), Expires: now.Add(2 * time.Minute), State: "reachable", TransitAllowed: false}}
+	n.requestRegistrySave()
 	return peers, routes
 }
 

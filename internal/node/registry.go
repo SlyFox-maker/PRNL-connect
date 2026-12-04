@@ -17,6 +17,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/networkclock"
 )
 
 const (
@@ -116,12 +117,13 @@ type TransportAvailability interface {
 }
 
 type registry struct {
-	mu           sync.RWMutex
-	local        string
-	peers        map[string]PeerRecord
-	neighbors    map[string]NeighborRecord
-	routes       map[string]RouteCandidate
-	seenRevision map[string]routeVersion
+	mu                 sync.RWMutex
+	local              string
+	peers              map[string]PeerRecord
+	neighbors          map[string]NeighborRecord
+	routes             map[string]RouteCandidate
+	seenRevision       map[string]routeVersion
+	localRouteRevision uint64
 }
 
 type routeVersion struct {
@@ -131,6 +133,23 @@ type routeVersion struct {
 
 func newRegistry(local string) *registry {
 	return &registry{local: local, peers: make(map[string]PeerRecord), neighbors: make(map[string]NeighborRecord), routes: make(map[string]RouteCandidate), seenRevision: make(map[string]routeVersion)}
+}
+
+// nextLocalRouteRevision uses wall time only as an initial high-water seed;
+// subsequent revisions are a persistent logical sequence and survive clock
+// rollback and process restart.
+func (r *registry) nextLocalRouteRevision(now time.Time) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := r.localRouteRevision + 1
+	if next == 0 { // Saturate rather than wrap into a replayable low revision.
+		next = r.localRouteRevision
+	}
+	if unixNanos := now.UnixNano(); unixNanos > 0 && uint64(unixNanos) > next {
+		next = uint64(unixNanos)
+	}
+	r.localRouteRevision = next
+	return next
 }
 
 func validPeerID(raw string) bool { _, err := peer.Decode(raw); return err == nil }
@@ -902,7 +921,11 @@ func (r *registry) acceptRoute(ad control.RouteAdvertisement, sender string, tra
 	// The current runtime never grants TransitControl or TransitData.
 	neighborRecord := r.neighbors[sender]
 	verified := neighbor && transport != "" && (ad.Hops == 0 && ad.Plane == "control" || ad.Hops > 0 && ad.TransitAllowed && (ad.Plane == "control" && neighborRecord.TransitControl || ad.Plane == "data" && neighborRecord.TransitData))
-	r.routes[key] = RouteCandidate{Destination: ad.Destination, NextHop: sender, LocalTransport: transport, Plane: ad.Plane, Hops: ad.Hops + 1, Cost: ad.Cost + 1, Source: sender, Expires: ad.Expires, Verified: verified, Revision: ad.Revision, Path: append([]string(nil), ad.Path...)}
+	expires, ok := networkclock.AnchorExpiry(now, ad.Expires, maxRouteLifetime)
+	if !ok {
+		return errors.New("route expired before it could be installed")
+	}
+	r.routes[key] = RouteCandidate{Destination: ad.Destination, NextHop: sender, LocalTransport: transport, Plane: ad.Plane, Hops: ad.Hops + 1, Cost: ad.Cost + 1, Source: sender, Expires: expires, Verified: verified, Revision: ad.Revision, Path: append([]string(nil), ad.Path...)}
 	return nil
 }
 
@@ -994,10 +1017,11 @@ func (r *registry) selectRoute(destination, plane string, transports TransportAv
 }
 
 type registryDisk struct {
-	Schema    int              `json:"schema"`
-	Peers     []PeerRecord     `json:"peers"`
-	Routes    []RouteCandidate `json:"routes"`
-	Revisions []routeTombstone `json:"revisions,omitempty"`
+	Schema             int              `json:"schema"`
+	Peers              []PeerRecord     `json:"peers"`
+	Routes             []RouteCandidate `json:"routes"`
+	Revisions          []routeTombstone `json:"revisions,omitempty"`
+	LocalRouteRevision uint64           `json:"local_route_revision,omitempty"`
 }
 
 type routeTombstone struct {
@@ -1041,6 +1065,9 @@ func (r *registry) load(path string, now time.Time) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if saved.LocalRouteRevision > r.localRouteRevision {
+		r.localRouteRevision = saved.LocalRouteRevision
+	}
 	for _, p := range saved.Peers {
 		if p.PeerID == r.local || !validPeerID(p.PeerID) {
 			continue
@@ -1052,21 +1079,36 @@ func (r *registry) load(path string, now time.Time) error {
 		}
 		if p.LastSeen.After(now.Add(time.Minute)) {
 			p.LastSeen = time.Time{}
+		} else {
+			p.LastSeen = anchorPersistedTimestamp(now, p.LastSeen)
 		}
 		if p.LastConnected.After(now.Add(time.Minute)) {
 			p.LastConnected = time.Time{}
+		} else {
+			p.LastConnected = anchorPersistedTimestamp(now, p.LastConnected)
 		}
 		if p.AddressesObservedAt.After(now.Add(time.Minute)) {
 			// Keep the peer history but reject addresses with a corrupt future
 			// freshness timestamp.
 			p.Addresses = nil
 			p.AddressesObservedAt = time.Time{}
+		} else {
+			p.AddressesObservedAt = anchorPersistedTimestamp(now, p.AddressesObservedAt)
 		}
 		// Invalid/expired endpoint data must not erase the independently useful
 		// Peer ID history. Retain only bounded, syntactically valid address hints.
 		p.Addresses = validatedPeerAddresses(p.Addresses, p.PeerID)
 		p.LastSuccessfulAddresses = validSuccessfulAddresses(p.LastSuccessfulAddresses, p.PeerID, now)
+		for index := range p.LastSuccessfulAddresses {
+			p.LastSuccessfulAddresses[index].LastSuccessful = anchorPersistedTimestamp(now, p.LastSuccessfulAddresses[index].LastSuccessful)
+		}
 		p.RoutingAddressHints = validRoutingAddressHints(p.RoutingAddressHints, p.PeerID, now)
+		for index := range p.RoutingAddressHints {
+			hint := &p.RoutingAddressHints[index]
+			if expiry, ok := networkclock.AnchorExpiry(now, hint.Expires, routingAddressHintTTLForSource(hint.Source)); ok {
+				hint.Expires = expiry
+			}
+		}
 		p.Confidence = "historical"
 		r.peers[p.PeerID] = p
 	}
@@ -1074,6 +1116,7 @@ func (r *registry) load(path string, now time.Time) error {
 		if !validPeerID(route.Destination) || !validPeerID(route.NextHop) || route.Hops < 1 || route.Hops > maxRouteHops+1 || len(route.Path) != route.Hops || route.Cost == 0 || route.Plane != "control" && route.Plane != "data" || route.Expires.Before(now) || route.Expires.After(now.Add(maxRouteLifetime)) {
 			continue
 		}
+		route.Expires, _ = networkclock.AnchorExpiry(now, route.Expires, maxRouteLifetime)
 		route.Verified = false
 		key := routeKey(route.Destination, route.NextHop, route.Plane, route.LocalTransport)
 		r.routes[key] = route
@@ -1083,6 +1126,7 @@ func (r *registry) load(path string, now time.Time) error {
 		if len(record.Key) == 0 || len(record.Key) > 256 || record.Revision == 0 || !record.Expires.After(now) || record.Expires.After(now.Add(maxRouteLifetime)) {
 			continue
 		}
+		record.Expires, _ = networkclock.AnchorExpiry(now, record.Expires, maxRouteLifetime)
 		if previous := r.seenRevision[record.Key]; record.Revision > previous.revision || record.Revision == previous.revision && record.Expires.After(previous.expires) {
 			r.seenRevision[record.Key] = routeVersion{revision: record.Revision, expires: record.Expires}
 		}
@@ -1090,12 +1134,28 @@ func (r *registry) load(path string, now time.Time) error {
 	return nil
 }
 
+func anchorPersistedTimestamp(now, value time.Time) time.Time {
+	if value.IsZero() {
+		return value
+	}
+	if value.After(now) {
+		// Small future tolerances are accepted for metadata validation, but must
+		// not grant additional in-process freshness.
+		return now
+	}
+	anchored, ok := networkclock.AnchorPast(now, value)
+	if !ok {
+		return value
+	}
+	return anchored
+}
+
 func (r *registry) save(path string, now time.Time) error {
 	if path == "" {
 		return nil
 	}
 	r.mu.RLock()
-	saved := registryDisk{Schema: 1}
+	saved := registryDisk{Schema: 1, LocalRouteRevision: r.localRouteRevision}
 	for _, p := range r.peers {
 		if validPeerID(p.PeerID) {
 			p.LastSuccessfulAddresses = cloneSuccessfulAddresses(p.LastSuccessfulAddresses)

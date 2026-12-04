@@ -2,6 +2,10 @@
 
 **v0.5 stages complete.** The published v0.5.16.1 work adds the reusable sanitized Automation CLI/IPC harness and a narrowly scoped production readiness fix for the initial network-monitor baseline; the Core version remains `0.5.15`. Five isolated local cycles and an `existing` mode check passed. Two bounded Arch↔Pornaul VM CLI Invite v2 runs passed Direct QUIC, Control, Ping and bidirectional Chat. The separate test-only WAN throughput agent stopped at an undiagnosed remote Invite parse failure, so WAN bulk throughput remains unmeasured. See the [stage report](docs/automated-test-infrastructure-v0.5.16.1.md), [local results](docs/automated-test-infrastructure-v0.5.16.1.jsonl), [existing mode results](docs/automated-test-infrastructure-v0.5.16.1-existing.jsonl), [WAN CLI results](docs/automated-test-infrastructure-v0.5.16.1-wan.jsonl), [WAN stream-agent results](docs/automated-test-infrastructure-v0.5.16.1-wan-throughput.jsonl), and [known issues](docs/known-issues.md). The v0.5 work is complete, but this is not a public production release.
 
+## Active local stage — v0.5.17 Clock Resilience & Time Independence
+
+The first three sub-stages are implemented and validated locally on `feature/v0.5.17-clock-resilience`: time dependency audit and injectable clock, bounded monotonic handling for local TTLs/revision sequencing, and clock-jump diagnostics. Targeted tests, full Go suite, targeted Race Detector, vet, and Linux/Windows amd64 cross-builds passed. No system clock, security check, invite wire format, or libp2p TLS behavior has been changed. The known libp2p TLS dependency on OS wall time remains unresolved and the earlier `bad_certificate` has no confirmed cause. See the [v0.5.17 audit/report](docs/time-dependency-audit-v0.5.17.md). Peer-assisted estimation, Invite/session design, TLS/genesis research, and final integration are proposals only; do not begin them before joint review.
+
 ## Planned stages
 
 - **v0.5.16 — Data Throughput & Stress Validation:** completed as development-only measurements; no user-facing features. Local throughput is loopback-only, and WAN bulk throughput remains unmeasured.

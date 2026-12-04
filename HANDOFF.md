@@ -1,6 +1,15 @@
 # PRNL CONNECT Handoff
 
-## Current local feature — v0.5.16.2 Startup Profile Management Polish
+## Current local feature — v0.5.17 Clock Resilience & Time Independence
+
+- Work is isolated on `feature/v0.5.17-clock-resilience`, branched from the clean `main` / `origin/main` checkpoint `8ea0f54ed5c47dc257a08c198908e875f201414f`. The implementation and report are checkpointed locally on this feature branch; no merge or push is included.
+- Implement only v0.5.17.1–.3: time dependency audit and injectable wall/monotonic source; re-anchoring of validated local TTLs and persistent route revision continuity; local clock-jump diagnostics in Settings and Events.
+- The clock monitor samples in the existing reachability worker every ten seconds and never changes system time or network/authentication behavior. No external time service, peer-assisted time estimator, Invite wire-format change, TLS workaround, or WAN experiment was added.
+- `go-libp2p v0.50.0` self-verifies TLS certificates through Go X.509 using the system clock; certificate validity checks remain enabled. The prior `bad_certificate` cause remains unconfirmed. Suspend/resume may resemble a wall-clock jump on some platforms.
+- See [`docs/time-dependency-audit-v0.5.17.md`](docs/time-dependency-audit-v0.5.17.md) for the audit, validated test/build results, artifact hashes, evidence limits, and proposals for .4–.7. Do not start those later sub-stages without joint review.
+- Resource snapshot before this work: 23 GB free on `/`, RAM available approximately 0.8 GB, swap used approximately 6.6 GB, `/tmp` and `/dev/shm` are tmpfs. Keep tests/builds sequential and limited to `GOMAXPROCS=1`, `-p 1`; recheck resources before each stage gate. Use only the configured persistent Go caches.
+
+## Previous local feature — v0.5.16.2 Startup Profile Management Polish
 
 - Work is isolated on `feature/simplified-startup-ux-v0.5.16.2`, based on the published checkpoint `dc471441a097cc9efdd2636895eb93aa3803ea2f`. Do not merge, push, tag, or release before manual user acceptance.
 - The interactive no-argument TTY path now opens only a saved-profile chooser. Existing profiles start immediately with their persisted configuration; creating a new profile asks only for a name and uses a persistent identity, required Peer role, and OS-assigned TCP/UDP ports. Profile listing is read-only and does not migrate or rewrite existing state.

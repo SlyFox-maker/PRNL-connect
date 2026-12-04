@@ -18,6 +18,7 @@ import (
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/netpolicy"
+	"github.com/pornaul/pornaul/internal/networkclock"
 )
 
 const (
@@ -543,14 +544,18 @@ func (n *Node) AddAdvancedInvite(value invite.AdvancedInvite) error {
 		if err != nil || info.ID != id || len(info.Addrs) != 1 {
 			return errors.New("signed invite candidate identity mismatch")
 		}
+		expires, ok := networkclock.AnchorExpiry(now, time.UnixMilli(candidate.ExpiresAt), advancedInviteHintTTL)
+		if !ok {
+			continue
+		}
 		hints = append(hints, PeerAddressHint{
 			Address: candidate.Multiaddr, Source: "invite-v2/" + candidate.Source,
 			Transport: candidate.Transport, Family: candidate.Family, Claim: candidate.Claim,
 			NetworkEpoch: candidate.NetworkEpoch, SocketGeneration: candidate.SocketGeneration,
-			Received: time.UnixMilli(candidate.ObservedAt), Expires: time.UnixMilli(candidate.ExpiresAt),
+			Received: time.UnixMilli(candidate.ObservedAt), Expires: expires,
 		})
 		addrs = append(addrs, info.Addrs[0])
-		addressExpiry[candidate.Multiaddr] = time.UnixMilli(candidate.ExpiresAt)
+		addressExpiry[candidate.Multiaddr] = expires
 	}
 	changed := n.registry.observeAdvancedInviteHints(id.String(), hints, now)
 	record, ok := n.registry.peerRecord(id.String())
@@ -575,7 +580,8 @@ func (n *Node) AddAdvancedInvite(value invite.AdvancedInvite) error {
 	for _, address := range uniqueMultiaddrs(accepted) {
 		fullAddress := address.Encapsulate(multiaddr.StringCast("/p2p/" + id.String())).String()
 		expires := addressExpiry[fullAddress]
-		if inviteExpiry := time.UnixMilli(value.ExpiresAt); inviteExpiry.Before(expires) {
+		inviteExpiry, ok := networkclock.AnchorExpiry(now, time.UnixMilli(value.ExpiresAt), invite.AdvancedInviteLifetime)
+		if ok && inviteExpiry.Before(expires) {
 			expires = inviteExpiry
 		}
 		ttl := min(time.Until(expires), peerstore.TempAddrTTL)
