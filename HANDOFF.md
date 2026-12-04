@@ -1,5 +1,14 @@
 # PRNL CONNECT Handoff
 
+## v0.5.17.6 — TLS & Genesis Clock Research (documentation-only)
+
+- Source review completed on `feature/v0.5.17-clock-resilience` at base checkpoint `f709ee62548e6d95ade329fe9e58da69ff3b52b9`; details and exact pinned source references are in [`docs/tls-genesis-clock-research-v0.5.17.6.md`](docs/tls-genesis-clock-research-v0.5.17.6.md).
+- `go-libp2p v0.50.0` registers TLS before Noise by default. The current Host has no custom security order. A TCP dial negotiates one security protocol; TLS failure does not trigger a Noise retry. QUIC uses the same strict libp2p TLS identity and has no stock Noise substitution. Do not weaken X.509 checks or treat `bad_certificate` as a proven clock error.
+- Stock TCP + libp2p Noise is a conditional, calendar-independent security candidate: it retains persistent Peer ID authentication and normal stream multiplexing, but needs an actual TCP path and a negotiated `/noise` protocol. It is not currently guaranteed to be selected by the default TLS-first preference and was not tested with altered OS clocks. Keep QUIC/TLS, NAT traversal, shared UDP socket, Recovery and Relay behavior unchanged pending joint design acceptance.
+- The earlier `bad_certificate` remains `unknown`: committed text records the alert label and lack of a clock-skew test, but does not retain paired initiator/responder logs, the rejecting side, certificate validity values, or the typed local verifier error.
+- Recommended candidate for a separate approved task: validate a single-Host Noise-first TCP security order while retaining TLS for inbound/legacy compatibility; do not add generic TLS-error fallback. No production code, dependency, profile, time, network or transport behavior changed in .6.
+- Validation was source/documentation review only. No tests, build, vet, race, cross-compile, WAN, SSH/VPS, clock change or runtime experiment was performed. A local documentation-only checkpoint is being created; no merge, push, tag or release is included. Stop for joint architecture review.
+
 ## Current local feature — v0.5.17 Clock Resilience & Time Independence
 
 - The v0.5.17.5.1 research is historical design input. v0.5.17.5.2 implements Interactive Invite v3 at `/pornaul/interactive-invite/3.0.0`; v0.5.17.5.3 exposes it through the existing TUI and profile-local Automation CLI/IPC. The wire/Core contract and user workflow are documented in `docs/interactive-invite-v3-core-v0.5.17.5.2.md` and `docs/interactive-invite-v3-integration-v0.5.17.5.3.md`. Replay state remains ephemeral option A, proof initiation is asymmetric, and the interface creates no parallel Core or validator.
