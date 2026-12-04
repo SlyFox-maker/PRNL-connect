@@ -9,6 +9,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/networkclock"
 )
 
 type libp2pReachabilityProvider interface {
@@ -111,6 +112,8 @@ func (n *Node) sampleClock() {
 	if n.clock == nil {
 		return
 	}
+	generation := n.currentNetworkGeneration(time.Now())
+	before := n.clock.SnapshotForGeneration(generation)
 	jump, detected := n.clock.Sample()
 	if !detected {
 		return
@@ -120,6 +123,7 @@ func (n *Node) sampleClock() {
 		Kind:             "clock-discontinuity-detected",
 		ConnectionDetail: fmt.Sprintf("wall clock differed from monotonic elapsed time by %s; manual change versus suspend/resume is unknown", jump.Delta),
 	})
+	n.emitClockPeerStateChange(before, n.clock.SnapshotForGeneration(generation))
 }
 
 func (n *Node) pollNetworkChange() {
@@ -132,7 +136,15 @@ func (n *Node) pollNetworkChange() {
 	if err != nil || change == nil {
 		return
 	}
+	previousGeneration := n.reachability.snapshot(time.Now()).NetworkGeneration
+	var clockBefore networkclock.Snapshot
+	if n.clock != nil {
+		clockBefore = n.clock.SnapshotForGeneration(previousGeneration)
+	}
 	n.reachability.setNetworkGeneration(change.status.Generation)
+	if n.clock != nil {
+		n.emitClockPeerStateChange(clockBefore, n.clock.SnapshotForGeneration(change.status.Generation))
+	}
 	if n.externalSTUN != nil {
 		n.externalSTUN.invalidateNetwork()
 	}
@@ -152,6 +164,7 @@ func (n *Node) pollNetworkChange() {
 	for _, id := range n.host.Network().Peers() {
 		if state, ok := n.control.RemoteState(id); ok {
 			n.observeSTUNProvider(id, state)
+			n.queueClockObservation(id)
 		}
 		n.queueSync(id, true)
 	}

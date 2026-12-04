@@ -237,89 +237,92 @@ type RouteSummary struct {
 
 // Node wraps a libp2p host, its DHT, and its discovery workers.
 type Node struct {
-	host                 host.Host
-	chat                 *chat.Service
-	configuredListen     []string
-	control              *control.Service
-	dht                  *dht.IpfsDHT
-	registry             *registry
-	registryPath         string
-	registryLoadErr      error
-	registrySave         chan struct{}
-	syncQueue            chan syncRequest
-	bootstrap            peer.ID
-	ctx                  context.Context
-	cancel               context.CancelFunc
-	events               chan Event
-	pingQueue            chan peer.ID
-	notifier             *network.NotifyBundle
-	workers              sync.WaitGroup
-	discoveredMu         sync.Mutex
-	discovered           map[peer.ID]time.Time
-	pingedMu             sync.Mutex
-	pinged               map[peer.ID]struct{}
-	stateMu              sync.RWMutex
-	lastActivity         map[peer.ID]time.Time
-	bootstrapError       string
-	latencies            map[peer.ID]time.Duration
-	isBootstrap          bool
-	roleMu               sync.Mutex
-	relayMode            atomic.Value // string: auto, enabled, or disabled
-	relayLastSwitch      time.Time
-	dhtMu                sync.RWMutex
-	closeOnce            sync.Once
-	closeErr             error
-	reachability         *reachabilityManager
-	recoveryMu           sync.Mutex
-	retries              map[peer.ID]retryState
-	recoveryCancels      map[peer.ID]context.CancelFunc
-	coordinationNegative map[string]coordinatorRejectionState
-	recoveryPolicy       *recoveryAddressPolicy
-	recoveryStatus       RecoveryStatus
-	recoveryWake         chan struct{}
-	discoveryWake        chan struct{}
-	relayPolicyWake      chan struct{}
-	dialSem              chan struct{}
-	networkMonitor       *networkChangeMonitor
-	networkReady         chan struct{}
-	networkReadyOnce     sync.Once
-	relayMu              sync.RWMutex
-	relayService         *relay.Relay
-	relayStats           *relayServiceStats
-	relayLimits          RelayLimits
-	usedRelays           []string
-	relaySource          *relayCandidateSource
-	forcedRelay          *forcedRelayState
-	relayDiagnostic      bool
-	testGate             *relayTestGater
-	holePunch            *holePunchMonitor
-	holePunchLocal       *holepunch.Service
-	quicSockets          *sharedQUICManager
-	stun                 *stunservice.Service
-	stunUnavailable      string
-	stunDiagnostic       bool
-	stunMode             string
-	stunMu               sync.RWMutex
-	stunLocalSockets     []string
-	stunObservations     map[string]STUNObservation
-	stunBackoffs         map[string]stunProbeBackoff
-	stunUpdated          time.Time
-	stunProbeQueue       chan stunProbe
-	coordCandidates      *coordination.CandidateManager
-	coordination         *coordination.Service
-	interactiveMu        sync.Mutex
-	interactiveSessions  map[string]*interactiveSessionEntry
-	interactiveStarted   map[string]time.Time
-	interactiveClosing   bool
-	eventHistoryMu       sync.Mutex
-	eventHistory         []EventSummary
-	lanHintsMu           sync.Mutex
-	lanHints             map[peer.ID]lanRecoveryHint
-	lanDiscovery         mdns.Service
-	portMapping          *portmapping.Manager
-	externalSTUN         *externalSTUNState
-	natProfiler          *natBehaviorProfiler
-	clock                *networkclock.Monitor
+	host                  host.Host
+	chat                  *chat.Service
+	configuredListen      []string
+	control               *control.Service
+	dht                   *dht.IpfsDHT
+	registry              *registry
+	registryPath          string
+	registryLoadErr       error
+	registrySave          chan struct{}
+	syncQueue             chan syncRequest
+	bootstrap             peer.ID
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	events                chan Event
+	pingQueue             chan peer.ID
+	notifier              *network.NotifyBundle
+	workers               sync.WaitGroup
+	discoveredMu          sync.Mutex
+	discovered            map[peer.ID]time.Time
+	pingedMu              sync.Mutex
+	pinged                map[peer.ID]struct{}
+	stateMu               sync.RWMutex
+	lastActivity          map[peer.ID]time.Time
+	bootstrapError        string
+	latencies             map[peer.ID]time.Duration
+	isBootstrap           bool
+	roleMu                sync.Mutex
+	relayMode             atomic.Value // string: auto, enabled, or disabled
+	relayLastSwitch       time.Time
+	dhtMu                 sync.RWMutex
+	closeOnce             sync.Once
+	closeErr              error
+	reachability          *reachabilityManager
+	recoveryMu            sync.Mutex
+	retries               map[peer.ID]retryState
+	recoveryCancels       map[peer.ID]context.CancelFunc
+	coordinationNegative  map[string]coordinatorRejectionState
+	recoveryPolicy        *recoveryAddressPolicy
+	recoveryStatus        RecoveryStatus
+	recoveryWake          chan struct{}
+	discoveryWake         chan struct{}
+	relayPolicyWake       chan struct{}
+	dialSem               chan struct{}
+	networkMonitor        *networkChangeMonitor
+	networkReady          chan struct{}
+	networkReadyOnce      sync.Once
+	relayMu               sync.RWMutex
+	relayService          *relay.Relay
+	relayStats            *relayServiceStats
+	relayLimits           RelayLimits
+	usedRelays            []string
+	relaySource           *relayCandidateSource
+	forcedRelay           *forcedRelayState
+	relayDiagnostic       bool
+	testGate              *relayTestGater
+	holePunch             *holePunchMonitor
+	holePunchLocal        *holepunch.Service
+	quicSockets           *sharedQUICManager
+	stun                  *stunservice.Service
+	stunUnavailable       string
+	stunDiagnostic        bool
+	stunMode              string
+	stunMu                sync.RWMutex
+	stunLocalSockets      []string
+	stunObservations      map[string]STUNObservation
+	stunBackoffs          map[string]stunProbeBackoff
+	stunUpdated           time.Time
+	stunProbeQueue        chan stunProbe
+	coordCandidates       *coordination.CandidateManager
+	coordination          *coordination.Service
+	interactiveMu         sync.Mutex
+	interactiveSessions   map[string]*interactiveSessionEntry
+	interactiveStarted    map[string]time.Time
+	interactiveClosing    bool
+	eventHistoryMu        sync.Mutex
+	eventHistory          []EventSummary
+	lanHintsMu            sync.Mutex
+	lanHints              map[peer.ID]lanRecoveryHint
+	lanDiscovery          mdns.Service
+	portMapping           *portmapping.Manager
+	externalSTUN          *externalSTUNState
+	natProfiler           *natBehaviorProfiler
+	clock                 *networkclock.Monitor
+	clockObservationQueue chan peer.ID
+	clockObservationMu    sync.Mutex
+	clockObservationState map[peer.ID]clockObservationAttempt
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -549,51 +552,53 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 
 	n := &Node{
-		host:                 h,
-		configuredListen:     slices.Clone(options.ListenAddresses),
-		dht:                  pornaulDHT,
-		ctx:                  ctx,
-		cancel:               cancel,
-		events:               make(chan Event, 128),
-		pingQueue:            make(chan peer.ID, 128),
-		syncQueue:            make(chan syncRequest, 128),
-		discovered:           make(map[peer.ID]time.Time),
-		pinged:               make(map[peer.ID]struct{}),
-		lastActivity:         make(map[peer.ID]time.Time),
-		latencies:            make(map[peer.ID]time.Duration),
-		retries:              make(map[peer.ID]retryState),
-		recoveryCancels:      make(map[peer.ID]context.CancelFunc),
-		coordinationNegative: make(map[string]coordinatorRejectionState),
-		recoveryPolicy:       recoveryPolicy,
-		interactiveSessions:  make(map[string]*interactiveSessionEntry),
-		interactiveStarted:   make(map[string]time.Time),
-		lanHints:             make(map[peer.ID]lanRecoveryHint),
-		recoveryWake:         make(chan struct{}, 1),
-		discoveryWake:        make(chan struct{}, 1),
-		relayPolicyWake:      make(chan struct{}, 1),
-		reachability:         newReachabilityManager(),
-		natProfiler:          newNATBehaviorProfiler(),
-		networkMonitor:       newNetworkChangeMonitor(nil),
-		clock:                networkclock.NewMonitor(options.ClockSource),
-		networkReady:         make(chan struct{}),
-		dialSem:              make(chan struct{}, 2),
-		relayLimits:          limits,
-		relaySource:          source,
-		forcedRelay:          &forcedRelayState{wake: make(chan struct{}, 1)},
-		relayDiagnostic:      options.RelayDiagnostic,
-		testGate:             testGate,
-		holePunch:            hpMonitor,
-		isBootstrap:          options.Bootstrap,
-		quicSockets:          quicSockets,
-		stunMode:             stunMode,
-		portMapping:          portMappingManager,
-		stunDiagnostic:       options.STUNDiagnostic,
-		stunObservations:     make(map[string]STUNObservation),
-		stunBackoffs:         make(map[string]stunProbeBackoff),
-		stunProbeQueue:       make(chan stunProbe, 32),
-		externalSTUN:         externalSTUN,
-		registryPath:         options.RegistryPath,
-		registrySave:         make(chan struct{}, 1),
+		host:                  h,
+		configuredListen:      slices.Clone(options.ListenAddresses),
+		dht:                   pornaulDHT,
+		ctx:                   ctx,
+		cancel:                cancel,
+		events:                make(chan Event, 128),
+		pingQueue:             make(chan peer.ID, 128),
+		syncQueue:             make(chan syncRequest, 128),
+		discovered:            make(map[peer.ID]time.Time),
+		pinged:                make(map[peer.ID]struct{}),
+		lastActivity:          make(map[peer.ID]time.Time),
+		latencies:             make(map[peer.ID]time.Duration),
+		retries:               make(map[peer.ID]retryState),
+		recoveryCancels:       make(map[peer.ID]context.CancelFunc),
+		coordinationNegative:  make(map[string]coordinatorRejectionState),
+		recoveryPolicy:        recoveryPolicy,
+		interactiveSessions:   make(map[string]*interactiveSessionEntry),
+		interactiveStarted:    make(map[string]time.Time),
+		lanHints:              make(map[peer.ID]lanRecoveryHint),
+		recoveryWake:          make(chan struct{}, 1),
+		discoveryWake:         make(chan struct{}, 1),
+		relayPolicyWake:       make(chan struct{}, 1),
+		reachability:          newReachabilityManager(),
+		natProfiler:           newNATBehaviorProfiler(),
+		networkMonitor:        newNetworkChangeMonitor(nil),
+		clock:                 networkclock.NewMonitor(options.ClockSource),
+		clockObservationQueue: make(chan peer.ID, 32),
+		clockObservationState: make(map[peer.ID]clockObservationAttempt),
+		networkReady:          make(chan struct{}),
+		dialSem:               make(chan struct{}, 2),
+		relayLimits:           limits,
+		relaySource:           source,
+		forcedRelay:           &forcedRelayState{wake: make(chan struct{}, 1)},
+		relayDiagnostic:       options.RelayDiagnostic,
+		testGate:              testGate,
+		holePunch:             hpMonitor,
+		isBootstrap:           options.Bootstrap,
+		quicSockets:           quicSockets,
+		stunMode:              stunMode,
+		portMapping:           portMappingManager,
+		stunDiagnostic:        options.STUNDiagnostic,
+		stunObservations:      make(map[string]STUNObservation),
+		stunBackoffs:          make(map[string]stunProbeBackoff),
+		stunProbeQueue:        make(chan stunProbe, 32),
+		externalSTUN:          externalSTUN,
+		registryPath:          options.RegistryPath,
+		registrySave:          make(chan struct{}, 1),
 	}
 	n.relayMode.Store(mode)
 	if options.ForceRelay != "" {
@@ -670,7 +675,11 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		version = "0.5.15"
 	}
 	n.control = control.New(h, version, roles)
-	n.control.AddSupport([]string{"connection-coordination-v1", "p2p-chat-v1"}, []string{string(coordination.ProtocolID), string(chat.ProtocolID)})
+	n.control.ConfigureClock(func() (networkclock.Point, uint64) {
+		point := n.clock.Point()
+		return point, n.reachability.snapshot(point.Wall).NetworkGeneration
+	})
+	n.control.AddSupport([]string{"connection-coordination-v1", "p2p-chat-v1", "peer-time-observation-v1"}, []string{string(coordination.ProtocolID), string(chat.ProtocolID)})
 	n.chat, err = chat.New(ctx, h, n.Connect)
 	if err != nil {
 		_ = pornaulDHT.Close()
@@ -772,6 +781,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	go n.runAddressUpdates()
 	n.workers.Add(1)
 	go n.runReachability(reachabilitySub)
+	n.workers.Add(1)
+	go n.runPeerTimeObservations()
 	n.workers.Add(1)
 	go n.runAutoRelayEvents()
 	n.workers.Add(1)
@@ -1083,6 +1094,10 @@ func (n *Node) Snapshot() Snapshot {
 			coordinatorCount++
 		}
 	}
+	clockSnapshot := networkclock.Snapshot{Status: "unknown", PeerState: networkclock.PeerStateUnknown, Confidence: "unknown", SourceProvenance: "local system wall clock · unverified"}
+	if n.clock != nil {
+		clockSnapshot = n.clock.SnapshotForGeneration(reachability.NetworkGeneration)
+	}
 	result := Snapshot{
 		PeerID:                    n.host.ID(),
 		ConfiguredListenAddresses: slices.Clone(n.configuredListen),
@@ -1119,7 +1134,7 @@ func (n *Node) Snapshot() Snapshot {
 		CoordinationCoordinators:  coordinatorCount,
 		CoordinationStats:         n.coordination.Stats(),
 		InteractiveSessions:       n.interactiveSnapshot(),
-		Clock:                     n.clock.Snapshot(),
+		Clock:                     clockSnapshot,
 	}
 	result.TransportDiagnostics = transportDiagnostics(result.ConfiguredListenAddresses, result.ListeningAddresses, result.STUN.UnavailableReason)
 	result.Relay.PolicyEligible, result.Relay.PolicyReason = n.autoRelayEligibilityWithResources(time.Now(), result.Relay.Resources)

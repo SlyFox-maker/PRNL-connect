@@ -159,6 +159,7 @@ func (n *Node) receivedState(id peer.ID, state control.State) {
 	}
 	n.refreshNeighbor(id)
 	n.refreshSTUNPolicy()
+	n.queueClockObservation(id)
 }
 
 func (n *Node) provideExchange() ([]control.PeerHint, []control.RouteAdvertisement) {

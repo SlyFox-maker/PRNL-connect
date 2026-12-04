@@ -11,6 +11,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/netpolicy"
+	"github.com/pornaul/pornaul/internal/networkclock"
 )
 
 const ProtocolID protocol.ID = "/pornaul/control/1.0.0"
@@ -34,7 +36,14 @@ const (
 	observationRequestCooldown = 15 * time.Second
 	observationReplayLifetime  = time.Minute
 	endpointObservationTTL     = 30 * time.Second
+	timeObservationCooldown    = time.Minute
+	timeObservationWindow      = time.Minute
+	maxTimeObservationsWindow  = 8
+	timeObservationReplayTTL   = time.Minute
+	maxTimeObservationIDs      = 4
 )
+
+var ErrInvalidClockObservation = errors.New("invalid peer time observation")
 
 // State is a peer's untrusted declaration of its current control capabilities.
 type State struct {
@@ -85,12 +94,49 @@ type EndpointObservation struct {
 	ObservedAt          time.Time `json:"observed_at"`
 }
 
+// ClockRequest is a versioned request-side timestamp and local generation.
+// The local monotonic send time is retained only by the requester.
+type ClockRequest struct {
+	SchemaVersion     uint8     `json:"schema_version"`
+	WallSentAt        time.Time `json:"wall_sent_at"`
+	NetworkGeneration uint64    `json:"network_generation"`
+}
+
+// ClockObservation carries the responder-side timestamps and monotonic
+// processing duration for one request. It is untrusted time evidence.
+type ClockObservation struct {
+	SchemaVersion            uint8     `json:"schema_version"`
+	RequesterPeerID          string    `json:"requester_peer_id"`
+	ResponderPeerID          string    `json:"responder_peer_id"`
+	WallSentAt               time.Time `json:"wall_sent_at"`
+	ResponderReceivedAt      time.Time `json:"responder_received_at"`
+	ResponderSentAt          time.Time `json:"responder_sent_at"`
+	ResponderProcessingNS    int64     `json:"responder_processing_ns"`
+	RequestNetworkGeneration uint64    `json:"request_network_generation"`
+	ResponderGenerationStart uint64    `json:"responder_generation_start"`
+	ResponderGenerationEnd   uint64    `json:"responder_generation_end"`
+}
+
+type ClockExchange struct {
+	Observation                    ClockObservation
+	RequestID                      string
+	LocalWallReceivedAt            time.Time
+	LocalElapsedSent               time.Duration
+	LocalElapsedReceived           time.Duration
+	LocalNetworkGenerationReceived uint64
+	LocalClockEpochSent            uint64
+	LocalClockEpochReceived        uint64
+}
+
 type message struct {
 	Type             string               `json:"type"`
 	PeerID           string               `json:"peer_id,omitempty"`
 	RequestID        string               `json:"request_id,omitempty"`
 	Observation      *EndpointObservation `json:"observation,omitempty"`
 	ObservationError string               `json:"observation_error,omitempty"`
+	ClockRequest     *ClockRequest        `json:"clock_request,omitempty"`
+	ClockObservation *ClockObservation    `json:"clock_observation,omitempty"`
+	ClockError       string               `json:"clock_error,omitempty"`
 	State            *State               `json:"state,omitempty"`
 	Peers            []PeerHint           `json:"peers,omitempty"`
 	Routes           []RouteAdvertisement `json:"routes,omitempty"`
@@ -117,6 +163,11 @@ type Service struct {
 	observationLimits     map[peer.ID]observationWindow
 	observationClientLast map[peer.ID]time.Time
 	observeSem            chan struct{}
+	clockContext          func() (networkclock.Point, uint64)
+	clockClientLast       map[peer.ID]time.Duration
+	clockServerLimits     map[peer.ID]clockRequestWindow
+	clockClientStarts     []time.Duration
+	clockServerStarts     []time.Duration
 }
 
 type observationWindow struct {
@@ -124,10 +175,28 @@ type observationWindow struct {
 	seen   map[string]time.Time
 }
 
+type clockRequestWindow struct {
+	lastElapsed time.Duration
+	hasLast     bool
+	seen        map[string]time.Duration
+}
+
 func New(h host.Host, version string, roles []string) *Service {
-	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), reachability: ReachabilityState{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}, remote: make(map[peer.ID]State), limits: make(map[peer.ID]requestWindow), observationLimits: make(map[peer.ID]observationWindow), observationClientLast: make(map[peer.ID]time.Time), observeSem: make(chan struct{}, maxConcurrentObservations)}
+	clockSource := networkclock.NewSystemSource()
+	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), reachability: ReachabilityState{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}, remote: make(map[peer.ID]State), limits: make(map[peer.ID]requestWindow), observationLimits: make(map[peer.ID]observationWindow), observationClientLast: make(map[peer.ID]time.Time), observeSem: make(chan struct{}, maxConcurrentObservations), clockClientLast: make(map[peer.ID]time.Duration), clockServerLimits: make(map[peer.ID]clockRequestWindow), clockContext: func() (networkclock.Point, uint64) { return clockSource.Point(), 0 }}
 	h.SetStreamHandler(ProtocolID, s.handle)
 	return s
+}
+
+// ConfigureClock supplies the node's injectable local clock point and current
+// network generation. It is called during startup before any observations.
+func (s *Service) ConfigureClock(clockContext func() (networkclock.Point, uint64)) {
+	if clockContext == nil {
+		return
+	}
+	s.mu.Lock()
+	s.clockContext = clockContext
+	s.mu.Unlock()
 }
 
 func (s *Service) LocalState() State {
@@ -418,6 +487,127 @@ func (s *Service) ObserveEndpoint(ctx context.Context, id peer.ID) (EndpointObse
 	return *response.Observation, stream.Conn(), nil
 }
 
+// ObserveTime performs one bounded four-timestamp measurement over an
+// already-established authenticated connection. It never dials a peer.
+func (s *Service) ObserveTime(ctx context.Context, id peer.ID) (ClockExchange, error) {
+	if ctx == nil || id == "" || id == s.host.ID() {
+		return ClockExchange{}, errors.New("a connected remote peer and context are required")
+	}
+	connected := false
+	for _, conn := range s.host.Network().ConnsToPeer(id) {
+		if conn != nil && !conn.IsClosed() && conn.RemotePeer() == id {
+			connected = true
+			break
+		}
+	}
+	if !connected {
+		return ClockExchange{}, errors.New("peer time observation requires an existing authenticated connection")
+	}
+	select {
+	case s.observeSem <- struct{}{}:
+		defer func() { <-s.observeSem }()
+	case <-ctx.Done():
+		return ClockExchange{}, ctx.Err()
+	default:
+		return ClockExchange{}, errors.New("peer time observation concurrency limit reached")
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return ClockExchange{}, fmt.Errorf("create time observation request ID: %w", err)
+	}
+	requestID := hex.EncodeToString(nonce[:])
+	requestCtx, cancel := context.WithTimeout(ctx, streamTimeout)
+	defer cancel()
+	streamCtx := network.WithAllowLimitedConn(requestCtx, "peer time observation")
+	streamCtx = network.WithNoDial(streamCtx, "peer time observation requires an existing connection")
+	stream, err := s.host.NewStream(streamCtx, id, ProtocolID)
+	if err != nil {
+		return ClockExchange{}, err
+	}
+	defer stream.Close()
+	if stream.Conn().RemotePeer() != id {
+		_ = stream.Reset()
+		return ClockExchange{}, errors.New("time observation used an unexpected authenticated peer")
+	}
+	deadline := time.Now().Add(streamTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := stream.SetDeadline(deadline); err != nil {
+		return ClockExchange{}, err
+	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = stream.Reset() })
+	defer stopCancel()
+	sent, generation := s.currentClockContext()
+	if err := s.allowClockClientRequest(id, sent.Elapsed); err != nil {
+		_ = stream.Reset()
+		return ClockExchange{}, err
+	}
+	request := ClockRequest{SchemaVersion: 1, WallSentAt: sent.Wall, NetworkGeneration: generation}
+	if err := writeMessage(stream, message{Type: "time_observe", PeerID: s.host.ID().String(), RequestID: requestID, ClockRequest: &request}); err != nil {
+		return ClockExchange{}, err
+	}
+	if err := stream.CloseWrite(); err != nil {
+		return ClockExchange{}, err
+	}
+	response, err := readMessage(stream)
+	if err != nil {
+		return ClockExchange{}, err
+	}
+	received, receivedGeneration := s.currentClockContext()
+	if response.RequestID != requestID || response.PeerID != id.String() {
+		return ClockExchange{}, fmt.Errorf("%w: response identity or request ID mismatch", ErrInvalidClockObservation)
+	}
+	if response.Type == "time_observation_error" {
+		if response.ClockObservation != nil || response.ClockRequest != nil || response.ClockError == "" || response.State != nil || response.Observation != nil || response.ObservationError != "" || len(response.Peers) != 0 || len(response.Routes) != 0 || !validClockError(response.ClockError) {
+			return ClockExchange{}, fmt.Errorf("%w: malformed error response", ErrInvalidClockObservation)
+		}
+		if response.ClockError == "clock-unstable" {
+			return ClockExchange{}, fmt.Errorf("%w: responder clock is unstable", ErrInvalidClockObservation)
+		}
+		return ClockExchange{}, fmt.Errorf("peer time observation unavailable: %s", response.ClockError)
+	}
+	if response.Type != "time_observation" || response.ClockObservation == nil || response.ClockRequest != nil || response.ClockError != "" || response.State != nil || response.Observation != nil || response.ObservationError != "" || len(response.Peers) != 0 || len(response.Routes) != 0 {
+		return ClockExchange{}, fmt.Errorf("%w: unexpected or malformed response", ErrInvalidClockObservation)
+	}
+	observation := *response.ClockObservation
+	if observation.SchemaVersion != 1 || observation.RequesterPeerID != s.host.ID().String() || observation.ResponderPeerID != id.String() || !observation.WallSentAt.Equal(sent.Wall) || observation.RequestNetworkGeneration != generation {
+		return ClockExchange{}, fmt.Errorf("%w: response identity, schema, timestamp, or request generation mismatch", ErrInvalidClockObservation)
+	}
+	if receivedGeneration != generation || observation.ResponderGenerationStart != observation.ResponderGenerationEnd {
+		return ClockExchange{}, networkclock.ErrStaleNetworkGeneration
+	}
+	if observation.ResponderProcessingNS < 0 || observation.ResponderProcessingNS > int64(streamTimeout) {
+		return ClockExchange{}, fmt.Errorf("%w: invalid monotonic processing duration", ErrInvalidClockObservation)
+	}
+	return ClockExchange{
+		Observation: observation, RequestID: requestID,
+		LocalWallReceivedAt: received.Wall,
+		LocalElapsedSent:    sent.Elapsed, LocalElapsedReceived: received.Elapsed,
+		LocalNetworkGenerationReceived: receivedGeneration,
+		LocalClockEpochSent:            sent.Epoch, LocalClockEpochReceived: received.Epoch,
+	}, nil
+}
+
+func validClockError(reason string) bool {
+	switch reason {
+	case "busy", "rate-limited", "network-changed", "clock-unstable", "unsupported":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) currentClockContext() (networkclock.Point, uint64) {
+	s.mu.RLock()
+	clockContext := s.clockContext
+	s.mu.RUnlock()
+	if clockContext == nil {
+		return networkclock.Point{Wall: time.Now()}, 0
+	}
+	return clockContext()
+}
+
 func validObservationError(reason string) bool {
 	switch reason {
 	case "not-direct", "unsupported-transport", "non-literal-endpoint", "unknown-connection-direction", "invalid-endpoint", "busy":
@@ -621,13 +811,13 @@ func (s *Service) handle(stream network.Stream) {
 	var response message
 	switch msg.Type {
 	case "get_state":
-		if msg.State != nil || msg.Observation != nil || msg.RequestID != "" || msg.ObservationError != "" || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
+		if msg.State != nil || msg.Observation != nil || msg.RequestID != "" || msg.ObservationError != "" || msg.ClockRequest != nil || msg.ClockObservation != nil || msg.ClockError != "" || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
 			_ = stream.Reset()
 			return
 		}
 		response = message{Type: "state", State: ptr(s.LocalState())}
 	case "observe_endpoint":
-		if msg.State != nil || msg.Observation != nil || msg.ObservationError != "" || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
+		if msg.State != nil || msg.Observation != nil || msg.ObservationError != "" || msg.ClockRequest != nil || msg.ClockObservation != nil || msg.ClockError != "" || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
 			_ = stream.Reset()
 			return
 		}
@@ -648,8 +838,14 @@ func (s *Service) handle(stream network.Stream) {
 		default:
 			response.ObservationError = "busy"
 		}
+	case "time_observe":
+		if msg.ClockRequest == nil || !validControlRequestID(msg.RequestID) || msg.ClockObservation != nil || msg.ClockError != "" || msg.State != nil || msg.Observation != nil || msg.ObservationError != "" || len(msg.Peers) != 0 || len(msg.Routes) != 0 {
+			_ = stream.Reset()
+			return
+		}
+		response = s.handleTimeObservation(stream, msg)
 	case "state_changed", "sync":
-		if msg.RequestID != "" || msg.Observation != nil || msg.ObservationError != "" || msg.State == nil || validateState(*msg.State, remote) != nil || !validExchange(msg.Peers, msg.Routes) {
+		if msg.RequestID != "" || msg.Observation != nil || msg.ObservationError != "" || msg.ClockRequest != nil || msg.ClockObservation != nil || msg.ClockError != "" || msg.State == nil || validateState(*msg.State, remote) != nil || !validExchange(msg.Peers, msg.Routes) {
 			_ = stream.Reset()
 			return
 		}
@@ -680,6 +876,158 @@ func (s *Service) handle(stream network.Stream) {
 		return
 	}
 	_ = stream.CloseWrite()
+}
+
+func (s *Service) handleTimeObservation(stream network.Stream, request message) message {
+	if request.ClockRequest == nil || request.ClockRequest.SchemaVersion != 1 || !validControlRequestID(request.RequestID) || !validClockTimestamp(request.ClockRequest.WallSentAt) {
+		return clockObservationError(s.host.ID().String(), request.RequestID, "unsupported")
+	}
+	select {
+	case s.observeSem <- struct{}{}:
+		defer func() { <-s.observeSem }()
+	default:
+		return clockObservationError(s.host.ID().String(), request.RequestID, "busy")
+	}
+	start, generationStart := s.currentClockContext()
+	remote := stream.Conn().RemotePeer()
+	if err := s.allowClockServerRequest(remote, request.RequestID, start.Elapsed); err != nil {
+		return clockObservationError(s.host.ID().String(), request.RequestID, "rate-limited")
+	}
+	end, generationEnd := s.currentClockContext()
+	processing := end.Elapsed - start.Elapsed
+	remoteWallProcessing := end.Wall.Sub(start.Wall)
+	if processing < 0 || processing > streamTimeout || absControlDuration(remoteWallProcessing-processing) > networkclock.DefaultJumpThreshold {
+		return clockObservationError(s.host.ID().String(), request.RequestID, "clock-unstable")
+	}
+	if generationStart != generationEnd {
+		return clockObservationError(s.host.ID().String(), request.RequestID, "network-changed")
+	}
+	observation := &ClockObservation{
+		SchemaVersion:   1,
+		RequesterPeerID: remote.String(), ResponderPeerID: s.host.ID().String(),
+		WallSentAt:          request.ClockRequest.WallSentAt,
+		ResponderReceivedAt: start.Wall, ResponderSentAt: end.Wall,
+		ResponderProcessingNS:    int64(processing),
+		RequestNetworkGeneration: request.ClockRequest.NetworkGeneration,
+		ResponderGenerationStart: generationStart,
+		ResponderGenerationEnd:   generationEnd,
+	}
+	return message{Type: "time_observation", PeerID: s.host.ID().String(), RequestID: request.RequestID, ClockObservation: observation}
+}
+
+func clockObservationError(peerID, requestID, reason string) message {
+	return message{Type: "time_observation_error", PeerID: peerID, RequestID: requestID, ClockError: reason}
+}
+
+func validControlRequestID(value string) bool {
+	if len(value) != 32 || value != strings.ToLower(value) {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func validClockTimestamp(value time.Time) bool {
+	return !value.IsZero() && value.Year() >= 1970 && value.Year() <= 9999
+}
+
+func absControlDuration(value time.Duration) time.Duration {
+	if value < 0 {
+		if value == time.Duration(-1<<63) {
+			return time.Duration(1<<63 - 1)
+		}
+		return -value
+	}
+	return value
+}
+
+func (s *Service) allowClockClientRequest(id peer.ID, elapsed time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for peerID, last := range s.clockClientLast {
+		if elapsed >= last && elapsed-last >= 10*time.Minute {
+			delete(s.clockClientLast, peerID)
+		}
+	}
+	if previous, exists := s.clockClientLast[id]; exists {
+		if elapsed < previous || elapsed-previous < timeObservationCooldown {
+			return errors.New("peer time observation is rate limited")
+		}
+	} else if len(s.clockClientLast) >= maxObservationPeers {
+		return errors.New("peer time observation peer limit reached")
+	}
+	s.clockClientStarts = pruneElapsedWindow(s.clockClientStarts, elapsed, timeObservationWindow)
+	if len(s.clockClientStarts) >= maxTimeObservationsWindow {
+		return errors.New("global peer time observation rate limit reached")
+	}
+	s.clockClientLast[id] = elapsed
+	s.clockClientStarts = append(s.clockClientStarts, elapsed)
+	return nil
+}
+
+func (s *Service) allowClockServerRequest(id peer.ID, requestID string, elapsed time.Duration) error {
+	if !validControlRequestID(requestID) {
+		return errors.New("invalid peer time observation request ID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for peerID, state := range s.clockServerLimits {
+		for seenID, expires := range state.seen {
+			if elapsed >= expires {
+				delete(state.seen, seenID)
+			}
+		}
+		if len(state.seen) == 0 && elapsed >= state.lastElapsed && elapsed-state.lastElapsed >= 10*time.Minute {
+			delete(s.clockServerLimits, peerID)
+		} else {
+			s.clockServerLimits[peerID] = state
+		}
+	}
+	state, exists := s.clockServerLimits[id]
+	if !exists && len(s.clockServerLimits) >= maxObservationPeers {
+		return errors.New("peer time observation peer limit reached")
+	}
+	if !exists {
+		state = clockRequestWindow{seen: make(map[string]time.Duration)}
+	}
+	if previous, replay := state.seen[requestID]; replay && elapsed < previous {
+		return errors.New("peer time observation request replayed")
+	} else if replay {
+		return errors.New("peer time observation request replayed")
+	}
+	if state.hasLast && (elapsed < state.lastElapsed || elapsed-state.lastElapsed < timeObservationCooldown) {
+		return errors.New("peer time observation is rate limited")
+	}
+	s.clockServerStarts = pruneElapsedWindow(s.clockServerStarts, elapsed, timeObservationWindow)
+	if len(s.clockServerStarts) >= maxTimeObservationsWindow {
+		return errors.New("global peer time observation rate limit reached")
+	}
+	state.lastElapsed = elapsed
+	state.hasLast = true
+	state.seen[requestID] = elapsed + timeObservationReplayTTL
+	for len(state.seen) > maxTimeObservationIDs {
+		var oldest string
+		var oldestAt time.Duration
+		for candidate, expires := range state.seen {
+			if oldest == "" || expires < oldestAt {
+				oldest, oldestAt = candidate, expires
+			}
+		}
+		delete(state.seen, oldest)
+	}
+	s.clockServerLimits[id] = state
+	s.clockServerStarts = append(s.clockServerStarts, elapsed)
+	return nil
+}
+
+func pruneElapsedWindow(values []time.Duration, now time.Duration, window time.Duration) []time.Duration {
+	kept := values[:0]
+	for _, value := range values {
+		if now >= value && now-value < window {
+			kept = append(kept, value)
+		}
+	}
+	return kept
 }
 
 func ptr(value State) *State { return &value }

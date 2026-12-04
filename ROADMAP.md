@@ -4,7 +4,7 @@
 
 ## Active local stage — v0.5.17 Clock Resilience & Time Independence
 
-The first three sub-stages are implemented and validated locally on `feature/v0.5.17-clock-resilience`: time dependency audit and injectable clock, bounded monotonic handling for local TTLs/revision sequencing, and clock-jump diagnostics. Targeted tests, full Go suite, targeted Race Detector, vet, and Linux/Windows amd64 cross-builds passed. No system clock, security check, invite wire format, or libp2p TLS behavior has been changed. The known libp2p TLS dependency on OS wall time remains unresolved and the earlier `bad_certificate` has no confirmed cause. See the [v0.5.17 audit/report](docs/time-dependency-audit-v0.5.17.md). Peer-assisted estimation, Invite/session design, TLS/genesis research, and final integration are proposals only; do not begin them before joint review.
+Sub-stages .1–.4 are implemented locally on `feature/v0.5.17-clock-resilience`: time dependency audit and injectable clock, bounded monotonic handling for local TTLs/revision sequencing, local clock-jump diagnostics, and optional peer-assisted relative-time observations over authenticated existing Control connections. The .4 observations are ephemeral and untrusted as UTC; they do not affect security or connectivity decisions. Validation status and limitations are recorded in the [v0.5.17 audit/report](docs/time-dependency-audit-v0.5.17.md). No system clock, security check, invite wire format, or libp2p TLS behavior has been changed. The known libp2p TLS dependency on OS wall time remains unresolved and the earlier `bad_certificate` has no confirmed cause. v0.5.17.5–.7 remain outside this task.
 
 ## Planned stages
 

@@ -2050,15 +2050,20 @@ func TestCommandOutputWrapsAndScrollsFullDiagnostics(t *testing.T) {
 }
 
 func TestSettingsExposeClockUncertaintyAndProvenance(t *testing.T) {
+	offset := 5 * time.Minute
+	uncertainty := 150 * time.Millisecond
 	m := model{
 		status: node.Snapshot{Clock: networkclock.Snapshot{
-			Status: "uncertain", Confidence: "unknown", SourceProvenance: "local system wall clock · unverified",
-			DetectedJumps: 2, LastJumpAt: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), LastJumpDelta: -5 * time.Minute,
+			Status: "uncertain", PeerState: "peer-consensus", Confidence: "peer agreement only · untrusted as UTC", SourceProvenance: "authenticated PRNL peers · not an absolute UTC source",
+			PeerSources: 3, AcceptedObservations: 5, RejectedObservations: 2, ConflictingSources: 1,
+			UTCAnchored: false, EstimatedOffset: &offset, Uncertainty: &uncertainty,
+			LastPeerObservation: time.Date(2026, 12, 4, 11, 55, 0, 0, time.UTC),
+			DetectedJumps:       2, LastJumpAt: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), LastJumpDelta: -5 * time.Minute,
 		}},
 		settingsDetails: true,
 	}
 	plain := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderSettings(140), "\n"), "")
-	for _, want := range []string{"Clock · uncertain", "Offset · unknown", "Uncertainty · unknown", "Confidence · unknown", "Detected clock jumps · 2", "local system wall clock", "suspend/resume can resemble a clock jump"} {
+	for _, want := range []string{"Clock · local uncertain · peers peer-consensus", "Peer-relative offset · 5m0s", "Measurement uncertainty · 150ms", "Authenticated peer IDs · 3 · independence unproven", "Observations · 5 accepted · 2 rejected", "Conflicting sources · 1", "Trusted UTC anchor · disabled", "untrusted and never verifies UTC", "Detected clock jumps · 2"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("Settings clock diagnostics missing %q:\n%s", want, plain)
 		}

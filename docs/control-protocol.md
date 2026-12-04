@@ -55,3 +55,27 @@ The observation is local, ephemeral, and unverified. It does not alter AutoNAT, 
 Received declarations are untrusted metadata. The response Peer ID must match the authenticated remote connection, but capabilities, roles, and addresses are not proof of service availability. A cache contains the most recently validated declaration. On connection, each side requests the other's state. `ControlState` requests a fresh declaration explicitly.
 
 Future transport negotiation and private access exchange are specified separately in [Transport Negotiation and Access Exchange](transport-negotiation.md). The current one-request/one-response protocol does not implement that exchange.
+
+## Peer-assisted time observation (v0.5.17.4)
+
+The optional `peer-time-observation-v1` capability enables a four-timestamp diagnostic exchange over the existing authenticated Control stream. It does not introduce a new protocol ID. A node schedules the exchange only after receiving a remote Control State that advertises this capability, and only while an authenticated connection already exists. The client uses `WithNoDial`; `WithAllowLimitedConn` permits an existing Circuit Relay connection. A legacy node that does not advertise the capability is not queried with the new message type.
+
+Request:
+
+```json
+{"type":"time_observe","peer_id":"<authenticated requester Peer ID>","request_id":"<32 lowercase hex characters>","clock_request":{"schema_version":1,"wall_sent_at":"<RFC3339Nano>","network_generation":7}}
+```
+
+Success response:
+
+```json
+{"type":"time_observation","peer_id":"<authenticated responder Peer ID>","request_id":"<same request ID>","clock_observation":{"schema_version":1,"requester_peer_id":"<requester Peer ID>","responder_peer_id":"<responder Peer ID>","wall_sent_at":"<echoed RFC3339Nano>","responder_received_at":"<RFC3339Nano>","responder_sent_at":"<RFC3339Nano>","responder_processing_ns":1200000,"request_network_generation":7,"responder_generation_start":12,"responder_generation_end":12}}
+```
+
+The request ID is 16 random bytes encoded as 32 lowercase hexadecimal characters. The requester records its send/receive wall times, monotonic elapsed times and clock epochs locally. The responder reports its receive/send wall times, monotonic processing duration, and network generation at both ends. Monotonic values are never transmitted. Both claimed Peer IDs are checked against the protected stream; response ID and echoed timestamp/generation must match the pending request. A changed generation, local wall jump, inconsistent remote wall/monotonic interval, invalid timestamp, replay, excessive RTT or uncertainty rejects the measurement. Bounded error codes are `busy`, `rate-limited`, `network-changed`, `clock-unstable`, and `unsupported`.
+
+The extension inherits the 16 KiB message cap, five-second stream deadline, authenticated connection identity check and generic Control limit of 32 requests per sender per 10 seconds. Additional limits are two in-flight Control observations, one request per peer per 60 seconds, at most eight sent and eight served per rolling minute, 256 tracked peers, and four recent request IDs per peer with one-minute replay retention. The single node worker has a bounded queue and is cancelled during node shutdown. The estimator stores only the latest sample per peer, up to 32 peers, for at most ten monotonic minutes. Samples are neither persisted nor gossiped.
+
+For timestamps `t1` (request send), `t2` (responder receive), `t3` (responder send), and `t4` (requester receive), the displayed peer-relative offset is `((t2 - t1) + (t3 - t4)) / 2`; a positive value means the responder appears ahead. RTT is measured locally with the monotonic clock. Uncertainty is at least half the estimated path RTT plus timestamp tolerance to reflect unknown path asymmetry. The estimator uses an uncertainty-weighted median and bounded outlier filtering. Three agreeing authenticated identities may be labeled `peer-consensus`; authentication does not establish clock correctness or Sybil independence. No value can produce verified UTC or an anchored clock in this implementation.
+
+This is diagnostic metadata only. It never changes system time or influences TLS certificate validation, Invite/session expiry, authorization, dialing, Discovery, Recovery, candidate ranking, or route selection. Older implementations retain existing behavior because the optional capability gates requests; the existing `State`, endpoint observation, and Invite schemas are unchanged. The new message types and their schema version are explicitly additive within Control Protocol `/pornaul/control/1.0.0`.

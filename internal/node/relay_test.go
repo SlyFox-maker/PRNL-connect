@@ -164,6 +164,17 @@ func TestDiagnosticForcedRelayCircuitOnly(t *testing.T) {
 	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
 		t.Fatalf("Ping over circuit: %v", err)
 	}
+	if err := waitFor(8*time.Second, func() bool {
+		return a.Snapshot().Clock.AcceptedObservations > 0 && b.Snapshot().Clock.AcceptedObservations > 0
+	}); err != nil {
+		t.Fatalf("peer time observations did not use the authenticated relay connection: A=%+v B=%+v", a.Snapshot().Clock, b.Snapshot().Clock)
+	}
+	for _, node := range []*Node{a, b} {
+		clock := node.Snapshot().Clock
+		if clock.PeerState != "collecting" || clock.PeerSources != 1 || clock.UTCAnchored {
+			t.Fatalf("relay peer sample did not remain a single untrusted source: %+v", clock)
+		}
+	}
 	state, err := a.ControlState(ctx, b.host.ID())
 	if err != nil || state.PeerID != b.PeerID() {
 		t.Fatalf("Control over circuit: state=%+v err=%v", state, err)

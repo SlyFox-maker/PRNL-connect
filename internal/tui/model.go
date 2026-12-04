@@ -3253,7 +3253,7 @@ func (m model) renderSettings(width int) []string {
 	}
 	lines := []string{
 		headingStyle.Render("SETTINGS · LIVE CONTROLS"),
-		"  Clock · " + nonempty(m.status.Clock.Status) + " · absolute offset unverified",
+		"  Clock · local " + nonempty(m.status.Clock.Status) + " · peers " + nonempty(m.status.Clock.PeerState) + " · UTC unanchored",
 		headingStyle.Render("ROLES"),
 		styleSetting(0, "Peer · active (required)"),
 		styleSetting(1, "Bootstrap · "+bootstrap+" · Enter toggle"),
@@ -3287,17 +3287,25 @@ func (m model) renderSettings(width int) []string {
 	}
 	lines = append(lines,
 		headingStyle.Render("CLOCK DIAGNOSTICS · LOCAL ONLY"),
-		"Status · "+nonempty(m.status.Clock.Status),
+		"Local clock · "+nonempty(m.status.Clock.Status),
+		"Peer estimate · "+nonempty(m.status.Clock.PeerState),
 		"Local wall · "+clockWallLabel(m.status.Clock.LocalWall),
 		"Monotonic elapsed · "+m.status.Clock.MonotonicElapsed.Round(time.Second).String(),
-		"Offset · "+clockDurationLabel(m.status.Clock.EstimatedOffset),
-		"Uncertainty · "+clockDurationLabel(m.status.Clock.Uncertainty),
+		"Peer-relative offset · "+clockDurationLabel(m.status.Clock.EstimatedOffset),
+		"Measurement uncertainty · "+clockDurationLabel(m.status.Clock.Uncertainty),
+		fmt.Sprintf("Authenticated peer IDs · %d · independence unproven", m.status.Clock.PeerSources),
+		fmt.Sprintf("Observations · %d accepted · %d rejected", m.status.Clock.AcceptedObservations, m.status.Clock.RejectedObservations),
+		fmt.Sprintf("Conflicting sources · %d", m.status.Clock.ConflictingSources),
+		"Last peer measurement · "+clockWallLabel(m.status.Clock.LastPeerObservation),
+		"Trusted UTC anchor · "+enabledLabel(m.status.Clock.UTCAnchored),
 		"Confidence · "+nonempty(m.status.Clock.Confidence),
 		"Source · "+nonempty(m.status.Clock.SourceProvenance),
-		"Last successful sync · "+clockWallLabel(m.status.Clock.LastSuccessfulSync),
+		"Trusted time sync · "+clockWallLabel(m.status.Clock.LastSuccessfulSync),
 		fmt.Sprintf("Detected clock jumps · %d", m.status.Clock.DetectedJumps),
 		"Last jump · "+clockJumpLabel(m.status.Clock.LastJumpAt, m.status.Clock.LastJumpDelta),
-		mutedStyle.Render("Local clock agreement does not establish trusted UTC; suspend/resume can resemble a clock jump."),
+		mutedStyle.Render("Peer agreement is untrusted and never verifies UTC; suspect reports cannot be independently identified."),
+		mutedStyle.Render("Peer offsets do not affect TLS, Invite expiry, authorization, or system time."),
+		mutedStyle.Render("Network delay asymmetry contributes at least half path RTT to uncertainty."),
 		headingStyle.Render("TECHNICAL DETAILS · READ ONLY"),
 		"Port Mapping · "+portMappingLabel(m.settings.PortMappingMode)+" · restart required",
 		"LAN Discovery · "+enabledLabel(m.settings.EnableLANDiscovery)+" · restart required",
@@ -3940,6 +3948,8 @@ func formatEvent(at time.Time, event node.Event) string {
 		}
 	case "clock-discontinuity-detected":
 		label = "Clock discontinuity detected · " + event.ConnectionDetail
+	case "clock-peer-state-changed":
+		label = "Peer time estimate changed · " + event.ConnectionDetail
 	case "reachability-subscription-failed":
 		label = "Reachability updates unavailable"
 	case "network-changed":
