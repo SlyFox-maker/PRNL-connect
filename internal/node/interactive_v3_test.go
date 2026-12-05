@@ -38,6 +38,27 @@ func TestInteractiveV3ObservationIdentityIsStableAndBounded(t *testing.T) {
 	}
 }
 
+func TestInteractiveV3SessionViewReportsCheckLifecycle(t *testing.T) {
+	n := &Node{}
+	entry := &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: "check-lifecycle", State: "session authenticated"},
+		v3:   &interactiveV3Session{checksRunning: true},
+	}
+
+	n.interactiveMu.Lock()
+	active := n.sessionViewLocked(entry, time.Now())
+	entry.v3.checksRunning = false
+	idle := n.sessionViewLocked(entry, time.Now())
+	n.interactiveMu.Unlock()
+
+	if !active.ChecksRunning {
+		t.Fatal("session snapshot hid an active v3 connectivity-check worker")
+	}
+	if idle.ChecksRunning {
+		t.Fatal("session snapshot reported a finished v3 connectivity-check worker as active")
+	}
+}
+
 func TestInteractiveV3ObservationIdentityCanonicalization(t *testing.T) {
 	n := &Node{}
 	base := invite.InviteCandidate{Multiaddr: "/ip4/192.0.2.1/udp/1000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed-unverified", ObservedAt: 1000, ExpiresAt: 2000, NetworkEpoch: 4, SocketGeneration: 2}

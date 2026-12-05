@@ -168,6 +168,7 @@ type InteractiveSession struct {
 	Transport           string    `json:"transport,omitempty"`
 	FailureStage        string    `json:"failure_stage,omitempty"`
 	NativeDialBackoff   bool      `json:"native_dial_backoff,omitempty"`
+	ChecksRunning       bool      `json:"checks_running"`
 	ControlValidated    bool      `json:"control_validated,omitempty"`
 	PingRTTMillis       int64     `json:"ping_rtt_ms,omitempty"`
 	LastError           string    `json:"last_error,omitempty"`

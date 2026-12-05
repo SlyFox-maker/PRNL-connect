@@ -383,6 +383,19 @@ def wait_v3_state(h: ResearchHarness, profile: str, session_id: str, wanted: str
                        "v3_state_timeout")
 
 
+def wait_v3_checks_idle(h: ResearchHarness, profile: str, session_id: str,
+                        timeout: float = 10.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = v3_session(h, profile, session_id)
+        core_session = field(current, "session", {}) or {}
+        if not field(core_session, "checks_running", False):
+            return current
+        time.sleep(0.1)
+    raise HarnessError("v3 session remained in its bounded connectivity-check worker after authentication",
+                       "v3_checks_not_idle")
+
+
 def wait_v3_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                          session_profile: str, session_id: str,
                          timeout: float = 45.0) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -491,6 +504,7 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dic
             # Candidate Update is sent through the already authenticated Core
             # path. Import creates a pending action; only explicit approval
             # can start checks for the updated set.
+            wait_v3_checks_idle(h, responder, session_id)
             h.cli(responder, ["invite", "update", "v3", "send", session_id], timeout=20)
             pending_update = wait_v3_state(h, initiator, session_id,
                                            "candidate update awaiting local consent", 15)
