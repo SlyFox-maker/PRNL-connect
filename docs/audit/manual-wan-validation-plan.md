@@ -1,6 +1,6 @@
 # План ручной WAN-валидации Connectivity Core
 
-План подготовлен, эксперименты не проводились. Он не разрешает SSH, удалённые изменения или сетевые настройки. Выполнять отдельным согласованным заданием после выбора одинакового checkpoint и получения согласия владельцев тестовых машин.
+План подготовлен, эксперименты в рамках этого плана не проводились. Он не разрешает SSH, удалённые изменения или сетевые настройки. Выполнять отдельным согласованным заданием после выбора одного итогового checkpoint и получения согласия владельцев тестовых машин. Сборки Arch, Windows и Ubuntu должны быть привязаны к одному и тому же `git rev-parse HEAD`; кросс-сборка не заменяет запуск на физической Windows.
 
 ## 1. Топология и матрица
 
@@ -96,3 +96,146 @@
 | Scenario | Result | Commit/build | Authenticated expected Peer ID | Actual path/transport | Control | Ping both ways | Chat both ways | Invite proof/update | Recovery | Diagnostics attached | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | A-01…W-06 | NOT RUN | — | — | — | — | — | — | — | — | — | План, не результат |
+
+## 8. Воспроизводимые команды для ручного прогона
+
+Команды ниже используют production Automation CLI и профильный IPC. Сначала один раз создайте изолированные исследовательские профили через Startup Wizard; не указывайте существующие пользовательские профили. Примеры обозначают профили `arch-lab`, `windows-lab` и `ubuntu-lab`. Запишите итоговый commit и соберите/получите каждый бинарник именно из него. Не переносите профили или identity между машинами.
+
+### 8.1 Сборка и запуск
+
+Arch Linux и PRNL Ubuntu используют один Linux amd64 бинарник, собранный из выбранного checkpoint. Создайте уникальный приватный каталог исследования, чтобы не перезаписать старый бинарник и не оставить token-файлы в общем temp:
+
+```sh
+umask 077
+TEST_DIR="$(mktemp -d "$HOME/prnl-wan-test.XXXXXX")"
+```
+
+Перед сборкой проверьте свободное место, RAM, swap, tmpfs и используйте постоянные Go caches по `AGENTS.md`. На Arch:
+
+```sh
+git rev-parse HEAD
+go build -buildvcs=false -o "$TEST_DIR/pornaul-wan-checkpoint" ./cmd/pornaul
+"$TEST_DIR/pornaul-wan-checkpoint"
+```
+
+На Linux-участнике после проверки его `git rev-parse HEAD` и контрольной суммы соответствующего бинарника запустите обычный Startup Wizard тем же task-owned бинарником, если профиль ещё не создан. На Windows используйте EXE, собранный из того же commit, запустите его без аргументов для Startup Wizard и проверьте отображённую версию/commit отдельно.
+
+После создания/выбора профиля откройте отдельный терминал на каждой машине и запустите Core в переднем плане:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" daemon start --profile arch-lab
+```
+
+Для Ubuntu замените имя профиля на `ubuntu-lab`. Для Windows PowerShell:
+
+```powershell
+.\pornaul.exe daemon start --profile windows-lab
+```
+
+`daemon start` занимает этот терминал до остановки; не запускайте второй Core для того же профиля. В другом терминале подтвердите готовность и запишите baseline:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" status --profile arch-lab --json
+"$TEST_DIR/pornaul-wan-checkpoint" connections --profile arch-lab --json
+"$TEST_DIR/pornaul-wan-checkpoint" diagnostics --profile arch-lab --json
+```
+
+Для PowerShell используйте `& .\pornaul.exe status --profile windows-lab --json` и аналогично для остальных команд. Перед каждым экспериментом убедитесь по `status`/`connections`, что тестируемая пара ещё не соединена; дождитесь инициализации сетевого monitor и активных listeners. Адреса/Peer ID в локальных diagnostics являются чувствительными данными: сохраняйте исходный JSON только в приватной папке исследования, а перед отправкой отчёта редактируйте адреса, Peer ID, домашние пути и другие идентификаторы. Никогда не сохраняйте Invite/Accept/Confirm/Update URI в diagnostics или общий отчёт.
+
+Настройте параметры каждого профиля одинаково через Startup/Settings до старта Core и явно запишите фактические значения. Для изоляции direct-пути выключите Relay и Port Mapping; российские External STUN providers запретите. Внешний STUN либо отключите, либо задайте одинаковую разрешённую политику на обоих узлах и запишите request counter. Не меняйте firewall, роутер, системные маршруты или службы. Для проверок, где нужен relay fallback, используйте отдельную строку матрицы и заранее укажите контролируемый Relay.
+
+### 8.2 Обычный Connect в обоих направлениях
+
+Обычный Connect проверяет сохранённый/импортированный peer hint. Участник должен уже знать Peer ID и пригодный адрес целевого участника по штатному Startup Invite, network configuration или сохранённому Registry. Не интерпретируйте получение такого hint как доказательство reachability. Для Arch → Ubuntu:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" connect <UBUNTU_PEER_ID> --profile arch-lab --timeout 90s --json
+"$TEST_DIR/pornaul-wan-checkpoint" wait peer-connected <UBUNTU_PEER_ID> --profile arch-lab --timeout 90s --json
+"$TEST_DIR/pornaul-wan-checkpoint" ping <UBUNTU_PEER_ID> --profile arch-lab --json
+"$TEST_DIR/pornaul-wan-checkpoint" connections --profile arch-lab --json
+```
+
+Затем выполните обратный Connect с Ubuntu к `<ARCH_PEER_ID>` теми же командами и `--profile ubuntu-lab`. Для Windows используйте те же аргументы через `& .\pornaul.exe`. Если peer hint не получен штатным приглашением или сохранённым Registry, отметьте обычный Connect как `NOT RUN`; не подставляйте выдуманный или локально недоступный адрес.
+
+### 8.3 Interactive Invite v2 — два обмена и условное обновление
+
+Выполняйте шаги в обратном направлении, меняя роли инициатора и ответчика и имена файлов. Файл с токеном передавайте только адресату по выбранному пользователем out-of-band каналу. На узле инициатора создайте Invite:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab invite create v2 --output "$TEST_DIR/a-to-r-v2-invite.txt" --json
+```
+
+На ответчике импортируйте и явно примите Invite:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile ubuntu-lab invite accept --input "$TEST_DIR/a-to-r-v2-invite.txt" --output "$TEST_DIR/a-to-r-v2-accept.txt" --json
+```
+
+Верните полный Accept инициатору. Инициатор импортирует его и начинает ограниченные connectivity checks:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab invite connect --input "$TEST_DIR/a-to-r-v2-accept.txt" --timeout 90s --output "$TEST_DIR/a-to-r-v2-update.txt" --json
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab session status --json
+```
+
+Если был сгенерирован подписанный Candidate Update, передайте созданный файл ответчику и примените его (импорт запускает штатные ограниченные checks):
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile ubuntu-lab invite update --input "$TEST_DIR/a-to-r-v2-update.txt" --json
+"$TEST_DIR/pornaul-wan-checkpoint" --profile ubuntu-lab session status --json
+```
+
+Путь `--output` создаётся эксклюзивно и не перезаписывает файл; при отсутствии токена файл может не появиться. Если штатный ответ сообщает, что update не создавался, не передавайте пустой или старый файл. Не изменяйте исходный URI и не продлевайте его TTL. После сессии проверьте `connections`, `ping` и `diagnostics` обеих сторон. Для направления Ubuntu → Arch замените профили/Peer ID и используйте новые имена файлов.
+
+### 8.4 Interactive Invite v3 — оба направления
+
+Узнайте точный Peer ID адресата из его локального `status --json`; создайте v3 Invite с pinning этого ожидаемого ID. На Arch:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab invite create v3 <UBUNTU_PEER_ID> --output "$TEST_DIR/a-to-r-v3-invite.txt" --json
+```
+
+На Ubuntu импортируйте Invite и явно примите его; запишите session ID из структурированного ответа:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile ubuntu-lab invite import v3 --input "$TEST_DIR/a-to-r-v3-invite.txt" --json
+"$TEST_DIR/pornaul-wan-checkpoint" --profile ubuntu-lab invite accept v3 <SESSION_ID> --timeout 90s --output "$TEST_DIR/a-to-r-v3-accept.txt" --json
+```
+
+Передайте Accept инициатору. На Arch:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab invite import-accept v3 --input "$TEST_DIR/a-to-r-v3-accept.txt" --timeout 90s --json
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab session status v3 --json
+```
+
+При создании неприкреплённого Invite (без ожидаемого Peer ID) после импорта Accept сначала сравните показанный responder ID с адресатом, затем выполните точное явное подтверждение:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab invite confirm-responder v3 <SESSION_ID> <EXACT_UBUNTU_PEER_ID> --timeout 90s --json
+```
+
+Candidate Update v3 требует явного согласия получателя перед dial. Если статус на одной стороне требует свежего Update, на этой стороне создайте его и сохраните в новый файл; передайте адресату, импортируйте без запуска, затем отдельно одобрите на стороне-получателе:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" --profile arch-lab invite update v3 create <SESSION_ID> --output "$TEST_DIR/a-to-r-v3-update.txt" --json
+"$TEST_DIR/pornaul-wan-checkpoint" --profile ubuntu-lab invite update v3 import --input "$TEST_DIR/a-to-r-v3-update.txt" --json
+"$TEST_DIR/pornaul-wan-checkpoint" --profile ubuntu-lab invite update v3 approve <SESSION_ID> --timeout 90s --json
+```
+
+Стороны и профили в командах следует поменять, если обновление создаёт Ubuntu. Отражайте каждый handoff и sequence в журнале. Для направления Ubuntu → Arch поменяйте узлы/файлы и создайте совершенно новую сессию. Не используйте приглашение повторно как доказательство свежести.
+
+### 8.5 Завершение, diagnostics и критерии
+
+Для каждой пары выполните `status`, `connections`, `diagnostics`, `events`, затем Ping в обоих направлениях. Зафиксируйте фактически сообщённый active endpoint/transport и connection type; если Snapshot не даёт поля — укажите `unknown`, не выводите их из candidate списка. Снимите после-тестовый STUN request counter и connection baseline.
+
+Останавливайте только Core, запущенные для этого сценария:
+
+```sh
+"$TEST_DIR/pornaul-wan-checkpoint" daemon stop --profile arch-lab
+"$TEST_DIR/pornaul-wan-checkpoint" daemon stop --profile ubuntu-lab
+```
+
+В PowerShell используйте `& .\pornaul.exe daemon stop --profile windows-lab`. Убедитесь через `daemon status` и проверку каталогов профиля, что IPC и identity lock освобождены; не удаляйте существующие профили и их данные. При неудаче сохраняйте полный текст локально, но в общем отчёте используйте безопасную категорию причины и редактируйте идентификаторы.
+
+`PASS` требует подтверждённой аутентификации именно ожидаемого Peer ID, установленного connection path, Control synchronization и Ping в обе стороны. Direct/Relay, транспорт, IP family, latency и внешние STUN запросы фиксируются отдельно. Candidate, Invite acceptance, STUN observation, запуск dial или связь с посредником сами по себе не являются PASS для initiator↔responder. Неуспешный эксперимент не превращается в PASS после последующего соединения с третьим участником; указывайте `FAIL` или `INCONCLUSIVE` с причиной.

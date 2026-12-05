@@ -9,7 +9,7 @@ import (
 )
 
 func TestLocalAPISocketPermissionsAreOwnerOnly(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortLocalAPITestDir(t)
 	server, err := Listen(dir, func(context.Context, Request) Response { return Response{OK: true} })
 	if err != nil {
 		t.Fatal(err)

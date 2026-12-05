@@ -35,7 +35,15 @@
 - Keep public APIs small and focused on current requirements.
 - Add tests for identity persistence, configuration, node startup and shutdown, peer discovery, direct connectivity, and Ping when those areas change.
 - Tests that save settings, identities, registries, or profiles must redirect the platform user-config directory to a test-owned temporary directory. Never let automated tests read or modify production profiles.
-- Run `gofmt` on Go files and `go test ./...` before submitting changes.
+- Run `gofmt` on changed Go files. Choose validation by risk and scope; do not rerun the full suite after every small change:
+  - Documentation-only changes: `git diff --check` and the required Graphify freshness/update workflow.
+  - Small, local behavior changes: the focused regression test(s) for the changed behavior.
+  - Component changes: tests for the affected package(s).
+  - New or changed concurrent shared state: targeted Race Detector tests covering the changed lifecycle and synchronization.
+  - Cross-component lifecycle or IPC changes: bounded integration tests through the production API/IPC path.
+  - Security, identity, or protocol changes: targeted security/replay/freshness regressions for the affected invariants.
+  - Architecture acceptance or release gates: full `go test -p 1 ./... -count=1`, `go vet -p 1 ./...`, relevant Race/integration checks, and required platform cross-builds, subject to the resource limits below.
+  Record the exact commands and results. Reuse passing evidence only when it applies to the exact unchanged code; never present cached or historical evidence as a new run.
 - Do not implement features outside the currently authorized stage. VPN/SOCKS5, public REST APIs, GUI, Android integration, PCP, and later roadmap work require separate tasks.
 - Keep the profile-local control API in `internal/localapi`: Linux Unix Domain Sockets and Windows Named Pipes only; never bind a public network listener. Scope each endpoint to one named profile and its single already-running Core instance.
 - Require private local endpoint permissions, a versioned bounded JSON protocol, finite request deadlines, a small concurrent request limit, and a per-profile rate limit. Do not log request payloads, invite tokens, credentials, or private key material.

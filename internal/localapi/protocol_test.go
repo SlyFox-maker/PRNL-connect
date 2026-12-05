@@ -11,8 +11,8 @@ import (
 )
 
 func TestLocalAPIRequestResponseAndProfileIsolation(t *testing.T) {
-	first := t.TempDir()
-	second := t.TempDir()
+	first := shortLocalAPITestDir(t)
+	second := shortLocalAPITestDir(t)
 	server, err := Listen(first, func(_ context.Context, req Request) Response {
 		return Response{OK: true, Data: map[string]string{"command": req.Command, "input": req.Input}}
 	})
@@ -51,7 +51,7 @@ func TestLocalAPIRequestResponseAndProfileIsolation(t *testing.T) {
 }
 
 func TestLocalAPIRejectsConcurrentProfileListener(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortLocalAPITestDir(t)
 	first, err := Listen(dir, func(context.Context, Request) Response { return Response{OK: true} })
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +60,22 @@ func TestLocalAPIRejectsConcurrentProfileListener(t *testing.T) {
 	if _, err := Listen(dir, func(context.Context, Request) Response { return Response{OK: true} }); err == nil {
 		t.Fatal("second listener for one profile was accepted")
 	}
+}
+
+// shortLocalAPITestDir keeps Unix socket paths below sockaddr_un's pathname
+// limit even when the Go test runner's default TempDir includes a long test name.
+func shortLocalAPITestDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "prnl-api-")
+	if err != nil {
+		t.Fatalf("create short local API test directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove local API test directory: %v", err)
+		}
+	})
+	return dir
 }
 
 func TestLocalAPIRateLimitIsBoundedAndResets(t *testing.T) {
