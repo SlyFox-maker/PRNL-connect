@@ -426,6 +426,30 @@ func TestReadAutomationInputRejectsMultipleLineEndingsWithoutNormalizing(t *test
 	}
 }
 
+func TestReadAutomationInputNormalizesOneWrappedInvitationURI(t *testing.T) {
+	token := "prnlconnect://session/v3/accept/Ab9_-Ab9_-Ab9_-"
+	path := filepath.Join(t.TempDir(), "wrapped-invite.txt")
+	wrapped := strings.ReplaceAll(token, "Ab9", "Ab\r\n 9")
+	if err := os.WriteFile(path, []byte(wrapped+"\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readAutomationInput(path, nil)
+	if err != nil || got != token {
+		t.Fatalf("wrapped input changed or was rejected: equal=%t err=%v", got == token, err)
+	}
+
+	if _, err := readAutomationInput("", []string{token, token}); err == nil {
+		t.Fatal("multiple invitation tokens were accepted as one token")
+	}
+	oversized := filepath.Join(t.TempDir(), "oversized.txt")
+	if err := os.WriteFile(oversized, []byte(token+strings.Repeat(" ", invite.InvitationTextMaxBytes)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readAutomationInput(oversized, nil); err == nil {
+		t.Fatal("oversized raw input was normalized before its bound was enforced")
+	}
+}
+
 func TestAutomationRawOutputWritesCompleteTokenToStdout(t *testing.T) {
 	token := "prnlconnect://session/v2/candidate-update/" + strings.Repeat("A", 4096)
 	path := filepath.Join(t.TempDir(), "captured-stdout.txt")

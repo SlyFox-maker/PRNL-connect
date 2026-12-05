@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,11 +92,49 @@ func TestPasteMessagePreservesLongUnicodeInviteInput(t *testing.T) {
 	}
 }
 
-func TestReadInvitationFilePreservesURIBytesAndOnlyRemovesFinalLineEnding(t *testing.T) {
+func TestPasteMessageNormalizesWrappedInvitationAndRejectsCommandInjection(t *testing.T) {
+	core := &interactiveInviteV3FakeCore{fakeCore: testCore(testPeerID(t)), responder: testPeerID(t)}
+	m := newModel(context.Background(), core, "test")
+	m.commandMode = true
+	token := "prnlconnect://session/v3/accept/Ab9_-Ab9_-Ab9_-"
+	cut := strings.LastIndex(token, "-") + 1
+	wrapped := "connect " + token[:cut] + "\r\n\t" + token[cut:] + "\r\n"
+	updated, _ := m.Update(tea.PasteMsg{Content: wrapped})
+	m = updated.(model)
+	if got := m.input.String(); got != "connect "+token {
+		t.Fatalf("wrapped invitation paste changed URI bytes: got %q, want %q", got, "connect "+token)
+	}
+
+	m.input.Set("")
+	updated, _ = m.Update(tea.PasteMsg{Content: "status\nhelp"})
+	m = updated.(model)
+	if m.input.String() != "" || !strings.Contains(strings.Join(m.output, "\n"), "multiline commands are not executed") {
+		t.Fatal("ordinary multiline command was not rejected")
+	}
+
+	m.input.Set("")
+	updated, _ = m.Update(tea.PasteMsg{Content: "connect " + token + "\nhelp"})
+	m = updated.(model)
+	if got := m.input.String(); got != "connect "+token+"help" {
+		t.Fatalf("wrapped trailing text was split into a second command instead of remaining in one token: %q", got)
+	}
+	updated, cmd := m.Update(press(tea.KeyEnter, ""))
+	m = updated.(model)
+	if cmd == nil {
+		t.Fatal("wrapped token was split or rejected before the existing Core parser")
+	}
+	result, ok := cmd().(interactiveSessionResultMsg)
+	if !ok || result.operation != "interactive-v3-connect-accept" || len(core.importedAccept) != 1 || core.importedAccept[0] != token+"help" || strings.Contains(strings.Join(m.output, "\n"), "› help") {
+		t.Fatal("paste suffix was not kept inside a single token/dispatch: result=" + fmt.Sprintf("%#v", result))
+	}
+}
+
+func TestReadInvitationFileNormalizesOnlyRecognizedWrappedURI(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "invitation-测试.txt")
 	token := "prnlconnect://session/v2/candidate-update/" + strings.Repeat("A", 2048)
-	if err := os.WriteFile(path, []byte(token+"\r\n"), 0o600); err != nil {
+	wrapped := strings.ReplaceAll(token, "A", "A\r\n \t")
+	if err := os.WriteFile(path, []byte(wrapped+"\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readInvitationTokenFile(path)
@@ -106,7 +145,7 @@ func TestReadInvitationFilePreservesURIBytesAndOnlyRemovesFinalLineEnding(t *tes
 		t.Fatal(err)
 	}
 	if _, err := readInvitationTokenFile(path); err == nil {
-		t.Fatal("wrapped invitation was silently normalized")
+		t.Fatal("non-URI wrapped text was accepted")
 	}
 	if err := os.WriteFile(path, []byte(token+"\n\n"), 0o600); err != nil {
 		t.Fatal(err)

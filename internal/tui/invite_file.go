@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +11,7 @@ import (
 	"github.com/pornaul/pornaul/internal/invite"
 )
 
-const invitationFileMaxBytes = invite.InteractiveSessionMaxBytes
+const invitationFileMaxBytes = invite.InvitationTextMaxBytes
 
 func readInvitationTokenFile(path string) (string, error) {
 	path = strings.TrimSpace(path)
@@ -35,16 +34,9 @@ func readInvitationTokenFile(path string) (string, error) {
 	if !utf8.Valid(data) {
 		return "", fmt.Errorf("invitation file is not valid UTF-8")
 	}
-	// The exporter writes one final line feed. Remove only that framing byte;
-	// do not normalize, unwrap, or otherwise change the signed URI.
-	if bytes.HasSuffix(data, []byte("\r\n")) {
-		data = bytes.TrimSuffix(data, []byte("\r\n"))
-	} else {
-		data = bytes.TrimSuffix(data, []byte("\n"))
-	}
-	value := string(data)
-	if value == "" || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\r\n") {
-		return "", fmt.Errorf("invitation file must contain one complete URI on a single line")
+	value, err := invite.NormalizeInvitationText(string(data))
+	if err != nil {
+		return "", fmt.Errorf("invitation file must contain one supported complete URI: %w", err)
 	}
 	return value, nil
 }

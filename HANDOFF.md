@@ -1,5 +1,18 @@
 # PRNL CONNECT Handoff
 
+## Current task — Unified Invitation UX & User Guide (2026-12-05)
+
+- Work is isolated on `fix/unified-invitation-ux`, based on accepted checkpoint `e4b4e6a2e7705aab8b12486971a2450feb7dfebf`. This local task is not merged or pushed; stop after the checkpoint and wait for review.
+- In the TUI, `invite v3` now means a one-way invitation over the existing signed Advanced Invite v2 format. It does not add a wire version. `invite interactive-v3` remains the distinct two-party signed session flow. The Automation CLI keeps its existing explicit `invite create v3` meaning.
+- TUI `connect <URI>` and generic `invite import <URI|path>` route supported multiaddresses/Connect Link, Advanced Invite, Interactive v1/v2/v3, Accept/Confirm, and Candidate Updates through existing handlers. Interactive v1/v2 Invite consent now has a review panel; v2 Candidate Update review labels sender as an unverified claim, and the existing Core verifies signature/transcript/sequence/freshness before dialing. No protocol, Core connectivity policy, dependency, or authentication rule changed.
+- Shared invitation normalization bounds raw input before handling line wraps, accepts only ASCII formatting whitespace inside recognized encoded URI values plus one final LF/CRLF, and leaves decoded/signed data untouched. Multiple tokens, ordinary multiline commands, URI structure breaks, outside whitespace, and oversized input fail closed. TUI paste, file import, and Automation CLI share this policy; Automation CLI remains an explicit IPC API rather than a TUI `connect <URI>` command.
+- Root guides are `INVITE_GUIDE.md` and `INVITE_GUIDE.ru.md`; README and `docs/audit/manual-wan-validation-plan.md` describe the current commands. Existing signed parsers remain the semantic and signature authority.
+- Targeted package tests passed for `internal/invite`, `internal/tui`, and `cmd/pornaul` with `-count=1`; targeted `go vet -p 1` passed for the same packages. The TUI integration uses actual Bubble Tea Update dispatch and independent local Cores for Interactive v3, Control, Ping, Chat and session proof paths. No concurrent Core state was added, so no Race Detector run was indicated.
+- Linux and Windows amd64 `CGO_ENABLED=0` builds succeeded sequentially: `dist/pornaul-unified-invitation-ux-linux-amd64` (43,495,812 bytes, SHA-256 `d3248b7ac7da2c51f502b48565ae0ad19b1eb38260fd053a487c7f11d82f84a4`) and `dist/pornaul-unified-invitation-ux-windows-amd64.exe` (43,808,256 bytes, SHA-256 `11a81262777235b1639295ab210c9f2e21126516aa0efbe3007c1cf37d06a5e1`). The Windows cross-build is PE32+ AMD64 console and imports only `kernel32.dll`; it is not physical Windows runtime validation. Build outputs are ignored by Git.
+- Graphify was refreshed from the current 256-file allowlist: 3,857 nodes, 10,711 edges, 191 communities; `graphify-out/graph.html` is 4,417,240 bytes and freshness is `CURRENT`. Generated artifacts remain ignored.
+- No WAN, SSH, PTY, physical clipboard, Windows runtime, full Go suite, merge, or push was performed. The local task checkpoint is ready for review; do not merge or push before acceptance.
+- Do not claim physical clipboard, native Windows, WAN, or Online Proof receipt validation from local model tests. Existing release and architecture limitations remain.
+
 ## Current checkpoint — Connectivity Core remediation final validation
 
 - Work is on `feature/connectivity-core-remediation`. Final source checkpoint before this documentation update: `76bc33f002f1486c70fa34f8b0acb5907873b33b`; AUD-01 (`cbab386`), AUD-02 (`d445bc2`) and KI-19 (`a16c796`) are included. This task authorizes fast-forward merge to `main` and normal push only after every final gate passes.

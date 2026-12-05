@@ -1057,38 +1057,49 @@ func readChatInput(input, message string, messageSet bool) (string, error) {
 
 func readAutomationInput(input string, positional []string) (string, error) {
 	if input == "" && len(positional) > 0 {
-		return strings.TrimSpace(strings.Join(positional, " ")), nil
+		value := strings.Join(positional, " ")
+		if len(value) > invite.InvitationTextMaxBytes {
+			return "", fmt.Errorf("input token exceeds %d bytes", invite.InvitationTextMaxBytes)
+		}
+		if strings.Contains(strings.ToLower(value), "prnlconnect://") {
+			return invite.NormalizeInvitationText(value)
+		}
+		return strings.TrimSpace(value), nil
 	}
 	if input == "" {
 		return "", errors.New("provide a token directly, with --input FILE, or with --input -")
 	}
 	var reader io.Reader
 	if input == "-" {
-		reader = io.LimitReader(os.Stdin, invite.InteractiveSessionMaxBytes+1)
+		reader = io.LimitReader(os.Stdin, invite.InvitationTextMaxBytes+1)
 	} else {
 		file, err := os.Open(input)
 		if err != nil {
 			return "", fmt.Errorf("open token input: %w", err)
 		}
 		defer file.Close()
-		reader = io.LimitReader(file, invite.InteractiveSessionMaxBytes+1)
+		reader = io.LimitReader(file, invite.InvitationTextMaxBytes+1)
 	}
 	data, err := io.ReadAll(reader)
 	if err != nil {
 		return "", err
 	}
-	if len(data) > invite.InteractiveSessionMaxBytes {
-		return "", fmt.Errorf("input token exceeds %d bytes", invite.InteractiveSessionMaxBytes)
+	if len(data) > invite.InvitationTextMaxBytes {
+		return "", fmt.Errorf("input token exceeds %d bytes", invite.InvitationTextMaxBytes)
 	}
 	if !utf8.Valid(data) {
 		return "", errors.New("input token is not valid UTF-8")
+	}
+	value := string(data)
+	if strings.Contains(strings.ToLower(value), "prnlconnect://") {
+		return invite.NormalizeInvitationText(value)
 	}
 	if bytes.HasSuffix(data, []byte("\r\n")) {
 		data = bytes.TrimSuffix(data, []byte("\r\n"))
 	} else {
 		data = bytes.TrimSuffix(data, []byte("\n"))
 	}
-	value := string(data)
+	value = string(data)
 	if value == "" {
 		return "", errors.New("input token is empty")
 	}

@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -71,6 +73,17 @@ type candidateUpdateFakeCore struct {
 	*fakeCore
 	token        string
 	refreshedIDs []string
+}
+
+type legacyCandidateUpdateFakeCore struct {
+	*fakeCore
+	applied []string
+	err     error
+}
+
+func (f *legacyCandidateUpdateFakeCore) ApplyInteractiveCandidateUpdateV2(raw string) (invite.InteractiveSession, error) {
+	f.applied = append(f.applied, raw)
+	return invite.InteractiveSession{}, f.err
 }
 
 type interactiveInviteV2FakeCore struct {
@@ -1151,6 +1164,162 @@ func TestInteractiveInviteV2TUIUsesTwoExchangeWorkflow(t *testing.T) {
 	}
 }
 
+func TestUniversalConnectReviewsLegacyInteractiveInvitesBeforeCreatingAccept(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			localID := testPeerID(t)
+			signerID, token := signedInteractiveInviteForTUI(t, version)
+			if version == 1 {
+				legacy := &interactiveInviteFakeCore{fakeCore: testCore(localID), acceptURI: "prnlconnect://session/v1/accept/response"}
+				m := newModel(context.Background(), legacy, "0.5.17")
+				m.input.Set("connect " + token)
+				if cmd := m.submit(); cmd != nil || m.pendingInvitationReview == nil || len(legacy.accepted) != 0 {
+					t.Fatal("v1 Invite did not wait for explicit user review")
+				}
+				if !strings.Contains(m.View().Content, signerID.String()) {
+					t.Fatal("v1 review did not display the signed initiator Peer ID")
+				}
+				if cmd := sendKey(&m, press(tea.KeyEscape, "")); cmd != nil || len(legacy.accepted) != 0 {
+					t.Fatal("declining v1 Invite created a signed Accept")
+				}
+
+				m.input.Set("connect " + token)
+				m.submit()
+				cmd := sendKey(&m, press('y', "y"))
+				if cmd == nil {
+					t.Fatal("Y did not accept the v1 Invite")
+				}
+				if result, ok := cmd().(inviteCreateResultMsg); !ok || result.err != nil || len(legacy.accepted) != 1 || legacy.accepted[0] != token {
+					t.Fatal("explicitly accepting v1 Invite did not invoke the existing Core API")
+				}
+			} else {
+				legacy := &interactiveInviteV2FakeCore{interactiveInviteFakeCore: &interactiveInviteFakeCore{fakeCore: testCore(localID)}, acceptURI: "prnlconnect://session/v2/accept/response"}
+				m := newModel(context.Background(), legacy, "0.5.17")
+				m.input.Set("connect " + token)
+				if cmd := m.submit(); cmd != nil || m.pendingInvitationReview == nil || len(legacy.acceptedV2) != 0 {
+					t.Fatal("v2 Invite did not wait for explicit user review")
+				}
+				if !strings.Contains(m.View().Content, signerID.String()) {
+					t.Fatal("v2 review did not display the signed initiator Peer ID")
+				}
+				cmd := sendKey(&m, press('y', "y"))
+				if cmd == nil {
+					t.Fatal("Y did not accept the v2 Invite")
+				}
+				if result, ok := cmd().(inviteCreateResultMsg); !ok || result.err != nil || len(legacy.acceptedV2) != 1 || legacy.acceptedV2[0] != token {
+					t.Fatal("explicitly accepting v2 Invite did not invoke the existing Core API")
+				}
+			}
+		})
+	}
+}
+
+func signedInteractiveInviteForTUI(t *testing.T, version int) (peer.ID, string) {
+	t.Helper()
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	candidate := config.InviteCandidate{
+		Multiaddr: "/ip4/8.8.8.8/tcp/4101/p2p/" + id.String(), Transport: "tcp", Family: "ipv4",
+		Source: "listener", Claim: "observed-unverified", ObservedAt: now.UnixMilli(), ExpiresAt: now.Add(config.AdvancedInviteLifetime).UnixMilli(),
+	}
+	advanced, err := config.NewAdvancedInvite(key, "test", []string{"/pornaul/control/1.0.0"}, []string{"tcp"}, []string{}, []string{}, 1, []config.InviteCandidate{candidate}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version == 1 {
+		value, err := invite.NewInteractiveInvite(key, advanced, 1, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uri, err := invite.FormatInteractiveInviteURI(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, uri
+	}
+	value, err := invite.NewInteractiveInviteV2(key, advanced, 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri, err := invite.FormatInteractiveInviteV2URI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, uri
+}
+
+func TestUniversalConnectReviewsV2CandidateUpdateBeforeCoreApplication(t *testing.T) {
+	sender := testPeerID(t)
+	update := invite.InteractiveCandidateUpdateV2{
+		SchemaVersion: invite.InteractiveSessionV2Schema,
+		SessionID:     "0123456789abcdef0123456789abcdef",
+		Sender:        sender.String(),
+		ExpiresAt:     time.Now().Add(time.Minute).UnixMilli(),
+	}
+	body, err := json.Marshal(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := "prnlconnect://session/v2/candidate-update/" + base64.RawURLEncoding.EncodeToString(body)
+	core := &legacyCandidateUpdateFakeCore{fakeCore: testCore(testPeerID(t)), err: errors.New("signature invalid")}
+	m := newModel(context.Background(), core, "0.5.17")
+	m.input.Set("connect " + token)
+	if cmd := m.submit(); cmd != nil || m.pendingInvitationReview == nil || len(core.applied) != 0 {
+		t.Fatal("Candidate Update was applied before local review")
+	}
+	view := m.View().Content
+	if !strings.Contains(view, "CANDIDATE UPDATE REVIEW") || !strings.Contains(view, "unverified claim") || !strings.Contains(view, sender.String()) {
+		t.Fatalf("Candidate Update review did not label its unverified sender claim: %s", view)
+	}
+	if cmd := sendKey(&m, press(tea.KeyEscape, "")); cmd != nil || len(core.applied) != 0 {
+		t.Fatal("declined Candidate Update reached the Core")
+	}
+
+	m.input.Set("connect " + token)
+	m.submit()
+	cmd := sendKey(&m, press('y', "y"))
+	if cmd == nil {
+		t.Fatal("Y did not submit the approved Candidate Update to the existing Core")
+	}
+	if result, ok := cmd().(interactiveSessionResultMsg); !ok || result.err == nil || len(core.applied) != 1 || core.applied[0] != token {
+		t.Fatalf("approved Candidate Update did not reach existing Core validation: %#v", result)
+	}
+}
+
+func TestUniversalConnectDeclineCancelsV3InviteWithoutAcceptOrDial(t *testing.T) {
+	core := &interactiveInviteV3FakeCore{
+		fakeCore: testCore(testPeerID(t)), responder: testPeerID(t),
+		createdToken: "prnlconnect://session/v3/invite/unused",
+		acceptToken:  "prnlconnect://session/v3/accept/unused",
+	}
+	m := newModel(context.Background(), core, "0.5.17")
+	token := "prnlconnect://session/v3/invite/declined-token"
+	m.input.Set("connect " + token)
+	command := m.submit()
+	if command == nil {
+		t.Fatal("connect did not route the v3 Invite to Core validation")
+	}
+	result, ok := command().(interactiveSessionResultMsg)
+	if !ok || result.err != nil {
+		t.Fatalf("v3 Invite validation failed before review: %#v", result)
+	}
+	updated, _ := m.Update(result)
+	m = updated.(model)
+	if m.pendingInvitationReview == nil {
+		t.Fatal("v3 Invite did not open the explicit review panel")
+	}
+	if command := sendKey(&m, press(tea.KeyEscape, "")); command != nil || len(core.accepted) != 0 || !slices.Equal(core.cancelled, []string{"v3-session"}) {
+		t.Fatalf("declined v3 Invite was not cancelled cleanly: accepts=%v cancelled=%v", core.accepted, core.cancelled)
+	}
+}
+
 func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) {
 	localID, responder := testPeerID(t), testPeerID(t)
 	core := &interactiveInviteV3FakeCore{
@@ -1162,7 +1331,7 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 	m := newModel(context.Background(), core, "0.5.17.5.3")
 	m.width, m.height = 100, 30
 	help := strings.Join(m.renderHelp(160), "\n")
-	for _, command := range []string{"invite v3", "invite interactive-v3", "invite import <URI|path>", "confirm-v3", "decline-v3", "update-v3", "status v3"} {
+	for _, command := range []string{"invite interactive-v3", "connect <URI>", "help invite", "help connect", "help session"} {
 		if !strings.Contains(help, command) {
 			t.Fatalf("TUI help omitted v3 command %q", command)
 		}
@@ -1176,7 +1345,7 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 		return cmd
 	}
 
-	cmd := issue("invite v3 " + responder.String())
+	cmd := issue("invite interactive-v3 " + responder.String())
 	created, ok := cmd().(inviteCreateResultMsg)
 	if !ok || created.operation != "interactive-v3-created" || created.token != core.createdToken {
 		t.Fatalf("v3 Invite creation did not use the Core API: %#v", created)
@@ -1225,7 +1394,7 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 	updated, _ = m.Update(importedAccept)
 	m = updated.(model)
 	visible := strings.Join(m.output, "\n")
-	if !strings.Contains(visible, responder.String()) || !strings.Contains(visible, "confirm the displayed exact Peer ID") || strings.Contains(visible, acceptToken) {
+	if !strings.Contains(visible, responder.String()) || !strings.Contains(visible, "verify the exact Peer ID") || strings.Contains(visible, acceptToken) {
 		t.Fatal("unknown responder details or token redaction are incorrect")
 	}
 	cmd = issue("invite confirm-v3 v3-session " + responder.String())
@@ -1279,14 +1448,69 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 	}
 
 	// The human-readable command help must also include v3, not just the ? panel.
-	if cmd := issue("help"); cmd != nil {
+	if cmd := issue("help invite"); cmd != nil {
 		t.Fatal("help unexpectedly started a background operation")
 	}
 	visible = strings.Join(m.output, "\n")
-	for _, command := range []string{"invite v3", "invite import <URI|path>", "invite accept-v3", "invite confirm-v3", "invite update-v3"} {
+	for _, command := range []string{"invite v3", "invite interactive-v3", "connect <URI>", "Advanced Invite v2 format"} {
 		if !strings.Contains(visible, command) {
 			t.Fatalf("command help omitted %q: %s", command, visible)
 		}
+	}
+	for _, topic := range []string{"connect", "session"} {
+		m.output = nil
+		if cmd := issue("help " + topic); cmd != nil {
+			t.Fatalf("help %s unexpectedly started a background operation", topic)
+		}
+		if len(m.output) == 0 {
+			t.Fatalf("help %s returned no guidance", topic)
+		}
+	}
+}
+
+func TestOrdinaryInviteV3CreatesAdvancedV2AndConnectRequiresConsent(t *testing.T) {
+	localID, generated, token := makeAdvancedInviteForTUI(t)
+	issuerID, err := peer.Decode(generated.PeerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator := &advancedInviteFakeCore{fakeCore: testCore(localID), generated: generated}
+	modelCreator := newModel(context.Background(), creator, "test")
+	create := issueCommandForTUI(t, &modelCreator, "invite v3")
+	if create == nil {
+		t.Fatal("invite v3 did not start one-way invite creation")
+	}
+	created, ok := create().(inviteCreateResultMsg)
+	if !ok || created.err != nil || created.operation != "ordinary-v3" {
+		t.Fatalf("invite v3 did not use the one-way Advanced Invite path: %#v", created)
+	}
+	updated, copyCmd := modelCreator.Update(created)
+	modelCreator = updated.(model)
+	if copyCmd == nil || !strings.Contains(modelCreator.lastInvitationToken, "prnlconnect://invite/v2/") {
+		t.Fatal("ordinary invite v3 did not retain the existing Advanced Invite v2 wire format")
+	}
+
+	// The recipient reuses the already-signed URI. The existing parser verifies
+	// signature and issuer identity before presenting an explicit review panel.
+	receiverID := testPeerID(t)
+	receiver := &advancedInviteFakeCore{fakeCore: testCore(receiverID), generated: generated}
+	modelReceiver := newModel(context.Background(), receiver, "test")
+	connect := issueCommandForTUI(t, &modelReceiver, "connect "+token)
+	if connect != nil || modelReceiver.pendingInvite == nil {
+		t.Fatal("connect did not stop at the signed-invite consent panel")
+	}
+	view := strings.Join(modelReceiver.renderAdvancedInviteReview(120), "\n")
+	if !strings.Contains(view, issuerID.String()) || len(receiver.imported) != 0 || len(receiver.connects) != 0 {
+		t.Fatal("invite review did not show the full signer identity or started network work early")
+	}
+	updated, dial := modelReceiver.Update(press('y', "y"))
+	modelReceiver = updated.(model)
+	if dial == nil {
+		t.Fatal("explicit Y did not authorize the reviewed one-way invite")
+	}
+	result, ok := dial().(advancedInviteConnectResultMsg)
+	if !ok || result.err != nil || result.peerID != issuerID || len(receiver.imported) != 1 || len(receiver.connects) != 1 || receiver.connects[0] != issuerID {
+		t.Fatalf("confirmed one-way invite did not use the existing Core importer/dialer: %#v", result)
 	}
 }
 
@@ -1330,7 +1554,7 @@ func TestInteractiveInviteV3ParserImportsExactLongClipboardAndFileTokens(t *test
 		t.Fatal("long invitation URI leaked into TUI command history or output")
 	}
 
-	// Generic URI import must detect v3 and use the same Core importer.
+	// Generic URI import must use the unified connect review path.
 	generic := "prnlconnect://session/v3/invite/generic-import-token"
 	if cmd := func() tea.Cmd {
 		m.commandMode = true
@@ -1342,9 +1566,15 @@ func TestInteractiveInviteV3ParserImportsExactLongClipboardAndFileTokens(t *test
 		t.Fatal("generic raw URI import was not dispatched")
 	} else {
 		result, ok := cmd().(interactiveSessionResultMsg)
-		if !ok || result.operation != "interactive-v3-import-invite" || core.imported[len(core.imported)-1] != generic {
-			t.Fatalf("generic URI import did not detect v3: result=%#v", result)
+		if !ok || result.operation != "interactive-v3-connect-invite" || core.imported[len(core.imported)-1] != generic {
+			t.Fatalf("generic URI import did not enter v3 review path: result=%#v", result)
 		}
+		updated, _ := m.Update(result)
+		m = updated.(model)
+		if m.pendingInvitationReview == nil {
+			t.Fatal("generic URI import skipped the v3 consent panel")
+		}
+		sendKey(&m, press(tea.KeyEscape, ""))
 	}
 
 	path := filepath.Join(t.TempDir(), "v3-invite.txt")
@@ -1369,9 +1599,15 @@ func TestInteractiveInviteV3ParserImportsExactLongClipboardAndFileTokens(t *test
 		t.Fatal("file content was not version-detected and dispatched")
 	}
 	fileImported, ok := importCmd().(interactiveSessionResultMsg)
-	if !ok || fileImported.operation != "interactive-v3-import-invite" || core.imported[len(core.imported)-1] != fileToken {
+	if !ok || fileImported.operation != "interactive-v3-connect-invite" || core.imported[len(core.imported)-1] != fileToken {
 		t.Fatalf("file content did not route to v3 Core import: %#v", fileImported)
 	}
+	updated, _ = m.Update(fileImported)
+	m = updated.(model)
+	if m.pendingInvitationReview == nil {
+		t.Fatal("file import skipped the v3 consent panel")
+	}
+	sendKey(&m, press(tea.KeyEscape, ""))
 
 	// An explicit v3 file import must not route legacy content into the v3 Core API.
 	legacyAddress := "/ip4/8.8.8.8/udp/4101/quic-v1/p2p/" + responder.String()
@@ -1432,8 +1668,8 @@ func TestInteractiveInviteV3ParserRejectsMalformedAndIncompleteCommands(t *testi
 	m.input.Set("invite import-v3 ")
 	updated, _ := m.Update(tea.PasteMsg{Content: "prnlconnect://session/v3/invite/first\r\nsecond"})
 	m = updated.(model)
-	if m.input.String() != "invite import-v3 " || !strings.Contains(strings.Join(m.output, "\n"), "Paste rejected") {
-		t.Fatal("multi-line paste was silently normalized into a different signed token")
+	if m.input.String() != "invite import-v3 prnlconnect://session/v3/invite/firstsecond" {
+		t.Fatal("recognized wrapped Invite URI was not normalized inside its encoded component")
 	}
 }
 

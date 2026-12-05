@@ -47,31 +47,44 @@ func TestInteractiveInviteV3TwoNodeTUIParserAndDispatcherFlow(t *testing.T) {
 	modelA.width, modelB.width = 120, 120
 	modelA.height, modelB.height = 40, 40
 
-	// Direction A -> B, pinned. Drive `invite v3` through keyboard events,
-	// clipboard copy, B's clipboard-paste key, the import command dispatcher,
-	// explicit Accept, and the signed response import.
-	issuedMsg := runTUICommand(t, &modelA, "invite v3 "+idB.String())
+	// Direction A -> B, pinned. Create a true Interactive v3 Invite, then use
+	// only `connect <URI>` plus the explicit review action on each side.
+	issuedMsg := runTUICommand(t, &modelA, "invite interactive-v3 "+idB.String())
 	issued, ok := issuedMsg.(inviteCreateResultMsg)
 	if !ok || issued.err != nil || issued.operation != "interactive-v3-created" || !strings.Contains(clipboard.value, "/v3/invite/") {
-		t.Fatalf("pinned Invite creation/copy failed: %#v", issuedMsg)
+		t.Fatalf("pinned Interactive Invite creation/copy failed: %#v", issuedMsg)
 	}
-	importMsg := runTUIClipboardCommand(t, &modelB, "invite import ")
+	tampered := issued.token
+	if tampered[len(tampered)-1] == 'A' {
+		tampered = tampered[:len(tampered)-1] + "B"
+	} else {
+		tampered = tampered[:len(tampered)-1] + "A"
+	}
+	badImport := runTUICommand(t, &modelB, "connect "+tampered)
+	badResult, ok := badImport.(interactiveSessionResultMsg)
+	if !ok || badResult.err == nil || modelB.pendingInvitationReview != nil || coreB.Connected(idA) {
+		t.Fatalf("corrupted signed Invite did not fail closed before review/dial: %#v", badImport)
+	}
+	if strings.Contains(strings.Join(modelB.output, "\n"), tampered) {
+		t.Fatal("corrupted Invite token was written to command history")
+	}
+	importMsg := runTUIClipboardCommand(t, &modelB, "connect ")
 	imported, ok := importMsg.(interactiveSessionResultMsg)
-	if !ok || imported.err != nil || imported.operation != "interactive-v3-import-invite" || imported.session.State != "pending explicit accept" {
-		t.Fatalf("generic v3 Invite import did not stop at explicit consent: %#v", importMsg)
+	if !ok || imported.err != nil || imported.operation != "interactive-v3-connect-invite" || imported.session.State != "pending explicit accept" || modelB.pendingInvitationReview == nil {
+		t.Fatalf("connect did not route v3 Invite to its identity review panel: %#v", importMsg)
 	}
 	if coreB.Connected(idA) {
 		t.Fatal("importing a v3 Invite initiated a connection before explicit acceptance")
 	}
-	acceptMsg := runTUICommand(t, &modelB, "invite accept-v3 "+issued.session.ID)
+	acceptMsg := runTUIReview(t, &modelB)
 	accepted, ok := acceptMsg.(inviteCreateResultMsg)
 	if !ok || accepted.err != nil || accepted.operation != "interactive-v3-accepted" || !strings.Contains(clipboard.value, "/v3/accept/") {
 		t.Fatalf("explicit Accept creation/copy failed: %#v", acceptMsg)
 	}
-	acceptImport := runTUIClipboardCommand(t, &modelA, "invite import-accept-v3 ")
+	acceptImport := runTUIClipboardCommand(t, &modelA, "connect ")
 	acceptSession, ok := acceptImport.(interactiveSessionResultMsg)
-	if !ok || acceptSession.err != nil || acceptSession.operation != "interactive-v3-import-accept" {
-		t.Fatalf("pinned Accept import failed: %#v", acceptImport)
+	if !ok || acceptSession.err != nil || acceptSession.operation != "interactive-v3-connect-accept" {
+		t.Fatalf("pinned Accept through connect failed: %#v", acceptImport)
 	}
 	if err := waitTUIUntil(ctx, func() bool {
 		return tuiSessionState(coreA, issued.session.ID) == "session authenticated" && tuiDirectConnected(coreA, idB) && tuiDirectConnected(coreB, idA)
@@ -98,25 +111,25 @@ func TestInteractiveInviteV3TwoNodeTUIParserAndDispatcherFlow(t *testing.T) {
 	if !ok || unpinned.err != nil || unpinned.operation != "interactive-v3-created" {
 		t.Fatalf("compatibility alias did not create an unpinned Invite: %#v", unpinnedMsg)
 	}
-	unpinnedImport := runTUIClipboardCommand(t, &modelA, "invite import-v3 ")
+	unpinnedImport := runTUIClipboardCommand(t, &modelA, "connect ")
 	unpinnedSession, ok := unpinnedImport.(interactiveSessionResultMsg)
-	if !ok || unpinnedSession.err != nil || unpinnedSession.session.State != "pending explicit accept" {
-		t.Fatalf("explicit v3 Invite import failed: %#v", unpinnedImport)
+	if !ok || unpinnedSession.err != nil || unpinnedSession.session.State != "pending explicit accept" || modelA.pendingInvitationReview == nil {
+		t.Fatalf("v3 Invite did not open explicit consent review: %#v", unpinnedImport)
 	}
 	if !strings.Contains(strings.Join(modelA.output, "\n"), idB.String()) {
 		t.Fatal("Invite review did not display the full peer identity")
 	}
-	unpinnedAccept := runTUICommand(t, &modelA, "invite accept-v3 "+unpinned.session.ID)
+	unpinnedAccept := runTUIReview(t, &modelA)
 	accept, ok := unpinnedAccept.(inviteCreateResultMsg)
 	if !ok || accept.err != nil {
 		t.Fatalf("unpinned explicit Accept failed: %#v", unpinnedAccept)
 	}
-	unpinnedImportAccept := runTUIClipboardCommand(t, &modelB, "invite import-accept-v3 ")
+	unpinnedImportAccept := runTUIClipboardCommand(t, &modelB, "connect ")
 	needsConfirm, ok := unpinnedImportAccept.(interactiveSessionResultMsg)
-	if !ok || needsConfirm.err != nil || needsConfirm.session.State != "awaiting responder identity confirmation" {
+	if !ok || needsConfirm.err != nil || needsConfirm.session.State != "awaiting responder identity confirmation" || modelB.pendingInvitationReview == nil {
 		t.Fatalf("unpinned Accept bypassed explicit identity confirmation: %#v", unpinnedImportAccept)
 	}
-	confirm := runTUICommand(t, &modelB, "invite confirm-v3 "+unpinned.session.ID+" "+idA.String())
+	confirm := runTUIReview(t, &modelB)
 	confirmed, ok := confirm.(interactiveSessionResultMsg)
 	if !ok || confirmed.err != nil || confirmed.operation != "interactive-v3-confirm-responder" {
 		t.Fatalf("explicit responder identity confirmation failed: %#v", confirm)
@@ -134,15 +147,15 @@ func TestInteractiveInviteV3TwoNodeTUIParserAndDispatcherFlow(t *testing.T) {
 		t.Fatalf("Candidate Update creation/copy failed: %#v", updateMsg)
 	}
 	priorAttempts := tuiSessionAttempts(coreB, issued.session.ID)
-	updateImport := runTUIClipboardCommand(t, &modelB, "invite update-v3 import ")
+	updateImport := runTUIClipboardCommand(t, &modelB, "connect ")
 	updatePending, ok := updateImport.(interactiveSessionResultMsg)
-	if !ok || updatePending.err != nil || updatePending.session.State != "candidate update awaiting local consent" {
+	if !ok || updatePending.err != nil || updatePending.session.State != "candidate update awaiting local consent" || modelB.pendingInvitationReview == nil {
 		t.Fatalf("Candidate Update import did not remain pending approval: %#v", updateImport)
 	}
 	if got := tuiSessionAttempts(coreB, issued.session.ID); got != priorAttempts {
 		t.Fatalf("importing a Candidate Update dialed before approval: attempts %d -> %d", priorAttempts, got)
 	}
-	approved := runTUICommand(t, &modelB, "invite update-v3 approve "+issued.session.ID)
+	approved := runTUIReview(t, &modelB)
 	if result, ok := approved.(interactiveSessionResultMsg); !ok || result.err != nil {
 		t.Fatalf("explicit Candidate Update approval failed: %#v", approved)
 	}
@@ -228,6 +241,19 @@ func runTUICommand(t *testing.T, m *model, line string) tea.Msg {
 	*m = updated.(model)
 	if cmd == nil {
 		return nil
+	}
+	return runTUICommandEffect(t, m, cmd)
+}
+
+func runTUIReview(t *testing.T, m *model) tea.Msg {
+	t.Helper()
+	if m.pendingInvitationReview == nil {
+		t.Fatal("no Interactive v3 review is awaiting user consent")
+	}
+	updated, cmd := m.Update(press('y', "y"))
+	*m = updated.(model)
+	if cmd == nil {
+		t.Fatal("Y did not dispatch the reviewed Interactive v3 action")
 	}
 	return runTUICommandEffect(t, m, cmd)
 }
