@@ -1336,6 +1336,10 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 			t.Fatalf("TUI help omitted v3 command %q", command)
 		}
 	}
+	inviteHelp := strings.Join(commandHelp("invite"), "\n")
+	if !strings.Contains(inviteHelp, "existing Advanced Invite v2 format") || !strings.Contains(inviteHelp, "timestamp-bound") || !strings.Contains(inviteHelp, "timestamp-free session guarantees") {
+		t.Fatalf("focused Invite help does not distinguish the one-way v2 format from Interactive v3 clock guarantees: %s", inviteHelp)
+	}
 	issue := func(line string) tea.Cmd {
 		t.Helper()
 		m.commandMode = true

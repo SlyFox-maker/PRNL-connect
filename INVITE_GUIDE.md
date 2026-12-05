@@ -57,7 +57,7 @@ In the TUI, both `invite v2` and `invite v3` create the existing signed Advanced
 3. B reviews the full signer Peer ID and chooses **Y/Enter** to dial, or **Esc** to cancel.
 4. B checks the Peers/Overview state and runs `ping <peer-number-or-id>`.
 
-The URI is finite and signed. Its candidates are hints and can be stale or unreachable. The receiving user explicitly authorizes the connection. The live connection must authenticate the peer ID that was reviewed. No Accept token or Session ID is needed.
+The URI is finite and signed. Its candidates are hints and can be stale or unreachable. The receiving user explicitly authorizes the connection. The live connection must authenticate the peer ID that was reviewed. No Accept token or Session ID is needed. Because this is the existing Advanced Invite v2 format, it remains timestamp-bound and does **not** inherit the timestamp-free session guarantees of Interactive Invite v3.
 
 For automation, the production CLI has explicit multi-step verbs and uses local IPC to an already running profile. Interactive v3 example:
 

@@ -238,6 +238,7 @@ func commandHelp(topic string) []string {
 	case "invite":
 		return []string{
 			"invite v3 — create a one-way signed invitation using the existing Advanced Invite v2 format.",
+			"It remains timestamp-bound and does not have Interactive Invite v3's timestamp-free session guarantees.",
 			"The recipient runs `connect <URI>`, reviews the signer Peer ID, then presses Y/Enter to dial. Candidate hints are not reachability proof.",
 			"For an explicit two-party exchange, use `invite interactive-v3 [expected-peer-id]`.",
 			"Send the Invite to the other participant. They run `connect <Invite-URI>` and confirm the displayed Peer ID.",
