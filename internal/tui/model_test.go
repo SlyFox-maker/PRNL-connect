@@ -1162,7 +1162,7 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 	m := newModel(context.Background(), core, "0.5.17.5.3")
 	m.width, m.height = 100, 30
 	help := strings.Join(m.renderHelp(160), "\n")
-	for _, command := range []string{"Interactive v3", "confirm-v3", "decline-v3", "update-v3", "status v3"} {
+	for _, command := range []string{"invite v3", "invite interactive-v3", "invite import <URI|path>", "confirm-v3", "decline-v3", "update-v3", "status v3"} {
 		if !strings.Contains(help, command) {
 			t.Fatalf("TUI help omitted v3 command %q", command)
 		}
@@ -1171,12 +1171,12 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 		t.Helper()
 		m.commandMode = true
 		m.input.Set(line)
-		cmd := m.submit()
-		m.commandMode = false
+		updated, cmd := m.Update(press(tea.KeyEnter, ""))
+		m = updated.(model)
 		return cmd
 	}
 
-	cmd := issue("invite interactive-v3 " + responder.String())
+	cmd := issue("invite v3 " + responder.String())
 	created, ok := cmd().(inviteCreateResultMsg)
 	if !ok || created.operation != "interactive-v3-created" || created.token != core.createdToken {
 		t.Fatalf("v3 Invite creation did not use the Core API: %#v", created)
@@ -1270,6 +1270,180 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 	if command, err := invitationCommandForToken(updateURI); err != nil || command != "invite update-v3 import" {
 		t.Fatalf("file import v3 Candidate Update routing = %q, %v", command, err)
 	}
+
+	// Keep the compatibility alias on the same Core operation.
+	cmd = issue("invite interactive-v3")
+	createdAlias, ok := cmd().(inviteCreateResultMsg)
+	if !ok || createdAlias.operation != "interactive-v3-created" {
+		t.Fatalf("interactive-v3 alias did not reach the existing v3 create operation: %#v", createdAlias)
+	}
+
+	// The human-readable command help must also include v3, not just the ? panel.
+	if cmd := issue("help"); cmd != nil {
+		t.Fatal("help unexpectedly started a background operation")
+	}
+	visible = strings.Join(m.output, "\n")
+	for _, command := range []string{"invite v3", "invite import <URI|path>", "invite accept-v3", "invite confirm-v3", "invite update-v3"} {
+		if !strings.Contains(visible, command) {
+			t.Fatalf("command help omitted %q: %s", command, visible)
+		}
+	}
+}
+
+func TestInteractiveInviteV3ParserImportsExactLongClipboardAndFileTokens(t *testing.T) {
+	localID, responder := testPeerID(t), testPeerID(t)
+	core := &interactiveInviteV3FakeCore{
+		fakeCore: testCore(localID), responder: responder,
+		createdToken: "prnlconnect://session/v3/invite/unused",
+		acceptToken:  "prnlconnect://session/v3/accept/unused",
+		updateToken:  "prnlconnect://session/v3/candidate-update/unused",
+	}
+	clipboard := &fakeClipboard{}
+	m := newModel(context.Background(), core, "test")
+	m.clipboard = clipboard
+	token := "prnlconnect://session/v3/invite/" + strings.Repeat("Ab9_-", 1800)
+	clipboard.value = token
+	m.commandMode = true
+	m.input.Set("invite import-v3 ")
+	updated, paste := m.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl | tea.ModShift}))
+	m = updated.(model)
+	if paste == nil {
+		t.Fatal("Ctrl+Shift+V did not request the current clipboard")
+	}
+	updated, _ = m.Update(paste())
+	m = updated.(model)
+	if got := m.input.String(); got != "invite import-v3 "+token {
+		t.Fatalf("clipboard paste changed a %d-byte URI: got %d bytes", len(token), len(got)-len("invite import-v3 "))
+	}
+	updated, dispatch := m.Update(press(tea.KeyEnter, ""))
+	m = updated.(model)
+	if dispatch == nil {
+		t.Fatal("pasted complete v3 command was not dispatched")
+	}
+	imported, ok := dispatch().(interactiveSessionResultMsg)
+	if !ok || imported.operation != "interactive-v3-import-invite" || len(core.imported) != 1 || core.imported[0] != token {
+		t.Fatalf("long clipboard URI was not passed byte-for-byte through the TUI parser: result=%#v imported=%d", imported, len(core.imported))
+	}
+	updated, _ = m.Update(imported)
+	m = updated.(model)
+	if strings.Contains(strings.Join(m.output, "\n"), token) {
+		t.Fatal("long invitation URI leaked into TUI command history or output")
+	}
+
+	// Generic URI import must detect v3 and use the same Core importer.
+	generic := "prnlconnect://session/v3/invite/generic-import-token"
+	if cmd := func() tea.Cmd {
+		m.commandMode = true
+		m.input.Set("invite import " + generic)
+		updated, command := m.Update(press(tea.KeyEnter, ""))
+		m = updated.(model)
+		return command
+	}(); cmd == nil {
+		t.Fatal("generic raw URI import was not dispatched")
+	} else {
+		result, ok := cmd().(interactiveSessionResultMsg)
+		if !ok || result.operation != "interactive-v3-import-invite" || core.imported[len(core.imported)-1] != generic {
+			t.Fatalf("generic URI import did not detect v3: result=%#v", result)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "v3-invite.txt")
+	fileToken := "prnlconnect://session/v3/invite/file-import-token"
+	if err := os.WriteFile(path, []byte(fileToken+"\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.commandMode = true
+	m.input.Set("invite import \"" + path + "\"")
+	updated, load := m.Update(press(tea.KeyEnter, ""))
+	m = updated.(model)
+	if load == nil {
+		t.Fatal("file invitation import did not start")
+	}
+	loaded, ok := load().(inviteImportResultMsg)
+	if !ok || loaded.err != nil || loaded.token != fileToken {
+		t.Fatalf("file import changed or rejected the complete v3 URI: %#v", loaded)
+	}
+	updated, importCmd := m.Update(loaded)
+	m = updated.(model)
+	if importCmd == nil {
+		t.Fatal("file content was not version-detected and dispatched")
+	}
+	fileImported, ok := importCmd().(interactiveSessionResultMsg)
+	if !ok || fileImported.operation != "interactive-v3-import-invite" || core.imported[len(core.imported)-1] != fileToken {
+		t.Fatalf("file content did not route to v3 Core import: %#v", fileImported)
+	}
+
+	// An explicit v3 file import must not route legacy content into the v3 Core API.
+	legacyAddress := "/ip4/8.8.8.8/udp/4101/quic-v1/p2p/" + responder.String()
+	legacyToken, err := config.FormatConnectURI(responder, []string{legacyAddress})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(t.TempDir(), "legacy-link.txt")
+	if err := os.WriteFile(legacyPath, []byte(legacyToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.commandMode = true
+	m.input.Set("invite import v3 \"" + legacyPath + "\"")
+	updated, load = m.Update(press(tea.KeyEnter, ""))
+	m = updated.(model)
+	if load == nil {
+		t.Fatal("explicit v3 file import did not start")
+	}
+	loaded, ok = load().(inviteImportResultMsg)
+	if !ok || loaded.err != nil || loaded.protocol != "v3" {
+		t.Fatalf("explicit v3 file import result = %#v", loaded)
+	}
+	priorImported := len(core.imported)
+	updated, rejected := m.Update(loaded)
+	m = updated.(model)
+	if rejected != nil || len(core.imported) != priorImported || !strings.Contains(strings.Join(m.output, "\n"), "does not contain an Interactive Invite v3 URI") {
+		t.Fatal("explicit v3 file import accepted legacy content or called the v3 Core importer")
+	}
+}
+
+func TestInteractiveInviteV3ParserRejectsMalformedAndIncompleteCommands(t *testing.T) {
+	core := &interactiveInviteV3FakeCore{fakeCore: testCore(testPeerID(t)), responder: testPeerID(t)}
+	m := newModel(context.Background(), core, "test")
+	for _, line := range []string{"invite v3 extra tokens", "invite import-v3", "invite import-accept-v3", "invite import-v3 not-a-uri", "invite import-v3 prnlconnect://session/v3/accept/wrong-kind", "invite nonsense", "invite nonsense extra", "invite nonsense extra words"} {
+		m.commandMode = true
+		m.input.Set(line)
+		updated, cmd := m.Update(press(tea.KeyEnter, ""))
+		m = updated.(model)
+		if cmd != nil {
+			t.Fatalf("invalid or incomplete command %q unexpectedly started work", line)
+		}
+	}
+	output := strings.Join(m.output, "\n")
+	for _, hint := range []string{"Usage: invite v3", "Usage: invite import-v3", "file does not contain a supported invitation URI", "expected a v3 Invite URI", "Unknown Invite action", "Unknown or incomplete Invite command"} {
+		if !strings.Contains(output, hint) {
+			t.Fatalf("incomplete/malformed command output omitted %q: %s", hint, output)
+		}
+	}
+	if len(core.imported) != 0 {
+		t.Fatal("malformed URI reached the v3 Core importer")
+	}
+	manual := issueCommandForTUI(t, &m, "invite 8.8.8.8 4401 -")
+	if manual == nil {
+		t.Fatal("existing manual public-endpoint Invite form was not preserved")
+	}
+
+	m.commandMode = true
+	m.input.Set("invite import-v3 ")
+	updated, _ := m.Update(tea.PasteMsg{Content: "prnlconnect://session/v3/invite/first\r\nsecond"})
+	m = updated.(model)
+	if m.input.String() != "invite import-v3 " || !strings.Contains(strings.Join(m.output, "\n"), "Paste rejected") {
+		t.Fatal("multi-line paste was silently normalized into a different signed token")
+	}
+}
+
+func issueCommandForTUI(t *testing.T, m *model, line string) tea.Cmd {
+	t.Helper()
+	m.commandMode = true
+	m.input.Set(line)
+	updated, cmd := m.Update(press(tea.KeyEnter, ""))
+	*m = updated.(model)
+	return cmd
 }
 
 func makeAdvancedInviteForTUI(t *testing.T) (peer.ID, config.AdvancedInvite, string) {

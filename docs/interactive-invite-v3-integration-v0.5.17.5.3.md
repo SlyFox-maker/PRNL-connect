@@ -10,15 +10,15 @@ Interactive Invite v1/v2, Advanced Invite v1/v2, Candidate Update v2, default CL
 
 ## TUI workflow
 
-Open the manual command row with `:`. Complete values can be pasted into the existing editor or loaded from a file; the editor preserves long single-line values and supports its existing cursor/edit/paste controls.
+Open the manual command row with `:`. Complete values can be pasted into the existing editor or loaded from a file; the editor preserves long single-line values and supports its existing cursor/edit/paste controls. Bracketed terminal paste and the application clipboard shortcut enter the same field. Multi-line clipboard content is rejected with an explanation; it is not normalized by dropping CR/LF bytes. File import removes only one final LF/CRLF framing sequence written by the exporter.
 
 | Action | TUI command |
 | --- | --- |
-| Create an unpinned v3 Invite | `invite interactive-v3` |
-| Pin an expected responder when already known | `invite interactive-v3 <expected-peer-id>` |
-| Import a file | `invite import <path>` (detects v1/v2/v3 by the explicit URI form) |
-| Explicitly select v3 for file import | `invite import v3 <path>` |
-| Import a pasted v3 Invite | `invite import-v3 <complete-uri>` |
+| Create an unpinned v3 Invite | `invite v3` |
+| Pin an expected responder when already known | `invite v3 <expected-peer-id>` |
+| Compatibility alias | `invite interactive-v3 [expected-peer-id]` |
+| Import a file | `invite import <path>` (detects v1/v2/v3 by the URI contents) |
+| Import a complete v3 Invite URI | `invite import <complete-uri>` or `invite import-v3 <complete-uri>` |
 | Explicitly accept an imported Invite | `invite accept-v3 <session-id>` |
 | Import an Accept at the initiator | `invite import-accept-v3 <complete-uri>` |
 | Confirm the exact previously displayed responder ID | `invite confirm-v3 <session-id> <peer-id>` |
@@ -31,7 +31,7 @@ Open the manual command row with `:`. Complete values can be pasted into the exi
 
 Created Invite, Accept, and Candidate Update values use the existing clipboard action panel: native clipboard, OSC 52 request, exclusive file export, or explicit full-value view. If the system clipboard fails, the TUI does not claim success and offers the existing fallbacks. The latest value remains available through `invite show latest` and `invite export latest <path>`.
 
-Importing an Invite does not dial. The responder sees the initiator identity and must invoke the explicit Accept action. An Invite with a pinned expected responder needs no additional identity prompt after Core validation. For an unpinned Invite, importing an Accept displays the exact responder Peer ID and waits for explicit `confirm-v3 <session-id> <peer-id>`; cancellation is the decline path. The Core rejects another identity after the first Accept identity has been selected.
+Importing an Invite does not dial. The responder sees the full initiator Peer ID and must invoke the explicit Accept action. An Invite with a pinned expected responder needs no additional identity prompt after Core validation. For an unpinned Invite, importing an Accept displays the exact responder Peer ID and waits for explicit `invite confirm-v3 <session-id> <peer-id>`; `invite decline-v3 <session-id>` is the decline path. The Core rejects another identity after the first Accept identity has been selected. The regular `help` command and the `?` panel both list the v3 commands and the generic URI/file import forms.
 
 The TUI displays the Core state, whether a transport is authenticated and its Direct/Relay transport label, proof state, required user action, local time remaining, and the remote candidate age as `unknown`. A responder state of `proof response sent · peer receipt unknown` is rendered literally as an unconfirmed receipt. Full tokens are never echoed in the command history/output or Events; the existing explicit token view remains user-invoked.
 
@@ -97,6 +97,25 @@ This section records the state at the v0.5.17.5.3 checkpoint. KI-19 was later re
 
 ## Validation record
 
+### TUI parser and clipboard follow-up
+
+The source at the v0.5.17.5.3 checkpoint already contained an exact `invite import-v3 <URI>` dispatcher case, but its primary creation command was named only `invite interactive-v3`, and `invite import <...>` always interpreted its argument as a path. The old fallback also reported a v1/v2-only usage line when a malformed/extra-field `invite` command fell through. Consequently, the reported legacy usage response to a syntactically complete `invite import-v3 <URI>` did not reproduce from this checkpoint: a different/older executable or altered input is the strongest explanation, but the exact binary/input was unavailable and the cause is unconfirmed. The prior model regression called `submit()` with short fake values and did not emulate clipboard key events or put two running Nodes behind the TUI model, so it could not validate the reported runtime path.
+
+The TUI now exposes `invite v3 [expected-peer-id]`, retains `invite interactive-v3` as an alias, detects raw URI types for `invite import <URI>`, and continues to detect type from file contents. Explicit URI commands reject a token of the wrong v3 message type, while imports remain Core-validated. Unknown and incomplete commands explain the supported forms instead of showing the legacy-only fallback. Paste preserves long one-line values exactly and rejects CR/LF instead of allowing the text field to remove those bytes silently. No Core parser, signature format, consent state, or network behavior changed.
+
+- `GOMAXPROCS=1 GOMEMLIMIT=700MiB go test -p 1 ./internal/tui -run 'TestInteractiveInviteV3(TUIUsesCoreOperationsAndRedactsTokens|ParserImportsExactLongClipboardAndFileTokens|ParserRejectsMalformedAndIncompleteCommands|TwoNodeTUIParserAndDispatcherFlow)$' -count=1` — passed.
+- The two-Node regression drives colon, character entry, Enter, Ctrl+Shift+V, and bracketed paste through `model.Update`; its two fresh temporary Core identities use loopback QUIC with Relay, STUN, port mapping, and Hole Punching disabled. It covers A→B pinned and B→A unpinned exchanges, explicit responder pinning, no dialing on Invite import, Direct connection, Control state, Ping and Unicode Chat in both directions, plus Candidate Update create/import/send/approval. It is a Bubble Tea event/model integration test with real Nodes, not an OS PTY, built-process, physical clipboard, WAN, or physical Windows test.
+- A separate long-paste test passes a 9 KiB URI through the application's clipboard shortcut, then confirms byte-for-byte input/Core delivery and output redaction. File import verifies one-line framing and v3 content detection; the explicit `invite import v3 <path>` form rejects a legacy Connect URI rather than routing it to the v3 importer. Incomplete/wrong-type/unknown commands and the existing manual public endpoint form are covered.
+- The stale runtime binary itself was not available for forensic identification. The earlier old help text is inconsistent with this source checkpoint; use the rebuilt branch binary and confirm `help` lists `invite v3` before repeating the manual test.
+
+### Follow-up final validation
+
+- The targeted parser/dispatcher tests, full `internal/tui` package, `internal/invite` compatibility package, and `internal/node` `TestInteractiveV3|TestInteractiveInvite` tests passed with `GOMAXPROCS=1`, `GOMEMLIMIT=700MiB`, and `-p 1`. `go vet -p 1 ./internal/tui ./cmd/pornaul` and `git diff --check` passed. The full repository suite was not repeated because the production change is confined to the TUI dispatcher; no concurrent state or Core code changed, so no new Race Detector run was indicated.
+- Linux amd64 static binary: `dist/pornaul-v0.5.17.5.3-tui-invite-v3-linux-amd64`, 43,468,790 bytes, SHA-256 `4e6bcf9b3b74a066d60c6fbdffe79be192e77dc9254bea28b92fb596651a860e`.
+- Windows amd64 cross-build: `dist/pornaul-v0.5.17.5.3-tui-invite-v3-windows-amd64.exe`, 43,748,352 bytes, SHA-256 `96d7821aa0e58ec9688740ca5de46152ad356110d31841d3176a0dfb5984b2a8`. `file`/`llvm-readobj` confirm PE32+, AMD64, Windows console subsystem, with `kernel32.dll` as the only static import. This is a cross-build, not Windows runtime evidence.
+- Builds used `CGO_ENABLED=0`, persistent Go caches, `GOMAXPROCS=1`, `GOMEMLIMIT=700MiB`, `-p 1`, `-buildvcs=false`, and `-trimpath`. These task-owned `dist/` artifacts are ignored by Git.
+- No OS PTY, physical clipboard, physical Windows, or WAN session was run. The UI workflow evidence is Bubble Tea `Update` event/dispatcher integration with two live local Nodes and a test clipboard adapter.
+
 ### TUI
 
 - `GOMAXPROCS=1 GOMEMLIMIT=700MiB go test -p 1 ./internal/tui` — passed. The v3 model regression exercises create, invite import, explicit Accept, unknown responder display and exact identity confirmation, Candidate Update create/import/send/approve, token redaction, and file URI routing. It also checks that Help lists the v3 commands. The complete interface workflow was tested at the model/API adapter level; no physical terminal or clipboard runtime session was performed for this stage.
@@ -114,7 +133,7 @@ This section records the state at the v0.5.17.5.3 checkpoint. KI-19 was later re
 - Targeted Race Detector commands passed for the real two-profile Automation CLI/IPC workflow and command contract, the v3 TUI adapter regression, and all `TestInteractiveV3` Core tests. The CLI and TUI race targets were repeated after the structured status fields were added.
 - `GOMAXPROCS=1 GOMEMLIMIT=700MiB go vet -p 1 ./cmd/pornaul ./internal/tui ./internal/node` — passed. `git diff --check` passed at the final review.
 
-No WAN test, SSH/VPS use, system-clock change, binary build, cross-compilation, dependency update, physical Windows runtime, merge, push, tag, or release was performed.
+At the original v0.5.17.5.3 integration checkpoint, no WAN test, SSH/VPS use, system-clock change, binary build, cross-compilation, physical Windows runtime, merge, push, tag, or release was performed. This TUI follow-up's build record is above.
 
 ### Remaining validation limits
 
