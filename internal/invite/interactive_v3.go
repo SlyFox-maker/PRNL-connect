@@ -46,7 +46,7 @@ const (
 )
 
 // InteractiveCandidateV3 carries address claims without calendar timestamps.
-// ObservationID is a stable, random identifier for one source observation;
+// ObservationID is a stable pseudorandom identifier for one source observation;
 // it is not proof that the address is fresh or reachable.
 type InteractiveCandidateV3 struct {
 	ObservationID     string `json:"observation_id"`

@@ -14,25 +14,155 @@ import (
 	"github.com/pornaul/pornaul/internal/networkclock"
 )
 
-func TestInteractiveV3ObservationIDCacheNeverReissuesEvictedIdentity(t *testing.T) {
+func TestInteractiveV3ObservationIdentityIsStableAndBounded(t *testing.T) {
 	n := &Node{}
-	first := invite.InviteCandidate{Multiaddr: "/ip4/192.0.2.1/udp/1000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed"}
+	first := invite.InviteCandidate{Multiaddr: "/ip4/192.0.2.1/udp/1000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed-unverified", ObservedAt: 1000, ExpiresAt: 2000, NetworkEpoch: 4, SocketGeneration: 2}
 	firstID, err := n.interactiveV3ObservationID(first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < interactiveV3ObservationIDLimit-1; i++ {
-		candidate := invite.InviteCandidate{Multiaddr: fmt.Sprintf("/ip4/192.0.2.%d/udp/%d/quic-v1", i%254+1, i+1001), Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed"}
+	if len(firstID) != 32 {
+		t.Fatalf("observation ID has %d hex characters, want 32", len(firstID))
+	}
+	for i := 0; i < 4096; i++ {
+		candidate := invite.InviteCandidate{Multiaddr: fmt.Sprintf("/ip4/192.0.%d.%d/udp/%d/quic-v1", i/254, i%254+1, i+1001), Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed-unverified", ObservedAt: int64(i + 1), ExpiresAt: int64(i + 2000)}
 		if _, err := n.interactiveV3ObservationID(candidate); err != nil {
-			t.Fatalf("fill observation ID cache at %d: %v", i, err)
+			t.Fatalf("create identity for candidate %d: %v", i, err)
 		}
 	}
 	if got, err := n.interactiveV3ObservationID(first); err != nil || got != firstID {
-		t.Fatalf("existing observation ID changed at capacity: id=%q err=%v", got, err)
+		t.Fatalf("existing observation identity changed after >256 candidates: id=%q err=%v", got, err)
 	}
-	newCandidate := invite.InviteCandidate{Multiaddr: "/ip4/198.51.100.1/udp/3000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed"}
-	if _, err := n.interactiveV3ObservationID(newCandidate); err == nil || !strings.Contains(err.Error(), "capacity reached") {
-		t.Fatalf("new observation beyond bounded cache capacity was not rejected: %v", err)
+	if n.v3Runtime == nil || !n.v3Runtime.observationKeySet {
+		t.Fatal("process-local observation key was not initialized")
+	}
+}
+
+func TestInteractiveV3ObservationIdentityCanonicalization(t *testing.T) {
+	n := &Node{}
+	base := invite.InviteCandidate{Multiaddr: "/ip4/192.0.2.1/udp/1000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed-unverified", ObservedAt: 1000, ExpiresAt: 2000, NetworkEpoch: 4, SocketGeneration: 2}
+	baseID, err := n.interactiveV3ObservationID(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedEnvelope := base
+	changedEnvelope.ExpiresAt = 999999
+	if got, err := n.interactiveV3ObservationID(changedEnvelope); err != nil || got != baseID {
+		t.Fatalf("invite-local expiry changed source observation identity: got=%q err=%v want=%q", got, err, baseID)
+	}
+	changedObservation := base
+	changedObservation.ObservedAt++
+	if got, err := n.interactiveV3ObservationID(changedObservation); err != nil || got == baseID {
+		t.Fatalf("new Identify observation reused old identity: got=%q err=%v", got, err)
+	}
+	for name, mutate := range map[string]func(*invite.InviteCandidate){
+		"network generation": func(c *invite.InviteCandidate) { c.NetworkEpoch++ },
+		"socket generation":  func(c *invite.InviteCandidate) { c.SocketGeneration++ },
+		"claim":              func(c *invite.InviteCandidate) { c.Claim = "confirmed-for-address" },
+		"source":             func(c *invite.InviteCandidate) { c.Source = "peer-assisted" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := base
+			mutate(&candidate)
+			got, err := n.interactiveV3ObservationID(candidate)
+			if err != nil || got == baseID {
+				t.Fatalf("metadata change did not change identity: got=%q err=%v", got, err)
+			}
+		})
+	}
+	for _, source := range []string{"listener", "relay-reservation", "diagnostic"} {
+		t.Run(source+" current-state", func(t *testing.T) {
+			candidate := base
+			candidate.Source = source
+			first, err := n.interactiveV3ObservationID(candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate.ObservedAt += 500
+			candidate.ExpiresAt += 900
+			second, err := n.interactiveV3ObservationID(candidate)
+			if err != nil || first != second {
+				t.Fatalf("collection-time metadata changed current-state identity: first=%q second=%q err=%v", first, second, err)
+			}
+		})
+	}
+	otherProcess := &Node{}
+	otherID, err := otherProcess.interactiveV3ObservationID(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherID == baseID {
+		t.Fatal("independent process-local key produced a correlatable observation ID")
+	}
+}
+
+func TestInteractiveV3ObservationIdentityConcurrentInitialization(t *testing.T) {
+	n := &Node{}
+	candidate := invite.InviteCandidate{Multiaddr: "/ip4/192.0.2.1/udp/1000/quic-v1", Transport: "quic", Family: "ipv4", Source: "identify", Claim: "observed-unverified", ObservedAt: 1000, ExpiresAt: 2000}
+	const workers = 32
+	ids := make(chan string, workers)
+	errs := make(chan error, workers)
+	for range workers {
+		go func() {
+			id, err := n.interactiveV3ObservationID(candidate)
+			ids <- id
+			errs <- err
+		}()
+	}
+	var want string
+	for range workers {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+		id := <-ids
+		if want == "" {
+			want = id
+		} else if id != want {
+			t.Fatalf("concurrent identity initialization produced different IDs: %q != %q", id, want)
+		}
+	}
+}
+
+func TestInteractiveV3RepeatedCandidateUpdateCannotRenewExpiredObservation(t *testing.T) {
+	base := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	source := networkclock.NewManualSource(base)
+	n := &Node{clock: networkclock.NewMonitor(source)}
+	_, id := newInteractiveNodeKey(t)
+	candidateAddress := fmt.Sprintf("/ip4/8.8.8.8/udp/4101/quic-v1/p2p/%s", id)
+	state := invite.InteractiveCandidateStateV3{
+		PeerID: id.String(), NetworkID: invite.InteractiveNetworkID, NetworkGeneration: 4,
+		Candidates: []invite.InteractiveCandidateV3{{ObservationID: "0102030405060708090a0b0c0d0e0f10", Multiaddr: candidateAddress,
+			Transport: "quic-v1", Family: "ipv4", Source: "identify", Claim: "observed-unverified", NetworkGeneration: 4, SocketGeneration: 1}},
+	}
+	entry := &interactiveSessionEntry{view: invite.InteractiveSession{ID: "bounded-expiry", PeerID: id.String(), Direction: "initiator"},
+		v3: &interactiveV3Session{seenCandidatePayloads: make(map[string]string)}, candidateExpiryElapsed: make(map[string]time.Duration),
+		localExpirySet: true, localExpiryElapsed: 90 * time.Minute}
+	n.interactiveMu.Lock()
+	if err := n.anchorV3CandidatesLocked(entry, state, nil, true); err != nil {
+		n.interactiveMu.Unlock()
+		t.Fatal(err)
+	}
+	firstDeadline := entry.candidateExpiryElapsed["v3:"+state.Candidates[0].ObservationID]
+	n.interactiveSessions = map[string]*interactiveSessionEntry{entry.view.ID: entry}
+	n.interactiveMu.Unlock()
+	if firstDeadline != 2*time.Minute {
+		t.Fatalf("initial remote candidate deadline = %s, want 2m", firstDeadline)
+	}
+	source.Advance(2 * time.Minute)
+	source.JumpWall(-365 * 24 * time.Hour)
+	n.interactiveMu.Lock()
+	if err := n.anchorV3CandidatesLocked(entry, state, nil, true); err != nil {
+		n.interactiveMu.Unlock()
+		t.Fatalf("repeat expired observation should remain a no-op, got error: %v", err)
+	}
+	secondDeadline := entry.candidateExpiryElapsed["v3:"+state.Candidates[0].ObservationID]
+	n.interactiveMu.Unlock()
+	if secondDeadline != firstDeadline {
+		t.Fatalf("replayed expired observation renewed monotonic deadline: got=%s want=%s", secondDeadline, firstDeadline)
+	}
+	direct, relay := n.interactiveV3AddressesForSession(entry.view.ID, state, id)
+	if len(direct)+len(relay) != 0 {
+		t.Fatal("expired observation became dialable after replay and wall-clock jump")
 	}
 }
 

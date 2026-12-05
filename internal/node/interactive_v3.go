@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -23,11 +24,12 @@ const (
 	interactiveV3MaxSessionDialCalls = interactiveDialRounds
 	interactiveV3MaxUpdates          = 16
 	interactiveV3SeenObservations    = invite.InteractiveSessionV3MaxPeers * 4
-	interactiveV3ObservationIDLimit  = 256
 	interactiveV3ProofsPerSession    = 4
 	interactiveV3ProofPeers          = 256
 	interactiveV3ProofPeerInterval   = time.Second
 )
+
+const interactiveV3ObservationIDDomain = "PRNL CONNECT Interactive Invite v3 observation ID\x00"
 
 // CreateInteractiveInviteV3 creates a timestamp-free, signed Invite. An empty
 // expectedResponder allows an unpinned recipient; its identity must later be
@@ -692,39 +694,36 @@ func slicesCloneInviteCandidates(values []invite.InviteCandidate) []invite.Invit
 
 func (n *Node) interactiveV3ObservationID(candidate invite.InviteCandidate) (string, error) {
 	identity := candidate
-	// A loopback diagnostic candidate is derived from the same live listener,
-	// not from a new network observation each time an Invite is created. Keep
-	// its identifier stable across diagnostic refreshes in this process.
-	if identity.Source == "diagnostic" {
+	// ExpiresAt is the invite-local envelope deadline, not part of the source
+	// observation. It can move when the same observation is collected again.
+	identity.ExpiresAt = 0
+	// These candidates represent current local resources rather than timestamped
+	// observations. Their eligibility is rechecked against the active listener,
+	// reservation, or diagnostic source on every collection.
+	switch identity.Source {
+	case "listener", "relay-reservation", "diagnostic":
 		identity.ObservedAt = 0
-		identity.ExpiresAt = 0
 	}
 	fingerprintBytes, err := json.Marshal(identity)
 	if err != nil {
 		return "", err
 	}
-	h := sha256.Sum256(fingerprintBytes)
-	fingerprint := hex.EncodeToString(h[:])
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
+	if n.interactiveClosing {
+		return "", errors.New("node is shutting down")
+	}
 	runtime := n.interactiveV3RuntimeLocked()
-	if id := runtime.observationIDs[fingerprint]; id != "" {
-		return id, nil
+	if !runtime.observationKeySet {
+		if _, err := rand.Read(runtime.observationKey[:]); err != nil {
+			return "", fmt.Errorf("initialize candidate observation identity key: %w", err)
+		}
+		runtime.observationKeySet = true
 	}
-	// Never evict an observation ID while the process is alive. If an old
-	// observation were evicted and later reintroduced, minting a new ID could
-	// incorrectly make unchanged data look like a fresh observation. The hard
-	// cap keeps this process-local replay/freshness aid bounded.
-	if len(runtime.observationIDs) >= interactiveV3ObservationIDLimit {
-		return "", errors.New("candidate observation identity capacity reached")
-	}
-	randomID := make([]byte, 16)
-	if _, err := rand.Read(randomID); err != nil {
-		return "", fmt.Errorf("create candidate observation ID: %w", err)
-	}
-	id := hex.EncodeToString(randomID)
-	runtime.observationIDs[fingerprint] = id
-	return id, nil
+	mac := hmac.New(sha256.New, runtime.observationKey[:])
+	_, _ = mac.Write([]byte(interactiveV3ObservationIDDomain))
+	_, _ = mac.Write(fingerprintBytes)
+	return hex.EncodeToString(mac.Sum(nil)[:16]), nil
 }
 
 // interactiveV3RuntimeLocked initializes bounded process-local state. The
@@ -732,9 +731,6 @@ func (n *Node) interactiveV3ObservationID(candidate invite.InviteCandidate) (str
 func (n *Node) interactiveV3RuntimeLocked() *interactiveV3Runtime {
 	if n.v3Runtime == nil {
 		n.v3Runtime = &interactiveV3Runtime{}
-	}
-	if n.v3Runtime.observationIDs == nil {
-		n.v3Runtime.observationIDs = make(map[string]string)
 	}
 	if n.v3Runtime.proofLast == nil {
 		n.v3Runtime.proofLast = make(map[peer.ID]time.Duration)

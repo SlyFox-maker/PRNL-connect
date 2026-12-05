@@ -1,5 +1,10 @@
 # Changelog
 
+## Connectivity Core remediations — local checkpoint
+
+- Resolve KI-19's process-local Interactive Invite v3 observation-ID capacity failure by deriving IDs from a fixed-size, process-keyed HMAC over a canonical candidate fingerprint. The v3 wire format and receiver-side session TTL/replay checks remain unchanged; see [KI-19 remediation](docs/audit/remediation-ki-19-observation-identity.md).
+- Preserve the known timestamp-free v3 restart/replay limitation and unknown remote observation age. This local checkpoint awaits architecture acceptance and is not a release.
+
 ## v0.5.17.7 — Clock Resilience Final Integration & Validation (local checkpoint)
 
 - Audit the complete v0.5.17 branch and document the boundaries between wall time, monotonic elapsed time, serialized timestamps, peer-relative estimates, Invite session deadlines, and strict TLS/QUIC certificate validation.

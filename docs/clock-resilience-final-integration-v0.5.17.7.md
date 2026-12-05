@@ -143,6 +143,8 @@ No Go source or Go test file changed in v0.5.17.7. The following existing result
 
 The detailed register remains in [`known-issues.md`](known-issues.md). KI-19–KI-22 are not treated as equivalent:
 
+This table is the v0.5.17.7 checkpoint assessment. KI-19's 256-entry capacity issue was addressed later on the remediation branch; see [the KI-19 report](audit/remediation-ki-19-observation-identity.md). The historical table below is not the current KI-19 status.
+
 | Issue | Confirmed facts / consequence | Reproducibility and current limitation | Merge blocker | v0.6 blocker | Production-release gate |
 |---|---|---|---|---|---|
 | KI-19 — observation-ID capacity | Map holds at most 256 fingerprints and fails closed. It avoids renewing an unchanged observation by eviction but can stop admitting new distinct observations in a long-running process. | Capacity behavior is source-backed and has a regression test; long-run workload and safe cleanup are not validated. | No. Fail-closed and bounded; retain for review. | Not by itself. Include the lifecycle decision in the planned Core audit. | Blocks unqualified claims of indefinite v3 observation capacity; bounded use can be documented. |

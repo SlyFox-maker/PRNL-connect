@@ -81,9 +81,10 @@ type interactiveV3Session struct {
 // interactiveV3Runtime contains bounded process-wide v3 bookkeeping. It is
 // separate from per-session state and is never persisted.
 type interactiveV3Runtime struct {
-	observationIDs map[string]string
-	proofLast      map[peer.ID]time.Duration
-	handlerSem     chan struct{}
+	observationKey    [32]byte
+	observationKeySet bool
+	proofLast         map[peer.ID]time.Duration
+	handlerSem        chan struct{}
 }
 
 type interactiveV3ProofReplay struct {

@@ -582,7 +582,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		recoveryPolicy:        recoveryPolicy,
 		interactiveSessions:   make(map[string]*interactiveSessionEntry),
 		interactiveStarted:    make(map[string]time.Duration),
-		v3Runtime:             &interactiveV3Runtime{observationIDs: make(map[string]string), proofLast: make(map[peer.ID]time.Duration), handlerSem: make(chan struct{}, 2)},
+		v3Runtime:             &interactiveV3Runtime{proofLast: make(map[peer.ID]time.Duration), handlerSem: make(chan struct{}, 2)},
 		lanHints:              make(map[peer.ID]lanRecoveryHint),
 		recoveryWake:          make(chan struct{}, 1),
 		discoveryWake:         make(chan struct{}, 1),

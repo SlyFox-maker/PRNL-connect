@@ -1,6 +1,6 @@
 # Реестр находок аудита Connectivity Core
 
-Этот документ содержит конкретные дефекты/ограничения с доказательствами. AUD-01 и AUD-02 исправлены в локальных remediation checkpoints и ожидают архитектурной приёмки; измерения и проверки приведены в отдельных отчётах AUD-01 и AUD-02. KI-19 остаётся открытым. Архитектурные рекомендации без подтверждённой неисправности находятся в roadmap и основном отчёте.
+Этот документ содержит конкретные дефекты/ограничения с доказательствами. AUD-01, AUD-02 и KI-19 исправлены локально на `feature/connectivity-core-remediation` и ожидают архитектурной приёмки; измерения и проверки приведены в отдельных remediation reports. Архитектурные рекомендации без подтверждённой неисправности находятся в roadmap и основном отчёте.
 
 ## AUD-01 — Peer discovery metadata не ограничена временем жизни процесса
 
@@ -46,29 +46,25 @@
 | Field testing blocker | No WAN impact is claimed. High-churn/long-duration production-scale behavior remains unmeasured. |
 | Production release blocker | This local fix does not close existing WAN/Windows/DCUtR/clock release blockers or constitute public-release clearance. |
 
-## KI-19 — Interactive v3 observation ID capacity
+## KI-19 — Interactive v3 observation ID capacity and lifecycle
 
-**Это существующая Known Issue, не новая копия записи.** Аудит выполнил требуемый разбор причин и последствий.
+**Status: RESOLVED LOCALLY; awaiting architecture acceptance.** This is the existing finding, updated with its remediation evidence.
 
 | Поле | Значение |
 |---|---|
 | Finding ID | KI-19 |
-| Title | 256-entry observation-ID map fail-closed без безопасной очистки |
-| Component | Interactive Invite v3 candidate freshness/replay state |
+| Title | Неограниченный рост fingerprint map до fail-closed на 256 candidate records |
+| Component | Interactive Invite v3 candidate identity and freshness/replay state |
 | Severity | P2 — Medium |
-| Confidence | CONFIRMED для кода и отказа; частота исчерпания не измерена |
-| Evidence | `interactiveV3ObservationID()` сериализует полный candidate fingerprint, ищет ранее присвоенный ID, при лимите 256 возвращает `candidate observation identity capacity reached`, затем не удаляет старые записи. Комментарий объясняет invariant: eviction может позволить тому же неизменному observation получить новый ID и ошибочно выглядеть свежим. Regression test `TestInteractiveV3ObservationIDCacheNeverReissuesEvictedIdentity` проверяет fail-closed поведение. |
-| Affected files/functions | `internal/node/interactive_v3.go:22–27`, `localInteractiveCandidateStateV3()`, `interactiveV3ObservationID()` (~693–727), `internal/node/interactive_v3_test.go`. |
-| Existing tests | Есть capacity regression test; отсутствует заявленное multi-week source-rate/profile saturation измерение. Тесты не запускались в этом аудите. |
-| Reproduction status | Fail-closed при 256 уникальных fingerprints уже покрыт существующим regression test; долгоживущий production workload не проверялся. |
-| Potential consequences | После 256 разных fingerprints процесс не сможет назначить ID новому candidate state; Interactive Invite v3 candidate generation откажет. Порог достижимости за нормальный период работы неизвестен. |
-| Recommended remediation | Не удалять entry простым LRU/TTL: это разрушает no-renewal invariant. Сравнить варианты: сохраняемый монотонный generation/tombstone для канонического endpoint; ключевая детерминированная идентичность observation с отдельной защитой от повторного продления TTL; либо безопасный ограниченный epoch, где переповтор старого fingerprint распознаётся. Для каждого варианта доказать privacy, restart и replay semantics до изменения протокола. До этого сохранить текущий fail-closed. |
-| Proposed validation | Существующий capacity test + fake-clock test на неизменный fingerprint после boundary; property test на повторное появление старого observation, candidate refresh и restart; protocol compatibility fixtures; Race только если изменится shared map lifecycle. |
-| Estimated complexity | M/L — инвариант freshness/replay затрагивает протокол и может потребовать additive schema/version change. |
-| Dependencies | Архитектурное решение по observation identity, privacy, process restart и candidate TTL. |
-| v0.6 blocker | NO отдельно; однако нужно решить до обещания длительной непрерывной v3 сессии и включить в Core freeze review. |
-| Field testing blocker | NO для ограниченных invite сессий; YES для длительного soak, если тест уже достиг capacity error. |
-| Production release blocker | YES для безусловной гарантии indefinite v3 availability; текущий bounded/fail-closed контракт должен оставаться явно документированным. |
+| Confidence | CONFIRMED; the exact churn workload that reached the old limit was not captured. |
+| Root cause | Полный `InviteCandidate` fingerprint включал envelope `ExpiresAt`, который ограничивался временем конкретного Invite, и synthetic collection-time `ObservedAt` для listener/relay current-state hints. Повторная выдача тех же источников поэтому могла создавать новые fingerprints без нового сетевого observation. Map never evicted entries to preserve identity stability and failed closed at 256. |
+| Remediation | Заменён per-candidate map на HMAC-SHA-256 identity с фиксированным случайным 32-byte process key, domain separation и 128-bit output в прежнем 32-character hex форме. `ExpiresAt` исключён из канонического fingerprint; `ObservedAt` сохраняется для source observations и нормализуется только для live listener, active relay-reservation и diagnostic hints. Generations, source, claim, transport, family, and address остаются связанными с ID. |
+| Freshness/replay invariants | Receiver-side same-session payload retention, monotonic candidate deadline, conflicting-ID rejection, local consent, transcript binding, online proof, expected Peer ID checks and generation invalidation не менялись. Повтор того же ID не продлевает TTL даже после deadline. Новый Identify observation с тем же endpoint, но новым source time получает новый ID. |
+| Privacy and restart | HMAC key is local, ephemeral, and never transmitted. Cross-session correlation within one running process is unchanged from the former fingerprint map; process restart creates a new key. Timestamp-free v3 still has no durable replay registry: an old unseen Invite can be imported after receiver restart, without proving candidate freshness; this existing limitation is explicitly retained. Remote age remains `unknown`. |
+| Memory | The issuer's identity bookkeeping is constant-size (32-byte key plus transient hash state), independent of candidate churn. Receiver retention remains bounded by 64 observations per session, with the existing global/per-peer session caps. |
+| Validation | Targeted v3 identity/canonicalization (>4096 distinct candidate fingerprints), concurrent initialization, repeated expired-update fake-clock test, all `TestInteractiveV3` cases, candidate freshness/generation test, targeted Race, package vet, and one isolated production `local-v3` CLI/IPC harness run passed. See [KI-19 remediation report](remediation-ki-19-observation-identity.md). |
+| Limitations | No WAN, Windows runtime, process-restart replay hardening, or long-duration production soak was performed. The fixed process key does not add age proof; source current-state candidates cannot distinguish a listener/reservation that disappears and later returns at the same endpoint within one still-active session without a source lifecycle generation. In this ambiguous case the same ID remains fail-closed for that session. |
+| v0.6 / release gate | This removes the old 256-observation capacity failure but does not close the overall Core Freeze or public-release gates. The existing restart/replay limitation must remain documented. |
 
 ## Оценка других известных пунктов
 

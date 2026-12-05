@@ -89,6 +89,8 @@ Cancellation marks the selected local v3 session cancelled and cancels its sessi
 
 ## Architecture questions retained from v0.5.17.5.2
 
+This section records the state at the v0.5.17.5.3 checkpoint. KI-19 was later remediated locally; see [the current KI-19 remediation report](audit/remediation-ki-19-observation-identity.md).
+
 - The process-local observation-ID map is capped at 256 fingerprints and fails closed rather than evicting an ID. Long-running-node behavior and a cleanup design that cannot mint a fresh ID for an unchanged old observation remain future review; this stage does not alter the map.
 - Session cancellation/proof failure/expiry do not promise global peer exclusion. Future work may inspect the interaction with independent Recovery, but must not silently convert one session's cancellation into registry deletion or a Peer ID ban.
 - TLS certificate validation and QUIC setup still depend on OS time. Fake-clock v3 tests do not establish TLS clock independence.

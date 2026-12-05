@@ -26,7 +26,7 @@ Portable messages use `prnlconnect://session/v3/<kind>/<raw-base64url-json>`, wh
 
 The nested signed candidate `state` fields are `peer_id`, `network_id`, `app_version`, sorted arrays `roles`, `protocols`, `transports`, `capabilities`, `proxy_protocols`, unsigned `revision`, `network_generation`, sorted `candidates`, and optional `diagnostic_local`. Each candidate has `observation_id`, `multiaddr`, `transport`, `family`, `source`, `claim`, `network_generation`, and `socket_generation`.
 
-No v3 wire field contains a wall-clock timestamp, peer-clock timestamp, expiry timestamp, or serialized monotonic time. The `revision` and generations are signed metadata, not proof of freshness or reachability. `session_id` and observation IDs are 128-bit CSPRNG values; each challenge and proof nonce is a 256-bit CSPRNG value, represented as lowercase hex.
+No v3 wire field contains a wall-clock timestamp, peer-clock timestamp, expiry timestamp, or serialized monotonic time. The `revision` and generations are signed metadata, not proof of freshness or reachability. `session_id` is a 128-bit CSPRNG value; observation IDs are 128-bit values represented as lowercase hex (the current issuer derives them from a process-local keyed HMAC, as described in the KI-19 follow-up below). Each challenge and proof nonce is a 256-bit CSPRNG value, represented as lowercase hex.
 
 ### Canonical bytes and signatures
 
@@ -185,6 +185,10 @@ Commands and results for this checkpoint:
 - Not directly stress-tested here: mass session/proof-handler flooding, maximum handler saturation with slow streams, every malformed length boundary, exhausting all six dial attempts, active proof cancellation at every I/O point, low-level socket replacement within a live Host, Linux/Windows suspend behavior, Windows runtime, real TLS under an incorrect OS clock, WAN/NAT/CGNAT, or cross-language JSON compatibility. The implementation's stated bounds and failure behavior are documented, but these scenarios remain explicit follow-up validation.
 
 The local integration suite does not change system time and is not evidence of OS clock independence for TLS/QUIC, WAN/NAT behavior, Windows runtime, cross-language canonicalization, or persistence across restart.
+
+## KI-19 observation identity follow-up (current remediation branch)
+
+The process-local fingerprint map and its 256-entry fail-closed threshold described above are historical v0.5.17.5.2 behavior. The current KI-19 remediation replaces that map with a fixed-size process-keyed, domain-separated HMAC identity; per-session receiver retention, monotonic candidate deadlines, conflicting-payload rejection, and ephemeral restart semantics are unchanged. The detailed decision, source canonicalization, tests, and limitations are recorded in [KI-19 remediation](audit/remediation-ki-19-observation-identity.md). This follow-up does not change the v3 wire schema or claim remote observation age.
 
 ## 10. v0.5.17.5.3 interface follow-up
 

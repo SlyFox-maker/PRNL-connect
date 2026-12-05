@@ -1,6 +1,6 @@
 # Roadmap исправлений Connectivity Core по результатам аудита
 
-Это последовательность принятых audit/remediation gates. Этапы 1.1 (AUD-01) и 1.2 (AUD-02) выполнены локально на `feature/connectivity-core-remediation`; см. [отчёты AUD-01](remediation-aud-01-discovery-metadata.md) и [AUD-02](remediation-aud-02-control-remote-state.md). Оба ожидают архитектурной приёмки. KI-19 остаётся отдельным незатронутым заданием.
+Это последовательность принятых audit/remediation gates. Этапы 1.1 (AUD-01), 1.2 (AUD-02) и 1.3 (KI-19) выполнены локально на `feature/connectivity-core-remediation`; см. [отчёты AUD-01](remediation-aud-01-discovery-metadata.md), [AUD-02](remediation-aud-02-control-remote-state.md) и [KI-19](remediation-ki-19-observation-identity.md). Все три ожидают архитектурной приёмки.
 
 ## Этап 0 — Совместное решение по findings
 
@@ -29,11 +29,14 @@
 - Saturation не вытесняет активные записи и не блокирует stream/Registry обработку валидированного State. Offline сведения остаются в bounded Peer Registry.
 - Targeted Control/Node, Race, vet и один production CLI/IPC harness cycle прошли. Измерения и границы доказательств — в [отчёте AUD-02](remediation-aud-02-control-remote-state.md).
 
-### 1.3 KI-19 design review
+### 1.3 KI-19 observation identity lifecycle
 
-- Составить краткое доказательство сохранения invariant «старый unchanged observation не получает свежий ID/TTL после очистки».
-- Сначала выбрать модель identity/epoch и privacy scope; если безопасный bounded lifecycle не доказан, сохранить нынешний fail-closed с понятной диагностикой.
-- Не расширять лимит как workaround и не удалять записи ради прохождения теста.
+**Статус: COMPLETED LOCALLY; awaiting architecture acceptance.**
+
+- Удалён растущий fingerprint→random-ID map. Идентичность вычисляется HMAC-SHA-256 с фиксированным 32-байтным случайным ключом процесса, domain separation и 128-битным выводом в прежнем wire-представлении.
+- Канонизация убирает `ExpiresAt` как Invite-local envelope; реальные `ObservedAt`, source metadata, network generation и socket generation сохраняются. Для текущих listener/reservation/diagnostic resource hints нормализуется только collection-time timestamp, а их пригодность повторно проверяется по live source.
+- Приёмник по-прежнему фиксирует payload и монотонный TTL для ID в пределах v3 session; повтор после истечения не продлевает deadline, а конфликтующий payload отклоняется. Нет постоянного ID-кэша, записи на каждое наблюдение или новой зависимости.
+- Подробные доказательства и границы модели — в [KI-19 remediation report](remediation-ki-19-observation-identity.md).
 
 ### 1.4 Closure criteria
 
@@ -60,7 +63,7 @@
 - Зафиксировать authorization/consent для каждого hop и сервисного режима; Control Plane не переносит user payload или credentials.
 - Уточнить cancellation, lifetime, admission, fair resource ceiling, end-to-end security и cleanup для потоков.
 - Сохранить отличие route candidate от исполняемого Data Plane route; не подключать multi-hop forwarding к текущим control route tables.
-- Архитектурно принять локальные remediation AUD-01/AUD-02 и отдельно закрыть либо формально принять KI-19 для предполагаемой длительности сессии.
+- Архитектурно принять локальные remediation AUD-01/AUD-02/KI-19 для предполагаемой длительности сессии; KI-19 сохраняет документированное ограничение отсутствия durable replay после перезапуска получателя.
 - Выполнить Core freeze validation plan по актуальному checkpoint. Это не означает автоматического разрешения начать v0.6.
 
 ## 4. Production release gates
@@ -72,7 +75,7 @@
 - KI-03/KI-04: честный UX candidate refresh и ясное ограничение отсутствия entry path.
 - KI-08: физический Windows runtime test для поддерживаемых сценариев.
 - KI-21/KI-22: claims о clock resilience только после согласованной изолированной матрицы; системное время не менять на production узлах.
-- AUD-01/AUD-02: локально bounded state подтверждён целевыми тестами и synthetic измерениями; обе remediation требуют архитектурной приёмки. KI-19 остаётся fail-closed, если cleanup не доказан.
+- AUD-01/AUD-02/KI-19: локальные bounded lifecycle изменения подтверждены целевыми тестами и одним изолированным production CLI/IPC v3 harness cycle; все remediation требуют архитектурной приёмки. KI-19 не меняет timestamp-free restart/replay semantics.
 - KI-18: не заявлять WAN throughput, пока есть measurements по установленному соединению и обе стороны/хэши подтверждены.
 
 ## 5. Отложенный долг и необязательные улучшения
