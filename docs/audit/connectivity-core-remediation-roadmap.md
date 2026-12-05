@@ -1,12 +1,12 @@
 # Roadmap исправлений Connectivity Core по результатам аудита
 
-Это последовательность принятых audit/remediation gates. Этап 1.1 (AUD-01) выполнен локально на `feature/connectivity-core-remediation`; см. [отчёт](remediation-aud-01-discovery-metadata.md). Остальные этапы не начаты этим заданием.
+Это последовательность принятых audit/remediation gates. Этапы 1.1 (AUD-01) и 1.2 (AUD-02) выполнены локально на `feature/connectivity-core-remediation`; см. [отчёты AUD-01](remediation-aud-01-discovery-metadata.md) и [AUD-02](remediation-aud-02-control-remote-state.md). Оба ожидают архитектурной приёмки. KI-19 остаётся отдельным незатронутым заданием.
 
 ## Этап 0 — Совместное решение по findings
 
 **Статус:** audit report/findings приняты checkpoint `80919c7a099471698eeeacb913e6b7b34ba465a4`.
-**Объём:** AUD-01 semantics локально реализованы; AUD-02 и KI-19 остаются следующими отдельными заданиями.
-**Выход:** AUD-01 regression tests, bounded Snapshot measurements и remediation report.
+**Объём:** AUD-01 и AUD-02 semantics локально реализованы; KI-19 остаётся отдельным следующим заданием.
+**Выход:** Regression tests, bounded Snapshot/cache measurements и отдельные remediation reports для AUD-01 и AUD-02.
 **Не входит:** пакетный rewrite, удаление старых profiles/peer history, изменения wire format без отдельного решения.
 
 ## 1. Перед Core Freeze
@@ -22,9 +22,12 @@
 
 ### 1.2 Ограничить Control remote state — AUD-02
 
-- Выбрать lifecycle для cache: удалять после последнего disconnect либо хранить только bounded TTL/LRU-снимок для detail view.
-- Не смешивать live Control cache и persistent peer Registry; валидированное удалённое state не превращает node в доверенного.
-- Тесты: N authenticated identities, disconnect/reconnect revision, eviction, cloned state isolation, concurrent accepts/reads.
+**Статус: COMPLETED locally, awaiting architecture review.**
+
+- Control remote State хранится только пока есть authenticated connection; последний disconnect очищает live запись, а hard cap 256 не допускает роста при churn.
+- Несколько соединений учитываются отдельно по connection ID; старый disconnect и поздний handler не затрагивают новое соединение. Registry revision high-water не очищается.
+- Saturation не вытесняет активные записи и не блокирует stream/Registry обработку валидированного State. Offline сведения остаются в bounded Peer Registry.
+- Targeted Control/Node, Race, vet и один production CLI/IPC harness cycle прошли. Измерения и границы доказательств — в [отчёте AUD-02](remediation-aud-02-control-remote-state.md).
 
 ### 1.3 KI-19 design review
 
@@ -57,7 +60,7 @@
 - Зафиксировать authorization/consent для каждого hop и сервисного режима; Control Plane не переносит user payload или credentials.
 - Уточнить cancellation, lifetime, admission, fair resource ceiling, end-to-end security и cleanup для потоков.
 - Сохранить отличие route candidate от исполняемого Data Plane route; не подключать multi-hop forwarding к текущим control route tables.
-- Закрыть или формально принять AUD-01/AUD-02 и KI-19 для предполагаемой длительности сессии.
+- Архитектурно принять локальные remediation AUD-01/AUD-02 и отдельно закрыть либо формально принять KI-19 для предполагаемой длительности сессии.
 - Выполнить Core freeze validation plan по актуальному checkpoint. Это не означает автоматического разрешения начать v0.6.
 
 ## 4. Production release gates
@@ -69,7 +72,7 @@
 - KI-03/KI-04: честный UX candidate refresh и ясное ограничение отсутствия entry path.
 - KI-08: физический Windows runtime test для поддерживаемых сценариев.
 - KI-21/KI-22: claims о clock resilience только после согласованной изолированной матрицы; системное время не менять на production узлах.
-- AUD-01/AUD-02: bounded long-lived state подтверждён тестами/измерением; KI-19 остаётся fail-closed, если cleanup не доказан.
+- AUD-01/AUD-02: локально bounded state подтверждён целевыми тестами и synthetic измерениями; обе remediation требуют архитектурной приёмки. KI-19 остаётся fail-closed, если cleanup не доказан.
 - KI-18: не заявлять WAN throughput, пока есть measurements по установленному соединению и обе стороны/хэши подтверждены.
 
 ## 5. Отложенный долг и необязательные улучшения

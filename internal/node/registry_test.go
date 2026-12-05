@@ -30,6 +30,35 @@ func registryTestID(t *testing.T) string {
 	return id.String()
 }
 
+func TestRegistryControlRevisionHighWaterIsIndependentOfLiveCache(t *testing.T) {
+	localID, remoteID := registryTestID(t), registryTestID(t)
+	r := newRegistry(localID)
+	state := control.State{PeerID: remoteID, Version: "test", Roles: []string{"peer"}, Revision: 9, Incarnation: "old-process"}
+	if !r.observeState(state, remoteID, time.Now()) {
+		t.Fatal("initial authenticated State was not stored")
+	}
+	id, err := peer.Decode(remoteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Revision = 8
+	if r.acceptsControlStateRevision(id, state) {
+		t.Fatal("Registry accepted an older same-incarnation revision after the live cache could be cleared")
+	}
+	state.Revision = 9
+	if !r.acceptsControlStateRevision(id, state) {
+		t.Fatal("Registry rejected the current revision")
+	}
+	state.Incarnation, state.Revision = "new-process", 1
+	if !r.acceptsControlStateRevision(id, state) {
+		t.Fatal("Registry rejected revision reset from a distinct process incarnation")
+	}
+	record, ok := r.peerRecord(remoteID)
+	if !ok || record.Revision != 9 || record.Incarnation != "old-process" {
+		t.Fatalf("read-only revision admission changed persistent Registry high-water: %+v", record)
+	}
+}
+
 type fakeTransport struct {
 	supported map[string]bool
 	reachable map[string]bool

@@ -28,6 +28,7 @@ const ProtocolID protocol.ID = "/pornaul/control/1.0.0"
 const MaxMessageSize = 16 * 1024
 const MaxStateEntries = 64
 const streamTimeout = 5 * time.Second
+const MaxRemoteStateCacheEntries = 256
 
 const (
 	maxObservationPeers        = 256
@@ -60,6 +61,17 @@ type State struct {
 	Reachability      *ReachabilityState `json:"reachability,omitempty"`
 	RelayServiceReady bool               `json:"relay_service_ready,omitempty"`
 	STUN              *STUNState         `json:"stun,omitempty"`
+}
+
+// RemoteStateCacheSnapshot contains bounded aggregate diagnostics for the
+// process-local cache. It never includes peer identities or state payloads.
+type RemoteStateCacheSnapshot struct {
+	Current           int    `json:"current"`
+	Capacity          int    `json:"capacity"`
+	CapacityRejected  uint64 `json:"capacity_rejected"`
+	RevisionRejected  uint64 `json:"revision_rejected"`
+	DisconnectCleared uint64 `json:"disconnect_cleared"`
+	ShutdownCleared   uint64 `json:"shutdown_cleared"`
 }
 
 // STUNState is a bounded, untrusted declaration of optional UDP Binding service.
@@ -156,6 +168,11 @@ type Service struct {
 	stun                  *STUNState
 	mu                    sync.RWMutex
 	remote                map[peer.ID]State
+	remoteConnections     map[peer.ID]map[string]struct{}
+	remoteStateAdmission  func(peer.ID, State) bool
+	remoteStateCacheStats RemoteStateCacheSnapshot
+	notifier              *network.NotifyBundle
+	closed                bool
 	onState               func(peer.ID, State)
 	provide               func() ([]PeerHint, []RouteAdvertisement)
 	onExchange            func(peer.ID, []PeerHint, []RouteAdvertisement)
@@ -183,7 +200,12 @@ type clockRequestWindow struct {
 
 func New(h host.Host, version string, roles []string) *Service {
 	clockSource := networkclock.NewSystemSource()
-	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), reachability: ReachabilityState{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}, remote: make(map[peer.ID]State), limits: make(map[peer.ID]requestWindow), observationLimits: make(map[peer.ID]observationWindow), observationClientLast: make(map[peer.ID]time.Time), observeSem: make(chan struct{}, maxConcurrentObservations), clockClientLast: make(map[peer.ID]time.Duration), clockServerLimits: make(map[peer.ID]clockRequestWindow), clockContext: func() (networkclock.Point, uint64) { return clockSource.Point(), 0 }}
+	s := &Service{host: h, version: version, roles: append([]string(nil), roles...), revision: 1, incarnation: rand.Text(), reachability: ReachabilityState{Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}, remote: make(map[peer.ID]State), remoteConnections: make(map[peer.ID]map[string]struct{}), remoteStateCacheStats: RemoteStateCacheSnapshot{Capacity: MaxRemoteStateCacheEntries}, limits: make(map[peer.ID]requestWindow), observationLimits: make(map[peer.ID]observationWindow), observationClientLast: make(map[peer.ID]time.Time), observeSem: make(chan struct{}, maxConcurrentObservations), clockClientLast: make(map[peer.ID]time.Duration), clockServerLimits: make(map[peer.ID]clockRequestWindow), clockContext: func() (networkclock.Point, uint64) { return clockSource.Point(), 0 }}
+	s.notifier = &network.NotifyBundle{
+		ConnectedF:    func(_ network.Network, conn network.Conn) { s.ConnectionOpened(conn) },
+		DisconnectedF: func(_ network.Network, conn network.Conn) { s.ConnectionClosed(conn) },
+	}
+	h.Network().Notify(s.notifier)
 	h.SetStreamHandler(ProtocolID, s.handle)
 	return s
 }
@@ -197,6 +219,105 @@ func (s *Service) ConfigureClock(clockContext func() (networkclock.Point, uint64
 	s.mu.Lock()
 	s.clockContext = clockContext
 	s.mu.Unlock()
+}
+
+// ConfigureRemoteStateAdmission installs a read-only high-water check. The
+// caller can preserve revision validation in its bounded persistent Registry
+// after this process-local live cache is cleared on disconnect.
+func (s *Service) ConfigureRemoteStateAdmission(admit func(peer.ID, State) bool) {
+	s.mu.Lock()
+	s.remoteStateAdmission = admit
+	s.mu.Unlock()
+}
+
+// ConnectionOpened records one authenticated live libp2p connection. The
+// active-connection index mirrors the host's bounded connection set and is
+// used only to decide when a peer's live state can be discarded.
+func (s *Service) ConnectionOpened(conn network.Conn) {
+	if conn == nil || conn.RemotePeer() == "" || conn.ID() == "" || conn.IsClosed() {
+		return
+	}
+	s.connectionOpened(conn.RemotePeer(), conn.ID())
+}
+
+func (s *Service) connectionOpened(id peer.ID, connectionID string) {
+	if id == "" || connectionID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	connections := s.remoteConnections[id]
+	if connections == nil {
+		connections = make(map[string]struct{})
+		s.remoteConnections[id] = connections
+	}
+	connections[connectionID] = struct{}{}
+}
+
+// ConnectionClosed forgets live State only when the last authenticated
+// connection for that peer has closed. Connection IDs make duplicate or
+// delayed callbacks harmless across overlapping connections.
+func (s *Service) ConnectionClosed(conn network.Conn) {
+	if conn == nil || conn.RemotePeer() == "" || conn.ID() == "" {
+		return
+	}
+	s.connectionClosed(conn.RemotePeer(), conn.ID())
+}
+
+func (s *Service) connectionClosed(id peer.ID, connectionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	connections := s.remoteConnections[id]
+	if connections == nil {
+		return
+	}
+	if _, exists := connections[connectionID]; !exists {
+		return
+	}
+	delete(connections, connectionID)
+	if len(connections) != 0 {
+		return
+	}
+	delete(s.remoteConnections, id)
+	if _, exists := s.remote[id]; exists {
+		delete(s.remote, id)
+		s.remoteStateCacheStats.DisconnectCleared = incrementSaturating(s.remoteStateCacheStats.DisconnectCleared)
+	}
+}
+
+// Close releases all process-local live remote State. Persistent Registry and
+// route revision records are owned by the Node and are deliberately untouched.
+func (s *Service) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	notifier := s.notifier
+	s.mu.Unlock()
+	if s.host != nil && notifier != nil {
+		s.host.Network().StopNotify(notifier)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.remoteStateCacheStats.ShutdownCleared = incrementSaturating(s.remoteStateCacheStats.ShutdownCleared, uint64(len(s.remote)))
+	s.remote = make(map[peer.ID]State)
+	s.remoteConnections = make(map[peer.ID]map[string]struct{})
+}
+
+func incrementSaturating(value uint64, add ...uint64) uint64 {
+	amount := uint64(1)
+	if len(add) > 0 {
+		amount = add[0]
+	}
+	if ^uint64(0)-value < amount {
+		return ^uint64(0)
+	}
+	return value + amount
 }
 
 func (s *Service) LocalState() State {
@@ -326,6 +447,26 @@ func (s *Service) RemoteState(id peer.ID) (State, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state, ok := s.remote[id]
+	return cloneState(state), ok
+}
+
+// RemoteStateCacheSnapshot returns only bounded aggregate cache information.
+func (s *Service) RemoteStateCacheSnapshot() RemoteStateCacheSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := s.remoteStateCacheStats
+	result.Current = len(s.remote)
+	result.Capacity = MaxRemoteStateCacheEntries
+	return result
+}
+
+func cloneState(state State) State {
+	state.Roles = slices.Clone(state.Roles)
+	state.Capabilities = slices.Clone(state.Capabilities)
+	state.ControlProtocols = slices.Clone(state.ControlProtocols)
+	state.ProxyProtocols = slices.Clone(state.ProxyProtocols)
+	state.Transports = slices.Clone(state.Transports)
+	state.ListenAddresses = slices.Clone(state.ListenAddresses)
 	if state.Reachability != nil {
 		copy := *state.Reachability
 		copy.PublicAddresses = slices.Clone(copy.PublicAddresses)
@@ -336,7 +477,7 @@ func (s *Service) RemoteState(id peer.ID) (State, bool) {
 		copy.Candidates = slices.Clone(copy.Candidates)
 		state.STUN = &copy
 	}
-	return state, ok
+	return state
 }
 
 func validSTUNCandidate(address multiaddr.Multiaddr) bool {
@@ -396,10 +537,17 @@ func (s *Service) Fetch(ctx context.Context, id peer.ID) (State, error) {
 	if err := validateState(*msg.State, stream.Conn().RemotePeer()); err != nil {
 		return State{}, err
 	}
-	if !s.acceptRemote(id, *msg.State) {
+	result := s.acceptRemoteFromConn(stream.Conn(), *msg.State)
+	switch result {
+	case remoteStateStale:
 		return State{}, errors.New("stale control state revision")
+	case remoteStateDisconnected:
+		return State{}, errors.New("control state connection closed before it could be accepted")
+	case remoteStateServiceClosed:
+		return State{}, errors.New("control service is closed")
+	default:
+		return cloneState(*msg.State), nil
 	}
-	return *msg.State, nil
 }
 
 // ObserveEndpoint asks one already-connected peer to report the direct
@@ -853,7 +1001,7 @@ func (s *Service) handle(stream network.Stream) {
 			_ = stream.Reset()
 			return
 		}
-		s.acceptRemote(remote, *msg.State)
+		_ = s.acceptRemoteFromConn(stream.Conn(), *msg.State)
 		s.mu.RLock()
 		onExchange, provide := s.onExchange, s.provide
 		s.mu.RUnlock()

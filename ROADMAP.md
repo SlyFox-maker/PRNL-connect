@@ -2,11 +2,11 @@
 
 **v0.5 feature work is complete; the line remains a research candidate, not a public production release.** WAN bulk throughput remains unmeasured, and the public-release blockers in [Known Issues](docs/known-issues.md) remain open.
 
-## Current local checkpoint — AUD-01 Bounded Discovery Metadata Lifecycle
+## Current local checkpoint — AUD-01 and AUD-02 remediation
 
-The accepted audit baseline `80919c7a099471698eeeacb913e6b7b34ba465a4` is being remediated on `feature/connectivity-core-remediation`. AUD-01 now has a local implementation: DHT-only metadata is capped at 256 peers and 10 minutes of process-monotonic age, with up to 8 supported addresses per peer; DHT discovery no longer creates Registry state, while Recovery and manual Connect retain fresh hints through existing policy paths. Targeted tests, Race, full `internal/node` package tests and package vet passed. The evidence is in [`docs/audit/remediation-aud-01-discovery-metadata.md`](docs/audit/remediation-aud-01-discovery-metadata.md). This checkpoint awaits review and has not been merged or pushed.
+The accepted audit baseline `80919c7a099471698eeeacb913e6b7b34ba465a4` is being remediated on `feature/connectivity-core-remediation`. AUD-01 bounds process-local DHT discovery metadata and keeps it separate from persistent Registry state; details are in [`docs/audit/remediation-aud-01-discovery-metadata.md`](docs/audit/remediation-aud-01-discovery-metadata.md). AUD-02 bounds Control remote State at 256 live peer entries, retains it only while authenticated connections exist, and preserves offline metadata/revision high-water in the bounded Registry; details are in [`docs/audit/remediation-aud-02-control-remote-state.md`](docs/audit/remediation-aud-02-control-remote-state.md). Both are local implementations awaiting architecture acceptance, not merge or release approval.
 
-AUD-02 and KI-19 remain open. WAN, Windows runtime, DCUtR, clock and broader Connectivity Core validation gates remain open. Do not begin further remediation, manual WAN validation or v0.6 without separate authorization.
+KI-19 remains open and untouched. WAN, Windows runtime, DCUtR, clock, long-term recovery, and broader Connectivity Core validation gates remain open. Do not merge/push, begin KI-19, manual WAN validation, or v0.6 without separate authorization.
 
 ## Previous accepted base — v0.5.17 Clock Resilience
 
@@ -21,8 +21,8 @@ The branch is local and awaits joint architecture acceptance. It is not merged, 
 These are separate future gates. None is included in the current checkpoint, and the ordering does not authorize work to begin without a separate task.
 
 1. **Graphify Integration — Accepted and integrated locally at `cf2be0f`.** Project-local workflow and scoped generated graph are development infrastructure, not a runtime dependency.
-2. **Full Connectivity Core Architecture Audit — Accepted baseline.** AUD-01 bounded metadata remediation is local and awaiting architecture acceptance; see the current checkpoint above.
-3. **Remaining Connectivity Core remediation and freeze — Planned, gated.** AUD-02 and KI-19 remain untouched. Core Freeze validation and manual WAN/Windows gates require separate task authorization.
+2. **Full Connectivity Core Architecture Audit — Accepted baseline.** AUD-01 and AUD-02 bounded metadata remediations are local and awaiting architecture acceptance; see the current checkpoint above.
+3. **Remaining Connectivity Core remediation and freeze — Planned, gated.** KI-19 remains untouched. Core Freeze validation and manual WAN/Windows gates require separate task authorization.
 4. **v0.6 Multi-Transport & Xray — Planned.** Begin design only after the preceding review gates and separate scope approval. No Xray, Multi-Transport, Multi-Hop Data Plane, or VPN implementation is present.
 
 ## Later roadmap

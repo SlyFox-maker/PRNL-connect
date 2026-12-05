@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -42,6 +41,16 @@ type requestWindow struct {
 	count int
 }
 
+type remoteStateAcceptResult uint8
+
+const (
+	remoteStateAccepted remoteStateAcceptResult = iota
+	remoteStateStale
+	remoteStateCapacityReached
+	remoteStateDisconnected
+	remoteStateServiceClosed
+)
+
 func (s *Service) allow(id peer.ID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -75,25 +84,85 @@ func (s *Service) ConfigureExchange(onState func(peer.ID, State), provide func()
 	s.onState, s.provide, s.onExchange = onState, provide, onExchange
 }
 
-func (s *Service) acceptRemote(id peer.ID, state State) bool {
+func (s *Service) acceptRemoteFromConn(conn network.Conn, state State) remoteStateAcceptResult {
+	if conn == nil || conn.RemotePeer() == "" || conn.ID() == "" {
+		return remoteStateDisconnected
+	}
+	return s.acceptRemoteState(conn.RemotePeer(), state, conn.ID(), conn)
+}
+
+func (s *Service) acceptRemoteForConnection(id peer.ID, state State, connectionID string) remoteStateAcceptResult {
+	return s.acceptRemoteState(id, state, connectionID, nil)
+}
+
+// acceptRemoteState commits only validated State from the current connection
+// lifecycle. A full cache rejects storage, not the authenticated Control
+// exchange or connection. onState still receives an accepted declaration so
+// the separate bounded Registry can apply its own policy.
+func (s *Service) acceptRemoteState(id peer.ID, state State, connectionID string, conn network.Conn) remoteStateAcceptResult {
+	if id == "" || state.PeerID != id.String() {
+		return remoteStateStale
+	}
+	if connectionID == "" {
+		return remoteStateDisconnected
+	}
+	if conn != nil && (conn.RemotePeer() != id || conn.ID() != connectionID || conn.IsClosed()) {
+		return remoteStateDisconnected
+	}
+	s.mu.RLock()
+	closed := s.closed
+	admit := s.remoteStateAdmission
+	s.mu.RUnlock()
+	if closed {
+		return remoteStateServiceClosed
+	}
+	if admit != nil && !admit(id, state) {
+		s.mu.Lock()
+		s.remoteStateCacheStats.RevisionRejected = incrementSaturating(s.remoteStateCacheStats.RevisionRejected)
+		s.mu.Unlock()
+		return remoteStateStale
+	}
+	state = cloneState(state)
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return remoteStateServiceClosed
+	}
+	if conn != nil {
+		if conn.IsClosed() {
+			s.mu.Unlock()
+			return remoteStateDisconnected
+		}
+		connections := s.remoteConnections[id]
+		if _, connected := connections[connectionID]; !connected {
+			s.mu.Unlock()
+			return remoteStateDisconnected
+		}
+	} else {
+		if _, connected := s.remoteConnections[id][connectionID]; !connected {
+			s.mu.Unlock()
+			return remoteStateDisconnected
+		}
+	}
 	previous, known := s.remote[id]
 	if known && state.Incarnation == previous.Incarnation && state.Revision < previous.Revision {
+		s.remoteStateCacheStats.RevisionRejected = incrementSaturating(s.remoteStateCacheStats.RevisionRejected)
 		s.mu.Unlock()
-		return false
+		return remoteStateStale
 	}
-	if state.Reachability != nil {
-		copy := *state.Reachability
-		copy.PublicAddresses = slices.Clone(copy.PublicAddresses)
-		state.Reachability = &copy
-	}
-	s.remote[id] = state
 	onState := s.onState
+	result := remoteStateAccepted
+	if !known && len(s.remote) >= MaxRemoteStateCacheEntries {
+		s.remoteStateCacheStats.CapacityRejected = incrementSaturating(s.remoteStateCacheStats.CapacityRejected)
+		result = remoteStateCapacityReached
+	} else {
+		s.remote[id] = state
+	}
 	s.mu.Unlock()
 	if onState != nil {
-		onState(id, state)
+		onState(id, cloneState(state))
 	}
-	return true
+	return result
 }
 
 func validExchange(peers []PeerHint, routes []RouteAdvertisement) bool {
@@ -190,7 +259,7 @@ func (s *Service) exchange(ctx context.Context, id peer.ID, typ string) error {
 	if !validExchange(response.Peers, response.Routes) {
 		return fmt.Errorf("invalid sync entries")
 	}
-	s.acceptRemote(id, *response.State)
+	_ = s.acceptRemoteFromConn(stream.Conn(), *response.State)
 	s.mu.RLock()
 	onExchange := s.onExchange
 	s.mu.RUnlock()

@@ -237,6 +237,19 @@ func (r *registry) observeState(state control.State, source string, now time.Tim
 	return changed
 }
 
+// acceptsControlStateRevision preserves the authenticated State revision
+// high-water mark in the persistent Registry when the live Control cache is
+// cleared after disconnect. It does not admit or mutate a Registry record.
+func (r *registry) acceptsControlStateRevision(id peer.ID, state control.State) bool {
+	if id == "" || state.PeerID != id.String() || state.PeerID == r.local {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	old, exists := r.peers[state.PeerID]
+	return !exists || old.Confidence != "direct" || state.Incarnation != old.Incarnation || state.Revision >= old.Revision
+}
+
 func (r *registry) observeHint(h control.PeerHint, source string, now time.Time) bool {
 	if !validPeerID(h.PeerID) || h.PeerID == r.local || h.PeerID == source || !validAddresses(h.Addresses, h.PeerID) {
 		return false

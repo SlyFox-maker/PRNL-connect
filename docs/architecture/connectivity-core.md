@@ -67,9 +67,11 @@ Unknown or received addresses remain unverified until libp2p authenticates a dia
 | P2P Chat | `internal/chat`; one-to-one bounded UTF-8 message/ACK stream on the existing Host | Not a general Data Plane; bounded volatile history, no offline queue or persistence; no transit forwarding | Unit/local Relay and restart tests plus the narrowly scoped Arch↔Pornaul VM manual test below |
 | TUI and Windows launcher | `internal/tui`, `cmd/prnl-launcher`; snapshots/events and shared renderer | UI contains no network policy; Windows terminal behavior varies by host | Linux renderer tests and saved snapshots; latest physical Windows Chat runtime remains unverified |
 
-## AUD-01 remediation addendum
+## AUD-01 / AUD-02 remediation addendum
 
-The original v0.5.15 freeze table is preserved as a historical architecture baseline. The later local remediation separates process-local DHT discoveries from persistent Peer Registry and live Neighbor facts. Snapshot exposes bounded aggregate discovery counts; Recovery may use only fresh, policy-approved DHT address hints, and an authenticated connection is still required before a peer is considered live. The exact retention, eviction and test evidence are in [the AUD-01 remediation report](../audit/remediation-aud-01-discovery-metadata.md). AUD-02 and KI-19 remain open.
+The original v0.5.15 freeze table is preserved as a historical architecture baseline. The later local remediation separates process-local DHT discoveries from persistent Peer Registry and live Neighbor facts. Snapshot exposes bounded aggregate discovery counts; Recovery may use only fresh, policy-approved DHT address hints, and an authenticated connection is still required before a peer is considered live. The exact retention, eviction and test evidence are in [the AUD-01 remediation report](../audit/remediation-aud-01-discovery-metadata.md).
+
+The Control remote State cache is separate process-local data for authenticated peers that are currently connected. It has a hard limit of 256 peer entries, retains an entry while any authenticated connection remains, and removes it on the last disconnect or Core shutdown. A full cache rejects only storage for a new live entry; it does not evict an arbitrary active peer or close its connection. Offline peer metadata and same-incarnation State revision high-water remain in the separate bounded Registry. This lifecycle is implemented locally and awaits architecture acceptance; see the [AUD-02 remediation report](../audit/remediation-aud-02-control-remote-state.md). KI-19 remains open.
 
 ## Protocol and namespace freeze
 

@@ -217,6 +217,7 @@ type Snapshot struct {
 	DHTServing                bool
 	ControlReady              bool
 	ControlRevision           uint64
+	ControlRemoteStateCache   control.RemoteStateCacheSnapshot
 	PeerRecords               []PeerRecord
 	Neighbors                 []NeighborRecord
 	Routes                    []RouteSummary
@@ -735,6 +736,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		n.relayLastSwitch = time.Now()
 	}
 	n.control.ConfigureExchange(n.receivedState, n.provideExchange, n.receivedExchange)
+	n.control.ConfigureRemoteStateAdmission(n.registry.acceptsControlStateRevision)
 	n.refreshCoordinationCandidates()
 	coordService, coordErr := coordination.NewServiceWithPolicy(ctx, h, key, n.coordCandidates, n.coordinationCandidatePolicy(), n.localCoordinationCandidates, n.dialCoordinationCandidate)
 	if coordErr != nil {
@@ -904,7 +906,8 @@ func (n *Node) ControlState(ctx context.Context, id peer.ID) (control.State, err
 	return n.control.Fetch(ctx, id)
 }
 
-// CachedControlState returns the last validated declaration, if available.
+// CachedControlState returns the current live Control declaration for a peer
+// with an authenticated connection, if available.
 func (n *Node) CachedControlState(id peer.ID) (control.State, bool) { return n.control.RemoteState(id) }
 
 // ListenAddresses returns the host's listening addresses with its peer ID appended.
@@ -1134,6 +1137,7 @@ func (n *Node) Snapshot() Snapshot {
 		DHTServing:                dhtServing,
 		ControlReady:              controlReady,
 		ControlRevision:           n.control.LocalState().Revision,
+		ControlRemoteStateCache:   n.control.RemoteStateCacheSnapshot(),
 		PeerRecords:               peerRecords,
 		Neighbors:                 neighbors,
 		Routes:                    routeEntries,
@@ -1448,6 +1452,9 @@ func (n *Node) Close() error {
 		}
 		if n.externalSTUN != nil {
 			n.externalSTUN.wait()
+		}
+		if n.control != nil {
+			n.control.Close()
 		}
 		n.roleMu.Lock()
 		defer n.roleMu.Unlock()

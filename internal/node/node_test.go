@@ -149,6 +149,96 @@ func TestThreeNodesDiscoverPingAndRemainConnectedWithoutBootstrap(t *testing.T) 
 	}
 }
 
+func TestControlRemoteStateLifecyclePreservesRegistryAcrossDisconnect(t *testing.T) {
+	remoteKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := Start(remoteKey, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := Start(localKey, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		_ = remote.Close()
+		t.Fatal(err)
+	}
+	defer local.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	remoteID := remote.host.ID()
+	if err := local.host.Connect(ctx, peer.AddrInfo{ID: remoteID, Addrs: remote.host.Addrs()}); err != nil {
+		_ = remote.Close()
+		t.Fatalf("initial authenticated connection: %v", err)
+	}
+	if err := waitFor(8*time.Second, func() bool {
+		_, ok := local.CachedControlState(remoteID)
+		return ok && local.Snapshot().ControlRemoteStateCache.Current == 1
+	}); err != nil {
+		_ = remote.Close()
+		t.Fatalf("live Control State was not cached: %v; stats=%+v", err, local.Snapshot().ControlRemoteStateCache)
+	}
+	if err := waitFor(3*time.Second, func() bool {
+		local.recoveryMu.Lock()
+		defer local.recoveryMu.Unlock()
+		return local.retries[remoteID].lastSuccessfulStrategy != ""
+	}); err != nil {
+		_ = remote.Close()
+		t.Fatalf("successful Recovery metadata was not recorded before disconnect: %v", err)
+	}
+	initial, ok := local.CachedControlState(remoteID)
+	if !ok {
+		t.Fatal("initial Control State disappeared before disconnect")
+	}
+
+	if err := remote.Close(); err != nil {
+		t.Fatalf("close remote Core: %v", err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		_, cached := local.CachedControlState(remoteID)
+		return !local.Connected(remoteID) && !cached
+	}); err != nil {
+		t.Fatalf("last disconnect did not clear live Control State: %v", err)
+	}
+	record, found := local.registry.peerRecord(remoteID.String())
+	if !found || record.Confidence != "direct" || record.Revision != initial.Revision || record.Incarnation != initial.Incarnation {
+		t.Fatalf("disconnect changed or removed persistent Registry high-water: found=%t record=%+v initial=%+v", found, record, initial)
+	}
+	if stats := local.Snapshot().ControlRemoteStateCache; stats.Current != 0 || stats.DisconnectCleared == 0 {
+		t.Fatalf("Snapshot did not report an empty live Control cache after disconnect: %+v", stats)
+	}
+	local.recoveryMu.Lock()
+	recoveryAfterDisconnect := local.retries[remoteID]
+	local.recoveryMu.Unlock()
+	if recoveryAfterDisconnect.lastSuccessfulStrategy == "" {
+		t.Fatal("Control cache cleanup removed successful Recovery metadata")
+	}
+
+	restarted, err := Start(remoteKey, []string{"/ip4/127.0.0.1/tcp/0"})
+	if err != nil {
+		t.Fatalf("restart remote with same identity: %v", err)
+	}
+	defer restarted.Close()
+	local.host.Peerstore().AddAddrs(remoteID, restarted.host.Addrs(), peerstore.PermanentAddrTTL)
+	if err := local.Connect(ctx, remoteID); err != nil {
+		t.Fatalf("reconnect same identity: %v", err)
+	}
+	if err := waitFor(8*time.Second, func() bool {
+		state, cached := local.CachedControlState(remoteID)
+		return cached && state.PeerID == remoteID.String() && local.Connected(remoteID)
+	}); err != nil {
+		t.Fatalf("Control State did not return after reconnect: %v; stats=%+v", err, local.Snapshot().ControlRemoteStateCache)
+	}
+	if local.PeerID() == remoteID.String() {
+		t.Fatal("local and remote Peer IDs unexpectedly match")
+	}
+}
+
 func TestOrdinaryPeerCanBeEntryPoint(t *testing.T) {
 	key, _, err := crypto.GenerateEd25519Key(nil)
 	if err != nil {

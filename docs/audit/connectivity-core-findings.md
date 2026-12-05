@@ -1,6 +1,6 @@
 # Реестр находок аудита Connectivity Core
 
-Этот документ содержит конкретные дефекты/ограничения с доказательствами. AUD-01 позднее исправлен и проверен на локальной ветке; измерения его bounded synthetic Snapshot приведены в [отчёте remediation](remediation-aud-01-discovery-metadata.md). AUD-02 и KI-19 остаются открытыми. Архитектурные рекомендации без подтверждённой неисправности находятся в roadmap и основном отчёте.
+Этот документ содержит конкретные дефекты/ограничения с доказательствами. AUD-01 и AUD-02 исправлены в локальных remediation checkpoints и ожидают архитектурной приёмки; измерения и проверки приведены в отдельных отчётах AUD-01 и AUD-02. KI-19 остаётся открытым. Архитектурные рекомендации без подтверждённой неисправности находятся в roadmap и основном отчёте.
 
 ## AUD-01 — Peer discovery metadata не ограничена временем жизни процесса
 
@@ -33,19 +33,18 @@
 | Title | `control.Service.remote` сохраняет state каждого нового peer без удаления |
 | Component | Control Protocol state cache |
 | Severity | P2 — Medium |
-| Confidence | STRONGLY SUPPORTED (структура map и write path подтверждены; устойчивый рост и его объём не измерены) |
-| Evidence | `Service.remote` — `map[peer.ID]State`, инициализируется в `New()`. `acceptRemote()` помещает валидированное состояние по ключу peer ID. В просмотренных вызовах `RemoteState()` только читает кэш; удаления/expiry/cap не обнаружены. Validation и размер Control envelope ограничивают отдельное сообщение, но не число различных peer IDs за весь срок работы процесса. Ограничитель `allow()` для request metadata — отдельная структура и не ограничивает `remote`. |
-| Affected files/functions | `internal/control/control.go`: `Service.remote`, `New()`, `RemoteState()`; `internal/control/sync.go:acceptRemote()`; вызовы из Control message handler и `sync()`. |
-| Existing tests | `internal/control/control_test.go` проверяет ревизии/обновление remote state и лимиты запросов/наблюдений; найденного теста для cap/expiry remote state cache не обнаружено. Тесты не запускались в рамках аудита. |
-| Reproduction status | Поведение с уникальными authenticated peers не измерялось. Источник роста подтверждается сохранением новых peer keys без видимого eviction. |
-| Potential consequences | Уникальные peers, подключавшиеся по очереди, остаются в памяти как State, хотя соединение уже закрыто. С ростом cache увеличиваются память и стоимость копирования/доступа к remote state; фактический предел может зависеть от внешнего libp2p resource manager и не выводится из этой map. |
-| Recommended remediation | Определить жизненный цикл: удаление при последнем disconnect либо bounded TTL/LRU для только-диагностического remote state; не удалять независимые Registry records. Если UI требует offline state, хранить его в Registry с собственным cap/TTL, а live Control cache держать ограниченным. Рассмотреть предел по числу peers и размеру копируемого State. |
-| Proposed validation | Test принимает состояния от N разных authenticated peers, закрывает соединения и проверяет выбранную eviction/expiry семантику и максимальный размер map; проверить ревизии при повторном reconnect; targeted Race для `acceptRemote`/`RemoteState`; измерить heap на заданном N без заявления о production capacity. |
-| Estimated complexity | M — небольшой lifecycle/cap change, но требует согласовать поведение offline detail view. |
-| Dependencies | Event от libp2p disconnect и/или shared bounded cache policy; согласование live Control cache с Registry. |
-| v0.6 blocker | YES — закрыть или явно bounded design до Core freeze и начала долгоживущих Data Plane сессий. |
-| Field testing blocker | NO для малой контролируемой матрицы; YES для high-churn/long-run stress claim. |
-| Production release blocker | YES для claim о неограниченном числе peer sessions; не самостоятельный блокер базовой локальной работы. |
+| Confidence | STRONGLY SUPPORTED; устранение проверено отдельным локальным remediation checkpoint. |
+| Evidence | До исправления `Service.remote` был `map[peer.ID]State` без disconnect удаления или hard cap. Размер сообщения и отдельный request metadata limit не ограничивали число уникальных peer IDs за срок процесса. В текущем коде cache ограничен 256 записями, привязан к идентификаторам активных соединений и очищается после последнего disconnect или shutdown. |
+| Affected files/functions | `internal/control/control.go`: `Service.remote`, notifier, `RemoteState()`, cache Snapshot, deep clone и `Close()`; `internal/control/sync.go`: stream-bound admission; `internal/node/registry.go`: read-only revision high-water check; `internal/node/node.go`: Snapshot и shutdown. |
+| Existing tests | Добавлены hard-cap/saturation, disconnect/reconnect, multi-connection retention, late-handler, revision high-water, clone isolation, concurrency, shutdown и реальная multi-Node lifecycle regression coverage. |
+| Reproduction status | Root cause confirmed from the old map write path. Synthetic saturation now stores 256 of 268 states and rejects 12 without eviction; a final disconnect frees one slot. Это ограниченное измерение, не production scale claim. |
+| Potential consequences | До remediation sequential peer churn мог удерживать State бесконечно. После remediation live cache ограничен; отдельный persistent Registry остаётся со своим bounded lifecycle и не очищается при disconnect. При достижении cache cap новые State не доступны через `RemoteState()` до освобождения места, но соединение и обработка валидированного объявления не блокируются. |
+| Remediation | **RESOLVED LOCALLY; awaiting architecture review.** Live State хранится пока открыт хотя бы один authenticated connection; connection IDs защищают от старого disconnect/late handler; hard cap 256 не вытесняет произвольные активные записи. Registry revision high-water переживает очистку live cache. Подробности — в [AUD-02 remediation report](remediation-aud-02-control-remote-state.md). |
+| Validation | Control package suite, targeted Node lifecycle/Registry/Relay/reachability/three-node tests, targeted Control and Node Race Detector, package vet, one isolated production CLI/IPC harness cycle, and `git diff --check` passed. Full repository suite, WAN/Windows validation, and long-run production churn were not run. |
+| Dependencies | Existing libp2p connection notifications and bounded Registry revision records; no new package, dependency, protocol, or wire-format change. |
+| v0.6 blocker | AUD-02 bounded semantics are implemented locally; architecture acceptance and broader Core Freeze gates remain required before v0.6. |
+| Field testing blocker | No WAN impact is claimed. High-churn/long-duration production-scale behavior remains unmeasured. |
+| Production release blocker | This local fix does not close existing WAN/Windows/DCUtR/clock release blockers or constitute public-release clearance. |
 
 ## KI-19 — Interactive v3 observation ID capacity
 

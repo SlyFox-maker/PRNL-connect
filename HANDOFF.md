@@ -1,12 +1,12 @@
 # PRNL CONNECT Handoff
 
-## Current local task — AUD-01 Bounded Discovery Metadata Lifecycle
+## Current local task — AUD-02 Bounded Control Remote State Lifecycle
 
-- Work is isolated on `feature/connectivity-core-remediation`, based on accepted audit checkpoint `80919c7a099471698eeeacb913e6b7b34ba465a4`. AUD-01 is implemented locally and awaits architecture acceptance; no merge, push, tag or release was performed.
-- DHT-only Discovery metadata is now a process-local cache (256 peers, 10-minute monotonic TTL, up to 8 supported addresses per peer). Discovery no longer creates persistent Peer Registry records. Recovery uses only fresh hints passing the existing address policy; manual Connect retains its path. `lastActivity`/`latencies` track live peers and clear on last disconnect.
-- Snapshot exposes bounded aggregate cache counts. No new worker, protocol, dependency, profile data, WAN behavior or platform behavior was added. Existing DHT-derived Registry records are not migrated/deleted.
-- Targeted AUD-01 tests, targeted Race, full `internal/node` package tests and package vet passed; no full `./...`, build, cross-build or WAN test was run. Synthetic Snapshot sizes/timings and limitations are in `docs/audit/remediation-aud-01-discovery-metadata.md`.
-- Graphify was used before source changes and rebuilt after implementation, tests and documentation; its generated graph and HTML are CURRENT and ignored by Git. AUD-02 and KI-19 remain open. Do not begin them, WAN/Windows/Long-Term Recovery validation or v0.6 without separate authorization.
+- Work is isolated on `feature/connectivity-core-remediation`, based on local AUD-01 checkpoint `cbab386bb61b5d95dfc6b62a444a0979eed01824`. AUD-01 and AUD-02 implementations are local and await architecture acceptance; no merge, push, tag or release was performed.
+- Control remote State is now process-local live state capped at 256 peer entries. It remains while any authenticated connection for a peer is active, clears after the final connection closes or Node shutdown, and rejects stale connection IDs/late handlers. The separate bounded Registry keeps offline metadata and revision/incarnation high-water. No wire format or dependency changed.
+- The Control cache Snapshot exposes aggregate counters only. Full-cache admission does not evict arbitrary active entries or close the authenticated connection. Synthetic saturation evidence and ownership/consumer analysis are in `docs/audit/remediation-aud-02-control-remote-state.md`.
+- `internal/control` package tests, targeted Node lifecycle/Registry/Relay/reachability/three-node tests, targeted Control and Node Race Detector checks, package vet, one isolated production Automation CLI/IPC harness cycle, and `git diff --check` passed. No full `./...`, WAN/SSH, Windows runtime, or cross-build was run.
+- Graphify is required to be refreshed after the final edits and checked immediately before checkpoint; generated graph and HTML remain ignored. KI-19 is still open and untouched. Do not merge/push, perform WAN/Windows/Long-Term Recovery validation, or begin v0.6 until separate authorization.
 
 ## v0.5.17.7 — Clock Resilience Final Integration (local checkpoint)
 
