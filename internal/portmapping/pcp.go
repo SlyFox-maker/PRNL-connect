@@ -457,5 +457,9 @@ func pcpProbeReason(err error) string {
 	if errors.Is(err, ErrMappingRejected) {
 		return "invalid PCP ANNOUNCE response"
 	}
+	var operationError *net.OpError
+	if errors.As(err, &operationError) {
+		return "PCP ANNOUNCE failed: " + describeDiscoveryFailure(err)
+	}
 	return "no PCP ANNOUNCE response"
 }

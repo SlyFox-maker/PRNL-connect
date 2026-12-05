@@ -27,7 +27,9 @@ from typing import Any
 
 MAX_INVITE_BYTES = 32 * 1024
 MAX_WAN_ATTEMPTS = 3
-TASK_TEMP_ROOT = Path("/var/tmp")
+TASK_TEMP_ROOT = Path(tempfile.gettempdir()) if os.name == "nt" else Path("/var/tmp")
+SSH_CONNECT_TIMEOUT_SECONDS = 20
+SSH_CONTROL_DEADLINE_SECONDS = 30
 
 
 def field(value: Any, name: str, default: Any = None) -> Any:
@@ -96,12 +98,39 @@ def validate_token_file(path: Path, expected_prefix: str) -> dict[str, Any]:
     return {"bytes": len(token), "sha256": hashlib.sha256(token).hexdigest()}
 
 
+def resolve_remote_binary(local_binary: Path, remote_binary: Path | None) -> Path:
+    """Select the Linux WAN binary while preserving same-binary legacy runs."""
+    return remote_binary.resolve() if remote_binary else local_binary.resolve()
+
+
+def local_platform_label() -> str:
+    """Name the local test endpoint accurately in sanitized WAN results."""
+    return "Windows" if os.name == "nt" else "Arch"
+
+
+def binary_compressor_command(binary: Path, gzip_executable: str | None) -> list[str]:
+    """Build a streaming gzip command without requiring gzip.exe on Windows."""
+    if gzip_executable:
+        return [gzip_executable, "-1c", str(binary)]
+    python_gzip = (
+        "import gzip,sys\n"
+        "with open(sys.argv[1], 'rb') as source:\n"
+        "  with gzip.GzipFile(fileobj=sys.stdout.buffer, mode='wb', compresslevel=1, mtime=0) as output:\n"
+        "    while True:\n"
+        "      chunk=source.read(1024*1024)\n"
+        "      if not chunk: break\n"
+        "      output.write(chunk)\n"
+    )
+    return [sys.executable, "-B", "-c", python_gzip, str(binary)]
+
+
 def create_task_temp(prefix: str) -> Path:
     TASK_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(TASK_TEMP_ROOT).free < 5 * 1024**3:
-        raise HarnessError("/var/tmp has less than 5 GiB free; refusing the research run", "disk_space_low")
+        raise HarnessError("the task temporary filesystem has less than 5 GiB free; refusing the research run", "disk_space_low")
     path = Path(tempfile.mkdtemp(prefix=prefix, dir=TASK_TEMP_ROOT))
-    os.chmod(path, 0o700)
+    if os.name != "nt":
+        os.chmod(path, 0o700)
     return path
 
 
@@ -116,8 +145,28 @@ def local_resource_summary(path: Path) -> dict[str, Any]:
             fields = value.split()
             if key in ("MemAvailable", "SwapFree") and fields:
                 memory[key.casefold() + "_bytes"] = int(fields[0]) * 1024
-    return {"workspace_free_bytes": root.free, "var_tmp_free_bytes": temp.free,
-            "memory": memory, "tmpfs_free_bytes": shutil.disk_usage("/tmp").free}
+    elif os.name == "nt":
+        import ctypes
+
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            memory["memavailable_bytes"] = int(status.ullAvailPhys)
+            memory["swapfree_bytes"] = int(status.ullAvailPageFile)
+    return {"workspace_free_bytes": root.free, "task_temp_free_bytes": temp.free, "memory": memory}
 
 
 def application_version(executable: Path) -> str:
@@ -157,6 +206,7 @@ class HarnessError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.diagnostic = diagnostic
+        self.partial_output: bytes = b""
 
 
 class ResearchHarness:
@@ -171,6 +221,15 @@ class ResearchHarness:
         self.payload_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.env = os.environ.copy()
         self.env["XDG_CONFIG_HOME"] = str(self.config_root)
+        if os.name == "nt":
+            # os.UserConfigDir uses APPDATA on Windows; XDG_CONFIG_HOME alone
+            # would leave the test profile in the real user's config tree.
+            self.env["APPDATA"] = str(self.config_root)
+            local_app_data = self.config_root / "local-app-data"
+            local_app_data.mkdir(parents=True, exist_ok=True)
+            self.env["LOCALAPPDATA"] = str(local_app_data)
+            self.env["GOMAXPROCS"] = "1"
+            self.env["GOMEMLIMIT"] = "384MiB"
         self.results = results
         self.results.parent.mkdir(parents=True, exist_ok=True)
         self.run_id = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:12]
@@ -212,7 +271,7 @@ class ResearchHarness:
             raise HarnessError("Automation CLI operation failed", code, safe_error(code, message))
         return response
 
-    def start_core(self, profile: str, mode: str = "local") -> None:
+    def start_core(self, profile: str, mode: str = "local", *, cwd: Path | None = None) -> None:
         log_path = self.config_root / f"{profile}.core.log"
         log = log_path.open("wb")
         self.logs.append(log)
@@ -220,6 +279,14 @@ class ResearchHarness:
             listen = ["/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"]
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", "disabled", "-no-hole-punch", "-relay-diagnostic"]
+        elif mode == "gateway":
+            listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
+            options = ["-port-mapping", "enabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
+                       "-external-stun-mode", "disabled", "-no-hole-punch", "-relay-diagnostic"]
+        elif mode == "restored":
+            listen = []
+            options = ["-relay-mode", "disabled", "-stun-mode", "disabled",
+                       "-external-stun-mode", "disabled", "-no-hole-punch"]
         else:
             listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
@@ -227,22 +294,37 @@ class ResearchHarness:
         command = [str(self.executable), "daemon", "start", "-profile", profile, "-headless", *options]
         for address in listen:
             command.extend(["-listen", address])
-        process = subprocess.Popen(command, env=self.env, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        process_options: dict[str, Any] = {
+            "env": self.env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": log,
+            "stderr": subprocess.STDOUT,
+            "cwd": cwd,
+        }
+        if os.name == "nt":
+            process_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            process_options["start_new_session"] = True
+        process = subprocess.Popen(command, **process_options)
         self.processes[profile] = process
 
     def wait_ready(self, profile: str, timeout: float = 30.0) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         generation: Any = None
         stable_since: float | None = None
-        last_error = ""
+        last_snapshot: dict[str, Any] = {}
+        last_error_code = "unknown"
+        last_error_category = "unknown"
         while time.monotonic() < deadline:
             process = self.processes.get(profile)
             if process is not None and process.poll() is not None:
-                raise HarnessError("Core process exited before profile IPC became ready", "core_start_failed")
+                diagnostic = readiness_summary(last_snapshot, False, local_platform_label(),
+                                               last_error_code, last_error_category)
+                raise HarnessError("Core process exited before profile IPC became ready", "core_start_failed", diagnostic)
             try:
                 response = self.cli(profile, ["status"], timeout=2)
                 snapshot = field(response, "data", {})
+                last_snapshot = snapshot if isinstance(snapshot, dict) else {}
                 network = field(snapshot, "network", {})
                 current = field(network, "generation", 0)
                 listeners = field(snapshot, "listeningaddresses", []) or []
@@ -255,9 +337,14 @@ class ResearchHarness:
                     elif stable_since is not None and time.monotonic() - stable_since >= 0.5:
                         return snapshot
             except HarnessError as exc:
-                last_error = str(exc)
+                last_error_code = exc.code
+                if isinstance(exc.diagnostic, dict):
+                    last_error_category = str(exc.diagnostic.get("category", "unknown"))
             time.sleep(0.15)
-        raise HarnessError("Core readiness conditions were not met before timeout: " + (last_error or "IPC/listener/network generation"), "readiness_timeout")
+        process = self.processes.get(profile)
+        diagnostic = readiness_summary(last_snapshot, process is not None and process.poll() is None,
+                                       local_platform_label(), last_error_code, last_error_category)
+        raise HarnessError("Core readiness conditions were not met before timeout", "readiness_timeout", diagnostic)
 
     def stop_core(self, profile: str) -> bool:
         started = time.monotonic()
@@ -269,7 +356,7 @@ class ResearchHarness:
                 except HarnessError:
                     # The exact process object was created by this harness; use
                     # its normal interrupt path only when profile IPC is gone.
-                    process.send_signal(signal.SIGINT)
+                    process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
                 try:
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
@@ -315,7 +402,8 @@ def has_control_record(snapshot: dict[str, Any], remote: str) -> bool:
     return any(field(item, "peer_id", "") == remote for item in (field(snapshot, "PeerRecords", []) or []))
 
 
-def verify_startup_config(snapshot: dict[str, Any], external_mode: str) -> dict[str, Any]:
+def verify_startup_config(snapshot: dict[str, Any], external_mode: str,
+                          port_mapping_mode: str = "disabled") -> dict[str, Any]:
     mapping = field(field(snapshot, "portmapping", {}), "mode", "unknown")
     relay = field(field(snapshot, "relay", {}), "mode", "unknown")
     stun = field(field(snapshot, "stun", {}), "mode", "unknown")
@@ -326,7 +414,7 @@ def verify_startup_config(snapshot: dict[str, Any], external_mode: str) -> dict[
     listeners = field(snapshot, "ListeningAddresses", []) or []
     has_tcp = any("/tcp/" in str(value) for value in listeners)
     has_quic = any("/udp/" in str(value) and "/quic-v1" in str(value) for value in listeners)
-    if mapping != "disabled" or relay != "disabled" or stun != "disabled" or hp is not False:
+    if mapping != port_mapping_mode or relay != "disabled" or stun != "disabled" or hp is not False:
         raise HarnessError("Core did not apply the requested no-mapping/no-relay/no-STUN/no-hole-punch profile", "startup_config_mismatch")
     if external != external_mode or (external_mode == "auto" and not deny_russian):
         raise HarnessError("Core External STUN policy differs from the bounded research configuration", "startup_config_mismatch")
@@ -335,6 +423,105 @@ def verify_startup_config(snapshot: dict[str, Any], external_mode: str) -> dict[
     return {"port_mapping": mapping, "relay": relay, "distributed_stun": stun,
             "external_stun": external, "russian_external_stun_denied": deny_russian,
             "hole_punching_enabled": hp, "tcp_listener_active": has_tcp, "quic_listener_active": has_quic}
+
+
+def readiness_summary(snapshot: dict[str, Any], process_alive: bool, endpoint: str,
+                      last_error_code: str = "unknown", last_error_category: str = "unknown") -> dict[str, Any]:
+    """Report Core readiness facts without publishing peer or address data."""
+    network = field(snapshot, "network", {}) or {}
+    listeners = field(snapshot, "listeningaddresses", []) or []
+    if not isinstance(listeners, list):
+        listeners = []
+    transports = set()
+    for address in listeners:
+        value = str(address).casefold()
+        if "/tcp/" in value:
+            transports.add("tcp")
+        if "/quic-v1" in value:
+            transports.add("quic")
+    try:
+        generation = int(field(network, "generation", 0) or 0)
+    except (TypeError, ValueError):
+        generation = 0
+    return {
+        "endpoint": endpoint,
+        "process_alive": process_alive,
+        "network_monitoring": str(field(network, "monitoring", "unknown")),
+        "network_generation": generation,
+        "control_ready": bool(field(snapshot, "controlready", False)),
+        "listener_count": len(listeners),
+        "listener_transports": sorted(transports),
+        "last_error_code": last_error_code,
+        "last_error_category": last_error_category,
+    }
+
+
+def wait_gateway_report(h: ResearchHarness, profile: str, timeout: float = 20.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    snapshot: dict[str, Any] = {}
+    gateway: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        snapshot = field(h.cli(profile, ["status"], timeout=4), "data", {})
+        gateway = field(snapshot, "portmapping", {}) or {}
+        state = str(field(gateway, "gatewaystatus", ""))
+        if state and state not in ("discovering", "rechecking"):
+            break
+        time.sleep(0.2)
+    capabilities = []
+    for item in field(gateway, "protocol_capabilities", []) or []:
+        capabilities.append({
+            "protocol": str(field(item, "protocol", "unknown")),
+            "status": str(field(item, "status", "unknown")),
+            "reason": str(field(item, "reason", ""))[:256],
+        })
+    return {
+        "gateway_status": str(field(gateway, "gatewaystatus", "unknown")),
+        "protocol": str(field(gateway, "protocol", "")),
+        "active_mappings": int(field(gateway, "activemappings", 0) or 0),
+        "capabilities": capabilities,
+        "last_error": str(field(gateway, "lasterror", ""))[:512],
+        "diagnostic_deadline_reached": time.monotonic() >= deadline,
+    }
+
+
+def profile_state_summary(config_root: Path, profile: str) -> dict[str, Any]:
+    profile_dir = config_root / "pornaul" / "profiles" / profile
+    identity_path = profile_dir / "identity.key"
+    settings_path = profile_dir / "last-run.json"
+    registry_path = profile_dir / "network-state.json"
+    settings: dict[str, Any] = {}
+    registry: dict[str, Any] = {}
+    try:
+        value = json.loads(settings_path.read_text(encoding="utf-8"))
+        settings = value if isinstance(value, dict) else {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    try:
+        value = json.loads(registry_path.read_text(encoding="utf-8"))
+        registry = value if isinstance(value, dict) else {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    stored_identity = str(field(settings, "identity_path", ""))
+    identity_matches_profile = bool(stored_identity) and os.path.normcase(os.path.abspath(stored_identity)) == os.path.normcase(os.path.abspath(identity_path))
+    marker = config_root / "pornaul" / "active-profile.json"
+    try:
+        active_profile = field(json.loads(marker.read_text(encoding="utf-8")), "profile", "")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        active_profile = ""
+    peer_records = field(registry, "peers", []) or []
+    return {
+        "profile_directory_present": profile_dir.is_dir(),
+        "identity_file_present": identity_path.is_file(),
+        "settings_file_valid": bool(settings),
+        "settings_profile_matches": field(settings, "profile", "") == profile,
+        "identity_path_matches_profile": identity_matches_profile,
+        "port_mapping_mode": str(field(settings, "port_mapping_mode", "")),
+        "listen_address_count": len(field(settings, "listen_addresses", []) or []),
+        "active_profile_marker_matches": active_profile == profile,
+        "wizard_profile_inputs_present": profile_dir.is_dir() and (identity_path.is_file() or bool(settings)),
+        "registry_file_valid": bool(registry),
+        "registry_peer_count": len(peer_records),
+    }
 
 
 def run_chat_check(h: ResearchHarness, sender: str, recipient: str, sender_id: str,
@@ -595,19 +782,25 @@ def local_v3_suite(args: argparse.Namespace) -> int:
     return 0 if final == "PASS" else 1
 
 
-def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0) -> dict[str, Any]:
+def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0, *,
+                   mode_a: str = "local", mode_b: str = "local") -> dict[str, Any]:
     prefix = f"cycle-{index:02d}"
     a, b = prefix + "-a", prefix + "-b"
     started = time.monotonic()
     try:
-        h.start_core(a)
-        h.start_core(b)
+        h.start_core(a, mode=mode_a)
+        h.start_core(b, mode=mode_b)
         sa, sb = h.wait_ready(a), h.wait_ready(b)
-        config_a = verify_startup_config(sa, "disabled")
-        config_b = verify_startup_config(sb, "disabled")
+        expected_mapping_a = "enabled" if mode_a == "gateway" else "disabled"
+        config_a = verify_startup_config(sa, "disabled", expected_mapping_a)
+        config_b = verify_startup_config(sb, "disabled", "enabled" if mode_b == "gateway" else "disabled")
         aid, bid = peer_id(sa), peer_id(sb)
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary profiles did not create independent identities", "identity_check_failed")
+        gateway_report = None
+        if mode_a == "gateway":
+            gateway_report = wait_gateway_report(h, a)
+            h.emit(prefix + ".gateway_diagnostic", "PASS", started, **gateway_report)
         h.emit(prefix + ".readiness", "PASS", started, profile_count=2,
                network_generation_stable=True, listeners_ready=True, control_ready=True,
                applied_config_a=config_a, applied_config_b=config_b)
@@ -663,12 +856,14 @@ def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0) -> dic
             h.emit(prefix + ".connectivity", "INCONCLUSIVE", connectivity_started,
                    reason="authenticated peer connection not observed before bounded timeout",
                    application_status="SKIPPED")
-            return {"cycle": index, "connectivity": "INCONCLUSIVE", "application": "SKIPPED"}
+            return {"cycle": index, "connectivity": "INCONCLUSIVE", "application": "SKIPPED",
+                    "peer_a": aid, "peer_b": bid, "gateway_diagnostic": gateway_report}
         if not (control_a and control_b):
             h.emit(prefix + ".connectivity", "INCONCLUSIVE", connectivity_started,
                    reason="peer Control record synchronization not confirmed before bounded timeout",
                    application_status="SKIPPED", connection=active_path(sa, bid)["connection_type"])
-            return {"cycle": index, "connectivity": "INCONCLUSIVE", "application": "SKIPPED"}
+            return {"cycle": index, "connectivity": "INCONCLUSIVE", "application": "SKIPPED",
+                    "peer_a": aid, "peer_b": bid, "gateway_diagnostic": gateway_report}
         path = active_path(sa, bid)
         if path["connection_type"].casefold().startswith("relay"):
             connection_kind = "relayed"
@@ -698,7 +893,8 @@ def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0) -> dic
                reason="existing throughput protocol is test-only and not exposed by ordinary Core IPC",
                production_protocol_added=False)
         return {"cycle": index, "connectivity": "PASS", "application": "PASS",
-                "connection": connection_kind, "transport": path["transport"]}
+                "connection": connection_kind, "transport": path["transport"],
+                "peer_a": aid, "peer_b": bid, "gateway_diagnostic": gateway_report}
     finally:
         clean_a = h.stop_core(a)
         clean_b = h.stop_core(b)
@@ -758,6 +954,129 @@ def local_suite(args: argparse.Namespace) -> int:
     return 0 if failures == 0 and inconclusive == 0 and not live_processes else 1
 
 
+def windows_gateway_profile(args: argparse.Namespace) -> int:
+    if os.name != "nt":
+        raise HarnessError("this diagnostic mode requires native Windows", "windows_runtime_required")
+    run_root = create_task_temp("prnl-win-gateway-profile-")
+    config_root = run_root / "config"
+    result_path = Path(args.results).resolve()
+    if result_path.is_relative_to(run_root):
+        raise HarnessError("results must be outside the temporary profile root", "invalid_results_path")
+    binary = Path(args.binary).resolve()
+    resources = local_resource_summary(binary.parent)
+    minimum_disk = 5 * 1024**3
+    if resources["workspace_free_bytes"] < minimum_disk or resources["task_temp_free_bytes"] < minimum_disk:
+        shutil.rmtree(run_root, ignore_errors=True)
+        raise HarnessError("a Windows filesystem used by the diagnostic has less than 5 GiB free", "disk_space_low")
+    if resources.get("memory", {}).get("memavailable_bytes", 0) < 1024**3:
+        shutil.rmtree(run_root, ignore_errors=True)
+        raise HarnessError("Windows has less than 1 GiB available RAM for two isolated Cores", "memory_low")
+    h = ResearchHarness(Path(args.binary), config_root, result_path)
+    started = time.monotonic()
+    h.emit("windows.environment", "PASS", started,
+           binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+           architecture=platform.machine(), config_isolated=True, appdata_isolated=True,
+           external_stun="disabled", russian_external_stun="not-used", vps2="not-used",
+           resources=resources)
+    cycle: dict[str, Any] = {}
+    restore_ok = False
+    restore_stop_ok = False
+    gateway_probe_stop_ok = False
+    gateway: dict[str, Any] = {}
+    restored_config: dict[str, Any] = {}
+    after_state: dict[str, Any] = {}
+    profile_lifecycle_ok = False
+    registry_persisted = False
+    error: dict[str, Any] | None = None
+    gateway_profile = "gateway-check"
+    profile_a = "cycle-01-a"
+    profile_b = "cycle-01-b"
+    alternate_cwd = run_root / "alternate-working-directory"
+    alternate_cwd.mkdir()
+    try:
+        # Probe mapping in isolation. Wildcard listeners do not provide an
+        # eligible local Invite candidate when no mapping or public observation
+        # exists, so they must not be combined with the local lifecycle pair.
+        h.start_core(gateway_profile, mode="gateway")
+        gateway_snapshot = h.wait_ready(gateway_profile)
+        gateway_config = verify_startup_config(gateway_snapshot, "disabled", "enabled")
+        gateway = wait_gateway_report(h, gateway_profile, timeout=12.0)
+        h.emit("windows.gateway_probe", "PASS", started,
+               applied_config=gateway_config, **gateway)
+        gateway_probe_stop_ok = h.stop_core(gateway_profile)
+        if not gateway_probe_stop_ok:
+            raise HarnessError("gateway diagnostic Core did not stop cleanly", "cleanup_failed")
+
+        # Use two loopback diagnostic Cores for the production Automation CLI
+        # Invite/Accept flow and profile registry persistence checks.
+        cycle = run_pair_cycle(h, 1, args.connect_timeout, mode_a="local", mode_b="local")
+        before_a = profile_state_summary(config_root, profile_a)
+        before_b = profile_state_summary(config_root, profile_b)
+        h.emit("windows.profile.after_first_shutdown", "PASS", started,
+               profile_a=before_a, profile_b=before_b,
+               authenticated_pair=cycle.get("connectivity") == "PASS")
+
+        h.start_core(profile_a, mode="restored", cwd=alternate_cwd)
+        restored_snapshot = h.wait_ready(profile_a)
+        restored_config = verify_startup_config(restored_snapshot, "disabled", "disabled")
+        restore_ok = bool(peer_id(restored_snapshot)) and peer_id(restored_snapshot) == cycle.get("peer_a")
+        restore_stop_ok = h.stop_core(profile_a)
+        after_state = profile_state_summary(config_root, profile_a)
+        wizard_inputs = after_state["wizard_profile_inputs_present"]
+        settings_restored = (after_state["settings_file_valid"]
+                             and after_state["settings_profile_matches"]
+                             and after_state["identity_path_matches_profile"]
+                             and after_state["port_mapping_mode"] == "disabled"
+                             and after_state["listen_address_count"] >= 2)
+        registry_persisted = (cycle.get("connectivity") == "PASS"
+                              and before_a["registry_file_valid"] and before_a["registry_peer_count"] > 0
+                              and after_state["registry_file_valid"] and after_state["registry_peer_count"] > 0)
+        profile_lifecycle_ok = (before_a["identity_file_present"] and settings_restored and restore_ok
+                                and wizard_inputs and after_state["active_profile_marker_matches"])
+        h.emit("windows.profile.restart", "PASS" if profile_lifecycle_ok else "INCONCLUSIVE", started,
+               identity_file_persisted=before_a["identity_file_present"],
+               settings_restored=settings_restored, same_peer_id=restore_ok,
+               startup_wizard_profile_inputs_present=wizard_inputs,
+               active_profile_marker_matches=after_state["active_profile_marker_matches"],
+               registry_peer_records_persisted=registry_persisted,
+               restarted_from_alternate_working_directory=True,
+               restored_config=restored_config)
+    except HarnessError as exc:
+        error = exc.diagnostic or safe_error(exc.code, str(exc))
+        h.emit("windows.diagnostic.failure", "INCONCLUSIVE", started, error=error)
+    except Exception as exc:
+        error = safe_error("harness_internal_error", str(exc))
+        h.emit("windows.diagnostic.failure", "INCONCLUSIVE", started, error=error)
+    finally:
+        for profile in (profile_a, profile_b):
+            process = h.processes.get(profile)
+            if process is not None and process.poll() is None:
+                h.stop_core(profile)
+        for log in h.logs:
+            log.close()
+
+    live = [name for name, process in h.processes.items() if process.poll() is None]
+    profile_complete = (profile_lifecycle_ok and registry_persisted and restore_stop_ok
+                        and gateway_probe_stop_ok and not live)
+    connectivity = cycle.get("connectivity", "INCONCLUSIVE")
+    final_status = "PASS" if profile_complete and connectivity == "PASS" else "INCONCLUSIVE"
+    mapping_outcome = "ACTIVE" if int(gateway.get("active_mappings", 0) or 0) > 0 else "NO_ACTIVE_MAPPING"
+    removed = False
+    if not args.keep and not live:
+        shutil.rmtree(run_root, ignore_errors=True)
+        removed = not run_root.exists()
+    h.emit("windows-gateway-profile", final_status, started,
+           connectivity=connectivity, application=cycle.get("application", "SKIPPED"),
+           profile_lifecycle="PASS" if profile_complete else "INCONCLUSIVE",
+           registry_peer_records="PERSISTED" if after_state.get("registry_peer_count", 0) > 0 else "NOT_CONFIRMED",
+           automatic_mapping=mapping_outcome, gateway_status=gateway.get("gateway_status", "unknown"),
+           gateway_probe_stopped=gateway_probe_stop_ok, error=error, leftover_process_count=len(live),
+           temporary_profiles_removed=removed)
+    if args.keep or live:
+        print(f"Research data retained at {run_root}")
+    return 0 if final_status == "PASS" else 1
+
+
 def existing_mode(args: argparse.Namespace) -> int:
     config_root = Path(args.config_root).resolve()
     if not config_root.is_dir():
@@ -797,7 +1116,7 @@ class SSHProfileAgent:
     """A bounded Automation CLI adapter for the one explicitly authorized VM."""
 
     def __init__(self, host: str, user: str, port: int, key: Path, remote_root: str,
-                 local_binary: Path, timeout: float = 20.0) -> None:
+                 local_binary: Path, timeout: float = SSH_CONTROL_DEADLINE_SECONDS) -> None:
         self.host, self.user, self.port, self.key = host, user, port, key
         self.root = remote_root
         self.binary = remote_root + "/pornaul"
@@ -808,18 +1127,24 @@ class SSHProfileAgent:
         self.test_worker = False
         self.root_created = False
         self._base = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                      "-o", f"ConnectTimeout={max(3, int(timeout))}", "-i", str(key), "-p", str(port),
+                      "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-p", str(port),
                       f"{user}@{host}"]
         self._scp_base = ["scp", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                          "-o", f"ConnectTimeout={max(3, int(timeout))}", "-i", str(key), "-P", str(port)]
+                          "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-P", str(port)]
 
     def ssh(self, command: str, timeout: float | None = None) -> bytes:
+        request_timeout = self.timeout if timeout is None else timeout
+        if request_timeout <= 0:
+            raise HarnessError("SSH control request exceeded its deadline", "ssh_timeout")
         try:
             result = subprocess.run([*self._base, command], stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    timeout=timeout or self.timeout, check=False)
+                                    timeout=request_timeout, check=False)
         except subprocess.TimeoutExpired as exc:
-            raise HarnessError("SSH control request timed out", "ssh_timeout") from exc
+            error = HarnessError("SSH control request timed out", "ssh_timeout")
+            partial = exc.stdout or b""
+            error.partial_output = partial.encode("utf-8", errors="replace") if isinstance(partial, str) else partial
+            raise error from exc
         if result.returncode != 0:
             raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed")
         return result.stdout
@@ -848,13 +1173,12 @@ class SSHProfileAgent:
         self.ssh("set -eu; test ! -e " + shlex.quote(self.root) + "; mkdir -m 700 " + shlex.quote(self.root) +
                  "; mkdir -m 700 " + shlex.quote(self.config))
         self.root_created = True
-        if shutil.which("gzip") is None:
-            raise HarnessError("local gzip is unavailable for the single streamed test-binary transfer", "gzip_unavailable")
         temporary_binary = self.binary + ".partial"
         remote_command = ("set -eu; gzip -dc > " + shlex.quote(temporary_binary) +
                           "; chmod 700 " + shlex.quote(temporary_binary) +
                           "; mv -- " + shlex.quote(temporary_binary) + " " + shlex.quote(self.binary))
-        producer = subprocess.Popen(["gzip", "-1c", str(self.local_binary)], stdin=subprocess.DEVNULL,
+        producer = subprocess.Popen(binary_compressor_command(self.local_binary, shutil.which("gzip")),
+                                    stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert producer.stdout is not None
         consumer = subprocess.Popen([*self._base, remote_command], stdin=producer.stdout,
@@ -886,7 +1210,9 @@ class SSHProfileAgent:
     def cli(self, profile: str, args: list[str], timeout: float = 30.0, allow_error: bool = False) -> dict[str, Any]:
         argv = [self.binary, *args, "--profile", profile, "--json", "--timeout", f"{timeout:g}s"]
         command = "XDG_CONFIG_HOME=" + shlex.quote(self.config) + " " + " ".join(map(shlex.quote, argv))
-        raw = self.ssh(command, timeout=timeout + 3)
+        # PRNL's own CLI deadline remains unchanged; SSH gets enough room for
+        # the measured Windows-to-VM control-channel setup and response.
+        raw = self.ssh(command, timeout=max(timeout + 3, self.timeout))
         try:
             response = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -900,6 +1226,64 @@ class SSHProfileAgent:
                 return response
             raise HarnessError("remote Automation CLI operation failed", code, safe_error(code, message))
         return response
+
+    def _parse_readiness_sample(self, raw: bytes, *, allow_partial: bool = False) -> tuple[bool, dict[str, Any], HarnessError | None]:
+        try:
+            lines = raw.decode("utf-8").splitlines()
+        except UnicodeDecodeError as exc:
+            raise HarnessError("remote readiness response was not UTF-8", "invalid_json_response") from exc
+        if not lines:
+            raise HarnessError("remote readiness response was empty", "invalid_json_response")
+        if lines[0] == "PRNL_PROCESS_EXITED":
+            return False, {}, None
+        if lines[0] != "PRNL_PROCESS_ALIVE":
+            raise HarnessError("remote readiness response omitted its process marker", "invalid_json_response")
+
+        exit_index = next((index for index, line in enumerate(lines[1:], start=1)
+                           if line.startswith("PRNL_CLI_EXIT_CODE=")), None)
+        if exit_index is None and not allow_partial:
+            raise HarnessError("remote readiness response omitted its CLI exit marker", "invalid_json_response")
+        response_lines = lines[1:] if exit_index is None else lines[1:exit_index]
+        try:
+            response = json.loads("\n".join(response_lines))
+        except json.JSONDecodeError as exc:
+            raise HarnessError("remote Automation CLI did not return structured JSON", "invalid_json_response") from exc
+        if not isinstance(response, dict):
+            raise HarnessError("remote Automation CLI response was not an object", "invalid_json_response")
+
+        cli_error: HarnessError | None = None
+        if not field(response, "ok", False):
+            code, message = str(field(response, "code", "unknown")), str(field(response, "error", ""))
+            cli_error = HarnessError("remote Automation CLI operation failed", code, safe_error(code, message))
+        elif exit_index is not None:
+            try:
+                exit_code = int(lines[exit_index].partition("=")[2])
+            except ValueError as exc:
+                raise HarnessError("remote readiness response had an invalid CLI exit code", "invalid_json_response") from exc
+            if exit_code != 0:
+                cli_error = HarnessError("remote Automation CLI exited unsuccessfully", "remote_cli_exit_nonzero")
+        return True, response, cli_error
+
+    def readiness_sample(self, profile: str, timeout: float) -> tuple[bool, dict[str, Any], HarnessError | None]:
+        """Read Core liveness and Automation CLI status in one bounded SSH request."""
+        pid = self.pids.get(profile, "")
+        if not pid.isdecimal():
+            return False, {}, None
+        if timeout <= 0:
+            raise HarnessError("readiness deadline expired before SSH polling", "ssh_timeout")
+
+        cli_timeout = min(4.0, timeout)
+        argv = [self.binary, "status", "--profile", profile, "--json", "--timeout", f"{cli_timeout:g}s"]
+        status_command = "XDG_CONFIG_HOME=" + shlex.quote(self.config) + " " + " ".join(map(shlex.quote, argv))
+        command = (
+            "if kill -0 " + shlex.quote(pid) + " 2>/dev/null; then "
+            "printf '%s\\n' PRNL_PROCESS_ALIVE; if " + status_command + "; "
+            "then prnl_cli_rc=0; else prnl_cli_rc=$?; fi; "
+            "printf '\\n%s%d\\n' PRNL_CLI_EXIT_CODE= \"$prnl_cli_rc\"; "
+            "else printf '%s\\n' PRNL_PROCESS_EXITED; fi"
+        )
+        raw = self.ssh(command, timeout=timeout)
+        return self._parse_readiness_sample(raw)
 
     def start_core(self, profile: str) -> None:
         listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
@@ -980,27 +1364,74 @@ class SSHProfileAgent:
         deadline = time.monotonic() + timeout
         generation: Any = None
         stable_since: float | None = None
-        while time.monotonic() < deadline:
-            pid = self.pids.get(profile, "")
-            alive = self.ssh("kill -0 " + shlex.quote(pid) + " 2>/dev/null && echo alive || echo exited").decode().strip()
-            if alive != "alive":
-                raise HarnessError("remote Core exited before profile IPC became ready", "core_start_failed")
+        last_snapshot: dict[str, Any] = {}
+        last_error_code = "unknown"
+        last_error_category = "unknown"
+        process_alive = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                snapshot = field(self.cli(profile, ["status"], timeout=4), "data", {})
-                network = field(snapshot, "network", {})
-                current = field(network, "generation", 0)
-                ready = (field(network, "monitoring", "") == "active" and int(current or 0) > 0
-                         and bool(field(snapshot, "listeningaddresses", []))
-                         and bool(field(snapshot, "controlready", False)))
-                if ready:
-                    if current != generation:
-                        generation, stable_since = current, time.monotonic()
-                    elif stable_since is not None and time.monotonic() - stable_since >= 0.5:
-                        return snapshot
-            except HarnessError:
-                pass
-            time.sleep(0.2)
-        raise HarnessError("remote Core readiness conditions were not met before timeout", "readiness_timeout")
+                alive, response, cli_error = self.readiness_sample(profile, remaining)
+            except HarnessError as exc:
+                if exc.partial_output:
+                    try:
+                        partial_alive, partial_response, partial_error = self._parse_readiness_sample(
+                            exc.partial_output, allow_partial=True
+                        )
+                        process_alive = partial_alive
+                        partial_snapshot = field(partial_response, "data", {})
+                        if isinstance(partial_snapshot, dict) and partial_snapshot:
+                            last_snapshot = partial_snapshot
+                        if partial_error is not None:
+                            last_error_code = partial_error.code
+                            if isinstance(partial_error.diagnostic, dict):
+                                last_error_category = str(partial_error.diagnostic.get("category", "unknown"))
+                        if not partial_alive:
+                            diagnostic = readiness_summary(last_snapshot, False, "PornaulVM",
+                                                           last_error_code, last_error_category)
+                            raise HarnessError("remote Core exited before profile IPC became ready",
+                                               "core_start_failed", diagnostic) from exc
+                    except HarnessError as partial_error:
+                        if partial_error.code == "core_start_failed":
+                            raise
+                last_error_code = exc.code
+                if isinstance(exc.diagnostic, dict):
+                    last_error_category = str(exc.diagnostic.get("category", "unknown"))
+            else:
+                process_alive = alive
+                if not alive:
+                    diagnostic = readiness_summary(last_snapshot, False, "PornaulVM",
+                                                   last_error_code, last_error_category)
+                    raise HarnessError("remote Core exited before profile IPC became ready",
+                                       "core_start_failed", diagnostic)
+                snapshot = field(response, "data", {})
+                if isinstance(snapshot, dict) and snapshot:
+                    last_snapshot = snapshot
+                if cli_error is not None:
+                    last_error_code = cli_error.code
+                    if isinstance(cli_error.diagnostic, dict):
+                        last_error_category = str(cli_error.diagnostic.get("category", "unknown"))
+                elif time.monotonic() < deadline:
+                    network = field(last_snapshot, "network", {})
+                    current = field(network, "generation", 0)
+                    ready = (field(network, "monitoring", "") == "active" and int(current or 0) > 0
+                             and bool(field(last_snapshot, "listeningaddresses", []))
+                             and bool(field(last_snapshot, "controlready", False)))
+                    if ready:
+                        if current != generation:
+                            generation, stable_since = current, time.monotonic()
+                        elif stable_since is not None and time.monotonic() - stable_since >= 0.5:
+                            return last_snapshot
+                    else:
+                        stable_since = None
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.2, remaining))
+        diagnostic = readiness_summary(last_snapshot, process_alive, "PornaulVM",
+                                       last_error_code, last_error_category)
+        raise HarnessError("remote Core readiness conditions were not met before timeout", "readiness_timeout", diagnostic)
 
     def copy_to(self, local: Path, remote: str) -> None:
         result = subprocess.run([*self._scp_base, str(local), f"{self.user}@{self.host}:{remote}"],
@@ -1057,7 +1488,7 @@ class SSHProfileAgent:
             for pid in self.pids.values():
                 if self._is_owned_running(pid):
                     return False
-            self.ssh("rm -rf -- " + shlex.quote(self.root), timeout=10)
+            self.ssh("rm -rf -- " + shlex.quote(self.root), timeout=self.timeout)
             self.root_created = False
             return True
         except HarnessError:
@@ -1201,7 +1632,8 @@ def summarize_transfer(result: dict[str, Any]) -> dict[str, Any]:
 
 def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHProfileAgent,
                 transfer_dir: Path, attempt: int, initiator_remote: bool) -> dict[str, Any]:
-    local_profile = f"wan-{attempt:02d}-arch"
+    local_label = local_platform_label()
+    local_profile = f"wan-{attempt:02d}-{local_label.casefold()}"
     remote_profile = f"wan-{attempt:02d}-vm"
     initiator = remote if initiator_remote else local
     responder = local if initiator_remote else remote
@@ -1211,12 +1643,22 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
     try:
         local.start_core(local_profile, mode="wan")
         remote.start_core(remote_profile)
-        sa = local.wait_ready(local_profile)
-        sb = remote.wait_ready(remote_profile)
+        try:
+            sa = local.wait_ready(local_profile)
+        except HarnessError as exc:
+            diagnostic = dict(exc.diagnostic or {})
+            diagnostic["failure_code"] = exc.code
+            raise HarnessError("local Windows Core readiness failed", "local_readiness_failed", diagnostic) from exc
+        try:
+            sb = remote.wait_ready(remote_profile)
+        except HarnessError as exc:
+            diagnostic = dict(exc.diagnostic or {})
+            diagnostic["failure_code"] = exc.code
+            raise HarnessError("Pornaul VM Core readiness failed", "remote_readiness_failed", diagnostic) from exc
         local_config = verify_startup_config(sa, "auto")
         remote_config = verify_startup_config(sb, "auto")
         local.emit(f"wan.attempt-{attempt}.startup", "PASS", started,
-                   arch_config=local_config, pornaul_vm_config=remote_config)
+                   **{f"{local_label.casefold()}_config": local_config}, pornaul_vm_config=remote_config)
         local_id, remote_id = peer_id(sa), peer_id(sb)
         if not local_id or not remote_id or local_id == remote_id:
             raise HarnessError("WAN profiles did not create separate identities", "identity_check_failed")
@@ -1286,7 +1728,7 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
             time.sleep(0.3)
         if not (connected_local and connected_remote):
             local.emit(f"wan.attempt-{attempt}.connectivity", "INCONCLUSIVE", started,
-                       initiator="PornaulVM" if initiator_remote else "Arch", invite_bytes=invite_summary["bytes"],
+                       initiator="PornaulVM" if initiator_remote else local_label, invite_bytes=invite_summary["bytes"],
                        invite_sha256=invite_summary["sha256"], accept_bytes=accept_summary["bytes"],
                        accept_sha256=accept_summary["sha256"], reason="authenticated peer connection not observed",
                        invitation_candidates=invite_candidates, accept_candidates=accept_candidates,
@@ -1333,7 +1775,7 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
         ext_after_local = external_stun_summary(final_local)
         ext_after_remote = external_stun_summary(final_remote)
         local.emit(f"wan.attempt-{attempt}.connectivity", "PASS", started,
-                   initiator="PornaulVM" if initiator_remote else "Arch", authenticated=True,
+                   initiator="PornaulVM" if initiator_remote else local_label, authenticated=True,
                    control_both_directions=True, ping_both_directions=True,
                    connection_type=selected["connection_type"], transport=selected["transport"],
                    invite_bytes=invite_summary["bytes"], invite_sha256=invite_summary["sha256"],
@@ -1584,20 +2026,26 @@ def wan_throughput_agent(args: argparse.Namespace) -> int:
 def wan_mode(args: argparse.Namespace) -> int:
     if args.attempts < 1 or args.attempts > MAX_WAN_ATTEMPTS:
         raise HarnessError(f"WAN attempts must be between 1 and {MAX_WAN_ATTEMPTS}", "attempt_limit")
+    local_binary = Path(args.binary).resolve()
+    remote_binary = resolve_remote_binary(local_binary, Path(args.remote_binary) if args.remote_binary else None)
+    if not local_binary.is_file() or not remote_binary.is_file():
+        raise HarnessError("local or remote WAN binary is unavailable", "binary_missing")
     scratch = create_task_temp("prnl-wan-research-v05161-")
     local_config = scratch / "config"
     result_path = Path(args.results).resolve()
-    local = ResearchHarness(Path(args.binary), local_config, result_path)
-    reported_version = args.version if args.version != "auto" else application_version(Path(args.binary).resolve())
+    local = ResearchHarness(local_binary, local_config, result_path)
+    reported_version = args.version if args.version != "auto" else application_version(local_binary)
     local.emit("wan.environment", "PASS", time.monotonic(), commit=args.commit, source_state=args.source_state,
                version=reported_version,
-               binary_sha256=hashlib.sha256(Path(args.binary).read_bytes()).hexdigest(),
+               binary_sha256=hashlib.sha256(local_binary.read_bytes()).hexdigest(),
+               local_binary_sha256=hashlib.sha256(local_binary.read_bytes()).hexdigest(),
+               remote_binary_sha256=hashlib.sha256(remote_binary.read_bytes()).hexdigest(),
                local_architecture=platform.machine(), max_full_connect_attempts=args.attempts,
                russian_external_stun="denied", vps2="not-used")
     suffix = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:10]
     remote_root = f"/var/tmp/prnl-research-v05161-{suffix}"
     remote = SSHProfileAgent(args.ssh_host, args.ssh_user, args.ssh_port, Path(args.ssh_key),
-                             remote_root, Path(args.binary))
+                             remote_root, remote_binary)
     try:
         preflight = remote.preflight_and_install()
         local.emit("wan.remote_preflight", "PASS", time.monotonic(), **preflight)
@@ -1643,6 +2091,13 @@ def main() -> int:
     local.add_argument("--connect-timeout", type=float, default=45.0)
     local.add_argument("--keep", action="store_true")
     local.set_defaults(func=local_suite)
+    windows_gateway = subs.add_parser("windows-gateway-profile",
+                                     help="diagnose Windows Automatic Port Mapping and isolated profile persistence")
+    windows_gateway.add_argument("--binary", required=True)
+    windows_gateway.add_argument("--results", required=True)
+    windows_gateway.add_argument("--connect-timeout", type=float, default=45.0)
+    windows_gateway.add_argument("--keep", action="store_true")
+    windows_gateway.set_defaults(func=windows_gateway_profile)
     local_v3 = subs.add_parser("local-v3", help="run bounded pinned and unpinned Interactive Invite v3 CLI/IPC scenarios")
     local_v3.add_argument("--binary", required=True)
     local_v3.add_argument("--results", required=True)
@@ -1667,6 +2122,7 @@ def main() -> int:
     wan.add_argument("--commit", default="unknown")
     wan.add_argument("--source-state", default="working-tree-with-local-changes")
     wan.add_argument("--version", default="auto")
+    wan.add_argument("--remote-binary", help="Linux amd64 binary for the Pornaul VM; defaults to --binary")
     wan.add_argument("--ssh-host", required=True)
     wan.add_argument("--ssh-user", required=True)
     wan.add_argument("--ssh-port", type=int, default=22)
@@ -1691,6 +2147,8 @@ def main() -> int:
     if args.mode == "local-suite" and (args.runs < 1 or args.runs > 20 or args.connect_timeout < 5 or args.connect_timeout > 180):
         parser.error("runs must be 1..20 and connect-timeout must be 5..180 seconds")
     if args.mode == "local-v3" and (args.connect_timeout < 5 or args.connect_timeout > 90):
+        parser.error("connect-timeout must be 5..90 seconds")
+    if args.mode == "windows-gateway-profile" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
     try:
         return args.func(args)

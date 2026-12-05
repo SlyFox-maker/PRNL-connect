@@ -2,8 +2,13 @@
 """Dependency-free tests for the sanitized research harness helpers."""
 
 import importlib.util
+import json
+import os
+import gzip
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).with_name("research_harness.py")
@@ -14,6 +19,185 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    class FakeClock:
+        def __init__(self):
+            self.now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    @staticmethod
+    def readiness_output(snapshot, *, cli_ok=True, code=0):
+        response = {"ok": cli_ok, "data": snapshot}
+        if not cli_ok:
+            response["code"] = "ipc_not_ready"
+            response["error"] = "profile status is not ready"
+        return (b"PRNL_PROCESS_ALIVE\n" + json.dumps(response).encode("utf-8")
+                + f"\nPRNL_CLI_EXIT_CODE={code}\n".encode("ascii"))
+
+    def test_remote_binary_defaults_to_local_and_accepts_platform_specific_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local_binary = root / "pornaul.exe"
+            remote_binary = root / "pornaul-linux"
+            local_binary.write_bytes(b"windows")
+            remote_binary.write_bytes(b"linux")
+
+            self.assertEqual(harness.resolve_remote_binary(local_binary, None), local_binary.resolve())
+            self.assertEqual(harness.resolve_remote_binary(local_binary, remote_binary), remote_binary.resolve())
+
+    def test_local_platform_label_is_not_misreported(self):
+        self.assertEqual(harness.local_platform_label(), "Windows" if os.name == "nt" else "Arch")
+
+    def test_python_gzip_fallback_streams_and_roundtrips_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "pornaul"
+            expected = b"PRNL diagnostic binary\0" * 256
+            binary.write_bytes(expected)
+            command = harness.binary_compressor_command(binary, None)
+            self.assertEqual(command[0], harness.sys.executable)
+            self.assertEqual(command[1], "-B")
+            compressed = subprocess.run(command, check=True, capture_output=True).stdout
+            self.assertEqual(gzip.decompress(compressed), expected)
+
+    def test_ssh_control_deadline_is_separate_from_connection_timeout(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("pornaul")
+        )
+        self.assertEqual(remote.timeout, 30)
+        self.assertEqual(harness.SSH_CONNECT_TIMEOUT_SECONDS, 20)
+        self.assertIn("ConnectTimeout=20", remote._base)
+        self.assertIn("ConnectTimeout=20", remote._scp_base)
+
+    def test_ssh_timeout_preserves_partial_stdout_and_uses_exact_budget(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("pornaul")
+        )
+        partial = b'PRNL_PROCESS_ALIVE\n{"ok":true}'
+        timeout_error = subprocess.TimeoutExpired(["ssh"], 0.75, output=partial)
+        with mock.patch.object(harness.subprocess, "run", side_effect=timeout_error) as run:
+            with self.assertRaises(harness.HarnessError) as raised:
+                remote.ssh("status", timeout=0.75)
+
+        self.assertEqual(raised.exception.code, "ssh_timeout")
+        self.assertEqual(raised.exception.partial_output, partial)
+        self.assertEqual(run.call_args.kwargs["timeout"], 0.75)
+
+    def test_remote_root_cleanup_uses_the_bounded_control_deadline(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("pornaul")
+        )
+        calls = []
+        remote.root_created = True
+        remote.ssh = lambda command, timeout=None: calls.append((command, timeout)) or b""
+        self.assertTrue(remote.cleanup_root())
+        self.assertEqual(calls[0][1], remote.timeout)
+
+    def test_readiness_summary_reports_state_without_addresses(self):
+        summary = harness.readiness_summary({
+            "Network": {"Monitoring": "active", "Generation": 3},
+            "ListeningAddresses": ["/ip4/192.168.100.60/tcp/19188", "/ip4/192.168.100.60/udp/63848/quic-v1"],
+            "ControlReady": True,
+        }, True, "Windows", "ipc_timeout", "connection-timeout")
+        self.assertEqual(summary["endpoint"], "Windows")
+        self.assertTrue(summary["process_alive"])
+        self.assertEqual(summary["network_generation"], 3)
+        self.assertEqual(summary["listener_transports"], ["quic", "tcp"])
+        self.assertNotIn("192.168.100.60", str(summary))
+
+    def test_readiness_sample_combines_process_check_and_status_in_one_bounded_ssh(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("/var/tmp/pornaul")
+        )
+        snapshot = {"Network": {"Monitoring": "active", "Generation": 2},
+                    "ListeningAddresses": ["/ip4/0.0.0.0/tcp/19188"], "ControlReady": True}
+        calls = []
+
+        def fake_ssh(command, timeout=None):
+            calls.append((command, timeout))
+            return self.readiness_output(snapshot)
+
+        remote.pids["vm-profile"] = "1234"
+        remote.ssh = fake_ssh
+        alive, response, error = remote.readiness_sample("vm-profile", 2.5)
+
+        self.assertTrue(alive)
+        self.assertEqual(response["data"], snapshot)
+        self.assertIsNone(error)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], 2.5)
+        self.assertIn("kill -0 1234", calls[0][0])
+        self.assertIn("status", calls[0][0])
+        self.assertIn("--timeout 2.5s", calls[0][0])
+
+    def test_remote_readiness_uses_one_round_trip_under_high_ssh_latency(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("/var/tmp/pornaul")
+        )
+        clock = self.FakeClock()
+        calls = []
+        snapshot = {"Network": {"Monitoring": "active", "Generation": 4},
+                    "ListeningAddresses": ["/ip4/0.0.0.0/tcp/19188"], "ControlReady": True}
+
+        def fake_ssh(command, timeout=None):
+            calls.append(timeout)
+            clock.now += 0.2
+            return self.readiness_output(snapshot)
+
+        remote.pids["vm-profile"] = "1234"
+        remote.ssh = fake_ssh
+        with mock.patch.object(harness.time, "monotonic", clock.monotonic), \
+                mock.patch.object(harness.time, "sleep", clock.sleep):
+            ready = remote.wait_ready("vm-profile", timeout=1.1)
+
+        self.assertEqual(ready, snapshot)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(0 < timeout <= 1.1 for timeout in calls))
+        self.assertLessEqual(clock.now, 1.1)
+
+    def test_readiness_timeout_keeps_partial_status_and_caps_ssh_to_remaining_budget(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("/var/tmp/pornaul")
+        )
+        clock = self.FakeClock()
+        calls = []
+        first = {"Network": {"Monitoring": "starting", "Generation": 7},
+                 "ListeningAddresses": ["/ip4/0.0.0.0/tcp/19188"], "ControlReady": False}
+        partial = {"Network": {"Monitoring": "active", "Generation": 8},
+                   "ListeningAddresses": ["/ip4/0.0.0.0/udp/63848/quic-v1"], "ControlReady": False}
+
+        def fake_ssh(_command, timeout=None):
+            calls.append(timeout)
+            if len(calls) == 1:
+                clock.now += 0.1
+                return self.readiness_output(first)
+            clock.now += timeout
+            error = harness.HarnessError("SSH control request timed out", "ssh_timeout")
+            error.partial_output = b"PRNL_PROCESS_ALIVE\n" + json.dumps(
+                {"ok": True, "data": partial}
+            ).encode("utf-8")
+            raise error
+
+        remote.pids["vm-profile"] = "1234"
+        remote.ssh = fake_ssh
+        with mock.patch.object(harness.time, "monotonic", clock.monotonic), \
+                mock.patch.object(harness.time, "sleep", clock.sleep):
+            with self.assertRaises(harness.HarnessError) as raised:
+                remote.wait_ready("vm-profile", timeout=0.8)
+
+        self.assertEqual(raised.exception.code, "readiness_timeout")
+        self.assertEqual(raised.exception.diagnostic["network_monitoring"], "active")
+        self.assertEqual(raised.exception.diagnostic["network_generation"], 8)
+        self.assertEqual(raised.exception.diagnostic["listener_transports"], ["quic"])
+        self.assertTrue(raised.exception.diagnostic["process_alive"])
+        self.assertEqual(raised.exception.diagnostic["last_error_code"], "ssh_timeout")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(0 < timeout <= 0.8 for timeout in calls))
+        self.assertLessEqual(clock.now, 0.8)
+
     def test_known_invite_error_categories(self):
         cases = {
             "invalid-encoding": "interactive v2 payload is malformed or oversized",
@@ -84,9 +268,65 @@ class HarnessHelpersTest(unittest.TestCase):
         result = harness.verify_startup_config(snapshot, "auto")
         self.assertTrue(result["tcp_listener_active"])
         self.assertTrue(result["quic_listener_active"])
+        snapshot["PortMapping"]["Mode"] = "enabled"
+        result = harness.verify_startup_config(snapshot, "auto", "enabled")
+        self.assertEqual(result["port_mapping"], "enabled")
         snapshot["ExternalSTUN"]["Policy"]["DenyRussian"] = False
         with self.assertRaises(harness.HarnessError):
-            harness.verify_startup_config(snapshot, "auto")
+            harness.verify_startup_config(snapshot, "auto", "enabled")
+
+    def test_windows_harness_redirects_user_config_to_task_root(self):
+        if os.name != "nt":
+            self.skipTest("Windows environment isolation applies only on Windows")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config_root = root / "isolated-config"
+            instance = harness.ResearchHarness(root / "pornaul.exe", config_root, root / "results.jsonl")
+            self.assertEqual(Path(instance.env["APPDATA"]), config_root.resolve())
+            self.assertTrue(Path(instance.env["LOCALAPPDATA"]).is_relative_to(config_root.resolve()))
+            self.assertEqual(instance.env["GOMAXPROCS"], "1")
+            self.assertEqual(instance.env["GOMEMLIMIT"], "384MiB")
+
+    def test_gateway_report_omits_mapped_addresses(self):
+        class FakeHarness:
+            def cli(self, *_args, **_kwargs):
+                return {"data": {"PortMapping": {
+                    "Mode": "enabled", "GatewayStatus": "active", "Protocol": "UPnP",
+                    "ActiveMappings": 2, "LastError": "",
+                    "protocol_capabilities": [{"Protocol": "UPnP", "Status": "available", "Reason": "found"}],
+                    "Mappings": [{"Internal": "192.168.1.2:4000/TCP", "External": "203.0.113.8:4000"}],
+                }}}
+
+        summary = harness.wait_gateway_report(FakeHarness(), "profile", timeout=0.01)
+        self.assertEqual(summary["active_mappings"], 2)
+        self.assertNotIn("203.0.113.8", str(summary))
+        self.assertNotIn("192.168.1.2", str(summary))
+
+    def test_profile_state_summary_reports_presence_without_identity_or_registry_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_root = Path(directory)
+            profile = "probe"
+            profile_dir = config_root / "pornaul" / "profiles" / profile
+            profile_dir.mkdir(parents=True)
+            identity_path = profile_dir / "identity.key"
+            identity_path.write_bytes(b"test-only-private-key-material")
+            (profile_dir / "last-run.json").write_text(json.dumps({
+                "profile": profile, "identity_path": str(identity_path),
+                "port_mapping_mode": "enabled", "listen_addresses": ["tcp", "quic"],
+            }), encoding="utf-8")
+            (profile_dir / "network-state.json").write_text(json.dumps({
+                "schema": 1, "peers": [{"peer_id": "public-test-peer-id"}], "routes": [],
+            }), encoding="utf-8")
+            (config_root / "pornaul" / "active-profile.json").write_text(
+                json.dumps({"profile": profile}), encoding="utf-8")
+            summary = harness.profile_state_summary(config_root, profile)
+            self.assertTrue(summary["identity_file_present"])
+            self.assertTrue(summary["settings_file_valid"])
+            self.assertTrue(summary["registry_file_valid"])
+            self.assertEqual(summary["registry_peer_count"], 1)
+            self.assertNotIn("test-only-private-key-material", str(summary))
+            self.assertNotIn("public-test-peer-id", str(summary))
+            self.assertNotIn(str(identity_path), str(summary))
 
     def test_external_stun_summary_omits_endpoints(self):
         private_endpoint = "198.51.100.25:49152"

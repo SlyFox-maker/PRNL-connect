@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -41,6 +42,161 @@ func (c *fakeNATPMPClient) AddPortMapping(_ string, internalPort, externalPort, 
 		MappedExternalPort:           c.assignedPort,
 		PortMappingLifetimeInSeconds: c.lifetime,
 	}, nil
+}
+
+func TestNormalizeRouteAddressesAcceptsNativeAndMappedIPv4(t *testing.T) {
+	nativeSource := net.IP{192, 168, 100, 60}
+	nativeGateway := net.IP{192, 168, 100, 1}
+	mappedSource := net.IPv4(192, 168, 100, 60)
+	mappedGateway := net.IPv4(192, 168, 100, 1)
+
+	for _, test := range []struct {
+		name    string
+		source  net.IP
+		gateway net.IP
+	}{
+		{name: "native IPv4", source: nativeSource, gateway: nativeGateway},
+		{name: "mapped source and gateway", source: mappedSource, gateway: mappedGateway},
+		{name: "mapped source", source: mappedSource, gateway: nativeGateway},
+		{name: "mapped gateway", source: nativeSource, gateway: mappedGateway},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source, gateway, err := normalizeRouteAddresses(test.source, test.gateway)
+			if err != nil {
+				t.Fatalf("normalizeRouteAddresses() error = %v", err)
+			}
+			if source != netip.MustParseAddr("192.168.100.60") {
+				t.Fatalf("normalized source = %s, want 192.168.100.60", source)
+			}
+			if gateway != netip.MustParseAddr("192.168.100.1") {
+				t.Fatalf("normalized gateway = %s, want 192.168.100.1", gateway)
+			}
+			if !source.Is4() || !gateway.Is4() {
+				t.Fatalf("normalized addresses are not IPv4: source=%s gateway=%s", source, gateway)
+			}
+		})
+	}
+}
+
+func TestNormalizeRouteAddressesPreservesSourceRestrictions(t *testing.T) {
+	validGateway := net.IPv4(192, 168, 100, 1)
+	for _, test := range []struct {
+		name   string
+		source net.IP
+		want   string
+	}{
+		{name: "public IPv4", source: net.IPv4(8, 8, 8, 8), want: "route source is not private"},
+		{name: "mapped public IPv4", source: net.IP{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 8, 8, 8, 8}, want: "route source is not private"},
+		{name: "loopback", source: net.IPv4(127, 0, 0, 1), want: "route source is not private"},
+		{name: "link-local", source: net.IPv4(169, 254, 1, 1), want: "route source is not private"},
+		{name: "unspecified", source: net.IPv4(0, 0, 0, 0), want: "route source is not private"},
+		{name: "multicast", source: net.IPv4(224, 0, 0, 1), want: "route source is not private"},
+		{name: "IPv6", source: net.ParseIP("fd00::1"), want: "route source is not IPv4"},
+		{name: "missing", source: nil, want: "route source is not a valid IP address"},
+		{name: "invalid byte length", source: net.IP{192, 168, 100}, want: "route source is not a valid IP address"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, err := normalizeRouteAddresses(test.source, validGateway)
+			if err == nil || err.Error() != test.want {
+				t.Fatalf("normalizeRouteAddresses() error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeRouteAddressesRequiresIPv4Gateway(t *testing.T) {
+	validSource := net.IPv4(192, 168, 100, 60)
+	for _, test := range []struct {
+		name    string
+		gateway net.IP
+		want    string
+	}{
+		{name: "mapped IPv4 gateway", gateway: net.IPv4(192, 168, 100, 1)},
+		{name: "IPv6 gateway", gateway: net.ParseIP("fd00::1"), want: "default gateway is not IPv4"},
+		{name: "missing gateway", gateway: nil, want: "default gateway is not a valid IP address"},
+		{name: "invalid gateway byte length", gateway: net.IP{192, 168, 100}, want: "default gateway is not a valid IP address"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, gateway, err := normalizeRouteAddresses(validSource, test.gateway)
+			if test.want != "" {
+				if err == nil || err.Error() != test.want {
+					t.Fatalf("normalizeRouteAddresses() error = %v, want %q", err, test.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("normalizeRouteAddresses() error = %v", err)
+			}
+			if gateway != netip.MustParseAddr("192.168.100.1") {
+				t.Fatalf("normalized gateway = %s, want 192.168.100.1", gateway)
+			}
+		})
+	}
+}
+
+func TestGatewayDiscoveryDiagnosticsPreserveStageAndProtocolCauses(t *testing.T) {
+	routeErr := newGatewayDiscoveryError("default route validation", "route source is not private", nil)
+	if !errors.Is(routeErr, ErrGatewayUnavailable) {
+		t.Fatalf("route error does not preserve ErrGatewayUnavailable: %v", routeErr)
+	}
+	if got := safeReason(routeErr); !strings.Contains(got, "default route validation") || !strings.Contains(got, "route source is not private") {
+		t.Fatalf("route diagnostic lost its cause: %q", got)
+	}
+
+	protocolErr := newGatewayDiscoveryError("protocol discovery", "", []ProtocolCapability{
+		{Protocol: string(ProtocolPCP), Status: "unavailable", Reason: "PCP ANNOUNCE: network is unreachable"},
+		{Protocol: string(ProtocolNATPMP), Status: "unavailable", Reason: "external-address probe failed: connection refused"},
+		{Protocol: string(ProtocolUPnP), Status: "unavailable", Reason: "WANIPConnection v2 service not found"},
+	})
+	got := safeReason(protocolErr)
+	for _, want := range []string{"PCP ANNOUNCE", "connection refused", "WANIPConnection v2 service not found"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("protocol diagnostic %q does not contain %q", got, want)
+		}
+	}
+	if len(got) > 512+len(ErrGatewayUnavailable.Error())+2 {
+		t.Fatalf("protocol diagnostic is not bounded: %d bytes", len(got))
+	}
+}
+
+func TestDescribeDiscoveryFailureClassifiesNetworkErrors(t *testing.T) {
+	if got := describeDiscoveryFailure(context.DeadlineExceeded); got != "deadline exceeded" {
+		t.Fatalf("deadline diagnostic = %q", got)
+	}
+	err := &net.OpError{Op: "dial", Net: "udp", Err: syscall.ECONNREFUSED}
+	if got := describeDiscoveryFailure(err); !strings.Contains(strings.ToLower(got), "refus") {
+		t.Fatalf("connection-refused diagnostic = %q", got)
+	}
+}
+
+func TestNATPMPProbeFailureReasonNamesTimeout(t *testing.T) {
+	if got := natPMPProbeFailureReason(errors.New("Timed out trying to contact gateway")); got != "external-address probe timed out waiting for a NAT-PMP gateway response" {
+		t.Fatalf("NAT-PMP timeout diagnostic = %q", got)
+	}
+	if got := natPMPProbeFailureReason(syscall.ECONNREFUSED); !strings.Contains(strings.ToLower(got), "refus") {
+		t.Fatalf("NAT-PMP network error diagnostic = %q", got)
+	}
+}
+
+func TestUPnPDiscoveryErrorsAreSummarizedWithoutDeviceIdentifiers(t *testing.T) {
+	diagnostic := summarizeUPnPDiscoveryErrors("WANIPConnection v1", []error{
+		errors.New(`goupnp: service "WANIPConnection" not found within device "home-router" (UDN="uuid:private-id")`),
+		context.DeadlineExceeded,
+	})
+	for _, want := range []string{
+		"WANIPConnection v1 returned 2 device error(s)",
+		"service absent from device description",
+		"device description request timed out",
+	} {
+		if !strings.Contains(diagnostic, want) {
+			t.Errorf("UPnP diagnostic %q does not contain %q", diagnostic, want)
+		}
+	}
+	for _, private := range []string{"home-router", "uuid:private-id", "WANIPConnection\""} {
+		if strings.Contains(diagnostic, private) {
+			t.Errorf("UPnP diagnostic leaked device detail %q: %s", private, diagnostic)
+		}
+	}
 }
 
 func TestNATPMPUsesAssignedPortForRenewalAndProtocolDeleteForm(t *testing.T) {

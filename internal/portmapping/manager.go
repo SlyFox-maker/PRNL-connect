@@ -691,7 +691,10 @@ func (m *Manager) emitIfChanged(event Event) {
 
 func safeReason(err error) string {
 	var pcpError *pcpResultError
+	var discoveryError *gatewayDiscoveryError
 	switch {
+	case errors.As(err, &discoveryError):
+		return discoveryError.Error()
 	case err == nil || errors.Is(err, ErrGatewayUnavailable):
 		return ErrGatewayUnavailable.Error()
 	case errors.Is(err, ErrInvalidLease):
@@ -752,7 +755,32 @@ func publicIPv4(ip netip.Addr) bool {
 }
 
 func usableInternalIP(ip netip.Addr) bool {
-	return ip.IsValid() && ip.Is4() && ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified() && !ip.IsMulticast()
+	return internalIPValidationReason(ip) == ""
+}
+
+func internalIPValidationReason(ip netip.Addr) string {
+	if !ip.IsValid() {
+		return "is invalid"
+	}
+	if !ip.Is4() {
+		return "is not IPv4"
+	}
+	if !ip.IsPrivate() {
+		return "is not private"
+	}
+	if ip.IsLoopback() {
+		return "is loopback"
+	}
+	if ip.IsLinkLocalUnicast() {
+		return "is link-local"
+	}
+	if ip.IsUnspecified() {
+		return "is unspecified"
+	}
+	if ip.IsMulticast() {
+		return "is multicast"
+	}
+	return ""
 }
 
 func sortListeners(listeners []Listener) {
