@@ -1,19 +1,19 @@
 # Roadmap исправлений Connectivity Core по результатам аудита
 
-Это последовательность принятых audit/remediation gates. Этапы 1.1 (AUD-01), 1.2 (AUD-02) и 1.3 (KI-19) выполнены локально на `feature/connectivity-core-remediation`; см. [отчёты AUD-01](remediation-aud-01-discovery-metadata.md), [AUD-02](remediation-aud-02-control-remote-state.md) и [KI-19](remediation-ki-19-observation-identity.md). Все три ожидают архитектурной приёмки.
+Это последовательность принятых audit/remediation gates. Этапы 1.1 (AUD-01), 1.2 (AUD-02) и 1.3 (KI-19) завершены и прошли финальную локальную валидацию на `feature/connectivity-core-remediation`; см. [отчёты AUD-01](remediation-aud-01-discovery-metadata.md), [AUD-02](remediation-aud-02-control-remote-state.md) и [KI-19](remediation-ki-19-observation-identity.md).
 
 ## Этап 0 — Совместное решение по findings
 
 **Статус:** audit report/findings приняты checkpoint `80919c7a099471698eeeacb913e6b7b34ba465a4`.
-**Объём:** AUD-01 и AUD-02 semantics локально реализованы; KI-19 остаётся отдельным следующим заданием.
-**Выход:** Regression tests, bounded Snapshot/cache measurements и отдельные remediation reports для AUD-01 и AUD-02.
+**Объём:** bounded lifecycle remediation AUD-01, AUD-02 и KI-19.
+**Выход:** Regression tests, bounded Snapshot/cache measurements и отдельные remediation reports для AUD-01, AUD-02 и KI-19.
 **Не входит:** пакетный rewrite, удаление старых profiles/peer history, изменения wire format без отдельного решения.
 
 ## 1. Перед Core Freeze
 
 ### 1.1 Ограничить Snapshot discovery metadata — AUD-01
 
-**Статус: COMPLETED locally, awaiting architecture review.**
+**Статус: COMPLETED; included in final validation checkpoint.**
 
 - DHT-only hints разделены на bounded process-local metadata; discovery не создаёт persistent Registry entry.
 - Capacity 256 peers, monotonic TTL 10 минут, до 8 addresses на peer; deterministic eviction затрагивает только временный cache.
@@ -22,7 +22,7 @@
 
 ### 1.2 Ограничить Control remote state — AUD-02
 
-**Статус: COMPLETED locally, awaiting architecture review.**
+**Статус: COMPLETED; included in final validation checkpoint.**
 
 - Control remote State хранится только пока есть authenticated connection; последний disconnect очищает live запись, а hard cap 256 не допускает роста при churn.
 - Несколько соединений учитываются отдельно по connection ID; старый disconnect и поздний handler не затрагивают новое соединение. Registry revision high-water не очищается.
@@ -31,7 +31,7 @@
 
 ### 1.3 KI-19 observation identity lifecycle
 
-**Статус: COMPLETED LOCALLY; awaiting architecture acceptance.**
+**Статус: COMPLETED; included in final validation checkpoint.**
 
 - Удалён растущий fingerprint→random-ID map. Идентичность вычисляется HMAC-SHA-256 с фиксированным 32-байтным случайным ключом процесса, domain separation и 128-битным выводом в прежнем wire-представлении.
 - Канонизация убирает `ExpiresAt` как Invite-local envelope; реальные `ObservedAt`, source metadata, network generation и socket generation сохраняются. Для текущих listener/reservation/diagnostic resource hints нормализуется только collection-time timestamp, а их пригодность повторно проверяется по live source.
@@ -63,7 +63,7 @@
 - Зафиксировать authorization/consent для каждого hop и сервисного режима; Control Plane не переносит user payload или credentials.
 - Уточнить cancellation, lifetime, admission, fair resource ceiling, end-to-end security и cleanup для потоков.
 - Сохранить отличие route candidate от исполняемого Data Plane route; не подключать multi-hop forwarding к текущим control route tables.
-- Архитектурно принять локальные remediation AUD-01/AUD-02/KI-19 для предполагаемой длительности сессии; KI-19 сохраняет документированное ограничение отсутствия durable replay после перезапуска получателя.
+- Сохранить принятые bounded lifecycle решения AUD-01/AUD-02/KI-19; KI-19 сохраняет документированное ограничение отсутствия durable replay после перезапуска получателя.
 - Выполнить Core freeze validation plan по актуальному checkpoint. Это не означает автоматического разрешения начать v0.6.
 
 ## 4. Production release gates
@@ -75,7 +75,7 @@
 - KI-03/KI-04: честный UX candidate refresh и ясное ограничение отсутствия entry path.
 - KI-08: физический Windows runtime test для поддерживаемых сценариев.
 - KI-21/KI-22: claims о clock resilience только после согласованной изолированной матрицы; системное время не менять на production узлах.
-- AUD-01/AUD-02/KI-19: локальные bounded lifecycle изменения подтверждены целевыми тестами и одним изолированным production CLI/IPC v3 harness cycle; все remediation требуют архитектурной приёмки. KI-19 не меняет timestamp-free restart/replay semantics.
+- AUD-01/AUD-02/KI-19: bounded lifecycle changes прошли целевые проверки и финальную integration validation. KI-19 не меняет timestamp-free restart/replay semantics. Открытые WAN, Windows runtime, DCUtR и clock gates сохранены.
 - KI-18: не заявлять WAN throughput, пока есть measurements по установленному соединению и обе стороны/хэши подтверждены.
 
 ## 5. Отложенный долг и необязательные улучшения

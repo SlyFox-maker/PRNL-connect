@@ -2,11 +2,11 @@
 
 **v0.5 feature work is complete; the line remains a research candidate, not a public production release.** WAN bulk throughput remains unmeasured, and the public-release blockers in [Known Issues](docs/known-issues.md) remain open.
 
-## Current local checkpoint — Connectivity Core remediations
+## Current checkpoint — Connectivity Core remediations
 
-The accepted audit baseline `80919c7a099471698eeeacb913e6b7b34ba465a4` is being remediated on `feature/connectivity-core-remediation`. AUD-01 bounds process-local DHT discovery metadata and keeps it separate from persistent Registry state; details are in [`docs/audit/remediation-aud-01-discovery-metadata.md`](docs/audit/remediation-aud-01-discovery-metadata.md). AUD-02 bounds Control remote State at 256 live peer entries, retains it only while authenticated connections exist, and preserves offline metadata/revision high-water in the bounded Registry; details are in [`docs/audit/remediation-aud-02-control-remote-state.md`](docs/audit/remediation-aud-02-control-remote-state.md). KI-19 now uses fixed-size process-keyed HMAC observation identities instead of a 256-fingerprint map; receiver-side session TTL/replay rules are unchanged. Details and evidence are in [`docs/audit/remediation-ki-19-observation-identity.md`](docs/audit/remediation-ki-19-observation-identity.md). All three remediations are local implementations awaiting architecture acceptance, not merge or release approval.
+The accepted audit baseline `80919c7a099471698eeeacb913e6b7b34ba465a4` has bounded lifecycle remediations on `feature/connectivity-core-remediation`. AUD-01 bounds process-local DHT discovery metadata and keeps it separate from persistent Registry state; details are in [`docs/audit/remediation-aud-01-discovery-metadata.md`](docs/audit/remediation-aud-01-discovery-metadata.md). AUD-02 bounds Control remote State at 256 live peer entries, retains it only while authenticated connections exist, and preserves offline metadata/revision high-water in the bounded Registry; details are in [`docs/audit/remediation-aud-02-control-remote-state.md`](docs/audit/remediation-aud-02-control-remote-state.md). KI-19 uses fixed-size process-keyed HMAC observation identities instead of a 256-fingerprint map; receiver-side session TTL/replay rules are unchanged. The three remediations passed final validation; evidence is in [`docs/audit/connectivity-core-remediation-roadmap.md`](docs/audit/connectivity-core-remediation-roadmap.md) and linked reports.
 
-WAN, Windows runtime, DCUtR, clock, long-term recovery, and broader Connectivity Core validation gates remain open. This checkpoint does not authorize merge/push, manual WAN validation, or v0.6.
+WAN, Windows runtime, DCUtR, clock, long-term recovery, and broader Connectivity Core validation gates remain open. Final local validation does not close those gates or establish production readiness.
 
 ## Previous accepted base — v0.5.17 Clock Resilience
 
@@ -21,8 +21,8 @@ The branch is local and awaits joint architecture acceptance. It is not merged, 
 These are separate future gates. None is included in the current checkpoint, and the ordering does not authorize work to begin without a separate task.
 
 1. **Graphify Integration — Accepted and integrated locally at `cf2be0f`.** Project-local workflow and scoped generated graph are development infrastructure, not a runtime dependency.
-2. **Full Connectivity Core Architecture Audit — Accepted baseline.** AUD-01, AUD-02, and KI-19 bounded lifecycle remediations are local and awaiting architecture acceptance; see the current checkpoint above.
-3. **Remaining Connectivity Core remediation and freeze — Planned, gated.** AUD-01/AUD-02/KI-19 review, Core Freeze validation, and manual WAN/Windows gates remain separate gates requiring task authorization.
+2. **Full Connectivity Core Architecture Audit — Accepted baseline.** AUD-01, AUD-02, and KI-19 bounded lifecycle remediations have passed final local validation; see the current checkpoint above.
+3. **Remaining Connectivity Core validation — Planned, gated.** Manual WAN/Windows, DCUtR, clock, and long-term recovery gates remain separate requirements. Core Freeze requires their explicit review and is not claimed here.
 4. **v0.6 Multi-Transport & Xray — Planned.** Begin design only after the preceding review gates and separate scope approval. No Xray, Multi-Transport, Multi-Hop Data Plane, or VPN implementation is present.
 
 ## Later roadmap

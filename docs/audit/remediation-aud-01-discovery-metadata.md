@@ -1,6 +1,6 @@
 # AUD-01 — ограниченный жизненный цикл Discovery metadata
 
-**Статус:** RESOLVED локально на `feature/connectivity-core-remediation`; ожидает архитектурной приёмки.
+**Статус:** RESOLVED; final validation passed on `feature/connectivity-core-remediation`.
 **Область:** только временные DHT discovery metadata, Snapshot и использование свежих DHT hints в Recovery. AUD-02 и KI-19 не изменялись.
 
 ## Первопричина
@@ -57,5 +57,5 @@ Snapshot очищает истёкшие записи, получает огра
 - Результаты относятся к локальным unit/integration тестам, не к WAN churn или длительному production soak.
 - Старые DHT-derived записи, уже попавшие в пользовательский Registry до обновления, не мигрируются и не удаляются.
 - Capacity 256 и TTL 10 минут — локальная политика временных hints, а не оценка максимального размера поддерживаемой сети.
-- AUD-02 (Control remote State cache) и KI-19 (Interactive v3 observation identity) остаются открытыми.
+- AUD-02 (Control remote State cache) и KI-19 (Interactive v3 observation identity) были отдельными последующими remediation stages; их итоговые статусы и совместная валидация приведены в [remediation roadmap](connectivity-core-remediation-roadmap.md).
 - WAN, Windows runtime, DCUtR, clock и Core Freeze gates остаются открытыми.

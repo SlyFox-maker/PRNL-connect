@@ -1,7 +1,7 @@
 # KI-19 remediation — Interactive Invite v3 observation identity lifecycle
 
-**Status:** RESOLVED LOCALLY; awaiting architecture acceptance.
-**Branch:** `feature/connectivity-core-remediation`; no merge or push.
+**Status:** RESOLVED; final validation passed on `feature/connectivity-core-remediation`.
+**Branch:** `feature/connectivity-core-remediation`; merge/push are governed by the final validation task.
 **Scope:** Replace the issuer's growing candidate-fingerprint map without changing v3 wire data, receiver retention, or session authorization.
 
 ## Finding and root cause
@@ -51,6 +51,21 @@ Resource preflight found 21 GiB free on the system filesystem, 1.5 GiB currently
 - One bounded production `local-v3` Automation CLI/IPC harness cycle — passed both pinned and unpinned isolated-profile scenarios. Direct QUIC authenticated, Control synchronization, bidirectional Ping and Chat succeeded; Candidate Update required approval; cancellation preserved the connection; harness-owned Cores stopped with zero leftover processes. Relay, mapping, Distributed/External STUN, and Hole Punching were disabled. Real 90-minute session expiry was not awaited; fake-clock tests cover local expiry.
 - No full Go suite, WAN/SSH, Windows runtime, cross-build, or system-clock experiment was run. No dependency changed.
 
+### Final validation checkpoint
+
+- Resource preflight: 21 GiB free on `/` and `/var/tmp`, 3.3 GiB free on tmpfs, 1.5–1.8 GiB available RAM and about 5 GiB free swap. Existing persistent Go caches were reused; task build temp files used disk-backed `/var/tmp/prnl-final-validation.ZHfEMN/gotmp`. Build/test parallelism was one.
+- `GOMAXPROCS=1 GOMEMLIMIT=700MiB GOTMPDIR=/var/tmp/prnl-final-validation.ZHfEMN/gotmp go test -p 1 ./... -count=1` — PASS; `internal/node` 276.046 s, all packages passed.
+- `GOMAXPROCS=1 GOMEMLIMIT=700MiB GOTMPDIR=/var/tmp/prnl-final-validation.ZHfEMN/gotmp go vet -p 1 ./...` — PASS.
+- `go test -race -p 1 ./internal/node -run '^(TestInteractiveV3SessionViewReportsCheckLifecycle|TestInteractiveV3Observation.*|TestInteractiveV3RepeatedCandidateUpdateCannotRenewExpiredObservation)$' -count=1` with the same resource environment — PASS (1.141 s).
+- Production Automation CLI/IPC `local-suite` — PASS with isolated profiles, authenticated Direct connection, Control, bidirectional Ping, Chat/ACK/hash verification, and zero leftover harness processes. The source change since that run was limited to the v3 session snapshot and harness readiness gate; `local-suite` exercises the unchanged v2 path.
+- Production Automation CLI/IPC `local-v3` — PASS in pinned and unpinned scenarios using the binary built from source checkpoint `76bc33f002f1486c70fa34f8b0acb5907873b33b`. Both authenticated over Direct TCP/Noise, synchronized Control, passed bidirectional Ping and Chat SHA-256 checks; Candidate Update was explicitly approved, cancellation preserved the active connection, temporary profiles were removed and leftover process count was zero. Run duration 8.4 s. Real 90-minute expiry was not awaited; existing fake-clock regressions cover expiry.
+- `GOMAXPROCS=1 GOMEMLIMIT=700MiB GOTMPDIR=/var/tmp/prnl-final-validation.ZHfEMN/gotmp go build -p 1 -buildvcs=false -trimpath -o /var/tmp/prnl-final-validation.ZHfEMN/pornaul-linux-amd64 ./cmd/pornaul` — PASS; 43,511,292 bytes, SHA-256 `1e00dae9d846684c1ea39c05763f0e37b8cbc2b8ee35c026e234d59d94e6d07b`.
+- `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=700MiB GOTMPDIR=/var/tmp/prnl-final-validation.ZHfEMN/gotmp go build -p 1 -buildvcs=false -trimpath -o /var/tmp/prnl-final-validation.ZHfEMN/pornaul-windows-amd64.exe ./cmd/pornaul` — PASS; PE32+ x86-64 console executable, 43,758,592 bytes, SHA-256 `08e7781cde0ccce3d6b90025f1da51bafbbd7be7180c1b93b38e192eed8e91d8`. This is cross-build evidence, not Windows runtime validation.
+- `git diff --check` — PASS for the final documentation/source diff.
+- Project-local Graphify scope check and rebuild — PASS; freshness CURRENT over 253 inputs, graph has 3,795 nodes / 10,464 edges / 200 communities. The local HTML visualization is generated under ignored `graphify-out/` and is not part of the Git publication.
+- The first local-v3 run after KI-19 source changes failed before Candidate Update. Its sanitized error fingerprint matched the existing guard text `no active, confirmed v3 session is available for candidate update`. The production session snapshot did not expose whether background checks were still running, so the harness could not wait on the actual lifecycle condition.
+- A local-only `checks_running` field was added to the existing InteractiveSession view and the production Automation CLI harness now polls that field until false (bounded at 10 seconds) before creating the Candidate Update. It does not extend candidate or session lifetime and does not change signed or wire data. This addresses the eligibility timing race without changing production connectivity behavior.
+
 ## Review state and remaining limits
 
-KI-19's 256-fingerprint issuer-capacity failure and false fingerprint churn are resolved in this local implementation. The timestamp-free protocol's accepted ephemeral restart behavior, unknown remote observation age, and same-endpoint resource reactivation within an active session remain limitations. This report is not architecture acceptance, merge, push, release, or v0.6 authorization. AUD-01 and AUD-02 remain subject to their existing architecture review.
+KI-19's 256-fingerprint issuer-capacity failure and false fingerprint churn are resolved. The timestamp-free protocol's accepted ephemeral restart behavior, unknown remote observation age, and same-endpoint resource reactivation within an active session remain limitations. The `checks_running` addition is local IPC/snapshot readiness metadata only; it is not a v3 wire field. WAN, Windows runtime, DCUtR, and clock limitations remain open. No WAN/SSH, physical Windows, system-clock, or long-term recovery experiment was run in this final validation task.

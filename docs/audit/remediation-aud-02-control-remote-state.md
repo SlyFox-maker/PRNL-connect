@@ -1,7 +1,7 @@
 # AUD-02 remediation — bounded Control remote State lifecycle
 
-**Status:** RESOLVED LOCALLY; awaiting architecture acceptance.
-**Scope:** `feature/connectivity-core-remediation`; no merge or push.
+**Status:** RESOLVED; final validation passed on `feature/connectivity-core-remediation`.
+**Scope:** `feature/connectivity-core-remediation`; final merge/push status is recorded in the handoff and final report.
 **Finding:** `control.Service.remote` retained each validated remote declaration for the entire process lifetime, with neither a disconnect cleanup path nor a hard map capacity.
 
 ## Root cause and ownership
@@ -64,4 +64,4 @@ No full repository suite, WAN/SSH test, Windows runtime test, or cross-build was
 
 The cache is intentionally unavailable for offline consumers after the last disconnect; those consumers must use Registry metadata with its own freshness and trust rules. When the 256-entry live cache is saturated, new peers' State is not available through `RemoteState()` until a slot opens, although validated declarations can still be processed by the bounded Registry path. The existing Registry cap/retention policy remains independent. KI-19 observation identity lifecycle and all WAN, Windows, DCUtR, and clock gates remain open.
 
-**AUD-02 is resolved in this local implementation and awaits architecture acceptance.** It is not a merge, release, or v0.6 authorization.
+**AUD-02 is resolved.** It does not close unrelated WAN, Windows, DCUtR, clock, or long-term recovery validation gaps, and it does not authorize a release or v0.6 implementation.
