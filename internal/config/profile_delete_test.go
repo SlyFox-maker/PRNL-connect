@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -42,7 +43,24 @@ func TestDeleteProfileRemovesOnlySelectedAndUpdatesLastUsed(t *testing.T) {
 	if err := DeleteProfile("beta"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(betaDir); !errors.Is(err, os.ErrNotExist) {
+	if runtime.GOOS == "windows" {
+		entries, err := os.ReadDir(betaDir)
+		if err != nil {
+			t.Fatalf("Windows deletion should leave the lock container: %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != filepath.Base(betaIdentity)+".lock" {
+			t.Fatalf("deleted profile retained unexpected data: %v", entries)
+		}
+		profiles, err := ListProfiles()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, profile := range profiles {
+			if profile.Name == "beta" {
+				t.Fatal("deleted profile remains selectable")
+			}
+		}
+	} else if _, err := os.Stat(betaDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("deleted profile directory remains: %v", err)
 	}
 	for _, path := range []string{alphaIdentity, filepath.Join(alphaDir, "last-run.json"), filepath.Join(alphaDir, "network-state.json")} {
@@ -57,6 +75,11 @@ func TestDeleteProfileRemovesOnlySelectedAndUpdatesLastUsed(t *testing.T) {
 	if err != nil || !found || active.Profile != "alpha" {
 		t.Fatalf("last-used profile was not updated: profile=%q found=%t err=%v", active.Profile, found, err)
 	}
+	release, err := identity.AcquireProfileLock(betaIdentity)
+	if err != nil {
+		t.Fatalf("deleted profile lock was not released: %v", err)
+	}
+	release()
 }
 
 func TestDeleteProfileRefusesAnActiveIdentityLock(t *testing.T) {

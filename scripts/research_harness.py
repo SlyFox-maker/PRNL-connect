@@ -1143,7 +1143,7 @@ class SSHProfileAgent:
             self._scp_base = ["scp", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                               "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-P", str(port)]
 
-    def ssh(self, command: str, timeout: float | None = None) -> bytes:
+    def _ssh_result(self, command: str, timeout: float | None = None) -> tuple[bytes, int]:
         request_timeout = self.timeout if timeout is None else timeout
         if request_timeout <= 0:
             raise HarnessError("SSH control request exceeded its deadline", "ssh_timeout")
@@ -1156,9 +1156,13 @@ class SSHProfileAgent:
             partial = exc.stdout or b""
             error.partial_output = partial.encode("utf-8", errors="replace") if isinstance(partial, str) else partial
             raise error from exc
-        if result.returncode != 0:
+        return result.stdout, result.returncode
+
+    def ssh(self, command: str, timeout: float | None = None) -> bytes:
+        output, returncode = self._ssh_result(command, timeout)
+        if returncode != 0:
             raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed")
-        return result.stdout
+        return output
 
     def preflight_and_install(self) -> dict[str, Any]:
         command = (
@@ -1225,12 +1229,16 @@ class SSHProfileAgent:
         command = "XDG_CONFIG_HOME=" + shlex.quote(self.config) + " " + " ".join(map(shlex.quote, argv))
         # PRNL's own CLI deadline remains unchanged; SSH gets enough room for
         # the measured Windows-to-VM control-channel setup and response.
-        raw = self.ssh(command, timeout=max(timeout + 3, self.timeout))
+        raw, ssh_returncode = self._ssh_result(command, timeout=max(timeout + 3, self.timeout))
         try:
             response = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            if ssh_returncode != 0:
+                raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed") from exc
             raise HarnessError("remote Automation CLI did not return structured JSON", "invalid_json_response") from exc
         if not isinstance(response, dict):
+            if ssh_returncode != 0:
+                raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed")
             raise HarnessError("remote Automation CLI response was not an object", "invalid_json_response")
         if not field(response, "ok", False):
             code, message = str(field(response, "code", "unknown")), str(field(response, "error", ""))
@@ -1238,6 +1246,9 @@ class SSHProfileAgent:
                 response["_safe_error"] = safe_error(code, message)
                 return response
             raise HarnessError("remote Automation CLI operation failed", code, safe_error(code, message))
+        if ssh_returncode != 0:
+            raise HarnessError("remote Automation CLI exited unsuccessfully", "remote_cli_exit_nonzero",
+                               safe_error("remote_cli_exit_nonzero", "remote Automation CLI exited unsuccessfully"))
         return response
 
     def _parse_readiness_sample(self, raw: bytes, *, allow_partial: bool = False) -> tuple[bool, dict[str, Any], HarnessError | None]:
@@ -1381,12 +1392,31 @@ class SSHProfileAgent:
         last_error_code = "unknown"
         last_error_category = "unknown"
         process_alive = False
+
+        def observe(snapshot: dict[str, Any]) -> bool:
+            nonlocal generation, stable_since
+            network = field(snapshot, "network", {})
+            current = field(network, "generation", 0)
+            ready = (field(network, "monitoring", "") == "active" and int(current or 0) > 0
+                     and bool(field(snapshot, "listeningaddresses", []))
+                     and bool(field(snapshot, "controlready", False)))
+            if not ready:
+                stable_since = None
+                return False
+            now = time.monotonic()
+            if current != generation or stable_since is None:
+                generation, stable_since = current, now
+                return False
+            return stable_since is not None and now - stable_since >= 0.5
+
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             try:
-                alive, response, cli_error = self.readiness_sample(profile, remaining)
+                # Keep each SSH subprocess bounded independently while preserving
+                # the larger overall budget needed for two stable-generation samples.
+                alive, response, cli_error = self.readiness_sample(profile, min(remaining, self.timeout))
             except HarnessError as exc:
                 if exc.partial_output:
                     try:
@@ -1397,6 +1427,12 @@ class SSHProfileAgent:
                         partial_snapshot = field(partial_response, "data", {})
                         if isinstance(partial_snapshot, dict) and partial_snapshot:
                             last_snapshot = partial_snapshot
+                            if partial_error is None and observe(partial_snapshot):
+                                return partial_snapshot
+                            if partial_error is not None:
+                                stable_since = None
+                        else:
+                            stable_since = None
                         if partial_error is not None:
                             last_error_code = partial_error.code
                             if isinstance(partial_error.diagnostic, dict):
@@ -1407,8 +1443,11 @@ class SSHProfileAgent:
                             raise HarnessError("remote Core exited before profile IPC became ready",
                                                "core_start_failed", diagnostic) from exc
                     except HarnessError as partial_error:
+                        stable_since = None
                         if partial_error.code == "core_start_failed":
                             raise
+                else:
+                    stable_since = None
                 last_error_code = exc.code
                 if isinstance(exc.diagnostic, dict):
                     last_error_category = str(exc.diagnostic.get("category", "unknown"))
@@ -1423,22 +1462,15 @@ class SSHProfileAgent:
                 if isinstance(snapshot, dict) and snapshot:
                     last_snapshot = snapshot
                 if cli_error is not None:
+                    stable_since = None
                     last_error_code = cli_error.code
                     if isinstance(cli_error.diagnostic, dict):
                         last_error_category = str(cli_error.diagnostic.get("category", "unknown"))
-                elif time.monotonic() < deadline:
-                    network = field(last_snapshot, "network", {})
-                    current = field(network, "generation", 0)
-                    ready = (field(network, "monitoring", "") == "active" and int(current or 0) > 0
-                             and bool(field(last_snapshot, "listeningaddresses", []))
-                             and bool(field(last_snapshot, "controlready", False)))
-                    if ready:
-                        if current != generation:
-                            generation, stable_since = current, time.monotonic()
-                        elif stable_since is not None and time.monotonic() - stable_since >= 0.5:
-                            return last_snapshot
-                    else:
-                        stable_since = None
+                elif isinstance(snapshot, dict) and snapshot and time.monotonic() < deadline:
+                    if observe(snapshot):
+                        return snapshot
+                else:
+                    stable_since = None
             remaining = deadline - time.monotonic()
             if remaining > 0:
                 time.sleep(min(0.2, remaining))
@@ -1663,7 +1695,10 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
             diagnostic["failure_code"] = exc.code
             raise HarnessError("local Windows Core readiness failed", "local_readiness_failed", diagnostic) from exc
         try:
-            sb = remote.wait_ready(remote_profile)
+            # A stable generation needs two status samples. Reserve one bounded
+            # SSH control deadline per sample; the 45-second RPC bound reflects
+            # measured Windows-to-VM control latency.
+            sb = remote.wait_ready(remote_profile, timeout=2 * remote.timeout + 1.0)
         except HarnessError as exc:
             diagnostic = dict(exc.diagnostic or {})
             diagnostic["failure_code"] = exc.code

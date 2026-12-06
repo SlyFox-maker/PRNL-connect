@@ -11,10 +11,9 @@ import (
 	"github.com/pornaul/pornaul/internal/identity"
 )
 
-// DeleteProfile removes one named profile and its local state. The profile is
-// first detached from the selectable profile directory while its identity
-// lock is held, then the lock is released before deleting files (required on
-// Windows). Identity paths outside the selected profile are rejected.
+// DeleteProfile removes one named profile and its local state while holding
+// the profile's exclusive identity lock. Identity paths outside the selected
+// profile and symbolic-link paths are rejected.
 func DeleteProfile(name string) error {
 	profileDir, err := ProfileDir(name)
 	if err != nil {
@@ -73,6 +72,9 @@ func DeleteProfile(name string) error {
 		if err := rejectSymlinkComponents(profileDir, identityPath); err != nil {
 			return fmt.Errorf("cannot delete profile: %w", err)
 		}
+		if err := rejectSymlinkComponents(profileDir, identityPath+".lock"); err != nil {
+			return fmt.Errorf("cannot delete profile: %w", err)
+		}
 
 		release, err := identity.AcquireProfileLock(identityPath)
 		if err != nil {
@@ -82,23 +84,8 @@ func DeleteProfile(name string) error {
 			return fmt.Errorf("lock profile before deletion: %w", err)
 		}
 
-		// Create a unique holding directory in the trusted profile root, then
-		// atomically move only this profile beneath it. Do not follow symlinks.
-		holding, err := os.MkdirTemp(rootAbs, ".profile-delete-")
-		if err != nil {
-			release()
-			return fmt.Errorf("prepare profile deletion: %w", err)
-		}
-		detached := filepath.Join(holding, "profile")
-		if err := os.Rename(profileDir, detached); err != nil {
-			release()
-			_ = os.Remove(holding)
-			return fmt.Errorf("detach profile: %w", err)
-		}
-		release()
-		if err := os.RemoveAll(holding); err != nil {
-			// The profile is no longer selectable, but report incomplete cleanup.
-			deletionErr = fmt.Errorf("profile was removed from the list, but some local files could not be deleted: %w", err)
+		if err := deleteProfileDataLocked(profileDir, rootAbs, identityPath, release); err != nil {
+			deletionErr = fmt.Errorf("delete profile data: %w", err)
 		}
 	}
 

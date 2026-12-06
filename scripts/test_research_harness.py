@@ -67,7 +67,7 @@ class HarnessHelpersTest(unittest.TestCase):
         remote = harness.SSHProfileAgent(
             "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("pornaul")
         )
-        self.assertEqual(remote.timeout, 30)
+        self.assertEqual(remote.timeout, harness.SSH_CONTROL_DEADLINE_SECONDS)
         self.assertEqual(harness.SSH_CONNECT_TIMEOUT_SECONDS, 20)
         self.assertIn("ConnectTimeout=20", remote._base)
         self.assertIn("ConnectTimeout=20", remote._scp_base)
@@ -85,6 +85,29 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, "ssh_timeout")
         self.assertEqual(raised.exception.partial_output, partial)
         self.assertEqual(run.call_args.kwargs["timeout"], 0.75)
+
+    def test_remote_cli_preserves_structured_error_from_nonzero_exit_without_leaking_payload(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("/var/tmp/pornaul")
+        )
+        secret = "prnlconnect://session/v2/candidate-update/signed-secret-payload"
+        response = {"ok": False, "code": "invite_connect_failed",
+                    "error": "candidate is stale: candidate collector did not provide a fresh endpoint for the 60-second connectivity window",
+                    "data": {"candidate_update": secret}}
+        completed = subprocess.CompletedProcess(
+            ["ssh"], 1, stdout=json.dumps(response).encode("utf-8"), stderr=b"private remote diagnostic"
+        )
+        with mock.patch.object(harness.subprocess, "run", return_value=completed) as run:
+            with self.assertRaises(harness.HarnessError) as raised:
+                remote.cli("vm-profile", ["invite", "connect", "--input", "accept.uri"], timeout=20)
+
+        self.assertEqual(raised.exception.code, "invite_connect_failed")
+        self.assertEqual(raised.exception.diagnostic["category"], "candidate-freshness")
+        self.assertEqual(raised.exception.diagnostic["message_bytes"], len(response["error"].encode("utf-8")))
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertNotIn(secret, str(raised.exception.diagnostic))
+        self.assertNotIn("private remote diagnostic", str(raised.exception))
+        self.assertEqual(run.call_args.kwargs["timeout"], harness.SSH_CONTROL_DEADLINE_SECONDS)
 
     def test_remote_root_cleanup_uses_the_bounded_control_deadline(self):
         remote = harness.SSHProfileAgent(
@@ -157,6 +180,65 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(0 < timeout <= 1.1 for timeout in calls))
         self.assertLessEqual(clock.now, 1.1)
+
+    def test_remote_readiness_accepts_complete_partial_status_within_two_rpc_budget(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("/var/tmp/pornaul")
+        )
+        clock = self.FakeClock()
+        calls = []
+        snapshot = {"Network": {"Monitoring": "active", "Generation": 9},
+                    "ListeningAddresses": ["/ip4/0.0.0.0/tcp/19188",
+                                            "/ip4/0.0.0.0/udp/63848/quic-v1"],
+                    "ControlReady": True}
+
+        def fake_ssh(_command, timeout=None):
+            calls.append(timeout)
+            clock.now += 40.0
+            error = harness.HarnessError("SSH control request timed out", "ssh_timeout")
+            error.partial_output = b"PRNL_PROCESS_ALIVE\n" + json.dumps(
+                {"ok": True, "data": snapshot}
+            ).encode("utf-8")
+            raise error
+
+        remote.pids["vm-profile"] = "1234"
+        remote.ssh = fake_ssh
+        readiness_budget = 2 * remote.timeout + 1.0
+        with mock.patch.object(harness.time, "monotonic", clock.monotonic), \
+                mock.patch.object(harness.time, "sleep", clock.sleep):
+            ready = remote.wait_ready("vm-profile", timeout=readiness_budget)
+
+        self.assertEqual(ready, snapshot)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls, [remote.timeout, remote.timeout])
+        self.assertLessEqual(clock.now, readiness_budget)
+
+    def test_remote_readiness_restarts_stability_after_a_failed_status_sample(self):
+        remote = harness.SSHProfileAgent(
+            "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("/var/tmp/pornaul")
+        )
+        clock = self.FakeClock()
+        calls = []
+        snapshot = {"Network": {"Monitoring": "active", "Generation": 11},
+                    "ListeningAddresses": ["/ip4/0.0.0.0/tcp/19188"], "ControlReady": True}
+
+        def fake_ssh(_command, timeout=None):
+            calls.append(timeout)
+            call = len(calls)
+            clock.now += 0.1 if call < 4 else 0.2
+            if call == 2:
+                raise harness.HarnessError("SSH control request timed out", "ssh_timeout")
+            return self.readiness_output(snapshot)
+
+        remote.pids["vm-profile"] = "1234"
+        remote.ssh = fake_ssh
+        with mock.patch.object(harness.time, "monotonic", clock.monotonic), \
+                mock.patch.object(harness.time, "sleep", clock.sleep):
+            ready = remote.wait_ready("vm-profile", timeout=2.0)
+
+        self.assertEqual(ready, snapshot)
+        self.assertEqual(len(calls), 5)
+        self.assertLessEqual(clock.now, 2.0)
 
     def test_readiness_timeout_keeps_partial_status_and_caps_ssh_to_remaining_budget(self):
         remote = harness.SSHProfileAgent(

@@ -123,11 +123,7 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 func TestInteractiveInviteV3AutomationCLIAndIPCWorkflow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	userConfig, err := os.MkdirTemp("/var/tmp", "prnl-v3-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	userConfig := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", userConfig)
 	t.Setenv("APPDATA", userConfig)
 
