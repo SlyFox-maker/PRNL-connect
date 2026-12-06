@@ -3,6 +3,7 @@ package portmapping
 import (
 	"context"
 	"encoding/binary"
+	"encoding/xml"
 	"errors"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huin/goupnp"
 	"github.com/huin/goupnp/soap"
 	natpmp "github.com/jackpal/go-nat-pmp"
 )
@@ -159,6 +161,64 @@ func TestGatewayDiscoveryDiagnosticsPreserveStageAndProtocolCauses(t *testing.T)
 	}
 }
 
+func TestGatewayProtocolProbesRunConcurrentlyWithinSharedDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan string, 2)
+	type probeOutput struct {
+		gateways     []Gateway
+		capabilities []ProtocolCapability
+	}
+	done := make(chan probeOutput, 1)
+	go func() {
+		gateways, capabilities := runGatewayProtocolProbes(ctx,
+			func(ctx context.Context) gatewayProtocolProbeResult {
+				started <- string(ProtocolPCP)
+				<-ctx.Done()
+				return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolPCP), Status: "unavailable", Reason: "probe timed out"}}
+			},
+			func(ctx context.Context) gatewayProtocolProbeResult {
+				started <- string(ProtocolUPnP)
+				if ctx.Err() != nil {
+					return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "not-checked"}}
+				}
+				gateway := &testGateway{protocol: ProtocolUPnP, address: netip.MustParseAddr("192.168.100.60")}
+				return gatewayProtocolProbeResult{
+					gateways:   []Gateway{gateway},
+					capability: ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "available"},
+				}
+			},
+		)
+		done <- probeOutput{gateways: gateways, capabilities: capabilities}
+	}()
+
+	startedNames := make(map[string]bool, 2)
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for len(startedNames) < 2 {
+		select {
+		case name := <-started:
+			startedNames[name] = true
+		case <-deadline.C:
+			t.Fatal("a protocol probe was starved by another pending probe")
+		}
+	}
+	cancel()
+
+	var result probeOutput
+	select {
+	case result = <-done:
+	case <-time.After(time.Second):
+		t.Fatal("protocol probes did not finish after shared context cancellation")
+	}
+	if len(result.gateways) != 1 || result.gateways[0].Protocol() != ProtocolUPnP {
+		t.Fatalf("concurrent UPnP gateway result = %v, want one UPnP gateway", result.gateways)
+	}
+	if len(result.capabilities) != 2 || result.capabilities[0].Status != "unavailable" || result.capabilities[1].Status != "available" {
+		t.Fatalf("protocol capabilities = %+v, want stable PCP/UPnP results", result.capabilities)
+	}
+}
+
 func TestDescribeDiscoveryFailureClassifiesNetworkErrors(t *testing.T) {
 	if got := describeDiscoveryFailure(context.DeadlineExceeded); got != "deadline exceeded" {
 		t.Fatalf("deadline diagnostic = %q", got)
@@ -166,6 +226,26 @@ func TestDescribeDiscoveryFailureClassifiesNetworkErrors(t *testing.T) {
 	err := &net.OpError{Op: "dial", Net: "udp", Err: syscall.ECONNREFUSED}
 	if got := describeDiscoveryFailure(err); !strings.Contains(strings.ToLower(got), "refus") {
 		t.Fatalf("connection-refused diagnostic = %q", got)
+	}
+}
+
+func TestUPnPContextDeadlineIsNotMisclassifiedFromXMLLocationURL(t *testing.T) {
+	err := goupnp.ContextError{
+		Context: `error requesting root device details from "http://192.0.2.1/device.xml"`,
+		Err:     context.DeadlineExceeded,
+	}
+	if got := classifyUPnPDiscoveryError(err); got != "device description request timed out" {
+		t.Fatalf("UPnP timeout classification = %q", got)
+	}
+	if got := describeDiscoveryFailure(err); got != "deadline exceeded" {
+		t.Fatalf("UPnP timeout detail = %q", got)
+	}
+}
+
+func TestUPnPSyntaxErrorRemainsClassifiedAsXMLParseFailure(t *testing.T) {
+	err := &xml.SyntaxError{Msg: "unexpected EOF", Line: 1}
+	if got := classifyUPnPDiscoveryError(err); got != "device description could not be parsed" {
+		t.Fatalf("UPnP XML syntax classification = %q", got)
 	}
 }
 

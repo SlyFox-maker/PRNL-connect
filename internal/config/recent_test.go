@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -89,6 +90,114 @@ func TestListProfilesIncludesIdentityOnlyDirectoryWithoutMigratingIt(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(dir, "last-run.json")); !os.IsNotExist(err) {
 		t.Fatalf("listing profiles wrote or changed settings: stat err=%v", err)
+	}
+}
+
+func TestListProfilesSkipsIncompleteOrphanWithoutHidingOtherProfiles(t *testing.T) {
+	setTestUserConfigDir(t)
+	valid := Config{
+		Profile: "valid", IdentityPath: filepath.Join(t.TempDir(), "valid.key"),
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, NetworkID: NetworkID,
+	}
+	if err := SaveLastRun(valid); err != nil {
+		t.Fatal(err)
+	}
+	orphanDir, err := ProfileDir("orphan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRecentRun(filepath.Join(orphanDir, "last-run.json"), Config{
+		Profile: "orphan", IdentityPath: filepath.Join(orphanDir, "identity.key"), NetworkID: NetworkID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles, err := ListProfiles()
+	if err != nil {
+		t.Fatalf("list profiles with one incomplete orphan: %v", err)
+	}
+	if len(profiles) != 1 || profiles[0].Name != "valid" {
+		t.Fatalf("incomplete orphan hid or added selectable profiles: %+v", profiles)
+	}
+	if _, found, err := LoadProfileForStartup("orphan"); err != nil || found {
+		t.Fatalf("orphan without an identity was restored: found=%t err=%v", found, err)
+	}
+}
+
+func TestIncompleteProfileSettingsPreserveIdentityAndRestoreWithDefaults(t *testing.T) {
+	setTestUserConfigDir(t)
+	profileDir, err := ProfileDir("recoverable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(profileDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identityPath := filepath.Join(profileDir, "identity.key")
+	if err := os.WriteFile(identityPath, []byte("test-owned placeholder"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	valid := Config{
+		Profile: "recoverable", IdentityPath: identityPath,
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, NetworkID: NetworkID,
+	}
+	if err := SaveLastRun(valid); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRecentRun(filepath.Join(profileDir, "last-run.json"), Config{
+		Profile: "recoverable", IdentityPath: identityPath, NetworkID: NetworkID,
+		PortMappingMode: "disabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles, err := ListProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 1 || profiles[0].Name != "recoverable" {
+		t.Fatalf("incomplete profile was not recoverable: %+v", profiles)
+	}
+	listed := profiles[0].Config
+	if listed.IdentityPath != identityPath || len(listed.ListenAddresses) == 0 || listed.PortMappingMode != "disabled" {
+		t.Fatalf("profile defaults did not preserve identity and valid saved options: %+v", listed)
+	}
+
+	startup, found, err := LoadStartupConfig()
+	if err != nil || !found {
+		t.Fatalf("restore incomplete active profile: found=%t err=%v", found, err)
+	}
+	if startup.Profile != "recoverable" || startup.IdentityPath != identityPath || len(startup.ListenAddresses) == 0 {
+		t.Fatalf("startup did not preserve the existing identity with usable defaults: %+v", startup)
+	}
+}
+
+func TestSaveLastRunRejectsIncompleteSettingsWithoutReplacingValidProfile(t *testing.T) {
+	setTestUserConfigDir(t)
+	valid := Config{
+		Profile: "stable", IdentityPath: filepath.Join(t.TempDir(), "stable.key"),
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, NetworkID: NetworkID,
+	}
+	if err := SaveLastRun(valid); err != nil {
+		t.Fatal(err)
+	}
+	path, err := RecentConfigPathFor(valid.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLastRun(Config{Profile: valid.Profile, IdentityPath: valid.IdentityPath, NetworkID: NetworkID}); !errors.Is(err, ErrIncompleteProfileSettings) {
+		t.Fatalf("SaveLastRun error = %v, want ErrIncompleteProfileSettings", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Fatal("incomplete settings replaced an existing valid profile")
 	}
 }
 

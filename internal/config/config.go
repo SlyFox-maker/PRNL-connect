@@ -164,7 +164,7 @@ func Parse(args []string) (Config, error) {
 	}
 	var preferredUDPListenAddresses []string
 	if *profile != "" && !listenWasProvided {
-		saved, found, err := LoadProfile(*profile)
+		saved, found, err := LoadProfileForStartup(*profile)
 		if err != nil {
 			return Config{}, fmt.Errorf("load profile %q: %w", *profile, err)
 		}
@@ -223,7 +223,7 @@ func Parse(args []string) (Config, error) {
 				explicitExternalProviders = true
 			}
 		})
-		if saved, found, err := LoadProfile(*profile); err != nil {
+		if saved, found, err := LoadProfileForStartup(*profile); err != nil {
 			return Config{}, fmt.Errorf("load profile %q: %w", *profile, err)
 		} else if found {
 			if !portMappingWasProvided && saved.PortMappingMode != "" {

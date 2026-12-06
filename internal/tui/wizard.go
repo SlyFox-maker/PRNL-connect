@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -69,23 +68,12 @@ func deleteProfileCmd(name string) tea.Cmd {
 
 func loadProfileCmd(name string) tea.Cmd {
 	return func() tea.Msg {
-		cfg, found, err := config.LoadProfile(name)
+		cfg, found, err := config.LoadProfileForStartup(name)
 		if err == nil && !found {
 			cfg, err = config.NewPeerProfileConfig(name)
 		}
 		if err == nil {
 			cfg.Profile = name
-			if cfg.IdentityPath == "" {
-				dir, pathErr := config.ProfileDir(name)
-				if pathErr != nil {
-					err = pathErr
-				} else {
-					cfg.IdentityPath = filepath.Join(dir, "identity.key")
-				}
-			}
-			if cfg.NetworkID == "" {
-				cfg.NetworkID = config.NetworkID
-			}
 		}
 		return profileLoadResultMsg{name: name, Config: cfg, err: err}
 	}

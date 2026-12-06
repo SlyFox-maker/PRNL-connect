@@ -2,6 +2,7 @@ package portmapping
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/huin/goupnp"
 	"github.com/huin/goupnp/dcps/internetgateway2"
 	"github.com/huin/goupnp/soap"
 	natpmp "github.com/jackpal/go-nat-pmp"
@@ -24,9 +26,9 @@ import (
 const upnpDescription = "PRNL Connect"
 
 // DiscoverDefaultGateway detects the OS-selected default IPv4 gateway, then
-// probes PCP, NAT-PMP, and UPnP in that order. PCP capability detection uses
-// only the non-state-changing ANNOUNCE opcode; mapping requests remain scoped
-// to active PRNL listeners.
+// probes PCP, NAT-PMP, and UPnP concurrently under the caller's deadline. PCP
+// capability detection uses only the non-state-changing ANNOUNCE opcode;
+// mapping requests remain scoped to active PRNL listeners.
 func DiscoverDefaultGateway(ctx context.Context) (Gateway, error) {
 	router, err := netroute.New()
 	if err != nil {
@@ -53,59 +55,87 @@ func DiscoverDefaultGateway(ctx context.Context) (Gateway, error) {
 	// Keep protocol clients on the normalized IPv4 gateway returned by the
 	// route lookup. Windows go-netroute represents IPv4 Sockaddrs as mapped IPs.
 	gatewayIP = net.IP(gatewayAddr.AsSlice())
-	var gateways []Gateway
-	capabilities := make([]ProtocolCapability, 0, 3)
-	probeCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
-	pcp, probeErr := newPCPGateway(probeCtx, gatewayAddr, internalIP)
-	cancel()
-	if probeErr == nil {
-		gateways = append(gateways, pcp)
-		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolPCP), Status: "available", Reason: "PCP v2 ANNOUNCE succeeded"})
-	} else {
-		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolPCP), Status: "unavailable", Reason: pcpProbeReason(probeErr)})
-	}
-
-	client := natpmp.NewClientWithTimeout(gatewayIP, 2*time.Second)
-	natpmpAvailable := false
-	natpmpReason := "no valid NAT-PMP response"
-	if ctx.Err() == nil {
-		result, probeErr := client.GetExternalAddress()
-		switch {
-		case probeErr != nil:
-			natpmpReason = natPMPProbeFailureReason(probeErr)
-		case result == nil:
-			natpmpReason = "external-address probe returned an empty response"
-		default:
-			ip := netip.AddrFrom4(result.ExternalIPAddress)
-			if ip.IsValid() {
-				gateways = append(gateways, &natPMPGateway{client: client, internalIP: internalIP, owned: make(map[string]struct{})})
-				natpmpAvailable = true
+	gateways, capabilities := runGatewayProtocolProbes(ctx,
+		func(ctx context.Context) gatewayProtocolProbeResult {
+			probeCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+			defer cancel()
+			pcp, probeErr := newPCPGateway(probeCtx, gatewayAddr, internalIP)
+			if probeErr != nil {
+				return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolPCP), Status: "unavailable", Reason: pcpProbeReason(probeErr)}}
 			}
-		}
-	} else {
-		natpmpReason = "external-address probe not started because discovery was cancelled"
-	}
-	if natpmpAvailable {
-		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "available", Reason: "NAT-PMP external-address response received"})
-	} else {
-		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "unavailable", Reason: natpmpReason})
-	}
-
-	if ctx.Err() == nil {
-		upnpGateways, upnpReason := discoverUPnPGateways(ctx, internalIP, gatewayIP)
-		if len(upnpGateways) > 0 {
-			gateways = append(gateways, upnpGateways...)
-			capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "available", Reason: "compatible gateway service discovered"})
-		} else {
-			capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "unavailable", Reason: upnpReason})
-		}
-	} else {
-		capabilities = append(capabilities, ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "not-checked", Reason: "gateway discovery deadline reached"})
-	}
+			return gatewayProtocolProbeResult{
+				gateways:   []Gateway{pcp},
+				capability: ProtocolCapability{Protocol: string(ProtocolPCP), Status: "available", Reason: "PCP v2 ANNOUNCE succeeded"},
+			}
+		},
+		func(ctx context.Context) gatewayProtocolProbeResult {
+			client := natpmp.NewClientWithTimeout(gatewayIP, 2*time.Second)
+			if ctx.Err() != nil {
+				return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "not-checked", Reason: "external-address probe not started because discovery was cancelled"}}
+			}
+			result, probeErr := client.GetExternalAddress()
+			switch {
+			case probeErr != nil:
+				return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "unavailable", Reason: natPMPProbeFailureReason(probeErr)}}
+			case result == nil:
+				return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "unavailable", Reason: "external-address probe returned an empty response"}}
+			default:
+				ip := netip.AddrFrom4(result.ExternalIPAddress)
+				if ip.IsValid() {
+					return gatewayProtocolProbeResult{
+						gateways:   []Gateway{&natPMPGateway{client: client, internalIP: internalIP, owned: make(map[string]struct{})}},
+						capability: ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "available", Reason: "NAT-PMP external-address response received"},
+					}
+				}
+				return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolNATPMP), Status: "unavailable", Reason: "external-address probe returned an invalid IPv4 address"}}
+			}
+		},
+		func(ctx context.Context) gatewayProtocolProbeResult {
+			if ctx.Err() != nil {
+				return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "not-checked", Reason: "gateway discovery deadline reached"}}
+			}
+			upnpGateways, upnpReason := discoverUPnPGateways(ctx, internalIP, gatewayIP)
+			if len(upnpGateways) > 0 {
+				return gatewayProtocolProbeResult{
+					gateways:   upnpGateways,
+					capability: ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "available", Reason: "compatible gateway service discovered"},
+				}
+			}
+			return gatewayProtocolProbeResult{capability: ProtocolCapability{Protocol: string(ProtocolUPnP), Status: "unavailable", Reason: upnpReason}}
+		},
+	)
 	if len(gateways) == 0 {
 		return nil, newGatewayDiscoveryError("protocol discovery", "", capabilities)
 	}
 	return &automaticGateway{gateways: gateways, internalIP: internalIP, capabilities: capabilities}, nil
+}
+
+type gatewayProtocolProbeResult struct {
+	gateways   []Gateway
+	capability ProtocolCapability
+}
+
+type gatewayProtocolProbe func(context.Context) gatewayProtocolProbeResult
+
+func runGatewayProtocolProbes(ctx context.Context, probes ...gatewayProtocolProbe) ([]Gateway, []ProtocolCapability) {
+	results := make([]gatewayProtocolProbeResult, len(probes))
+	var wg sync.WaitGroup
+	for index, probe := range probes {
+		wg.Add(1)
+		go func(index int, probe gatewayProtocolProbe) {
+			defer wg.Done()
+			results[index] = probe(ctx)
+		}(index, probe)
+	}
+	wg.Wait()
+
+	var gateways []Gateway
+	capabilities := make([]ProtocolCapability, 0, len(results))
+	for _, result := range results {
+		gateways = append(gateways, result.gateways...)
+		capabilities = append(capabilities, result.capability)
+	}
+	return gateways, capabilities
 }
 
 type automaticGateway struct {
@@ -490,6 +520,9 @@ func describeDiscoveryFailure(err error) string {
 	if err == nil {
 		return "no error"
 	}
+	if cause := goupnpContextCause(err); cause != nil {
+		return describeDiscoveryFailure(cause)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "deadline exceeded"
 	}
@@ -545,6 +578,9 @@ func classifyUPnPDiscoveryError(err error) string {
 	if err == nil {
 		return "unknown device error"
 	}
+	if cause := goupnpContextCause(err); cause != nil {
+		return classifyUPnPDiscoveryError(cause)
+	}
 	message := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(message, "service") && strings.Contains(message, "not found"):
@@ -553,11 +589,35 @@ func classifyUPnPDiscoveryError(err error) string {
 		return "device description request timed out"
 	case errors.Is(err, context.Canceled):
 		return "device description request cancelled"
-	case strings.Contains(message, "xml"):
+	case isXMLDescriptionError(err, message):
 		return "device description could not be parsed"
 	default:
 		return "device response rejected (" + describeDiscoveryFailure(err) + ")"
 	}
+}
+
+func goupnpContextCause(err error) error {
+	var value goupnp.ContextError
+	if errors.As(err, &value) {
+		return value.Err
+	}
+	var pointer *goupnp.ContextError
+	if errors.As(err, &pointer) && pointer != nil {
+		return pointer.Err
+	}
+	return nil
+}
+
+func isXMLDescriptionError(err error, message string) bool {
+	var syntax *xml.SyntaxError
+	if errors.As(err, &syntax) {
+		return true
+	}
+	var unmarshal xml.UnmarshalError
+	if errors.As(err, &unmarshal) {
+		return true
+	}
+	return strings.Contains(message, "xml: ") || strings.Contains(message, "unmarshal")
 }
 
 func appendIfLocal(gateways []Gateway, gateway *upnpGateway, defaultGateway net.IP) []Gateway {

@@ -2315,6 +2315,55 @@ func TestWizardProfileMenuAndDirectSelection(t *testing.T) {
 	}
 }
 
+func TestWizardListsAndLoadsIncompleteProfileWithoutReplacingIdentity(t *testing.T) {
+	setTestUserConfigDir(t)
+	profileDir, err := config.ProfileDir("recoverable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identityPath := filepath.Join(profileDir, "identity.key")
+	profile := config.Config{
+		Profile: "recoverable", IdentityPath: identityPath,
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, NetworkID: config.NetworkID,
+	}
+	if err := config.SaveLastRun(profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(identityPath, []byte("test-owned placeholder"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath, err := config.RecentConfigPathFor(profile.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incomplete, err := json.Marshal(map[string]any{
+		"profile": profile.Profile, "identity_path": identityPath, "port_mapping_mode": "disabled",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, incomplete, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := newWizardModel(context.Background(), "test", config.Config{}, false)
+	if !strings.Contains(m.View().Content, "recoverable") {
+		t.Fatalf("wizard omitted recoverable profile:\n%s", m.View().Content)
+	}
+	_, cmd := m.Update(press(tea.KeyEnter, ""))
+	if cmd == nil {
+		t.Fatal("selecting recoverable profile did not start loading")
+	}
+	updated, quit := m.Update(cmd())
+	loaded := updated.(*wizardModel)
+	if !loaded.selected || loaded.result.IdentityPath != identityPath || len(loaded.result.ListenAddresses) == 0 || loaded.result.PortMappingMode != "disabled" {
+		t.Fatalf("wizard did not restore valid profile state and defaults: %+v", loaded.result)
+	}
+	if quit == nil {
+		t.Fatal("profile selection did not quit the wizard")
+	}
+}
+
 func TestWizardCreatesPeerProfileUsingOnlyName(t *testing.T) {
 	setTestUserConfigDir(t)
 	m := newWizardModel(context.Background(), "0.5.16.2", config.Config{}, false)

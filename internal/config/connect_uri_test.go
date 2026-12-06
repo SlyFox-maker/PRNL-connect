@@ -159,7 +159,7 @@ func TestSaveLastRunNeverPersistsAdvancedInviteEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveLastRun(Config{Profile: "invite-test", IdentityPath: "/local/identity.key", NetworkID: NetworkID, AdvancedInvite: &value}); err != nil {
+	if err := SaveLastRun(Config{Profile: "invite-test", IdentityPath: "/local/identity.key", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"}, NetworkID: NetworkID, AdvancedInvite: &value}); err != nil {
 		t.Fatal(err)
 	}
 	path, err := RecentConfigPathFor("invite-test")

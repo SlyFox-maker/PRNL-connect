@@ -231,7 +231,7 @@ func daemonStartupConfig(args []string) (config.Config, error) {
 			saved.Daemon = true
 			return saved, nil
 		}
-		saved, found, err := config.LoadProfile(profile)
+		saved, found, err := config.LoadProfileForStartup(profile)
 		if err != nil {
 			return config.Config{}, err
 		}
@@ -351,7 +351,7 @@ func startConfigured(ctx context.Context, cfg config.Config) error {
 			return errors.New("cannot restart an unnamed CLI configuration; save this node as a profile first")
 		}
 		profileName := cfg.Profile
-		reloaded, found, err := config.LoadProfile(profileName)
+		reloaded, found, err := config.LoadProfileForStartup(profileName)
 		if err != nil {
 			return fmt.Errorf("reload profile after Settings change: %w", err)
 		}
@@ -391,7 +391,7 @@ func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 		cfg.RelayCircuitBytes = limits.CircuitBytes
 	}
 	if cfg.Profile != "" {
-		saved, found, err := config.LoadProfile(cfg.Profile)
+		saved, found, err := config.LoadProfileForStartup(cfg.Profile)
 		if err != nil {
 			return err
 		}

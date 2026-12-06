@@ -41,6 +41,10 @@ type activeProfileConfig struct {
 	Profile string `json:"profile"`
 }
 
+// ErrIncompleteProfileSettings reports a saved profile settings file that
+// cannot start a node because it lacks a listener address or identity path.
+var ErrIncompleteProfileSettings = errors.New("recent settings are incomplete")
+
 // LocalProfile describes a locally persisted profile without exposing any
 // identity key material. Config contains only settings and paths.
 type LocalProfile struct {
@@ -69,36 +73,12 @@ func ListProfiles() ([]LocalProfile, error) {
 		if _, err := ProfileDir(name); err != nil {
 			continue
 		}
-		cfg, found, err := LoadProfile(name)
+		cfg, found, err := LoadProfileForStartup(name)
 		if err != nil {
 			return nil, fmt.Errorf("load profile %q: %w", name, err)
 		}
-		identityPath := filepath.Join(root, name, "identity.key")
 		if !found {
-			if _, err := os.Stat(identityPath); errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return nil, fmt.Errorf("inspect identity for profile %q: %w", name, err)
-			}
-			cfg, err = NewPeerProfileConfig(name)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			cfg.Profile = name
-			if cfg.IdentityPath == "" {
-				cfg.IdentityPath = identityPath
-			}
-			if len(cfg.ListenAddresses) == 0 {
-				defaults, err := NewPeerProfileConfig(name)
-				if err != nil {
-					return nil, err
-				}
-				cfg.ListenAddresses = defaults.ListenAddresses
-			}
-			if cfg.NetworkID == "" {
-				cfg.NetworkID = NetworkID
-			}
+			continue
 		}
 		byName[name] = LocalProfile{Name: name, Config: cfg}
 	}
@@ -158,15 +138,13 @@ func LoadStartupConfig() (Config, bool, error) {
 			return Config{}, false, fmt.Errorf("decode active profile selection: %w", err)
 		}
 		if active.Profile != "" {
-			cfg, found, err := LoadProfile(active.Profile)
+			cfg, found, err := LoadProfileForStartup(active.Profile)
 			if err != nil || !found {
 				if err == nil {
 					err = fmt.Errorf("selected profile %q has no saved settings", active.Profile)
 				}
 				return Config{}, false, err
 			}
-			cfg.Profile = active.Profile
-			cfg.NetworkID = networkIDOrDefault(cfg.NetworkID)
 			return cfg, true, nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -210,7 +188,7 @@ func LoadStartupConfig() (Config, bool, error) {
 		if !info.ModTime().After(selectedAt) {
 			continue
 		}
-		candidate, found, err := LoadProfile(profile.Name())
+		candidate, found, err := LoadProfileForStartup(profile.Name())
 		if err != nil {
 			return Config{}, false, err
 		}
@@ -242,6 +220,74 @@ func LoadProfile(profile string) (Config, bool, error) {
 	return loadLastRun(path)
 }
 
+// LoadProfileForStartup loads saved settings for the Startup Wizard, named
+// profile startup, and other profile restoration paths. An incomplete settings
+// file is recoverable only when an existing identity file can be preserved.
+// In that case, defaults fill only the missing required startup fields.
+func LoadProfileForStartup(profile string) (Config, bool, error) {
+	path, err := RecentConfigPathFor(profile)
+	if err != nil {
+		return Config{}, false, err
+	}
+	cfg, err := loadRecentRun(path)
+	incomplete := errors.Is(err, ErrIncompleteProfileSettings)
+	if err != nil && !incomplete {
+		return Config{}, false, err
+	}
+	found := cfg != nil && !incomplete
+	if !found {
+		profileDir, err := ProfileDir(profile)
+		if err != nil {
+			return Config{}, false, err
+		}
+		identityCandidates := make([]string, 0, 2)
+		if cfg != nil && cfg.IdentityPath != "" {
+			identityCandidates = append(identityCandidates, cfg.IdentityPath)
+		}
+		identityCandidates = append(identityCandidates, filepath.Join(profileDir, "identity.key"))
+		identityPath := ""
+		for _, candidate := range identityCandidates {
+			info, statErr := os.Stat(candidate)
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			if statErr != nil {
+				return Config{}, false, fmt.Errorf("inspect profile identity: %w", statErr)
+			}
+			if !info.Mode().IsRegular() {
+				return Config{}, false, errors.New("profile identity path is not a regular file")
+			}
+			identityPath = candidate
+			break
+		}
+		if identityPath == "" {
+			return Config{}, false, nil
+		}
+		defaults, err := NewPeerProfileConfig(profile)
+		if err != nil {
+			return Config{}, false, err
+		}
+		if cfg == nil {
+			cfg = &defaults
+		}
+		if cfg.IdentityPath == "" || cfg.IdentityPath != identityPath {
+			cfg.IdentityPath = identityPath
+		}
+		if len(cfg.ListenAddresses) == 0 {
+			cfg.ListenAddresses = defaults.ListenAddresses
+		}
+		if cfg.NetworkID == "" {
+			cfg.NetworkID = NetworkID
+		}
+		found = true
+	}
+	cfg.Profile = profile
+	if cfg.NetworkID == "" {
+		cfg.NetworkID = NetworkID
+	}
+	return *cfg, true, nil
+}
+
 func loadLastRun(path string) (Config, bool, error) {
 	cfg, err := loadRecentRun(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -267,9 +313,6 @@ func loadRecentRun(path string) (*Config, error) {
 	var saved recentConfig
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return nil, fmt.Errorf("decode recent settings: %w", err)
-	}
-	if len(saved.ListenAddresses) == 0 || saved.IdentityPath == "" {
-		return nil, fmt.Errorf("recent settings are incomplete")
 	}
 	cfg := Config{
 		ListenAddresses:             saved.ListenAddresses,
@@ -306,6 +349,9 @@ func loadRecentRun(path string) (*Config, error) {
 			return nil, fmt.Errorf("invalid saved relay reservation TTL: %w", err)
 		}
 	}
+	if len(saved.ListenAddresses) == 0 || saved.IdentityPath == "" {
+		return &cfg, ErrIncompleteProfileSettings
+	}
 	return &cfg, nil
 }
 
@@ -313,6 +359,9 @@ func loadRecentRun(path string) (*Config, error) {
 func SaveLastRun(cfg Config) error {
 	if cfg.Profile == "" {
 		return errors.New("a named profile is required to save startup settings")
+	}
+	if len(cfg.ListenAddresses) == 0 || cfg.IdentityPath == "" {
+		return ErrIncompleteProfileSettings
 	}
 	path, err := RecentConfigPathFor(cfg.Profile)
 	if err != nil {
