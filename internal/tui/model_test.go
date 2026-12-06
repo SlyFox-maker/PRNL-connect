@@ -54,6 +54,7 @@ type advancedInviteFakeCore struct {
 	*fakeCore
 	generated config.AdvancedInvite
 	imported  []config.AdvancedInvite
+	importErr error
 }
 
 type interactiveInviteFakeCore struct {
@@ -243,7 +244,7 @@ func (f *advancedInviteFakeCore) CreateAdvancedInvite() (config.AdvancedInvite, 
 
 func (f *advancedInviteFakeCore) AddAdvancedInvite(value config.AdvancedInvite) error {
 	f.imported = append(f.imported, value)
-	return nil
+	return f.importErr
 }
 
 type fakeClipboard struct {
@@ -969,6 +970,26 @@ func TestAdvancedInviteReviewCanBeCancelledWithoutImport(t *testing.T) {
 	sendKey(&m, press(tea.KeyEscape, ""))
 	if m.pendingInvite != nil || len(core.imported) != 0 || len(core.connects) != 0 {
 		t.Fatal("cancelled Advanced Invite was imported or dialed")
+	}
+}
+
+func TestAdvancedInviteSelfImportExplainsRejectionWithoutClaimingCandidatesWereSaved(t *testing.T) {
+	localID, value, _ := makeAdvancedInviteForTUI(t)
+	core := &advancedInviteFakeCore{fakeCore: testCore(localID), generated: value, importErr: node.ErrSelfAdvancedInvite}
+	m := newModel(context.Background(), core, "0.5.13.2")
+	cmd := m.advancedInviteConnectCmd(value)
+	if cmd == nil {
+		t.Fatal("self-invite import did not produce a result command")
+	}
+	result, ok := cmd().(advancedInviteConnectResultMsg)
+	if !ok || !errors.Is(result.err, node.ErrSelfAdvancedInvite) || result.candidatesSaved {
+		t.Fatalf("self-invite result = %#v", result)
+	}
+	updated, _ := m.Update(result)
+	m = updated.(model)
+	output := strings.Join(m.output, "\n")
+	if !strings.Contains(output, "own identity") || !strings.Contains(output, "another peer") || strings.Contains(output, "candidates were saved") || len(core.connects) != 0 {
+		t.Fatalf("self-invite UX was misleading or attempted a dial: %s", output)
 	}
 }
 

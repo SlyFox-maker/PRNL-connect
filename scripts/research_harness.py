@@ -1115,8 +1115,9 @@ def existing_mode(args: argparse.Namespace) -> int:
 class SSHProfileAgent:
     """A bounded Automation CLI adapter for the one explicitly authorized VM."""
 
-    def __init__(self, host: str, user: str, port: int, key: Path, remote_root: str,
-                 local_binary: Path, timeout: float = SSH_CONTROL_DEADLINE_SECONDS) -> None:
+    def __init__(self, host: str, user: str, port: int, key: Path | None, remote_root: str,
+                 local_binary: Path, timeout: float = SSH_CONTROL_DEADLINE_SECONDS,
+                 use_ssh_config_alias: bool = False) -> None:
         self.host, self.user, self.port, self.key = host, user, port, key
         self.root = remote_root
         self.binary = remote_root + "/pornaul"
@@ -1126,11 +1127,20 @@ class SSHProfileAgent:
         self.pids: dict[str, str] = {}
         self.test_worker = False
         self.root_created = False
-        self._base = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                      "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-p", str(port),
-                      f"{user}@{host}"]
-        self._scp_base = ["scp", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                          "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-P", str(port)]
+        self.use_ssh_config_alias = use_ssh_config_alias
+        self.remote_target = host if use_ssh_config_alias else f"{user}@{host}"
+        if use_ssh_config_alias:
+            self._base = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}",
+                          self.remote_target]
+            self._scp_base = ["scp", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}"]
+        else:
+            if key is None:
+                raise ValueError("an explicit SSH identity file is required without a config alias")
+            self._base = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                          "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-p", str(port),
+                          self.remote_target]
+            self._scp_base = ["scp", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                              "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-P", str(port)]
 
     def ssh(self, command: str, timeout: float | None = None) -> bytes:
         request_timeout = self.timeout if timeout is None else timeout
@@ -1151,7 +1161,7 @@ class SSHProfileAgent:
 
     def preflight_and_install(self) -> dict[str, Any]:
         command = (
-            "set -eu; command -v gzip >/dev/null; printf 'ARCH '; uname -m; printf 'ROOT_FREE_KB '; "
+            "set -eu; command -v gzip >/dev/null; printf 'REMOTE_USER '; id -un; printf 'ARCH '; uname -m; printf 'ROOT_FREE_KB '; "
             "df -Pk / | awk 'NR==2 {print $4}'; printf 'TMP_FREE_KB '; "
             "df -Pk /var/tmp | awk 'NR==2 {print $4}'; "
             "printf 'TMPFS_FREE_KB '; df -Pk /tmp | awk 'NR==2 {print $4}'; "
@@ -1163,6 +1173,8 @@ class SSHProfileAgent:
         for line in raw.splitlines():
             key, _, value = line.partition(" ")
             values[key] = value.strip()
+        if values.get("REMOTE_USER") != "prnl-research":
+            raise HarnessError("SSH alias resolved to an unexpected remote user; refusing to touch the VM", "remote_user_mismatch")
         if values.get("ARCH") not in ("x86_64", "amd64"):
             raise HarnessError("Pornaul VM is not Linux amd64; refusing an incompatible binary transfer", "remote_architecture")
         for key_name in ("ROOT_FREE_KB", "TMP_FREE_KB"):
@@ -1201,7 +1213,7 @@ class SSHProfileAgent:
         remote_hash = self.ssh("sha256sum " + shlex.quote(self.binary)).decode("ascii", errors="strict").split()[0]
         if local_hash != remote_hash:
             raise HarnessError("transferred Linux binary SHA-256 did not match", "binary_hash_mismatch")
-        return {"architecture": values["ARCH"], "root_free_kib": int(values["ROOT_FREE_KB"]),
+        return {"remote_user": values["REMOTE_USER"], "architecture": values["ARCH"], "root_free_kib": int(values["ROOT_FREE_KB"]),
                 "var_tmp_free_kib": int(values["TMP_FREE_KB"]),
                 "tmpfs_free_kib": int(values["TMPFS_FREE_KB"]),
                 "memory_available_kib": int(values["MEM_AVAILABLE_KIB"]),
@@ -1434,14 +1446,14 @@ class SSHProfileAgent:
         raise HarnessError("remote Core readiness conditions were not met before timeout", "readiness_timeout", diagnostic)
 
     def copy_to(self, local: Path, remote: str) -> None:
-        result = subprocess.run([*self._scp_base, str(local), f"{self.user}@{self.host}:{remote}"],
+        result = subprocess.run([*self._scp_base, str(local), f"{self.remote_target}:{remote}"],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=60, check=False)
         if result.returncode != 0:
             raise HarnessError("bounded invitation file transfer to Pornaul VM failed", "invite_file_transfer_failed")
 
     def copy_from(self, remote: str, local: Path) -> None:
-        result = subprocess.run([*self._scp_base, f"{self.user}@{self.host}:{remote}", str(local)],
+        result = subprocess.run([*self._scp_base, f"{self.remote_target}:{remote}", str(local)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=60, check=False)
         if result.returncode != 0:
@@ -2044,8 +2056,16 @@ def wan_mode(args: argparse.Namespace) -> int:
                russian_external_stun="denied", vps2="not-used")
     suffix = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:10]
     remote_root = f"/var/tmp/prnl-research-v05161-{suffix}"
-    remote = SSHProfileAgent(args.ssh_host, args.ssh_user, args.ssh_port, Path(args.ssh_key),
-                             remote_root, remote_binary)
+    if args.ssh_alias:
+        if args.ssh_host or args.ssh_user:
+            raise HarnessError("use either an SSH config alias or explicit host/user/key options", "ssh_auth_options_conflict")
+        remote = SSHProfileAgent(args.ssh_alias, "", 22, None, remote_root, remote_binary,
+                                 use_ssh_config_alias=True)
+    else:
+        if not args.ssh_host or not args.ssh_user or not args.ssh_key:
+            raise HarnessError("explicit SSH mode requires host, user, and key", "ssh_auth_options_missing")
+        remote = SSHProfileAgent(args.ssh_host, args.ssh_user, args.ssh_port, Path(args.ssh_key),
+                                 remote_root, remote_binary)
     try:
         preflight = remote.preflight_and_install()
         local.emit("wan.remote_preflight", "PASS", time.monotonic(), **preflight)
@@ -2123,10 +2143,12 @@ def main() -> int:
     wan.add_argument("--source-state", default="working-tree-with-local-changes")
     wan.add_argument("--version", default="auto")
     wan.add_argument("--remote-binary", help="Linux amd64 binary for the Pornaul VM; defaults to --binary")
-    wan.add_argument("--ssh-host", required=True)
-    wan.add_argument("--ssh-user", required=True)
+    wan.add_argument("--ssh-host")
+    wan.add_argument("--ssh-user")
     wan.add_argument("--ssh-port", type=int, default=22)
-    wan.add_argument("--ssh-key", required=True, help="explicit identity file; never read SSH config keys")
+    wan_auth = wan.add_mutually_exclusive_group(required=True)
+    wan_auth.add_argument("--ssh-key", help="explicit identity file; never read SSH config keys")
+    wan_auth.add_argument("--ssh-alias", help="use the named host from the standard OpenSSH config and agent")
     wan.add_argument("--attempts", type=int, default=3)
     wan.add_argument("--connect-timeout", type=float, default=90.0)
     wan.add_argument("--keep", action="store_true")

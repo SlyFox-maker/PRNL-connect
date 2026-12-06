@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -15,6 +16,35 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 )
+
+func TestAddAdvancedInviteReturnsTypedErrorForOwnPeerID(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := StartWithOptions(context.Background(), key, Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"},
+		STUNMode:        "disabled", RelayMode: "disabled", DisableHolePunching: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	now := time.Now()
+	candidate := invite.InviteCandidate{
+		Multiaddr: fmt.Sprintf("/ip4/8.8.8.8/tcp/4101/p2p/%s", n.PeerID()),
+		Family:    "ipv4", Transport: "tcp", Source: "listener", Claim: "observed-unverified",
+		ObservedAt: now.UnixMilli(), ExpiresAt: now.Add(time.Minute).UnixMilli(),
+	}
+	value, err := invite.NewAdvancedInvite(key, "test", []string{"/pornaul/control/1.0.0"}, []string{"tcp"}, []string{}, []string{}, 1, []invite.InviteCandidate{candidate}, now)
+	if err != nil {
+		t.Fatalf("create signed self-invite: %v", err)
+	}
+	if err := n.AddAdvancedInvite(value); !errors.Is(err, ErrSelfAdvancedInvite) {
+		t.Fatalf("self-invite error = %v, want ErrSelfAdvancedInvite", err)
+	}
+}
 
 func TestAdvancedInviteCollectorDoesNotExportPrivateListeners(t *testing.T) {
 	key, _, err := crypto.GenerateEd25519Key(nil)

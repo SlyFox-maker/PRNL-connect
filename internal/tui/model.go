@@ -162,8 +162,9 @@ type entryResultMsg struct {
 	err     error
 }
 type advancedInviteConnectResultMsg struct {
-	peerID peer.ID
-	err    error
+	peerID          peer.ID
+	err             error
+	candidatesSaved bool
 }
 type interactiveSessionResultMsg struct {
 	session   invite.InteractiveSession
@@ -599,7 +600,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case advancedInviteConnectResultMsg:
 		if msg.err != nil {
-			m.addOutput(errorStyle.Render("Advanced Invite candidates were saved, but the initial connection failed; bounded Recovery will continue: " + msg.err.Error()))
+			switch {
+			case errors.Is(msg.err, node.ErrSelfAdvancedInvite):
+				m.addOutput(errorStyle.Render("This Advanced Invite belongs to this node's own identity. Use an Invite from another peer."))
+			case !msg.candidatesSaved:
+				m.addOutput(errorStyle.Render("Advanced Invite was rejected before candidates were saved: " + msg.err.Error()))
+			default:
+				m.addOutput(errorStyle.Render("Advanced Invite candidates were saved, but the initial connection failed; bounded Recovery will continue: " + msg.err.Error()))
+			}
 		} else {
 			m.addOutput(connectedStyle.Render("Advanced Invite accepted · authenticated connection to " + msg.peerID.String()))
 		}
@@ -2484,7 +2492,7 @@ func (m *model) advancedInviteConnectCmd(value config.AdvancedInvite) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(m.ctx, pingTimeout)
 		defer cancel()
-		return advancedInviteConnectResultMsg{peerID: id, err: m.core.Connect(ctx, id)}
+		return advancedInviteConnectResultMsg{peerID: id, err: m.core.Connect(ctx, id), candidatesSaved: true}
 	}
 }
 

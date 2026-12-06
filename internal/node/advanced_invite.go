@@ -21,6 +21,10 @@ import (
 	"github.com/pornaul/pornaul/internal/networkclock"
 )
 
+// ErrSelfAdvancedInvite reports an attempt to import an Advanced Invite for
+// the local node's own identity.
+var ErrSelfAdvancedInvite = errors.New("cannot import an advanced invite for this node's own Peer ID")
+
 const (
 	inviteObservedCandidateTTL = 2 * time.Minute
 	inviteRelayCandidateTTL    = 2 * time.Minute
@@ -523,7 +527,7 @@ func (n *Node) AddAdvancedInvite(value invite.AdvancedInvite) error {
 	}
 	id, err := peer.Decode(value.PeerID)
 	if err != nil || id == n.host.ID() {
-		return errors.New("cannot import an advanced invite for this node's own Peer ID")
+		return ErrSelfAdvancedInvite
 	}
 	candidates := value.UsableCandidates(now)
 	if len(candidates) == 0 {
