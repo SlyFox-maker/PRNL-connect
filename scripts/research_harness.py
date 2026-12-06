@@ -29,7 +29,8 @@ MAX_INVITE_BYTES = 32 * 1024
 MAX_WAN_ATTEMPTS = 3
 TASK_TEMP_ROOT = Path(tempfile.gettempdir()) if os.name == "nt" else Path("/var/tmp")
 SSH_CONNECT_TIMEOUT_SECONDS = 20
-SSH_CONTROL_DEADLINE_SECONDS = 30
+# Read-only VM control round trips measured about 26 seconds on this Windows link.
+SSH_CONTROL_DEADLINE_SECONDS = 45
 
 
 def field(value: Any, name: str, default: Any = None) -> Any:
