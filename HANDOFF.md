@@ -1,8 +1,19 @@
 # PRNL CONNECT Handoff
 
-## Current task — Unified Invitation UX & User Guide (2026-12-05)
+## Current task — Connectivity Core Final Validation & Freeze (2026-12-05)
 
-- Work is isolated on `fix/unified-invitation-ux`, based on accepted checkpoint `e4b4e6a2e7705aab8b12486971a2450feb7dfebf`. This local task is not merged or pushed; stop after the checkpoint and wait for review.
+- The working branch was synchronized from `origin/main`; the validated base is `e3c8040f7e008ffed8c80600baa4428c6bf5906e`. No WAN, SSH, VPS, STUN, merge, push, tag, or release actions are part of this task.
+- User-reported physical field results: successful WAN connection Arch Linux↔PRNL Ubuntu in both directions; Windows↔PRNL Ubuntu in both directions; successful connection over mobile Internet; successful connection to another physical computer in a different home over Totalplay; and successful real-network P2P Chat. The tested binary revision, transport, route type, address family, NAT type, endpoints, RTT, and invitation procedure were not recorded. Do not infer them.
+- Previous failed WAN harness records remain separate and unchanged. They do not override the later user-reported successful field cases, and those field cases do not retroactively turn the failed harness attempts into passes.
+- Current validation passed: `go test -p 1 -count=1 -timeout 900s ./...`; `go vet -p 1 ./...`; targeted Race Detector packages plus selected concurrent `internal/node` lifecycle/recovery tests; and `python -B scripts/test_research_harness.py` (25 tests, one expected Windows-only isolation test skipped on Linux). The first full-suite attempt exposed a test-only Unix socket path overflow; `cmd/pornaul/local_control_test.go` now uses a short OS temporary directory. The focused regression and final full suite passed. No production Go behavior changed in this task.
+- Final Linux amd64 and Windows amd64 static cross-builds are to be produced from the final local checkpoint in the repository root as `pornaul` and `pornaul.exe`. Windows physical runtime remains untested by this task; the user's field reports are attributed as reported, not independently verified.
+- `docs/connectivity-core-final-validation-freeze.md` is the authoritative audit and evidence record. The freeze verdict is architecture readiness with documented limitations, not a public-release approval. DCUtR integration instability, broad NAT/CGNAT validation, exact-build Windows lifecycle coverage, clock-change/suspend-resume cases, and other listed Known Issues remain open.
+- Cross-Platform First requirements are now permanent in `AGENTS.md`. Graphify is refreshed from the final indexed changes; generated outputs remain ignored. Create only a local checkpoint; do not push, release, or start v0.6.
+- All stage notes below are historical handoff records. Their branch names, validation states, and stage-time stop instructions are not the current repository status.
+
+## Historical stage handoff — Unified Invitation UX & User Guide (2026-12-05)
+
+- The implementation was accepted and later integrated into the current `main` history. The stage-specific checkpoint below records the state and restrictions at the time of that task; its branch and stop instructions are historical.
 - In the TUI, `invite v3` now means a one-way invitation over the existing signed Advanced Invite v2 format. It does not add a wire version. `invite interactive-v3` remains the distinct two-party signed session flow. The Automation CLI keeps its existing explicit `invite create v3` meaning.
 - TUI `connect <URI>` and generic `invite import <URI|path>` route supported multiaddresses/Connect Link, Advanced Invite, Interactive v1/v2/v3, Accept/Confirm, and Candidate Updates through existing handlers. Interactive v1/v2 Invite consent now has a review panel; v2 Candidate Update review labels sender as an unverified claim, and the existing Core verifies signature/transcript/sequence/freshness before dialing. No protocol, Core connectivity policy, dependency, or authentication rule changed.
 - Shared invitation normalization bounds raw input before handling line wraps, accepts only ASCII formatting whitespace inside recognized encoded URI values plus one final LF/CRLF, and leaves decoded/signed data untouched. Multiple tokens, ordinary multiline commands, URI structure breaks, outside whitespace, and oversized input fail closed. TUI paste, file import, and Automation CLI share this policy; Automation CLI remains an explicit IPC API rather than a TUI `connect <URI>` command.
@@ -13,7 +24,7 @@
 - No WAN, SSH, PTY, physical clipboard, Windows runtime, full Go suite, merge, or push was performed. The local task checkpoint is ready for review; do not merge or push before acceptance.
 - Do not claim physical clipboard, native Windows, WAN, or Online Proof receipt validation from local model tests. Existing release and architecture limitations remain.
 
-## Current checkpoint — Connectivity Core remediation final validation
+## Historical checkpoint — Connectivity Core remediation final validation
 
 - Work is on `feature/connectivity-core-remediation`. Final source checkpoint before this documentation update: `76bc33f002f1486c70fa34f8b0acb5907873b33b`; AUD-01 (`cbab386`), AUD-02 (`d445bc2`) and KI-19 (`a16c796`) are included. This task authorizes fast-forward merge to `main` and normal push only after every final gate passes.
 - AUD-01 bounds process-local DHT discovery metadata separately from persistent Registry state. AUD-02 bounds Control remote State to authenticated live peers. KI-19 replaces the growing fingerprint map with a fixed-size process-local HMAC key while preserving receiver-side monotonic expiry and replay checks. No Go dependency or signed/wire format changed.
@@ -257,7 +268,7 @@ The transferred branch changes were reviewed against `e14c0f6`, then checkpointe
 
 Use the existing persistent Go caches from `go env`; do not create a duplicate cache in `/tmp`. Before expensive checks, require at least 5 GB free on the build filesystem and inspect RAM, swap, and tmpfs. Current checks used `GOMAXPROCS=1`, `GOMEMLIMIT=450MiB`, and `-p 1`. Keep `research-access.local.md` and `research-vps2.local.md` ignored and out of source, commits, build artifacts, and reports. The v0.5.13.6 research boundaries prohibit VPS2, Russian STUN providers, and system firewall/router changes. A/B binaries used a task-local Cloudflare-only provider catalog; no production provider policy was changed.
 
-## Current task — v0.5.17.5.3 Interactive Invite v3 TUI follow-up
+## Historical task — v0.5.17.5.3 Interactive Invite v3 TUI follow-up
 
 - Branch: `fix/invite-v3-tui-integration`, based on the accepted local v0.5.17 checkpoint `71c4d214e1e33366f915df1a17b4cb0fad7adc85`. Local commit only is requested; no merge, push, WAN, SSH, Xray, or later-stage work.
 - The previous source already had explicit v3 handlers, but lacked the primary `invite v3` alias and raw URI support under `invite import <URI>`. A generic fallback could misleadingly show the old v1/v2 usage for argument-count mismatches. Because the manual report's `help` text also predates the checkpoint's v3 help, an older/different runtime binary is the strongest explanation for that particular output; its provenance could not be forensically confirmed.

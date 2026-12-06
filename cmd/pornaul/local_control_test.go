@@ -123,7 +123,13 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 func TestInteractiveInviteV3AutomationCLIAndIPCWorkflow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	userConfig := t.TempDir()
+	// Keep the profile-local socket path short on Unix, where sun_path has a
+	// small fixed limit independent of the available temporary filesystem.
+	userConfig, err := os.MkdirTemp("", "p-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
 	t.Setenv("XDG_CONFIG_HOME", userConfig)
 	t.Setenv("APPDATA", userConfig)
 

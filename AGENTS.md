@@ -21,6 +21,18 @@
 - Treat public relay paths as bounded dial hints and authenticated circuits as live neighbors. An outgoing relay dial does not require a local reservation. Do not gossip loopback or private diagnostic circuit paths; use them only as local test hints. Wake bounded Recovery when new peer hints arrive or a circuit closes.
 - Use libp2p DCUtR and its event tracer for direct upgrades. Treat an ordinary Direct connection and a tracer-confirmed hole-punch success as different facts. Preserve Relay as a fallback, keep diagnostic loopback behavior opt-in, and never force production reachability to make a test pass; see `docs/hole-punching.md`.
 
+## Cross-Platform First
+
+Linux and Windows are equal target platforms. Design every feature, architecture change, defect fix, and refactor for both from the start.
+
+- Keep shared behavior behind common interfaces. Add separate platform-specific implementations only where an OS API requires them; do not duplicate business or network logic.
+- Assess filesystem semantics, path resolution, process lifecycle, sockets, interfaces, routing, IPC, identity locks, and clipboard behavior on both platforms.
+- Avoid hard-coded system paths, use portable temporary-directory APIs, account for case-sensitive and case-insensitive profile/file names, and close resources correctly on both systems.
+- Do not assume Linux evidence proves Windows behavior or weaken shared security guarantees for compatibility.
+- Add regression tests for affected platform behavior. Run relevant common and platform-specific tests, and cross-build Linux and Windows at architecture checkpoints.
+- Cross-compilation is not native runtime evidence. Report physical Windows runtime as `NOT RUN` unless actually performed.
+- Preserve the existing risk-based test policy; do not require the full suite or physical testing on both operating systems after every small change. Apply this policy to future Data Plane, Xray, VPN, and GUI work as well.
+
 ## Security and identity
 
 - Never commit private keys, runtime state, or generated binaries.
