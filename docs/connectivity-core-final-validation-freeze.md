@@ -113,7 +113,7 @@ These items prevent broad production/reliability claims, not architecture stabil
 
 The scoped Graphify workflow passed after the indexed source and documentation updates:
 
-- Scope check: 259 inputs (167 Go, 89 Markdown, 3 Python), 3,966,496 bytes.
+- Scope check: 259 inputs (167 Go, 89 Markdown, 3 Python), 3,966,655 bytes.
 - Current graph: 3,944 nodes, 10,927 edges, 191 communities, 5,544,239 bytes.
 - Interactive HTML: `/home/sly/PRNL Connect/graphify-out/graph.html`, 4,519,794 bytes.
 - Freshness: `CURRENT`, all 259 input hashes match the working tree.
