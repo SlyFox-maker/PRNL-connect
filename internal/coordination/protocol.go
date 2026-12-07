@@ -85,7 +85,7 @@ type Stats struct {
 }
 
 type DialFunc func(context.Context, peer.ID, []Candidate) error
-type CandidateFunc func(peer.ID) []Candidate
+type CandidateFunc func(context.Context, peer.ID) []Candidate
 
 type signedOffer struct {
 	SessionID  string      `json:"session_id"`
@@ -227,7 +227,7 @@ func (s *Service) Coordinate(ctx context.Context, target peer.ID, coordinators [
 			lastErr = err
 			break
 		}
-		local, err := s.makeOffer(sessionID, target)
+		local, err := s.makeOffer(ctx, sessionID, target)
 		if err != nil {
 			return Session{}, s.rejectRequest(target, err)
 		}
@@ -551,7 +551,8 @@ func (s *Service) handleOfferRequest(remote peer.ID, m wireMessage) wireMessage 
 	if err = s.beginRemoteSession(m.SessionID, requester, remote); err != nil {
 		return wireMessage{Type: "error", SessionID: m.SessionID, Reason: err.Error()}
 	}
-	offer, err := s.makeOffer(m.SessionID, requester)
+	active, _ := s.lookup(m.SessionID)
+	offer, err := s.makeOffer(active.ctx, m.SessionID, requester)
 	if err != nil {
 		s.finish(m.SessionID, StateFailed, err)
 		return wireMessage{Type: "error", SessionID: m.SessionID, Reason: err.Error()}
@@ -673,8 +674,14 @@ func (s *Service) cancelRemote(coordinator peer.ID, session string) {
 	_, _ = s.rpc(ctx, coordinator, wireMessage{Type: "cancel", SessionID: session})
 }
 
-func (s *Service) makeOffer(session string, target peer.ID) (signedOffer, error) {
-	candidates := s.localCandidates(target)
+func (s *Service) makeOffer(ctx context.Context, session string, target peer.ID) (signedOffer, error) {
+	if err := ctx.Err(); err != nil {
+		return signedOffer{}, err
+	}
+	candidates := s.localCandidates(ctx, target)
+	if err := ctx.Err(); err != nil {
+		return signedOffer{}, err
+	}
 	if len(candidates) > maxCandidates {
 		candidates = candidates[:maxCandidates]
 	}

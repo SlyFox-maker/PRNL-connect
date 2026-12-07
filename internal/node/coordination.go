@@ -276,17 +276,31 @@ func appendReason(reasons []string, reason string) []string {
 	return append(reasons, reason)
 }
 
-func (n *Node) localCoordinationCandidates(_ peer.ID) []coordination.Candidate {
+func (n *Node) localCoordinationCandidates(parent context.Context, _ peer.ID) []coordination.Candidate {
 	if n.coordCandidates == nil {
 		return nil
 	}
-	return n.coordCandidates.ForPeer(n.host.ID(), time.Now())
+	n.refreshCoordinationCandidates()
+	candidates := n.coordCandidates.ForPeer(n.host.ID(), time.Now())
+	if len(candidates) == 0 && n.ctx.Err() == nil {
+		// Reuse the existing authenticated Control observation path and its
+		// cooldown/concurrency bounds. Never start External STUN here.
+		ctx, cancel := context.WithTimeout(parent, peerObservationTotalLimit)
+		n.refreshPeerAssistedObservations(ctx)
+		cancel()
+		n.refreshCoordinationCandidates()
+		candidates = n.coordCandidates.ForPeer(n.host.ID(), time.Now())
+	}
+	return candidates
 }
 
 func (n *Node) dialCoordinationCandidate(ctx context.Context, target peer.ID, candidates []coordination.Candidate) error {
 	if ctx == nil {
 		ctx = n.ctx
 	}
+	// Keep this callback bounded even when invoked without a service deadline.
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 	addresses := make([]ma.Multiaddr, 0, len(candidates))
 	seen := make(map[string]struct{})
 	for _, candidate := range candidates {
@@ -321,17 +335,49 @@ func (n *Node) dialCoordinationCandidate(ctx context.Context, target peer.ID, ca
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	client := n.host.ID().String() < target.String()
 	ctx = network.WithForceDirectDial(ctx, "pornaul connection coordination")
-	ctx = network.WithSimultaneousConnect(ctx, client, "pornaul connection coordination")
 	if n.relayDiagnostic && n.testGate != nil && n.testGate.blocked == target && n.testGate.only == "" {
 		// A diagnostic block normally denies this peer. Lift it only for this
 		// authenticated, bounded coordination dial and restore it immediately.
 		n.testGate.setCoordination(target, true)
 		defer n.testGate.setCoordination(target, false)
 	}
-	if err := n.host.Connect(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
+	// First use the available outbound direction. QUIC's simultaneous server
+	// role can otherwise wait for an impossible incoming handshake. Reserve
+	// the rest of this same bounded dial window for simultaneous traversal.
+	firstCtx := ctx
+	var firstCancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); ok {
+		firstCtx, firstCancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+	} else {
+		firstCtx, firstCancel = context.WithTimeout(ctx, interactiveDialTimeout/2)
+	}
+	err := n.host.Connect(firstCtx, peer.AddrInfo{ID: target, Addrs: addresses})
+	firstCancel()
+	if err == nil || n.Connected(target) {
+		return nil
+	}
+	if ctx.Err() != nil {
 		return fmt.Errorf("direct coordinated QUIC dial: %w", err)
+	}
+	client := n.host.ID().String() < target.String()
+	ctx = network.WithSimultaneousConnect(ctx, client, "pornaul connection coordination")
+	if err := n.host.Connect(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
+		// A local denial can complete before the scheduled remote outbound
+		// attempt. Retain the same slot and deadline while allowing that
+		// authenticated reverse connection to satisfy this plan.
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if n.Connected(target) {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("direct coordinated QUIC dial: %w", err)
+			case <-ticker.C:
+			}
+		}
 	}
 	return nil
 }

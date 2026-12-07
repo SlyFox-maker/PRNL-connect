@@ -1,5 +1,14 @@
 # Roadmap
 
+## Authorized local follow-up: Peer-assisted Genesis & Endpoint Reuse
+
+This stage is isolated from Data Plane development, based on accepted dd60308.
+It extends explicit connection fallback and refreshes existing authenticated
+endpoint observations through the current coordination/Control protocols.
+See [scope and validation](docs/peer-assisted-genesis.md). It is a local review
+checkpoint; WAN acceptance, Race Detector and Graphify freshness on Arch remain
+required before integration. No subsequent roadmap stage is authorized by it.
+
 **Connectivity Core Final Validation & Freeze is complete in a local checkpoint on `main`, based on synchronized checkpoint `e3c8040f7e008ffed8c80600baa4428c6bf5906e`.** The freeze is an architecture-stability checkpoint, not a public production release. User-reported physical WAN and Chat outcomes are documented separately from automated and source-review evidence. DCUtR stability, broad NAT/CGNAT coverage, exact-binary Windows lifecycle validation and other items in [Known Issues](docs/known-issues.md) remain release gates.
 
 ## Current checkpoint — Connectivity Core Final Validation & Freeze

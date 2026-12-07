@@ -1,5 +1,17 @@
 # Connection Coordination Protocol
 
+## Peer-assisted genesis extension
+
+The local stage documented in [Peer-assisted genesis](peer-assisted-genesis.md)
+also invokes this same protocol for an explicit target Peer ID after ordinary
+Core Connect fails. Current candidate collection may refresh observations over
+already-authenticated Control connections and inherits the caller/session
+deadline. Coordinated dialing first permits ordinary outbound QUIC, then the
+simultaneous mode, within the existing bounded plan. A reverse authenticated
+connection can satisfy a locally failed dial before its deadline. No message,
+signature domain, trust policy, protocol ID or registry-disclosure expansion
+is introduced. The historical v0.5.8 flow below describes the original baseline.
+
 ## Scope
 
 The coordination service supplements libp2p DCUtR and existing Relay paths. It exchanges short-lived endpoint candidates and prepares a bounded direct QUIC connection attempt. It does not replace discovery, Recovery, DCUtR, Relay, or the Data Plane. Starting in v0.5.9, the existing Recovery worker invokes the service automatically after ordinary libp2p dialing fails and only when usable local candidates and a connected compatible coordinator exist. The manual command remains available for diagnosis.

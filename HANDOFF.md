@@ -1,5 +1,17 @@
 # PRNL CONNECT Handoff
 
+## Local stage: Peer-assisted Genesis & Endpoint Reuse
+
+- Work is on `feature/peer-assisted-genesis`, based on accepted dd60308. Keep
+  the previous asymmetric fix branch, preserved stash and Data Plane work.
+- See `docs/peer-assisted-genesis.md` for the existing-mechanism audit, explicit
+  Connect fallback through authenticated coordinators, bounded observation
+  refresh, reverse-dial handling and test scope. No wire format was added.
+- New tests use temporary config roots and local-only Cores. No WAN, SSH,
+  external probes, user-profile changes, merge, push or release are authorized.
+- Race Detector and Graphify update remain Arch integration gates; preserve
+  the deferred full Direct-budget-to-Relay integration test from dd60308.
+
 ## Local review: asymmetric genesis fixes (2026-12-07)
 
 - Work is isolated on `fix/asymmetric-genesis`, based on official main

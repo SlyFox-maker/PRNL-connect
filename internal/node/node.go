@@ -1326,7 +1326,20 @@ func (n *Node) connectionCounts(id peer.ID) connectionCounts {
 
 // Connect attempts a libp2p connection using validated direct or relay addresses.
 func (n *Node) Connect(ctx context.Context, id peer.ID) error {
-	return n.connectWithAddressPolicy(ctx, id, true)
+	err := n.connectWithAddressPolicy(ctx, id, true)
+	if err == nil || ctx == nil || ctx.Err() != nil || id == "" || id == n.host.ID() || n.coordination == nil {
+		return err
+	}
+	// An explicit target Peer ID is a local connection need, not permission
+	// to disclose the registry. Ask only already-authenticated coordinators
+	// for this target's signed offer after ordinary address dialing fails.
+	if len(n.coordinationCoordinators(id)) == 0 {
+		return err
+	}
+	if _, coordinationErr := n.CoordinatePeer(ctx, id); coordinationErr != nil {
+		return fmt.Errorf("%w; peer-assisted introduction failed: %w", err, coordinationErr)
+	}
+	return nil
 }
 
 func (n *Node) connectForRecovery(ctx context.Context, id peer.ID) error {

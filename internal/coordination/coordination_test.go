@@ -140,7 +140,7 @@ func TestNoCandidateFailureIsReportedAsRejectedRequest(t *testing.T) {
 	}
 	manager := NewCandidateManager()
 	manager.SetDiagnostics(requester.ID(), 0, 1, []string{"loopback candidate rejected; enable -relay-diagnostic for an explicit loopback test"}, time.Now())
-	service, err := NewService(ctx, requester, requester.Peerstore().PrivKey(requester.ID()), manager, false, func(peer.ID) []Candidate { return nil }, func(context.Context, peer.ID, []Candidate) error { return nil })
+	service, err := NewService(ctx, requester, requester.Peerstore().PrivKey(requester.ID()), manager, false, func(context.Context, peer.ID) []Candidate { return nil }, func(context.Context, peer.ID, []Candidate) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestThreePeersCoordinateDirectQUIC(t *testing.T) {
 		t.Helper()
 		key := h.Peerstore().PrivKey(h.ID())
 		manager := NewCandidateManager()
-		provide := func(_ peer.ID) []Candidate {
+		provide := func(_ context.Context, _ peer.ID) []Candidate {
 			var result []Candidate
 			for _, addr := range h.Network().ListenAddresses() {
 				base := addr.Decapsulate(ma.StringCast("/quic-v1"))
@@ -285,7 +285,7 @@ func TestConcurrentSessionsDeduplicateTarget(t *testing.T) {
 	}
 	defer h.Close()
 	key := h.Peerstore().PrivKey(h.ID())
-	svc, err := NewService(context.Background(), h, key, NewCandidateManager(), true, func(peer.ID) []Candidate { return nil }, func(context.Context, peer.ID, []Candidate) error { return nil })
+	svc, err := NewService(context.Background(), h, key, NewCandidateManager(), true, func(context.Context, peer.ID) []Candidate { return nil }, func(context.Context, peer.ID, []Candidate) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestCancelSessionCancelsItsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	service, err := NewService(context.Background(), h, h.Peerstore().PrivKey(h.ID()), NewCandidateManager(), true, func(peer.ID) []Candidate { return nil }, func(context.Context, peer.ID, []Candidate) error { return nil })
+	service, err := NewService(context.Background(), h, h.Peerstore().PrivKey(h.ID()), NewCandidateManager(), true, func(context.Context, peer.ID) []Candidate { return nil }, func(context.Context, peer.ID, []Candidate) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestOfferSignatureBindsPeersAndSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewCandidateManager()
-	service, err := NewService(context.Background(), h, key, manager, true, func(peer.ID) []Candidate { return []Candidate{candidate} }, func(context.Context, peer.ID, []Candidate) error { return nil })
+	service, err := NewService(context.Background(), h, key, manager, true, func(context.Context, peer.ID) []Candidate { return []Candidate{candidate} }, func(context.Context, peer.ID, []Candidate) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestOfferSignatureBindsPeersAndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	offer, err := service.makeOffer(session, target)
+	offer, err := service.makeOffer(context.Background(), session, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,5 +414,51 @@ func TestOfferSignatureBindsPeersAndSession(t *testing.T) {
 	}
 	if err := service.verifyOffer(offer, h.ID(), target, "another-session"); err == nil {
 		t.Fatal("offer replayed into another session")
+	}
+}
+
+func TestCandidateCollectionUsesCallerDeadline(t *testing.T) {
+	h, err := libp2p.New(libp2p.NoListenAddrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	calls := 0
+	service, err := NewService(context.Background(), h, h.Peerstore().PrivKey(h.ID()), NewCandidateManager(), true, func(ctx context.Context, _ peer.ID) []Candidate { calls++; <-ctx.Done(); return nil }, func(context.Context, peer.ID, []Candidate) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := service.makeOffer(ctx, strings.Repeat("a", 32), h.ID()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled offer: %v", err)
+	}
+	if calls != 0 {
+		t.Fatal("cancelled request queried observations")
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := service.makeOffer(ctx, strings.Repeat("b", 32), h.ID()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("collection exceeded caller deadline: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("candidate callback count=%d", calls)
+	}
+}
+func TestIntroductionRequestsRemainRateBounded(t *testing.T) {
+	h, err := libp2p.New(libp2p.NoListenAddrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	s := &Service{rates: make(map[peer.ID]rateWindow), sessions: make(map[string]sessionEntry)}
+	for i := 0; i < maxRequestRate; i++ {
+		if err := s.allowRequest(h.ID(), wireMessage{Type: "offer-request", SessionID: strings.Repeat("a", 32)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.allowRequest(h.ID(), wireMessage{Type: "offer-request", SessionID: strings.Repeat("b", 32)}); err == nil {
+		t.Fatal("introduction request limit was bypassed")
 	}
 }
