@@ -1,24 +1,16 @@
 # Roadmap
 
-## Current local research checkpoint — v0.6.1 Data Plane Architecture
+## Current local checkpoint — v0.6.2 Modular Data Plane Core & Xray Runtime PoC
 
-The Connectivity Core freeze at `dd15c464bc5693af804ea28807507bbe30efd2a8` remains the source baseline. v0.6.1 research and documentation are being checkpointed on `data-plane-v0.6.1-research`; the architecture proposal is **not yet owner-accepted**, and no v0.6.2 implementation has started. See [`docs/data-plane-architecture-research-v0.6.1.md`](docs/data-plane-architecture-research-v0.6.1.md).
+The owner-reviewed v0.6.1 checkpoint `5b0a219971d4719c217e8dcc8800c9dac8b7a875` is the base, and the Connectivity Core freeze `dd15c464bc5693af804ea28807507bbe30efd2a8` remains unchanged. The v0.6.2 work is on `feature/v0.6.2-modular-dataplane-xray-poc`. See the [v0.6.2 implementation and validation report](docs/data-plane-core-xray-runtime-poc-v0.6.2.md).
 
-The proposal is a Node-owned Data Plane coordinator, a small adapter contract, and a managed symmetric Xray subprocess. The first carrier to prove is an authenticated libp2p stream bridge; full Linux and Windows TUN remains mandatory in v0.6. TUN privilege/cleanup constraints are brought forward in the proposed stage order. These are research recommendations, not final implementation decisions.
+This checkpoint adds the standalone transport-neutral Data Plane `Adapter` contract, lifecycle serialization, and a managed Xray adapter. The actual Xray v26.11.9 loopback PoC passed HTTP request/response, configuration validation, unexpected process exit handling, cancellation, cleanup, and Connectivity Core isolation. Linux package tests, targeted Race Detector, scoped vet, Linux build, and Windows amd64 cross-build passed. Physical Windows runtime is `NOT RUN`.
 
-Proposed continuation, pending owner review and separate stage authorization:
+The accepted decisions treat Xray as a replaceable adapter and leave stream-backed and independent transport connections available. The module is not yet integrated into Node or user traffic. It does not implement TUN, route/DNS/firewall changes, service consent, per-peer authorization or credential lifecycle, public Exit, or WAN negotiation. Full Linux and Windows TUN remains required for v0.6.
 
-1. **v0.6.2 — Data Plane Core contract:** lifecycle, state boundary, adapter contract, and fault behavior; no Xray dependency or system TUN changes.
-2. **v0.6.3 — Cross-platform TUN lifecycle proof:** narrow helper/privilege model, routes, DNS, fail-closed, and restoration on Linux and Windows.
-3. **v0.6.4 — Managed symmetric Xray runtime:** pinned subprocess with local API, generated private config, and resource/failure evidence.
-4. **v0.6.5 — Credentials and peer negotiation:** peer-specific credentials, consent binding, revisions, rotation/revocation, and authenticated session setup.
-5. **v0.6.6 — First Data Plane carrier:** bounded libp2p stream bridge; direct-path TCP/UDP proof, with Relay only after limits are accepted.
-6. **v0.6.7 — Full Exit + TUN path:** end-to-end selected Exit on both native platforms with traffic separation and cleanup evidence.
-7. **v0.6.8 — Advanced Xray profiles:** paired REALITY, XHTTP/XPadding/XMUX, VLESS Encryption, hybrid key exchange, optional ML-DSA-65, and per-peer SNI/profile validation.
-8. **v0.6.9 — Autonomous recovery:** bounded runtime/session/profile reconciliation after peer, endpoint, network-generation, or process changes.
-9. **v0.6.10 — Validation & freeze:** Linux/Windows native, security, clock/replay, resource, recovery, packaging, and shutdown gates.
+Possible next gate, only after separate owner authorization: integrate the Data Plane under the existing Core lifecycle and implement the cross-platform TUN lifecycle, explicit consent/peer authorization, traffic separation, loop prevention, native platform cleanup, and recovery. Do not begin that work from this roadmap entry alone. The v0.6.1 architecture report remains as a historical record; its initial carrier recommendation is superseded by the accepted v0.6.2 decision to keep both carrier shapes open.
 
-None of these items is authorized by documenting the proposal. Multi-hop, traffic aggregation, resource accessibility cache, distributed balancing, Android, GUI, and generalized VPN policy remain outside v0.6.
+Multi-hop, traffic aggregation, resource accessibility cache, distributed balancing, Android, GUI, and generalized VPN policy remain outside v0.6.
 
 **Connectivity Core Final Validation & Freeze is complete in a local checkpoint on `main`, based on synchronized checkpoint `e3c8040f7e008ffed8c80600baa4428c6bf5906e`.** The freeze is an architecture-stability checkpoint, not a public production release. User-reported physical WAN and Chat outcomes are documented separately from automated and source-review evidence. DCUtR stability, broad NAT/CGNAT coverage, exact-binary Windows lifecycle validation and other items in [Known Issues](docs/known-issues.md) remain release gates.
 
