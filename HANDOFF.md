@@ -1,5 +1,16 @@
 # PRNL CONNECT Handoff
 
+## Current task — v0.6.1 Data Plane Architecture & Research (2026-12-07)
+
+- Onboarding began from the clean Core freeze baseline `dd15c464bc5693af804ea28807507bbe30efd2a8` and tag `connectivity-core-freeze`. Work is isolated on `data-plane-v0.6.1-research`; no user changes were overwritten.
+- Graphify freshness was `CURRENT` at onboarding (259 managed inputs, 3,944 nodes, 10,927 edges, 191 communities). A scoped query located Core lifecycle/state owners; key integration claims were checked in source and accepted architecture documents.
+- The research proposes a Node-owned Data Plane coordinator and small adapter boundary, with a managed Xray subprocess as the first runtime candidate and a per-session authenticated libp2p stream bridge as the initial carrier to prove. The bridge is custom PRNL integration, not native Xray/libp2p support. REALITY/XHTTP inside that carrier do not provide external libp2p traffic camouflage. Native Xray endpoints need independent reachability evidence.
+- Full Linux/Windows TUN remains required. Xray documents TUN inbounds on both platforms, while privileges, route/DNS restoration, Wintun distribution, loop prevention, and fail-closed behavior remain native PoC gates. Keep the Core unprivileged and the helper narrow. The report separates confirmed upstream features from unproven integration hypotheses and owner decisions.
+- Deliverables: [`docs/data-plane-architecture-research-v0.6.1.md`](docs/data-plane-architecture-research-v0.6.1.md), this handoff, `AGENTS.md`, and `ROADMAP.md`. The permanent instructions capture the agreed Data Plane boundaries without hard-coding subprocess/bridge hypotheses as accepted architecture.
+- Scope is documentation and upstream/source research only. No Go source, dependency, profile, key, runtime config, test, build, WAN/SSH/STUN operation, driver, route, DNS, firewall, merge, push, tag, or release is included. The full Go suite is not appropriate for this documentation-only task.
+- Validation: `git diff --check` — PASS; `python -B scripts/graphify_project.py --check` — PASS (260 scoped inputs: 167 Go, 90 Markdown, 3 Python); `python -B scripts/graphify_project.py build` — PASS (3,968 nodes, 10,964 edges, 196 communities; `graph.html` regenerated); `python -B scripts/graphify_project.py --freshness` — CURRENT (260/260 input hashes match). No Go tests/build were run because this is documentation-only.
+- The local v0.6.1 checkpoint is confined to this research branch. Keep the Connectivity Core freeze as the base. Do not merge, push, release, or start v0.6.2 without separate owner approval.
+
 ## Current task — Connectivity Core Final Validation & Freeze (2026-12-05)
 
 - The working branch was synchronized from `origin/main`; the validated base was `e3c8040f7e008ffed8c80600baa4428c6bf5906e`. A local final checkpoint was created on `main`; no WAN, SSH, VPS, STUN, merge, push, tag, or release actions were performed.

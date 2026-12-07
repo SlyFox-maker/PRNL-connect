@@ -1,5 +1,25 @@
 # Roadmap
 
+## Current local research checkpoint — v0.6.1 Data Plane Architecture
+
+The Connectivity Core freeze at `dd15c464bc5693af804ea28807507bbe30efd2a8` remains the source baseline. v0.6.1 research and documentation are being checkpointed on `data-plane-v0.6.1-research`; the architecture proposal is **not yet owner-accepted**, and no v0.6.2 implementation has started. See [`docs/data-plane-architecture-research-v0.6.1.md`](docs/data-plane-architecture-research-v0.6.1.md).
+
+The proposal is a Node-owned Data Plane coordinator, a small adapter contract, and a managed symmetric Xray subprocess. The first carrier to prove is an authenticated libp2p stream bridge; full Linux and Windows TUN remains mandatory in v0.6. TUN privilege/cleanup constraints are brought forward in the proposed stage order. These are research recommendations, not final implementation decisions.
+
+Proposed continuation, pending owner review and separate stage authorization:
+
+1. **v0.6.2 — Data Plane Core contract:** lifecycle, state boundary, adapter contract, and fault behavior; no Xray dependency or system TUN changes.
+2. **v0.6.3 — Cross-platform TUN lifecycle proof:** narrow helper/privilege model, routes, DNS, fail-closed, and restoration on Linux and Windows.
+3. **v0.6.4 — Managed symmetric Xray runtime:** pinned subprocess with local API, generated private config, and resource/failure evidence.
+4. **v0.6.5 — Credentials and peer negotiation:** peer-specific credentials, consent binding, revisions, rotation/revocation, and authenticated session setup.
+5. **v0.6.6 — First Data Plane carrier:** bounded libp2p stream bridge; direct-path TCP/UDP proof, with Relay only after limits are accepted.
+6. **v0.6.7 — Full Exit + TUN path:** end-to-end selected Exit on both native platforms with traffic separation and cleanup evidence.
+7. **v0.6.8 — Advanced Xray profiles:** paired REALITY, XHTTP/XPadding/XMUX, VLESS Encryption, hybrid key exchange, optional ML-DSA-65, and per-peer SNI/profile validation.
+8. **v0.6.9 — Autonomous recovery:** bounded runtime/session/profile reconciliation after peer, endpoint, network-generation, or process changes.
+9. **v0.6.10 — Validation & freeze:** Linux/Windows native, security, clock/replay, resource, recovery, packaging, and shutdown gates.
+
+None of these items is authorized by documenting the proposal. Multi-hop, traffic aggregation, resource accessibility cache, distributed balancing, Android, GUI, and generalized VPN policy remain outside v0.6.
+
 **Connectivity Core Final Validation & Freeze is complete in a local checkpoint on `main`, based on synchronized checkpoint `e3c8040f7e008ffed8c80600baa4428c6bf5906e`.** The freeze is an architecture-stability checkpoint, not a public production release. User-reported physical WAN and Chat outcomes are documented separately from automated and source-review evidence. DCUtR stability, broad NAT/CGNAT coverage, exact-binary Windows lifecycle validation and other items in [Known Issues](docs/known-issues.md) remain release gates.
 
 ## Current checkpoint — Connectivity Core Final Validation & Freeze
@@ -25,7 +45,7 @@ These are separate future gates. None is included in the current checkpoint, and
 1. **Graphify Integration — Accepted and integrated locally at `cf2be0f`.** Project-local workflow and scoped generated graph are development infrastructure, not a runtime dependency.
 2. **Full Connectivity Core Architecture Audit — Completed baseline.** AUD-01, AUD-02, and KI-19 bounded lifecycle remediations are accepted and included; see the final report and linked remediation records.
 3. **Connectivity Core Freeze — Current checkpoint.** This stabilizes architecture boundaries and records validation evidence. It does not close the listed public-release gates or certify arbitrary WAN paths.
-4. **v0.6 Multi-Transport & Xray — Planned, not started.** Begin only after joint architecture review and separate scope approval. No Xray, Multi-Transport, Multi-Hop Data Plane, or VPN implementation is present.
+4. **v0.6 Autonomous Data Plane — v0.6.1 research checkpoint in progress on a local branch.** The research report proposes an implementation order, but does not approve it. Begin v0.6.2 only after owner review and separate stage authorization. No Xray, Data Plane, Multi-Hop, TUN, or VPN implementation is present.
 
 ## Later roadmap
 
