@@ -1,16 +1,16 @@
 # Roadmap
 
-## Current local checkpoint — v0.6.2 Modular Data Plane Core & Xray Runtime PoC
+## Current local checkpoint — v0.6.3 Symmetric Xray Runtime
 
-The owner-reviewed v0.6.1 checkpoint `5b0a219971d4719c217e8dcc8800c9dac8b7a875` is the base, and the Connectivity Core freeze `dd15c464bc5693af804ea28807507bbe30efd2a8` remains unchanged. The v0.6.2 work is on `feature/v0.6.2-modular-dataplane-xray-poc`. See the [v0.6.2 implementation and validation report](docs/data-plane-core-xray-runtime-poc-v0.6.2.md).
+The stage starts from accepted v0.6.2 checkpoint `d0fc766a04cdf4eb2ba347dbc1d3d9dc06719d6a` on `feature/v0.6.3-symmetric-xray-runtime`; the Connectivity Core freeze `dd15c464bc5693af804ea28807507bbe30efd2a8` remains unchanged. See the [v0.6.3 implementation and validation report](docs/data-plane-symmetric-xray-runtime-v0.6.3.md) and the [v0.6.2 Core/adapter report](docs/data-plane-core-xray-runtime-poc-v0.6.2.md).
 
-This checkpoint adds the standalone transport-neutral Data Plane `Adapter` contract, lifecycle serialization, and a managed Xray adapter. The actual Xray v26.11.9 loopback PoC passed HTTP request/response, configuration validation, unexpected process exit handling, cancellation, cleanup, and Connectivity Core isolation. Linux package tests, targeted Race Detector, scoped vet, Linux build, and Windows amd64 cross-build passed. Physical Windows runtime is `NOT RUN`.
+The modular Data Plane is integrated under the existing Node owner. A profile lazily creates one symmetric Xray process with client and server loopback inbounds. Normal runtime routing defaults to blackhole; the only tested `freedom` route is restricted to a specified loopback test port. Missing executable, version/config/start failures, or unexpected exit do not stop Connectivity Core services. Existing Automation IPC exposes `dataplane status|start|stop`, and TUI views use the same Node snapshot.
 
-The accepted decisions treat Xray as a replaceable adapter and leave stream-backed and independent transport connections available. The module is not yet integrated into Node or user traffic. It does not implement TUN, route/DNS/firewall changes, service consent, per-peer authorization or credential lifecycle, public Exit, or WAN negotiation. Full Linux and Windows TUN remains required for v0.6.
+The local synthetic request/response, invalid config, unexpected process exit cleanup, no-Xray Core isolation, two-profile process/port isolation, restart/shutdown, affected package suites, targeted Race Detector, scoped vet, Linux build, and Windows cross-build are documented in the report. Physical Windows runtime is `NOT RUN`.
 
-Possible next gate, only after separate owner authorization: integrate the Data Plane under the existing Core lifecycle and implement the cross-platform TUN lifecycle, explicit consent/peer authorization, traffic separation, loop prevention, native platform cleanup, and recovery. Do not begin that work from this roadmap entry alone. The v0.6.1 architecture report remains as a historical record; its initial carrier recommendation is superseded by the accepted v0.6.2 decision to keep both carrier shapes open.
+No production credential negotiation, TUN, system routing/DNS/firewall, WAN transport, SNI selection, public Exit, or multi-hop is implemented. Full Linux and Windows TUN remains a v0.6 requirement. Do not begin v0.6.4 or downstream work without separate owner authorization.
 
-Multi-hop, traffic aggregation, resource accessibility cache, distributed balancing, Android, GUI, and generalized VPN policy remain outside v0.6.
+Multi-hop, traffic aggregation, resource accessibility cache, distributed balancing, Android, GUI, and generalized VPN policy remain outside this checkpoint.
 
 **Connectivity Core Final Validation & Freeze is complete in a local checkpoint on `main`, based on synchronized checkpoint `e3c8040f7e008ffed8c80600baa4428c6bf5906e`.** The freeze is an architecture-stability checkpoint, not a public production release. User-reported physical WAN and Chat outcomes are documented separately from automated and source-review evidence. DCUtR stability, broad NAT/CGNAT coverage, exact-binary Windows lifecycle validation and other items in [Known Issues](docs/known-issues.md) remain release gates.
 
@@ -37,7 +37,7 @@ These are separate future gates. None is included in the current checkpoint, and
 1. **Graphify Integration — Accepted and integrated locally at `cf2be0f`.** Project-local workflow and scoped generated graph are development infrastructure, not a runtime dependency.
 2. **Full Connectivity Core Architecture Audit — Completed baseline.** AUD-01, AUD-02, and KI-19 bounded lifecycle remediations are accepted and included; see the final report and linked remediation records.
 3. **Connectivity Core Freeze — Current checkpoint.** This stabilizes architecture boundaries and records validation evidence. It does not close the listed public-release gates or certify arbitrary WAN paths.
-4. **v0.6 Autonomous Data Plane — v0.6.1 research checkpoint in progress on a local branch.** The research report proposes an implementation order, but does not approve it. Begin v0.6.2 only after owner review and separate stage authorization. No Xray, Data Plane, Multi-Hop, TUN, or VPN implementation is present.
+4. **v0.6 Autonomous Data Plane — v0.6.1 research, v0.6.2 modular adapter PoC, and v0.6.3 profile-owned symmetric runtime are local engineering checkpoints.** The current runtime remains loopback-only and does not implement user traffic, TUN, WAN, or public Exit. Any next stage, including v0.6.4, requires separate owner authorization.
 
 ## Later roadmap
 

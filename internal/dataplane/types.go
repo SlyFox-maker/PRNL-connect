@@ -80,7 +80,9 @@ type Snapshot struct {
 }
 
 // Adapter owns its transport runtime and all resources it creates. Start uses
-// ctx as the runtime lifetime; Stop must finish within ctx or its own bound.
+// ctx to bound startup. Implementations either use ctx as the runtime lifetime
+// or bind the process to a longer-lived owner context; Stop must finish within
+// ctx or its own bound.
 type Adapter interface {
 	Name() string
 	Capabilities() Capabilities

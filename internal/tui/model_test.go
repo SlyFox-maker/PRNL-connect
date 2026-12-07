@@ -50,6 +50,36 @@ type fakeCore struct {
 	coordinates []peer.ID
 }
 
+type dataPlaneFakeCore struct {
+	*fakeCore
+	starts int
+	stops  int
+}
+
+func (f *dataPlaneFakeCore) StartDataPlane(context.Context) error {
+	f.starts++
+	f.snapshot.DataPlane.State = "ready"
+	f.snapshot.DataPlane.RuntimeState = "ready"
+	f.snapshot.DataPlane.AdapterState = "ready"
+	f.snapshot.DataPlane.Ready = true
+	f.snapshot.DataPlane.RuntimeInstances = 1
+	f.snapshot.DataPlane.ClientState = "ready"
+	f.snapshot.DataPlane.ServerState = "ready"
+	return nil
+}
+
+func (f *dataPlaneFakeCore) StopDataPlane(context.Context) error {
+	f.stops++
+	f.snapshot.DataPlane.State = "disabled"
+	f.snapshot.DataPlane.RuntimeState = "stopped"
+	f.snapshot.DataPlane.AdapterState = "stopped"
+	f.snapshot.DataPlane.Ready = false
+	f.snapshot.DataPlane.RuntimeInstances = 0
+	f.snapshot.DataPlane.ClientState = "disabled"
+	f.snapshot.DataPlane.ServerState = "disabled"
+	return nil
+}
+
 type advancedInviteFakeCore struct {
 	*fakeCore
 	generated config.AdvancedInvite
@@ -471,6 +501,56 @@ func TestOverviewShowsReachabilityWithoutTreatingListenAsPublic(t *testing.T) {
 	}
 	if strings.Contains(view, "/ip4/127.0.0.1") || strings.Contains(view, core.snapshot.PeerID.String()) || strings.Contains(view, "public") {
 		t.Fatalf("Overview exposed an unverified listener as a public endpoint:\n%s", view)
+	}
+}
+
+func TestDataPlaneStatusAppearsInOverviewSettingsAndCommandOutput(t *testing.T) {
+	base := testCore(testPeerID(t))
+	base.snapshot.DataPlane = node.DataPlaneSnapshot{
+		State: "ready", RuntimeState: "ready", Adapter: "xray", AdapterState: "ready",
+		Version: "26.11.9", Ready: true, RuntimeInstances: 1, ClientState: "ready", ServerState: "ready",
+	}
+	core := &dataPlaneFakeCore{fakeCore: base}
+	m := newModel(context.Background(), core, "0.6.3")
+	for label, output := range map[string]string{
+		"overview": strings.Join(m.renderOverview(120), "\n"),
+		"settings": strings.Join(m.renderSettings(120), "\n"),
+	} {
+		for _, expected := range []string{"Data Plane", "ready", "client", "server", "1 runtime"} {
+			if !strings.Contains(strings.ToLower(output), strings.ToLower(expected)) {
+				t.Errorf("%s omitted %q: %s", label, expected, output)
+			}
+		}
+	}
+	m.input.Set("dataplane status")
+	m.submit()
+	if !strings.Contains(strings.Join(m.output, "\n"), "Xray 26.11.9") || !strings.Contains(strings.Join(m.output, "\n"), "client ready") {
+		t.Fatalf("TUI Data Plane status command omitted diagnostics: %v", m.output)
+	}
+}
+
+func TestDataPlaneCommandsUseCoreLifecycleController(t *testing.T) {
+	core := &dataPlaneFakeCore{fakeCore: testCore(testPeerID(t))}
+	m := newModel(context.Background(), core, "0.6.3")
+	m.input.Set("dataplane start")
+	start := m.submit()
+	if start == nil {
+		t.Fatal("Data Plane start did not schedule an async command")
+	}
+	updated, _ := m.Update(start())
+	m = updated.(model)
+	if core.starts != 1 || m.status.DataPlane.State != "ready" || m.dataPlanePending {
+		t.Fatalf("Data Plane start state: calls=%d pending=%t snapshot=%+v", core.starts, m.dataPlanePending, m.status.DataPlane)
+	}
+	m.input.Set("dataplane stop")
+	stop := m.submit()
+	if stop == nil {
+		t.Fatal("Data Plane stop did not schedule an async command")
+	}
+	updated, _ = m.Update(stop())
+	m = updated.(model)
+	if core.stops != 1 || m.status.DataPlane.State != "disabled" || m.dataPlanePending {
+		t.Fatalf("Data Plane stop state: calls=%d pending=%t snapshot=%+v", core.stops, m.dataPlanePending, m.status.DataPlane)
 	}
 }
 

@@ -171,6 +171,7 @@ Options:
 
 Commands:
   status, peers, connections, diagnostics, nat-profile, events
+  dataplane status|start|stop
   connect <peer-id>, disconnect <peer-id>, ping <peer-id>
   wait peer-connected <peer-id>
   invite create|accept|confirm|connect|update

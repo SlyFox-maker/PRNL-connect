@@ -45,6 +45,15 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	if command, args, err := mapAutomationCommand("nat-profile", nil); err != nil || command != "nat-profile" || len(args) != 0 {
 		t.Fatalf("NAT profile command mapping: command=%q args=%v err=%v", command, args, err)
 	}
+	for _, operation := range []string{"status", "start", "stop"} {
+		command, args, err := mapAutomationCommand("dataplane", []string{operation})
+		if err != nil || command != "dataplane."+operation || len(args) != 0 {
+			t.Fatalf("Data Plane %s mapping: command=%q args=%v err=%v", operation, command, args, err)
+		}
+	}
+	if _, _, err := mapAutomationCommand("dataplane", []string{"configure"}); err == nil {
+		t.Fatal("unknown Data Plane operation was accepted")
+	}
 	if _, err := parseEventLimit([]string{"12oops"}); err == nil {
 		t.Fatal("event limit with trailing non-numeric data was accepted")
 	}
@@ -56,6 +65,78 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	}
 	if localapi.MaxRequestTimeout != 5*time.Minute {
 		t.Fatalf("unexpected bounded IPC maximum: %s", localapi.MaxRequestTimeout)
+	}
+}
+
+func TestDataPlaneAutomationStatusAndMissingRuntimeStayProfileLocal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	key, _ := cliNodeKey(t)
+	core, err := node.StartWithOptions(ctx, key, node.Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"},
+		RegistryPath:    filepath.Join(t.TempDir(), "registry.json"),
+		RelayMode:       "disabled", STUNMode: "disabled", DisableHolePunching: true,
+		XrayExecutablePath: filepath.Join(t.TempDir(), "missing-xray"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	profileDir, err := os.MkdirTemp("", "dp-ipc-")
+	if err != nil {
+		t.Fatalf("create short test profile path: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(profileDir) })
+	server, err := localapi.Listen(profileDir, automationHandler(core, nil))
+	if err != nil {
+		t.Fatalf("start profile-local Automation IPC: %v", err)
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(ctx) }()
+	t.Cleanup(func() {
+		_ = server.Close()
+		select {
+		case <-serveDone:
+		case <-time.After(time.Second):
+			t.Error("profile-local Automation IPC did not stop")
+		}
+	})
+	call := func(command string) localapi.Response {
+		t.Helper()
+		response, err := localapi.Call(ctx, profileDir, localapi.Request{Command: command})
+		if err != nil {
+			t.Fatalf("call profile-local Automation IPC %s: %v", command, err)
+		}
+		return response
+	}
+
+	status := call("dataplane.status")
+	if !status.OK {
+		t.Fatalf("Data Plane status failed: %+v", status)
+	}
+	initialBytes, err := json.Marshal(status.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initial node.DataPlaneSnapshot
+	if err := json.Unmarshal(initialBytes, &initial); err != nil || initial.State != "disabled" || initial.RuntimeInstances != 0 {
+		t.Fatalf("initial Data Plane status = %s; decode=%v", initialBytes, err)
+	}
+	started := call("dataplane.start")
+	if started.OK || started.Code != "dataplane_start_failed" {
+		t.Fatalf("missing Xray start response = %+v", started)
+	}
+	failedBytes, err := json.Marshal(started.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed node.DataPlaneSnapshot
+	if err := json.Unmarshal(failedBytes, &failed); err != nil || failed.State != "unavailable" || failed.LastError != "executable_unavailable" || failed.RuntimeInstances != 0 {
+		t.Fatalf("missing Xray diagnostic = %s; decode=%v", failedBytes, err)
+	}
+	coreSnapshot := core.Snapshot()
+	if !coreSnapshot.ControlReady || !coreSnapshot.DHTServing || coreSnapshot.DataPlane.State != failed.State {
+		t.Fatalf("Connectivity and Data Plane state diverged: control=%t dht=%t dataplane=%+v", coreSnapshot.ControlReady, coreSnapshot.DHTServing, coreSnapshot.DataPlane)
 	}
 }
 

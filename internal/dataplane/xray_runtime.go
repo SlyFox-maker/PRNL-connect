@@ -30,12 +30,12 @@ type XrayAdapter struct {
 	opMu sync.Mutex
 	mu   sync.RWMutex
 
-	options      LocalPairOptions
-	config       xrayConfig
-	readyAddress string
+	options                  LocalPairOptions
+	config                   xrayConfig
+	readyAddress             string
+	additionalReadyAddresses []string
 
 	executable string
-	version    string
 	tempDir    string
 	configPath string
 	prepared   bool
@@ -129,6 +129,9 @@ func (a *XrayAdapter) prepareLocked(ctx context.Context) error {
 		a.setFailure(ErrorUnknown, false, 0)
 		return runtimeError(ErrorUnknown, "check version")
 	}
+	a.mu.Lock()
+	a.snapshot.Version = version
+	a.mu.Unlock()
 	if version != RequiredXrayVersion {
 		a.setFailure(ErrorVersion, false, 0)
 		return runtimeError(ErrorVersion, "check version")
@@ -163,7 +166,6 @@ func (a *XrayAdapter) prepareLocked(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.executable = executable
-	a.version = version
 	a.mu.Unlock()
 
 	validationCtx, cancel := context.WithTimeout(ctx, a.options.ValidateTimeout)
@@ -183,7 +185,6 @@ func (a *XrayAdapter) prepareLocked(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.prepared = true
-	a.snapshot.Version = version
 	a.snapshot.UpdatedAt = time.Now()
 	a.mu.Unlock()
 	return nil
@@ -234,23 +235,40 @@ func (a *XrayAdapter) checkVersion(parent context.Context, executable string) (s
 }
 
 func (a *XrayAdapter) Start(ctx context.Context) error {
+	return a.StartWithLifetime(ctx, ctx)
+}
+
+// StartWithLifetime separates bounded setup work from the longer process
+// lifetime. The process remains owned by lifetime after startup has returned.
+func (a *XrayAdapter) StartWithLifetime(ctx, lifetime context.Context) error {
 	if a == nil || ctx == nil {
 		return runtimeError(ErrorCanceled, "start")
+	}
+	if lifetime == nil {
+		lifetime = ctx
 	}
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 	if a.Snapshot().State == StateReady {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		a.setFailure(ErrorCanceled, false, 0)
-		return runtimeError(ErrorCanceled, "start")
+	startCtx, cancelStart := context.WithCancel(ctx)
+	stopLifetime := context.AfterFunc(lifetime, cancelStart)
+	defer func() {
+		stopLifetime()
+		cancelStart()
+	}()
+	if lifetime.Err() != nil {
+		cancelStart()
+	}
+	if err := startCtx.Err(); err != nil {
+		return a.failPreparationWithCleanup(ErrorCanceled, "start")
 	}
 	a.setState(StateStarting, HealthUnknown)
-	if err := a.prepareLocked(ctx); err != nil {
+	if err := a.prepareLocked(startCtx); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := startCtx.Err(); err != nil {
 		return a.failPreparationWithCleanup(ErrorCanceled, "start runtime")
 	}
 	a.mu.RLock()
@@ -263,7 +281,7 @@ func (a *XrayAdapter) Start(ctx context.Context) error {
 	if err := command.Start(); err != nil {
 		return a.failPreparationWithCleanup(ErrorStartup, "start runtime")
 	}
-	runtimeCtx, cancel := context.WithCancel(ctx)
+	runtimeCtx, cancel := context.WithCancel(lifetime)
 	done := make(chan struct{})
 	watchDone := make(chan struct{})
 	a.mu.Lock()
@@ -280,7 +298,7 @@ func (a *XrayAdapter) Start(ctx context.Context) error {
 	a.mu.Unlock()
 	go a.wait(command, done)
 
-	if err := a.waitUntilReady(ctx, done); err != nil {
+	if err := a.waitUntilReady(startCtx, done); err != nil {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), a.options.ShutdownTimeout+forceWaitTimeout+time.Second)
 		stopErr := a.stopLocked(stopCtx)
 		stopCancel()
@@ -323,9 +341,17 @@ func (a *XrayAdapter) waitUntilReady(ctx context.Context, done <-chan struct{}) 
 	defer ticker.Stop()
 	dialer := net.Dialer{Timeout: 150 * time.Millisecond}
 	for {
-		connection, err := dialer.DialContext(ctx, "tcp", a.readyAddress)
-		if err == nil {
+		ready := true
+		addresses := append([]string{a.readyAddress}, a.additionalReadyAddresses...)
+		for _, address := range addresses {
+			connection, err := dialer.DialContext(ctx, "tcp", address)
+			if err != nil {
+				ready = false
+				break
+			}
 			_ = connection.Close()
+		}
+		if ready {
 			return nil
 		}
 		select {
@@ -344,6 +370,16 @@ func (a *XrayAdapter) waitUntilReady(ctx context.Context, done <-chan struct{}) 
 		case <-ticker.C:
 		}
 	}
+}
+
+func (a *XrayAdapter) active() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	active := a.cmd != nil
+	a.mu.RUnlock()
+	return active
 }
 
 func (a *XrayAdapter) wait(command *exec.Cmd, done chan struct{}) {

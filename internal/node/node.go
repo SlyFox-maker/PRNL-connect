@@ -41,6 +41,7 @@ import (
 	"github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/dataplane"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/networkclock"
@@ -58,6 +59,8 @@ const (
 	operationTimeout         = 12 * time.Second
 	discoveryAddrDebounce    = 15 * time.Second
 	discoveryAddrMinInterval = 5 * time.Minute
+	dataPlaneOperationLimit  = 16 * time.Second
+	dataPlaneShutdownLimit   = 8 * time.Second
 )
 
 // Options configures one Pornaul node.
@@ -83,6 +86,7 @@ type Options struct {
 	ExternalSTUN        ExternalSTUNPolicy
 	EnableLANDiscovery  bool
 	ClockSource         networkclock.Source
+	XrayExecutablePath  string
 }
 
 // Event describes a connection or discovery event for the CLI or a future local API.
@@ -234,6 +238,21 @@ type Snapshot struct {
 	CoordinationStats         coordination.Stats
 	InteractiveSessions       []invite.InteractiveSession
 	Clock                     networkclock.Snapshot
+	DataPlane                 DataPlaneSnapshot
+}
+
+// DataPlaneSnapshot contains only safe local runtime diagnostics.
+type DataPlaneSnapshot struct {
+	State            string                 `json:"state"`
+	RuntimeState     dataplane.RuntimeState `json:"runtime_state"`
+	Adapter          string                 `json:"adapter"`
+	AdapterState     dataplane.RuntimeState `json:"adapter_state"`
+	Version          string                 `json:"version,omitempty"`
+	Ready            bool                   `json:"ready"`
+	LastError        dataplane.ErrorKind    `json:"last_error,omitempty"`
+	RuntimeInstances int                    `json:"runtime_instances"`
+	ClientState      string                 `json:"client_state"`
+	ServerState      string                 `json:"server_state"`
 }
 
 // RouteSummary is a route candidate with a status computed by the network core.
@@ -277,6 +296,12 @@ type Node struct {
 	dhtMu                 sync.RWMutex
 	closeOnce             sync.Once
 	closeErr              error
+	dataPlaneMu           sync.RWMutex
+	dataPlaneCore         *dataplane.Core
+	dataPlaneAdapter      *dataplane.SymmetricXrayAdapter
+	dataPlaneInitError    dataplane.ErrorKind
+	dataPlaneStarting     atomic.Int32
+	xrayExecutablePath    string
 	reachability          *reachabilityManager
 	recoveryMu            sync.Mutex
 	retries               map[peer.ID]retryState
@@ -606,6 +631,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		stunMode:              stunMode,
 		portMapping:           portMappingManager,
 		stunDiagnostic:        options.STUNDiagnostic,
+		xrayExecutablePath:    options.XrayExecutablePath,
 		stunObservations:      make(map[string]STUNObservation),
 		stunBackoffs:          make(map[string]stunProbeBackoff),
 		stunProbeQueue:        make(chan stunProbe, 32),
@@ -1038,6 +1064,166 @@ func (n *Node) CandidateSnapshot(now time.Time) []coordination.Candidate {
 // ConnectionCount returns the current number of connected peers.
 func (n *Node) ConnectionCount() int { return len(n.host.Network().Peers()) }
 
+// StartDataPlane starts the optional profile-owned Xray runtime. Startup is
+// bounded by the request and Node lifetimes; the running process remains tied
+// to the Node rather than the short-lived caller context.
+func (n *Node) StartDataPlane(ctx context.Context) error {
+	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
+		return &dataplane.RuntimeError{Kind: dataplane.ErrorCanceled, Operation: "start"}
+	}
+	if ctx == nil {
+		return &dataplane.RuntimeError{Kind: dataplane.ErrorCanceled, Operation: "start"}
+	}
+	n.dataPlaneStarting.Add(1)
+	defer n.dataPlaneStarting.Add(-1)
+	core, err := n.ensureDataPlane()
+	if err != nil {
+		return err
+	}
+	startCtx, cancel := context.WithTimeout(ctx, dataPlaneOperationLimit)
+	stopOnNodeClose := context.AfterFunc(n.ctx, cancel)
+	defer func() {
+		stopOnNodeClose()
+		cancel()
+	}()
+	return core.Start(startCtx)
+}
+
+// StopDataPlane stops only the Xray child owned by this Node.
+func (n *Node) StopDataPlane(ctx context.Context) error {
+	if n == nil {
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), dataPlaneShutdownLimit)
+		defer cancel()
+	}
+	n.dataPlaneMu.RLock()
+	core := n.dataPlaneCore
+	n.dataPlaneMu.RUnlock()
+	if core == nil {
+		return nil
+	}
+	return core.Stop(ctx)
+}
+
+func (n *Node) ensureDataPlane() (*dataplane.Core, error) {
+	n.dataPlaneMu.RLock()
+	core, initError := n.dataPlaneCore, n.dataPlaneInitError
+	n.dataPlaneMu.RUnlock()
+	if core != nil {
+		return core, nil
+	}
+	if initError != "" {
+		return nil, &dataplane.RuntimeError{Kind: initError, Operation: "create runtime"}
+	}
+	n.dataPlaneMu.Lock()
+	defer n.dataPlaneMu.Unlock()
+	if n.dataPlaneCore != nil {
+		return n.dataPlaneCore, nil
+	}
+	if n.dataPlaneInitError != "" {
+		return nil, &dataplane.RuntimeError{Kind: n.dataPlaneInitError, Operation: "create runtime"}
+	}
+	if n.ctx == nil || n.ctx.Err() != nil {
+		return nil, &dataplane.RuntimeError{Kind: dataplane.ErrorCanceled, Operation: "create runtime"}
+	}
+	adapter, err := dataplane.NewLocalSymmetric(dataplane.LocalPairOptions{
+		ExecutablePath:  n.xrayExecutablePath,
+		ValidateTimeout: 5 * time.Second,
+		StartupTimeout:  5 * time.Second,
+		ShutdownTimeout: 2 * time.Second,
+	}, n.ctx)
+	if err != nil {
+		kind := dataplane.ErrorConfiguration
+		var runtimeErr *dataplane.RuntimeError
+		if errors.As(err, &runtimeErr) {
+			kind = runtimeErr.Kind
+		}
+		n.dataPlaneInitError = kind
+		return nil, &dataplane.RuntimeError{Kind: kind, Operation: "create runtime"}
+	}
+	core, err = dataplane.NewCore(adapter)
+	if err != nil {
+		n.dataPlaneInitError = dataplane.ErrorConfiguration
+		return nil, &dataplane.RuntimeError{Kind: dataplane.ErrorConfiguration, Operation: "create runtime"}
+	}
+	n.dataPlaneAdapter = adapter
+	n.dataPlaneCore = core
+	return core, nil
+}
+
+// DataPlaneSnapshot returns a credential-free view of the current optional
+// runtime. It does not wait for an in-progress start or stop operation.
+func (n *Node) DataPlaneSnapshot() DataPlaneSnapshot {
+	result := DataPlaneSnapshot{
+		State: "disabled", RuntimeState: dataplane.StateStopped, Adapter: "xray",
+		AdapterState: dataplane.StateStopped, ClientState: "disabled", ServerState: "disabled",
+	}
+	if n == nil {
+		return result
+	}
+	n.dataPlaneMu.RLock()
+	core, adapter, initError := n.dataPlaneCore, n.dataPlaneAdapter, n.dataPlaneInitError
+	n.dataPlaneMu.RUnlock()
+	if initError != "" {
+		result.State = dataPlaneFailureState(initError)
+		result.LastError = initError
+		result.ClientState = result.State
+		result.ServerState = result.State
+		return result
+	}
+	if core == nil {
+		if n.dataPlaneStarting.Load() > 0 {
+			result.State = "starting"
+			result.ClientState = "starting"
+			result.ServerState = "starting"
+		}
+		return result
+	}
+	runtime := core.Snapshot()
+	result.RuntimeState = runtime.State
+	result.AdapterState = runtime.State
+	result.Version = runtime.Version
+	result.LastError = runtime.Error
+	result.Ready = runtime.State == dataplane.StateReady && runtime.Health == dataplane.HealthHealthy
+	if adapter != nil {
+		result.RuntimeInstances = adapter.RuntimeInstances()
+	}
+	switch runtime.State {
+	case dataplane.StateStarting:
+		result.State = "starting"
+	case dataplane.StateReady:
+		result.State = "ready"
+	case dataplane.StateStopping:
+		result.State = "stopping"
+	case dataplane.StateFailed:
+		result.State = dataPlaneFailureState(runtime.Error)
+	case dataplane.StateStopped:
+		result.State = "disabled"
+	default:
+		result.State = "failed"
+	}
+	if n.dataPlaneStarting.Load() > 0 && runtime.State != dataplane.StateReady {
+		result.State = "starting"
+	}
+	clientServerState := result.State
+	if runtime.State == dataplane.StateReady && result.Ready {
+		clientServerState = "ready"
+	}
+	result.ClientState = clientServerState
+	result.ServerState = clientServerState
+	return result
+}
+
+func dataPlaneFailureState(kind dataplane.ErrorKind) string {
+	if kind == dataplane.ErrorExecutable || kind == dataplane.ErrorVersion {
+		return "unavailable"
+	}
+	return "failed"
+}
+
 // Snapshot gathers current routing, address, connection, and latency information.
 func (n *Node) Snapshot() Snapshot {
 	discoveryEntries, discoveryMetadata := n.discoveryMetadataSnapshot()
@@ -1154,6 +1340,7 @@ func (n *Node) Snapshot() Snapshot {
 		CoordinationStats:         n.coordination.Stats(),
 		InteractiveSessions:       n.interactiveSnapshot(),
 		Clock:                     clockSnapshot,
+		DataPlane:                 n.DataPlaneSnapshot(),
 	}
 	result.TransportDiagnostics = transportDiagnostics(result.ConfiguredListenAddresses, result.ListeningAddresses, result.STUN.UnavailableReason)
 	result.Relay.PolicyEligible, result.Relay.PolicyReason = n.autoRelayEligibilityWithResources(time.Now(), result.Relay.Resources)
@@ -1436,6 +1623,9 @@ func (n *Node) Close() error {
 	}
 	n.closeOnce.Do(func() {
 		n.cancel()
+		if err := n.StopDataPlane(nil); err != nil {
+			n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close Data Plane runtime: %w", err))
+		}
 		if n.chat != nil {
 			if err := n.chat.Close(); err != nil {
 				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close Chat Protocol: %w", err))

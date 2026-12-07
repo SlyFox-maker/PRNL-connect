@@ -14,10 +14,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/pornaul/pornaul/internal/node"
 )
 
 func TestLocalPairBuildsLoopbackProfilesWithoutExposingCredential(t *testing.T) {
@@ -76,6 +72,48 @@ func TestLocalPairBuildsLoopbackProfilesWithoutExposingCredential(t *testing.T) 
 	}
 }
 
+func TestSymmetricRuntimeConfigIsLoopbackAndFailClosedByDefault(t *testing.T) {
+	runtime, err := NewLocalSymmetric(LocalPairOptions{ExecutablePath: "unused-for-generation"}, context.Background())
+	if err != nil {
+		t.Fatal("generate symmetric runtime")
+	}
+	if len(runtime.runtime.config.Inbounds) != 2 || runtime.runtime.config.Inbounds[0].Protocol != "http" || runtime.runtime.config.Inbounds[1].Protocol != "vless" {
+		t.Fatalf("symmetric inbounds = %+v", runtime.runtime.config.Inbounds)
+	}
+	for _, inbound := range runtime.runtime.config.Inbounds {
+		if inbound.Listen != "127.0.0.1" || inbound.Port == 0 {
+			t.Fatalf("non-loopback or unassigned inbound: %+v", inbound)
+		}
+	}
+	if len(runtime.runtime.config.Outbounds) != 3 || runtime.runtime.config.Outbounds[0].Protocol != "blackhole" || runtime.runtime.config.Outbounds[1].Protocol != "vless" || runtime.runtime.config.Outbounds[2].Protocol != "freedom" {
+		t.Fatalf("symmetric outbounds = %+v", runtime.runtime.config.Outbounds)
+	}
+	if got := runtime.runtime.config.Outbounds[1].Settings.(xrayVLESSOutboundSettings).VNext[0].Address; got != "127.0.0.1" {
+		t.Fatalf("VLESS server address = %q, want loopback", got)
+	}
+	rules := runtime.runtime.config.Routing.Rules
+	if len(rules) != 1 || rules[0].OutboundTag != "synthetic-vless" || len(rules[0].InboundTag) != 1 || rules[0].InboundTag[0] != "local-client" {
+		t.Fatalf("default route policy is not fail-closed: %+v", rules)
+	}
+	for _, rule := range rules {
+		if rule.OutboundTag == "loopback-test-destination" {
+			t.Fatalf("default runtime unexpectedly permits local destination traffic: %+v", rule)
+		}
+	}
+	withTestEndpoint, err := NewLocalSymmetric(LocalPairOptions{ExecutablePath: "unused-for-generation", LocalDestinationPort: 8080}, context.Background())
+	if err != nil {
+		t.Fatal("generate runtime with explicit local test endpoint")
+	}
+	allowedRules := withTestEndpoint.runtime.config.Routing.Rules
+	if len(allowedRules) != 2 || allowedRules[1].OutboundTag != "loopback-test-destination" || allowedRules[1].InboundTag[0] != "local-server" {
+		t.Fatalf("explicit server route = %+v", allowedRules)
+	}
+	freedom := withTestEndpoint.runtime.config.Outbounds[2].Settings.(xrayFreedomSettings)
+	if len(freedom.FinalRules) != 1 || freedom.FinalRules[0].Action != "allow" || freedom.FinalRules[0].Network != "tcp" || freedom.FinalRules[0].Port != 8080 || len(freedom.FinalRules[0].IP) != 1 || freedom.FinalRules[0].IP[0] != "127.0.0.1/32" {
+		t.Fatalf("explicit loopback destination restriction = %+v", freedom.FinalRules)
+	}
+}
+
 func TestXrayInvalidConfigIsClassifiedAndCleaned(t *testing.T) {
 	executable := xrayTestExecutable(t)
 	pair, err := NewLocalPair(LocalPairOptions{ExecutablePath: executable, LocalDestinationPort: 8080})
@@ -105,13 +143,37 @@ func TestXrayInvalidConfigIsClassifiedAndCleaned(t *testing.T) {
 	}
 }
 
-func TestXrayLocalE2EAndConnectivityIsolation(t *testing.T) {
+func TestSymmetricXrayInvalidConfigIsClassifiedAndCleaned(t *testing.T) {
 	executable := xrayTestExecutable(t)
-	participant, _, participantID := startLoopbackCorePair(t)
-	before := participant.Snapshot()
-	if !before.ControlReady {
-		t.Fatal("Control Protocol was not ready before the Xray PoC")
+	runtime, err := NewLocalSymmetric(LocalPairOptions{ExecutablePath: executable}, context.Background())
+	if err != nil {
+		t.Fatal("create symmetric Xray runtime")
 	}
+	runtime.runtime.config.Inbounds[1].Protocol = "not-a-real-xray-inbound"
+	core, err := NewCore(runtime)
+	if err != nil {
+		t.Fatal("create symmetric Data Plane core")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = core.Start(ctx)
+	var runtimeErr *RuntimeError
+	if err == nil || !errors.As(err, &runtimeErr) || runtimeErr.Kind != ErrorConfiguration {
+		t.Fatalf("invalid symmetric config result = %v", err)
+	}
+	if got := runtime.Snapshot(); got.State != StateFailed || got.Error != ErrorConfiguration || runtime.RuntimeInstances() != 0 {
+		t.Fatalf("invalid symmetric config status = %+v; instances=%d", got, runtime.RuntimeInstances())
+	}
+	runtime.runtime.mu.RLock()
+	tempDir := runtime.runtime.tempDir
+	runtime.runtime.mu.RUnlock()
+	if tempDir != "" {
+		t.Fatalf("invalid symmetric config left a runtime directory: %s", filepath.Base(tempDir))
+	}
+}
+
+func TestSymmetricXrayLocalE2E(t *testing.T) {
+	executable := xrayTestExecutable(t)
 
 	var destinationRequests atomic.Int32
 	destination := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,37 +209,28 @@ func TestXrayLocalE2EAndConnectivityIsolation(t *testing.T) {
 	})
 
 	destinationPort := destinationListener.Addr().(*net.TCPAddr).Port
-	pair, err := NewLocalPair(LocalPairOptions{ExecutablePath: executable, LocalDestinationPort: destinationPort})
+	runtimeCtx, cancelRuntime := context.WithCancel(context.Background())
+	defer cancelRuntime()
+	runtime, err := NewLocalSymmetric(LocalPairOptions{ExecutablePath: executable, LocalDestinationPort: destinationPort}, runtimeCtx)
 	if err != nil {
-		t.Fatal("generate Xray profiles")
+		t.Fatal("generate symmetric Xray runtime")
 	}
-	clientCore, err := NewCore(pair.ClientAdapter())
+	core, err := NewCore(runtime)
 	if err != nil {
-		t.Fatal("create client Data Plane core")
+		t.Fatal("create symmetric Data Plane core")
 	}
-	serverCore, err := NewCore(pair.ServerAdapter())
-	if err != nil {
-		t.Fatal("create server Data Plane core")
-	}
-	clientCtx, cancelClient := context.WithCancel(context.Background())
 	t.Cleanup(func() {
-		cancelClient()
-		stopCoreForTest(clientCore)
-		stopCoreForTest(serverCore)
+		cancelRuntime()
+		stopCoreForTest(core)
 	})
-	if err := serverCore.Start(context.Background()); err != nil {
-		t.Fatalf("start Xray server runtime: %v", err)
+	if err := core.Start(context.Background()); err != nil {
+		t.Fatalf("start symmetric Xray runtime: %v", err)
 	}
-	if err := clientCore.Start(clientCtx); err != nil {
-		t.Fatalf("start Xray client runtime: %v", err)
+	snapshot := core.Snapshot()
+	if snapshot.State != StateReady || snapshot.Health != HealthHealthy || snapshot.Version != RequiredXrayVersion || runtime.RuntimeInstances() != 1 {
+		t.Fatalf("symmetric Xray readiness snapshot = %+v; instances=%d", snapshot, runtime.RuntimeInstances())
 	}
-	for _, core := range []*Core{clientCore, serverCore} {
-		snapshot := core.Snapshot()
-		if snapshot.State != StateReady || snapshot.Health != HealthHealthy || snapshot.Version != RequiredXrayVersion {
-			t.Fatalf("Xray readiness snapshot = %+v", snapshot)
-		}
-	}
-	proxyURL, err := url.Parse("http://" + pair.ProxyAddress())
+	proxyURL, err := url.Parse("http://" + runtime.ProxyAddress())
 	if err != nil {
 		t.Fatal("parse generated local HTTP proxy address")
 	}
@@ -205,68 +258,44 @@ func TestXrayLocalE2EAndConnectivityIsolation(t *testing.T) {
 		t.Fatalf("local HTTP result: status=%d body=%q requests=%d", response.StatusCode, responseBody, destinationRequests.Load())
 	}
 
-	serverConfigPath := pair.server.configPath
-	serverWatchDone := pair.server.watchDone
-	serverCredential := pair.server.config.Inbounds[0].Settings.(xrayVLESSInboundSettings).Users[0].ID
-	if serverConfigPath == "" || filepath.Dir(serverConfigPath) == "." {
-		t.Fatal("server config was not written under an owned temporary directory")
+	configPath := runtime.runtime.configPath
+	watchDone := runtime.runtime.watchDone
+	serverCredential := runtime.runtime.config.Inbounds[1].Settings.(xrayVLESSInboundSettings).Users[0].ID
+	if configPath == "" || filepath.Dir(configPath) == "." {
+		t.Fatal("symmetric config was not written under an owned temporary directory")
 	}
-	if strings.Contains(strings.Join(pair.server.cmd.Args, " "), serverCredential) {
+	if strings.Contains(strings.Join(runtime.runtime.cmd.Args, " "), serverCredential) {
 		t.Fatal("credential was passed in subprocess arguments")
 	}
-	if info, err := os.Stat(serverConfigPath); err != nil {
+	if info, err := os.Stat(configPath); err != nil {
 		t.Fatalf("stat private runtime configuration: %v", err)
 	} else if info.Mode().Perm() != 0o600 {
 		t.Fatalf("runtime config permissions = %o, want 600", info.Mode().Perm())
 	}
 
-	if err := killOwnedProcessForTest(pair.server); err != nil {
+	if err := killOwnedProcessForTest(runtime.runtime); err != nil {
 		t.Fatalf("simulate unexpected Xray exit: %v", err)
 	}
-	waitForState(t, pair.server, StateFailed)
-	waitForDone(t, serverWatchDone)
-	serverSnapshot := pair.server.Snapshot()
+	waitForState(t, runtime.runtime, StateFailed)
+	waitForDone(t, watchDone)
+	serverSnapshot := runtime.runtime.Snapshot()
 	if serverSnapshot.Error != ErrorProcessExited || serverSnapshot.Health != HealthUnhealthy {
 		t.Fatalf("unexpected Xray exit snapshot = %+v", serverSnapshot)
 	}
-	if _, err := os.Stat(serverConfigPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
 		t.Fatalf("unexpected process exit left runtime config behind (stat error: %v)", err)
 	}
-	if !participant.Connected(participantID) {
-		t.Fatal("Xray failure changed the authenticated libp2p connection")
+	if runtime.RuntimeInstances() != 0 {
+		t.Fatalf("unexpected process exit left %d owned runtimes", runtime.RuntimeInstances())
 	}
-	if _, err := participant.Ping(testOperationContext(t), participantID); err != nil {
-		t.Fatalf("libp2p Ping after Xray exit: %v", err)
+	cancelRuntime()
+	if err := core.Stop(context.Background()); err != nil {
+		t.Fatalf("finish failed symmetric runtime cleanup: %v", err)
 	}
-	if _, err := participant.ControlState(testOperationContext(t), participantID); err != nil {
-		t.Fatalf("Control Protocol after Xray exit: %v", err)
-	}
-	if _, err := participant.SendChat(testOperationContext(t), participantID, "after-xray-exit"); err != nil {
-		t.Fatalf("P2P Chat after Xray exit: %v", err)
-	}
-	after := participant.Snapshot()
-	if !after.ControlReady || after.DHTMode != before.DHTMode || !after.DHTServing {
-		t.Fatalf("Connectivity Core service state changed after Xray exit: before=%+v after=%+v", before, after)
-	}
-
-	clientConfigPath := pair.client.configPath
-	clientWatchDone := pair.client.watchDone
-	cancelClient()
-	waitForState(t, pair.client, StateStopped)
-	waitForDone(t, clientWatchDone)
-	if clientConfigPath == "" {
-		t.Fatal("client runtime did not own a generated config")
-	}
-	if _, err := os.Stat(clientConfigPath); !os.IsNotExist(err) {
-		t.Fatalf("context cancellation left client config behind (stat error: %v)", err)
-	}
-	if err := serverCore.Stop(context.Background()); err != nil {
-		t.Fatalf("finish failed server runtime cleanup: %v", err)
-	}
-	if pair.client.Snapshot().ForcedStop {
+	if runtime.runtime.Snapshot().ForcedStop {
 		t.Fatal("normal cancellation unexpectedly required forced termination")
 	}
-	if !portIsAvailable(t, pair.ProxyAddress()) || !portIsAvailable(t, pair.ServerAddress()) {
+	if !portIsAvailable(t, runtime.ProxyAddress()) || !portIsAvailable(t, runtime.ServerAddress()) {
 		t.Fatal("runtime shutdown did not release loopback ports")
 	}
 }
@@ -278,73 +307,6 @@ func xrayTestExecutable(t *testing.T) string {
 		t.Skip("set PORNAUL_XRAY_EXECUTABLE to the verified Xray v26.11.9 executable")
 	}
 	return executable
-}
-
-func startLoopbackCorePair(t *testing.T) (*node.Node, *node.Node, peer.ID) {
-	t.Helper()
-	ctx := context.Background()
-	newKey := func() crypto.PrivKey {
-		t.Helper()
-		key, _, err := crypto.GenerateEd25519Key(nil)
-		if err != nil {
-			t.Fatal("generate in-memory Core test identity")
-		}
-		return key
-	}
-	options := func(root string) node.Options {
-		return node.Options{
-			ListenAddresses:     []string{"/ip4/127.0.0.1/tcp/0"},
-			RegistryPath:        filepath.Join(root, "registry.json"),
-			RelayMode:           "disabled",
-			STUNMode:            "disabled",
-			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: "disabled"},
-			DisableHolePunching: true,
-			Version:             "v0.6.2-dataplane-test",
-		}
-	}
-	entryOptions := options(t.TempDir())
-	entryOptions.Bootstrap = true
-	entry, err := node.StartWithOptions(ctx, newKey(), entryOptions)
-	if err != nil {
-		t.Fatalf("start loopback entry Core: %v", err)
-	}
-	t.Cleanup(func() { _ = entry.Close() })
-	participantOptions := options(t.TempDir())
-	participantOptions.BootstrapPeer = entry.ListenAddresses()[0]
-	participant, err := node.StartWithOptions(ctx, newKey(), participantOptions)
-	if err != nil {
-		t.Fatalf("start loopback participant Core: %v", err)
-	}
-	t.Cleanup(func() { _ = participant.Close() })
-	participantID, err := peer.Decode(entry.PeerID())
-	if err != nil {
-		t.Fatalf("decode loopback Peer ID: %v", err)
-	}
-	connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := participant.Connect(connectCtx, participantID); err != nil {
-		t.Fatalf("connect the loopback Core pair: %v", err)
-	}
-	if _, err := participant.ControlState(connectCtx, participantID); err != nil {
-		t.Fatalf("initial Control Protocol check: %v", err)
-	}
-	if _, err := participant.Ping(connectCtx, participantID); err != nil {
-		t.Fatalf("initial libp2p Ping check: %v", err)
-	}
-	if _, err := participant.SendChat(connectCtx, participantID, "before-xray-start"); err != nil {
-		t.Fatalf("initial P2P Chat check: %v", err)
-	}
-	if !participant.Snapshot().DHTServing {
-		t.Fatal("loopback Core DHT handler is not active")
-	}
-	return participant, entry, participantID
-}
-
-func testOperationContext(t *testing.T) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(cancel)
-	return ctx
 }
 
 func waitForState(t *testing.T, adapter *XrayAdapter, wanted RuntimeState) {

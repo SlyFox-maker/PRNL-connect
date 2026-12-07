@@ -1,16 +1,18 @@
 # PRNL CONNECT Handoff
 
-## Current task — v0.6.2 Modular Data Plane Core & Xray Runtime PoC (2026-12-07)
+## Current task — v0.6.3 Symmetric Xray Runtime (2026-12-07)
 
-- Work is based on the owner-reviewed v0.6.1 checkpoint `5b0a219971d4719c217e8dcc8800c9dac8b7a875` and remains isolated on `feature/v0.6.2-modular-dataplane-xray-poc`. The Connectivity Core freeze remains `dd15c464bc5693af804ea28807507bbe30efd2a8`.
-- The accepted stage decisions select a managed Xray subprocess for the first PoC, one runtime per node as the preferred eventual shape, automatic configuration, symmetric client/server capability, equal Linux/Windows targets, and full TUN as a v0.6 requirement. Xray remains a replaceable transport adapter. The Data Plane contract does not mandate libp2p streams or independent connections.
-- Added standalone `internal/dataplane` lifecycle contracts, a serializing Data Plane Core, and an Xray subprocess adapter. Each adapter owns only its process, generated private config directory, and lifecycle workers. This module is intentionally not yet attached to `internal/node`; it creates no second Host/Recovery owner and cannot stop the Connectivity Core.
-- A real local v26.11.9 Xray pair passed config validation and loopback HTTP request/response. The exact loopback destination port is explicitly allowed in Xray's `freedom` final rules because upstream blocks private VLESS-inbound destinations by default. Unexpected process exit and context cancellation cleaned runtime files/listeners; the existing Connectivity Core continued Control, DHT, Ping, and Chat after Xray exit.
-- No dependency, Core source, profile, identity, route, DNS, firewall, WAN, STUN, TUN, user traffic, merge, push, or release change is included. Physical Windows runtime is `NOT RUN`; only amd64 cross-build evidence is available.
-- Exact implementation, third-party version/license review, validation commands/results, and boundaries are in [`docs/data-plane-core-xray-runtime-poc-v0.6.2.md`](docs/data-plane-core-xray-runtime-poc-v0.6.2.md). Graphify was refreshed after indexed changes; current metrics and freshness are recorded there after final generation.
-- The stage ends at a local checkpoint on this branch. Do not begin the next stage, merge, push, tag, or release without separate owner authorization.
+- Work starts from accepted v0.6.2 checkpoint `d0fc766a04cdf4eb2ba347dbc1d3d9dc06719d6a` on `feature/v0.6.3-symmetric-xray-runtime`; the Connectivity Core freeze remains `dd15c464bc5693af804ea28807507bbe30efd2a8`.
+- Integrated the modular Data Plane under the existing Node lifecycle. Startup is explicit and lazy. One profile owns one symmetric Xray process with loopback-only client/server inbounds. Missing or failed Xray remains isolated from Host, Discovery, Control, DHT, Recovery, Ping, Chat, and the existing Automation IPC.
+- Normal Node config fails closed to a blackhole default. Only the internal local integration constructor can allow a specific loopback test port. No public listener, WAN route, SNI, TUN, system route/DNS/firewall change, public Exit, credential negotiation, or multi-hop was added.
+- Existing profile-local Automation IPC supports `dataplane status|start|stop`; TUI Overview, Settings, and manual command mode use the same Node snapshot and lifecycle controller. No second IPC server or Control protocol schema change was made.
+- The official Xray v26.11.9 Linux amd64 archive matched release SHA-256 `b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82`. Its MPL 2.0 license was reviewed. No Xray binary or Go dependency is committed or redistributed.
+- Four affected package suites, targeted Race Detector tests, scoped vet, local IPC integration, symmetric HTTP/VLESS loopback traffic, profile isolation, bad-config and unexpected-exit cleanup passed. Linux and Windows amd64 builds and final Graphify freshness are recorded in [`docs/data-plane-symmetric-xray-runtime-v0.6.3.md`](docs/data-plane-symmetric-xray-runtime-v0.6.3.md). Physical Windows runtime is `NOT RUN`.
+- Create a local v0.6.3 checkpoint only. Do not push, merge, tag, release, or begin v0.6.4 without separate owner authorization.
 
-## Current task — v0.6.1 Data Plane Architecture & Research (2026-12-07)
+## Previous completed task — v0.6.2 Modular Data Plane Core & Xray Runtime PoC (2026-12-07)
+
+## Historical task — v0.6.1 Data Plane Architecture & Research (2026-12-07)
 
 - Onboarding began from the clean Core freeze baseline `dd15c464bc5693af804ea28807507bbe30efd2a8` and tag `connectivity-core-freeze`. Work is isolated on `data-plane-v0.6.1-research`; no user changes were overwritten.
 - Graphify freshness was `CURRENT` at onboarding (259 managed inputs, 3,944 nodes, 10,927 edges, 191 communities). A scoped query located Core lifecycle/state owners; key integration claims were checked in source and accepted architecture documents.

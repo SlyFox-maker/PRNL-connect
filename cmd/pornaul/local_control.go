@@ -43,7 +43,7 @@ type automationOptions struct {
 
 func isAutomationCommand(value string) bool {
 	switch value {
-	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "nat-profile", "events", "stun", "chat":
+	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "nat-profile", "events", "stun", "chat", "dataplane":
 		return true
 	default:
 		return false
@@ -74,6 +74,31 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			}}
 		case "status", "daemon.status":
 			return ok(core.Snapshot())
+		case "dataplane.status":
+			if len(args) != 0 {
+				return failure("usage", errors.New("dataplane status does not accept arguments"))
+			}
+			return ok(core.DataPlaneSnapshot())
+		case "dataplane.start":
+			if len(args) != 0 {
+				return failure("usage", errors.New("dataplane start does not accept arguments"))
+			}
+			if err := core.StartDataPlane(ctx); err != nil {
+				response := failure("dataplane_start_failed", err)
+				response.Data = core.DataPlaneSnapshot()
+				return response
+			}
+			return ok(core.DataPlaneSnapshot())
+		case "dataplane.stop":
+			if len(args) != 0 {
+				return failure("usage", errors.New("dataplane stop does not accept arguments"))
+			}
+			if err := core.StopDataPlane(ctx); err != nil {
+				response := failure("dataplane_stop_failed", err)
+				response.Data = core.DataPlaneSnapshot()
+				return response
+			}
+			return ok(core.DataPlaneSnapshot())
 		case "peers":
 			return ok(core.Snapshot().KnownPeers)
 		case "connections":
@@ -952,6 +977,12 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 			return "", nil, errors.New("usage: stun status|external")
 		}
 		return "stun." + args[0], nil, nil
+	}
+	if command == "dataplane" {
+		if len(args) != 1 || (args[0] != "status" && args[0] != "start" && args[0] != "stop") {
+			return "", nil, errors.New("usage: dataplane status|start|stop")
+		}
+		return "dataplane." + args[0], nil, nil
 	}
 	if command == "chat" {
 		if len(args) == 0 {

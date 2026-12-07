@@ -77,6 +77,11 @@ type chatCore interface {
 	ChatEvents() <-chan p2pchat.Event
 }
 
+type dataPlaneController interface {
+	StartDataPlane(context.Context) error
+	StopDataPlane(context.Context) error
+}
+
 type entryPointBatchAdder interface {
 	AddEntryPoints([]string) error
 }
@@ -208,6 +213,10 @@ type roleResultMsg struct {
 	err            error
 	externalPolicy *node.ExternalSTUNPolicy
 }
+type dataPlaneResultMsg struct {
+	operation string
+	err       error
+}
 type networkResultMsg struct {
 	operation string
 	path      string
@@ -232,7 +241,8 @@ func commandHelp(topic string) []string {
 	switch topic {
 	case "":
 		return []string{
-			"Commands: status · peers · connections · ping · connect · invite · session · network · help",
+			"Commands: status · peers · connections · ping · connect · dataplane · invite · session · network · help",
+			"Data Plane: dataplane status|start|stop · Profile local, one managed Xray process",
 			"Focused help: help invite · help connect · help session",
 			"Peer numbers stay stable for this process. Use `:` to enter a command.",
 		}
@@ -266,9 +276,28 @@ func commandHelp(topic string) []string {
 			"Cancel a local v3 session with `session cancel v3 <session-id>`. Refresh older v2 candidates with `session refresh [session-id]`.",
 			"A Candidate Update is signed and transcript-bound; importing it alone never authorizes dialing. Without an authenticated shared path, transfer it out of band.",
 		}
+	case "dataplane":
+		return []string{
+			"dataplane status · read the profile-owned Xray runtime and safe error category",
+			"dataplane start|stop · manage the one symmetric runtime for this running profile",
+			"Startup validates the pinned executable and generated loopback-only config. No runtime is downloaded at app startup.",
+		}
 	default:
-		return []string{errorStyle.Render("Usage: help [invite|connect|session]")}
+		return []string{errorStyle.Render("Usage: help [dataplane|invite|connect|session]")}
 	}
+}
+
+func formatDataPlaneShort(snapshot node.DataPlaneSnapshot) string {
+	return fmt.Sprintf("%s · client %s · server %s · %d runtime", nonempty(snapshot.State),
+		nonempty(snapshot.ClientState), nonempty(snapshot.ServerState), snapshot.RuntimeInstances)
+}
+
+func formatDataPlaneStatus(snapshot node.DataPlaneSnapshot) string {
+	version := nonempty(snapshot.Version)
+	lastError := nonempty(string(snapshot.LastError))
+	return fmt.Sprintf("Data Plane · %s · Xray %s · adapter %s · ready %t · runtimes %d · client %s · server %s · last error %s",
+		nonempty(snapshot.State), version, nonempty(string(snapshot.AdapterState)), snapshot.Ready,
+		snapshot.RuntimeInstances, nonempty(snapshot.ClientState), nonempty(snapshot.ServerState), lastError)
 }
 
 type tab int
@@ -328,6 +357,7 @@ type model struct {
 	settingsDetails             bool
 	settingsScroll              int
 	rolePending                 bool
+	dataPlanePending            bool
 	selectedEvent               int
 	selectedAddress             int
 	selectedAddressValue        string
@@ -766,6 +796,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.addOutput(connectedStyle.Render(roleLabel(msg.role) + " role updated."))
 			m.refresh()
+		}
+		return m, nil
+	case dataPlaneResultMsg:
+		m.dataPlanePending = false
+		m.refresh()
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Data Plane " + msg.operation + " failed: " + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render("Data Plane " + msg.operation + " · " + m.status.DataPlane.State))
 		}
 		return m, nil
 	case networkResultMsg:
@@ -1685,7 +1724,7 @@ func (m *model) submit() tea.Cmd {
 	switch command {
 	case "help":
 		if len(args) > 1 {
-			m.addOutput(errorStyle.Render("Usage: help [invite|connect|session]"))
+			m.addOutput(errorStyle.Render("Usage: help [dataplane|invite|connect|session]"))
 			return nil
 		}
 		topic := ""
@@ -1694,6 +1733,38 @@ func (m *model) submit() tea.Cmd {
 		}
 		for _, helpLine := range commandHelp(topic) {
 			m.addOutput(helpLine)
+		}
+	case "dataplane":
+		if len(args) != 1 || (args[0] != "status" && args[0] != "start" && args[0] != "stop") {
+			m.addOutput(errorStyle.Render("Usage: dataplane status|start|stop"))
+			return nil
+		}
+		operation := args[0]
+		if operation == "status" {
+			m.refresh()
+			m.addOutput(formatDataPlaneStatus(m.status.DataPlane))
+			return nil
+		}
+		controller, ok := m.core.(dataPlaneController)
+		if !ok {
+			m.addOutput(errorStyle.Render("Data Plane lifecycle is unavailable in this network core."))
+			return nil
+		}
+		if m.dataPlanePending {
+			return nil
+		}
+		m.dataPlanePending = true
+		m.addOutput("Data Plane " + operation + "…")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(m.ctx, 20*time.Second)
+			defer cancel()
+			var err error
+			if operation == "start" {
+				err = controller.StartDataPlane(ctx)
+			} else {
+				err = controller.StopDataPlane(ctx)
+			}
+			return dataPlaneResultMsg{operation: operation, err: err}
 		}
 	case "status":
 		if len(args) != 0 {
@@ -1711,6 +1782,7 @@ func (m *model) submit() tea.Cmd {
 		if m.status.Recovery.LastError != "" {
 			m.addOutput("Last recovery error: " + m.status.Recovery.LastError)
 		}
+		m.addOutput(formatDataPlaneStatus(m.status.DataPlane))
 		for _, address := range m.status.ListenAddresses {
 			m.addOutput("Listen: " + address)
 		}
@@ -3573,6 +3645,7 @@ func (m model) renderOverview(width int) []string {
 		"Network  " + reachabilityStyle(m.status.Reachability) + fmt.Sprintf(" · IPv4 %s · IPv6 %s", nonempty(m.status.IPv4Reachability), nonempty(m.status.IPv6Reachability)),
 		recovery,
 		"Relay  " + nonempty(m.status.Relay.ServiceStatus) + fmt.Sprintf(" · %d reservations · %d/%d circuits", m.status.Relay.Reservations, m.status.Relay.Circuits, m.status.Relay.Limits.MaxCircuits),
+		"Data Plane  " + formatDataPlaneShort(m.status.DataPlane),
 		fmt.Sprintf("Routes  %d candidates", len(m.status.Routes)),
 	}
 	if m.status.Recovery.LastError != "" {
@@ -4137,6 +4210,11 @@ func (m model) renderSettings(width int) []string {
 		styleSetting(6, "Deny Russian · "+enabledLabel(external.DenyRussian)+" · Enter toggle"),
 		styleSetting(7, "Port Mapping · "+portMappingLabel(m.settings.PortMappingMode)+" · restart required"),
 		styleSetting(8, "LAN Discovery · "+enabledLabel(m.settings.EnableLANDiscovery)+" · restart required"),
+		headingStyle.Render("DATA PLANE · PROFILE LOCAL"),
+		"  Xray · " + formatDataPlaneShort(m.status.DataPlane),
+		"  Client · " + nonempty(m.status.DataPlane.ClientState) + " · Server · " + nonempty(m.status.DataPlane.ServerState),
+		"  Version · " + nonempty(m.status.DataPlane.Version) + " · Runtime instances · " + strconv.Itoa(m.status.DataPlane.RuntimeInstances),
+		"  Last safe error · " + nonempty(string(m.status.DataPlane.LastError)),
 		mutedStyle.Render("M switches profile · D toggles details · Enter edits selected setting"),
 	}
 	if m.restartPrompt {

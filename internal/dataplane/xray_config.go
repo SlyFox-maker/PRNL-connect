@@ -70,6 +70,7 @@ type xrayConfig struct {
 	Log       xrayLog        `json:"log"`
 	Inbounds  []xrayInbound  `json:"inbounds"`
 	Outbounds []xrayOutbound `json:"outbounds"`
+	Routing   *xrayRouting   `json:"routing,omitempty"`
 }
 
 type xrayLog struct {
@@ -77,11 +78,24 @@ type xrayLog struct {
 }
 
 type xrayInbound struct {
+	Tag            string      `json:"tag,omitempty"`
 	Listen         string      `json:"listen"`
 	Port           int         `json:"port"`
 	Protocol       string      `json:"protocol"`
 	Settings       any         `json:"settings"`
 	StreamSettings *xrayStream `json:"streamSettings,omitempty"`
+}
+
+type xrayRouting struct {
+	Rules []xrayRoutingRule `json:"rules"`
+}
+
+type xrayRoutingRule struct {
+	Type        string   `json:"type"`
+	InboundTag  []string `json:"inboundTag,omitempty"`
+	IP          []string `json:"ip,omitempty"`
+	Port        string   `json:"port,omitempty"`
+	OutboundTag string   `json:"outboundTag"`
 }
 
 type xrayStream struct {
