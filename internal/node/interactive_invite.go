@@ -836,6 +836,10 @@ func (n *Node) interactivePeerChecking(id peer.ID) bool {
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
 	for _, entry := range n.interactiveSessions {
+		// v3 owns its dial worker independently of the displayed session text.
+		if entry.view.PeerID == id.String() && entry.v3 != nil && entry.v3.checksRunning {
+			return true
+		}
 		if entry.view.PeerID == id.String() && entry.view.State == "checking direct candidates" {
 			return true
 		}
@@ -1051,6 +1055,10 @@ func latestCandidateFreshUntil(states ...invite.InteractiveCandidateState) time.
 }
 
 func (n *Node) dialInteractiveAddresses(ctx context.Context, target peer.ID, addresses []ma.Multiaddr, forceDirect bool) error {
+	return n.dialInteractiveAddressesMode(ctx, target, addresses, forceDirect, true)
+}
+
+func (n *Node) dialInteractiveAddressesMode(ctx context.Context, target peer.ID, addresses []ma.Multiaddr, forceDirect, simultaneous bool) error {
 	if len(addresses) == 0 {
 		return errors.New("no fresh approved direct candidates")
 	}
@@ -1063,7 +1071,9 @@ func (n *Node) dialInteractiveAddresses(ctx context.Context, target peer.ID, add
 	if forceDirect {
 		client := n.host.ID().String() < target.String()
 		ctx = network.WithForceDirectDial(ctx, "pornaul interactive invite")
-		ctx = network.WithSimultaneousConnect(ctx, client, "pornaul interactive invite")
+		if simultaneous {
+			ctx = network.WithSimultaneousConnect(ctx, client, "pornaul interactive invite")
+		}
 	}
 	if n.relayDiagnostic && n.testGate != nil && n.testGate.blocked == target && n.testGate.only == "" {
 		n.testGate.setCoordination(target, true)

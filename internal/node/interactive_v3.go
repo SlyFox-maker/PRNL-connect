@@ -975,8 +975,17 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		return
 	}
 	var lastErr error
+	directCtx := ctx
+	if len(relayed) > 0 {
+		// Reserve one dial's time as well as one call for relay fallback.
+		if deadline, ok := ctx.Deadline(); ok {
+			var directCancel context.CancelFunc
+			directCtx, directCancel = context.WithDeadline(ctx, deadline.Add(-interactiveDialTimeout))
+			defer directCancel()
+		}
+	}
 	for len(direct) > 0 {
-		if err := ctx.Err(); err != nil {
+		if err := directCtx.Err(); err != nil {
 			lastErr = err
 			break
 		}
@@ -1000,7 +1009,7 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 			lastErr = errors.New("local network generation changed during v3 checks")
 			break
 		}
-		if entry.v3.dialAttempts >= interactiveV3MaxSessionDialCalls {
+		if !v3DirectDialAvailable(entry.v3.dialAttempts, len(relayed) > 0) {
 			n.interactiveMu.Unlock()
 			lastErr = errors.New("session-wide v3 connectivity check budget exhausted")
 			break
@@ -1011,8 +1020,11 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		entry.view.UpdatedAt = n.wallNow()
 		n.interactiveMu.Unlock()
 		n.emitInteractive("interactive-v3-connectivity-attempt", n.interactiveSession(sessionID), nil)
-		dialCtx, dialCancel := context.WithTimeout(ctx, interactiveDialTimeout)
-		lastErr = n.dialInteractiveAddresses(dialCtx, target, direct, true)
+		dialCtx, dialCancel := context.WithTimeout(directCtx, interactiveDialTimeout)
+		// QUIC's simultaneous server role waits for an incoming handshake.
+		// Alternate with ordinary outbound dialing so the reachable direction
+		// is not determined solely by the lexical ordering of Peer IDs.
+		lastErr = n.dialInteractiveAddressesMode(dialCtx, target, direct, true, attempt%2 == 0)
 		dialCancel()
 		if ctx.Err() == nil && interactiveConnectedness(n.host.Network().Connectedness(target)) {
 			if n.setV3TransportAuthenticated(sessionID, target) {
@@ -1027,10 +1039,10 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		if lastErr == nil {
 			lastErr = errors.New("libp2p dial did not establish an authenticated connection")
 		}
-		if attempt >= interactiveV3MaxSessionDialCalls {
+		if !v3DirectDialAvailable(attempt, len(relayed) > 0) {
 			break
 		}
-		if err := waitInteractive(ctx, time.Second+time.Duration(attempt)*time.Second+time.Duration(attempt%3)*150*time.Millisecond); err != nil {
+		if err := waitInteractive(directCtx, time.Second+time.Duration(attempt)*time.Second+time.Duration(attempt%3)*150*time.Millisecond); err != nil {
 			lastErr = err
 			break
 		}
@@ -1080,7 +1092,27 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 	if lastErr == nil {
 		lastErr = errors.New("bounded v3 connectivity attempts did not establish a transport")
 	}
-	n.finishV3(sessionID, "unreachable", lastErr)
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	waitForInitiator := entry != nil && entry.view.Direction == "responder"
+	n.interactiveMu.Unlock()
+	if waitForInitiator {
+		// Accept is transferred out of band. Exhausting outbound checks must
+		// not revoke that consent before the initiator receives the Accept.
+		// No worker or retry remains: proof is allowed only on an incoming
+		// authenticated connection while this same session is still valid.
+		n.finishV3(sessionID, "waiting for initiator connection", lastErr)
+	} else {
+		n.finishV3(sessionID, "unreachable", lastErr)
+	}
+}
+
+func v3DirectDialAvailable(attempts int, hasRelay bool) bool {
+	limit := interactiveV3MaxSessionDialCalls
+	if hasRelay {
+		limit--
+	}
+	return attempts < limit
 }
 
 func (n *Node) completeInteractiveV3Checks(sessionID string, runID uint64, cancel context.CancelFunc, stopCancel func() bool) {

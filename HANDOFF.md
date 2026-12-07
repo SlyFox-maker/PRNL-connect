@@ -1,5 +1,21 @@
 # PRNL CONNECT Handoff
 
+## Local review: asymmetric genesis fixes (2026-12-07)
+
+- Work is isolated on `fix/asymmetric-genesis`, based on official main
+  `dd15c464bc5693af804ea28807507bbe30efd2a8`, which is also the peeled
+  `connectivity-core-freeze` commit. No Data Plane work was changed.
+- See `docs/asymmetric-genesis-validation.md` for reproduced Recovery/v3
+  exclusion, lexical QUIC role and delayed-Accept proof defects, the bounded
+  direct/relay budget fix, local matrix results, and gateway fixture limits.
+- All `TestInteractiveV3*`, affected gateway tests, and scoped vet passed.
+  Race validation is blocked by missing gcc on Windows; Graphify is unavailable
+  and must be refreshed on Arch. This is not WAN or SNR-CPE-MD2 acceptance.
+- The pre-existing documentation change is preserved in the named stash
+  `Preserve Windows documentation before asymmetric genesis investigation`.
+  Existing untracked diagnostics were not included. Do not merge or push this
+  local review checkpoint without separate acceptance.
+
 ## Current task — Connectivity Core Final Validation & Freeze (2026-12-05)
 
 - The working branch was synchronized from `origin/main`; the validated base was `e3c8040f7e008ffed8c80600baa4428c6bf5906e`. A local final checkpoint was created on `main`; no WAN, SSH, VPS, STUN, merge, push, tag, or release actions were performed.

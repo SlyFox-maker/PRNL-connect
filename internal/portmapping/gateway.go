@@ -422,13 +422,14 @@ func (g *upnpGateway) Remove(ctx context.Context, lease Lease) error {
 	return g.client.DeletePortMappingCtx(ctx, "", lease.ExternalPort, protocol)
 }
 
+type upnpDiscoveryAttempt struct {
+	service string
+	find    func(context.Context) (int, []error, error)
+}
+
 func discoverUPnPGateways(ctx context.Context, internalIP netip.Addr, defaultGateway net.IP) ([]Gateway, string) {
 	var result []Gateway
-	var failures []string
-	attempts := []struct {
-		service string
-		find    func(context.Context) (int, []error, error)
-	}{
+	attempts := []upnpDiscoveryAttempt{
 		{service: "WANIPConnection v2", find: func(ctx context.Context) (int, []error, error) {
 			clients, discoveryErrors, err := internetgateway2.NewWANIPConnection2ClientsCtx(ctx)
 			if err != nil {
@@ -460,8 +461,13 @@ func discoverUPnPGateways(ctx context.Context, internalIP netip.Addr, defaultGat
 			return len(clients), discoveryErrors, nil
 		}},
 	}
+	return runUPnPDiscoveryAttempts(ctx, &result, attempts)
+}
+
+func runUPnPDiscoveryAttempts(ctx context.Context, result *[]Gateway, attempts []upnpDiscoveryAttempt) ([]Gateway, string) {
+	var failures []string
 	for _, attempt := range attempts {
-		if len(result) > 0 {
+		if len(*result) > 0 {
 			break
 		}
 		if err := ctx.Err(); err != nil {
@@ -478,12 +484,12 @@ func discoverUPnPGateways(ctx context.Context, internalIP netip.Addr, defaultGat
 		}
 		if count == 0 && len(discoveryErrors) == 0 {
 			failures = append(failures, attempt.service+" service not discovered")
-		} else if count > 0 && len(result) == 0 {
+		} else if count > 0 && len(*result) == 0 {
 			failures = append(failures, attempt.service+" found, but not on the OS-selected gateway")
 		}
 	}
-	if len(result) > 0 {
-		return result, "compatible service found on the OS-selected gateway"
+	if len(*result) > 0 {
+		return *result, "compatible service found on the OS-selected gateway"
 	}
 	if len(failures) == 0 {
 		return nil, "no compatible UPnP service found on the OS-selected gateway"

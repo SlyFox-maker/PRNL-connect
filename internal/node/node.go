@@ -83,6 +83,8 @@ type Options struct {
 	ExternalSTUN        ExternalSTUNPolicy
 	EnableLANDiscovery  bool
 	ClockSource         networkclock.Source
+	// testConnectionGater adds restrictions for package-local integration tests.
+	testConnectionGater connmgr.ConnectionGater
 }
 
 // Event describes a connection or discovery event for the CLI or a future local API.
@@ -526,6 +528,9 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	var addressGater connmgr.ConnectionGater = recoveryPolicy
 	if testGate != nil {
 		addressGater = recoveryGaterChain{testGate, recoveryPolicy}
+	}
+	if options.testConnectionGater != nil {
+		addressGater = recoveryGaterChain{addressGater, options.testConnectionGater}
 	}
 	hostOptions = append(hostOptions, libp2p.ConnectionGater(addressGater))
 	var hpGate *relayTestGater

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -415,6 +416,9 @@ func TestUPnPDiscoveryAcceptsOnlyOSSelectedDefaultGateway(t *testing.T) {
 		want     bool
 	}{
 		{location: "http://192.168.1.1:1900/root.xml", want: true},
+		{location: "http://192.168.1.1/root.xml", want: true},
+		{location: "https://192.168.1.1:443/root.xml", want: true},
+		{location: "http://[::ffff:192.168.1.1]:1900/root.xml", want: true},
 		{location: "http://192.168.1.2:1900/root.xml", want: false},
 		{location: "http://router.local:1900/root.xml", want: false},
 	} {
@@ -653,4 +657,37 @@ func makePCPMapResponse(request []byte, lifetime uint32, externalPort uint16, ex
 		copy(response[44:60], pcpIPv4MappedAddress(externalIP))
 	}
 	return response
+}
+
+func TestUPnPVersionFallbackAndSharedCancellation(t *testing.T) {
+	for _, cancelFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelFirst), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var gateways []Gateway
+			calls := 0
+			result, reason := runUPnPDiscoveryAttempts(ctx, &gateways, []upnpDiscoveryAttempt{
+				{service: "WANIPConnection v2", find: func(context.Context) (int, []error, error) {
+					calls++
+					if cancelFirst {
+						cancel()
+					}
+					return 0, nil, nil
+				}},
+				{service: "WANIPConnection v1", find: func(context.Context) (int, []error, error) {
+					calls++
+					gateways = append(gateways, &testGateway{protocol: ProtocolUPnP})
+					return 1, nil, nil
+				}},
+				{service: "WANPPPConnection v1", find: func(context.Context) (int, []error, error) { t.Fatal("unnecessary fallback"); return 0, nil, nil }},
+			})
+			if cancelFirst {
+				if calls != 1 || len(result) != 0 || !strings.Contains(reason, "cancelled") {
+					t.Fatalf("cancellation ignored: calls=%d reason=%s", calls, reason)
+				}
+			} else if calls != 2 || len(result) != 1 {
+				t.Fatalf("IGD v1 fallback failed: %d %s", calls, reason)
+			}
+		})
+	}
 }
