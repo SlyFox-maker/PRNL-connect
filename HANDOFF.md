@@ -1,6 +1,15 @@
 # PRNL CONNECT Handoff
 
-## Local stage: Genesis & Endpoint Reuse — Arch validation complete (2026-12-08)
+## Current state: Connectivity Core Freeze r2 integrated (2026-12-08)
+
+- The Connectivity Core was fast-forwarded from `dd15c464bc5693af804ea28807507bbe30efd2a8` through the reviewed checkpoint `13b8e23e1f84d23ce5007c780c58ea2ab6654fb4`. The validation branch remains published at the exact checkpoint.
+- The annotated tag `connectivity-core-freeze-r2` points to `13b8e23e1f84d23ce5007c780c58ea2ab6654fb4`. The original `connectivity-core-freeze` tag is unchanged and still peels to `dd15c464bc5693af804ea28807507bbe30efd2a8`.
+- The Data Plane v0.6.1, v0.6.2 and v0.6.3 branches are published at their preserved checkpoint SHAs. They were not merged into `main` or rebased.
+- See `docs/connectivity-core-integration-r2.md` for the full-diff review, publication refs, content scan, test evidence and remaining limitations. The Arch test matrix is in `docs/peer-assisted-genesis-arch-validation.md`.
+- Local Linux tests, targeted Race Detector checks, full suite, vet and Linux/Windows amd64 cross-builds passed at the exact code checkpoint. Physical Windows runtime is NOT RUN. Peer-Assisted Genesis field trials remain open; WAN validation was not performed.
+- This Git integration is not a public production release. No GitHub Release was created. No WAN or SSH endpoint probe was run; Git fetch/push used the configured origin remote for the authorized ref operations. Stop before Advanced Adaptive NAT Traversal Research.
+
+## Historical checkpoint: Genesis & Endpoint Reuse Arch validation (2026-12-08)
 
 - The validation worktree is `../PRNL Connect-validation-8587790` on local branch
   `validation/peer-assisted-genesis`, based exactly on
@@ -13,12 +22,12 @@
 - Targeted v3, asymmetric Genesis, peer-assisted Genesis/observation, endpoint
   reuse, cancellation/deadline/resource-bound and worker-lifecycle checks pass.
   Linux and Windows amd64 cross-builds pass; physical Windows runtime is NOT RUN.
-- Connectivity Core is ready for integration review, but no merge, push, tag or
-  release was performed. No WAN, SSH or external probe was run. Do not continue
-  Data Plane v0.6 or Advanced Adaptive NAT Traversal Research from this record.
-- Preserve local Data Plane v0.6.1, v0.6.2 and v0.6.3 branch checkpoints, the
-  asymmetric fix branch, all user data and caches. Historical Windows reports
-  below retain the evidence available at their original checkpoints.
+- At this validation checkpoint, integration and publication had not yet been
+  performed; their outcome is recorded in the current section above and in
+  `docs/connectivity-core-integration-r2.md`. No WAN or field probe was run.
+- The Data Plane branch tips, asymmetric fix branch, user data and caches were
+  preserved. Historical Windows reports below retain the evidence available at
+  their original checkpoints.
 
 ## Local review: asymmetric genesis fixes (2026-12-07)
 

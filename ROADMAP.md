@@ -1,19 +1,27 @@
 # Roadmap
 
-## Completed local follow-up: Peer-assisted Genesis & Endpoint Reuse
+## Integrated checkpoint: Connectivity Core Freeze r2
 
-The stage based on `85877904a878b437c2fe49211125e32981b7c21d` has completed its
-Arch Linux validation. Its parent `dd60308f0035a68c5185ffcb468b6b026e66a644`
-remains available as `origin/fix/asymmetric-genesis`. The full evidence record is
-[Peer-assisted Genesis — Arch final validation](docs/peer-assisted-genesis-arch-validation.md);
-the original scope and implementation report remains
-[Peer-assisted Genesis](docs/peer-assisted-genesis.md). Race, Graphify, full
-Direct-budget-to-Relay, v3, peer-assisted, cancellation/deadline/resource-bound,
-and worker-lifecycle checks passed. The Connectivity Core is ready for
-integration review; no merge or push was performed. No WAN/SSH/external probes,
-Data Plane implementation, or Adaptive NAT Traversal research was performed.
+The Genesis and Endpoint Reuse changes were reviewed across the full range from
+`dd15c464bc5693af804ea28807507bbe30efd2a8` through
+`13b8e23e1f84d23ce5007c780c58ea2ab6654fb4`, then fast-forwarded to `main` and
+published with the annotated tag `connectivity-core-freeze-r2`. The previous
+`connectivity-core-freeze` tag remains unchanged. Review and publication details
+are in [Connectivity Core Freeze r2 integration](docs/connectivity-core-integration-r2.md).
 
-No subsequent roadmap stage is authorized by this validation.
+Arch Linux Race, Graphify, full Direct-budget-to-Relay, Interactive v3,
+peer-assisted Genesis, endpoint reuse, cancellation/deadline/resource-bound,
+worker-lifecycle, full suite, vet and Linux/Windows amd64 cross-build checks
+passed at the tagged code checkpoint. Physical Windows runtime is NOT RUN;
+Peer-Assisted Genesis field trials remain open and WAN validation was not
+performed. This is not a public production release.
+
+The v0.6.1, v0.6.2 and v0.6.3 Data Plane checkpoints are published on their
+existing feature branches at the original SHAs. They remain separate from
+`main` and were not rebased. Stop here before Advanced Adaptive NAT Traversal
+Research; the next roadmap stage needs a separate task.
+
+No subsequent roadmap stage is authorized by this integration.
 
 **Connectivity Core Final Validation & Freeze is complete in a local checkpoint on `main`, based on synchronized checkpoint `e3c8040f7e008ffed8c80600baa4428c6bf5906e`.** The freeze is an architecture-stability checkpoint, not a public production release. User-reported physical WAN and Chat outcomes are documented separately from automated and source-review evidence. DCUtR stability, broad NAT/CGNAT coverage, exact-binary Windows lifecycle validation and other items in [Known Issues](docs/known-issues.md) remain release gates.
 
