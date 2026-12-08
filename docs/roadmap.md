@@ -1,6 +1,19 @@
 # Roadmap
 
-**Current stage — v0.5.15 Connectivity Core Feature Freeze.** Accepted v0.5.14.3 is on `main` at `f500190835717fe27818b90d6a213c72f6151e7e`; v0.5.15 is being prepared locally on `feature/connectivity-core-freeze`. This stage records architecture and known issues and runs one final validation cycle. It adds no connectivity feature and does not imply production readiness. See [freeze report](connectivity-core-freeze-v0.5.15.md), [architecture map](architecture/connectivity-core.md), and [known issues](known-issues.md).
+**Current stage — NAT.1 Connectivity Evidence & Peer Intelligence.** Implemented on the isolated `feature/nat-1-connectivity-evidence` branch based on Alternative Connectivity Research checkpoint `832bcc62fb2927463696c9a1d827ccab405794d5`. This stage records bounded, local, peer-specific evidence from the existing Core. It does not change network wire formats, candidate selection, transports, dependencies, or Data Plane checkpoints. See [NAT.1 report](nat-1-connectivity-evidence.md) and [Connectivity Core architecture](architecture/connectivity-core.md).
+
+## NAT.1–NAT.8 connectivity roadmap
+
+NAT.1 is the current authorized stage. Each later stage requires its own authorization; completion of NAT.1 does not start NAT.2.
+
+1. **NAT.1 — Connectivity Evidence & Peer Intelligence:** record bounded per-peer authenticated path history, target-observed endpoints, failure categories and DCUtR tracer outcomes. Preserve existing Registry, Recovery, Control, DHT and candidate ownership.
+2. **NAT.2 — TCP simultaneous-open coverage:** validate pinned go-libp2p DCUtR and socket reuse on Linux and Windows; only consider bounded TCP coordination over the existing authenticated pathway if evidence identifies a specific gap. Retain Relay fallback.
+3. **NAT.3 — Unified adaptive attempt policy:** evaluate per-peer candidates, freshness, budgets and path results inside the single Recovery owner. Cancel stale or losing attempts and keep an independent fallback.
+4. **NAT.4 — Full ICE local experiment:** compare native libp2p WebRTC and a separate ICE/WebRTC adapter in deterministic local fixtures. Continue only if it adds a scenario the current Core does not cover.
+5. **NAT.5 — Optional TCP relay proof:** prototype a consented local WSS/HTTPS relay with end-to-end Peer ID authentication, explicit service authentication, quotas and lifecycle limits.
+6. **NAT.6 — Relay choice and peer-assisted relay:** assess Relay v2 and consenting peer relay pools, keeping transit consent separate from route claims, capabilities and Genesis.
+7. **NAT.7 — Deployment-specific proxy and mapping:** consider PCP Proxy, MASQUE, TURN-TCP or CONNECT only for a documented deployment need with reviewed client/server behavior and no provider discovery probes.
+8. **NAT.8 — Controlled field validation and platform gate:** after separate authorization, run finite consented tests with exact build IDs, transport/path diagnostics, privacy review, and Linux/Windows native evidence. WAN validation remains separately authorized.
 
 ## Forward roadmap
 

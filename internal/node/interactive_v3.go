@@ -975,6 +975,7 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		return
 	}
 	var lastErr error
+	attempted := false
 	directCtx := ctx
 	if len(relayed) > 0 {
 		// Reserve one dial's time as well as one call for relay fallback.
@@ -1024,6 +1025,7 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		// QUIC's simultaneous server role waits for an incoming handshake.
 		// Alternate with ordinary outbound dialing so the reachable direction
 		// is not determined solely by the lexical ordering of Peer IDs.
+		attempted = true
 		lastErr = n.dialInteractiveAddressesMode(dialCtx, target, direct, true, attempt%2 == 0)
 		dialCancel()
 		if ctx.Err() == nil && interactiveConnectedness(n.host.Network().Connectedness(target)) {
@@ -1038,6 +1040,9 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		}
 		if lastErr == nil {
 			lastErr = errors.New("libp2p dial did not establish an authenticated connection")
+		}
+		if ctx.Err() == nil {
+			n.recordConnectivityAttemptFailure(target, "interactive-v3-direct-attempt", "interactive-invite-v3", "", lastErr)
 		}
 		if !v3DirectDialAvailable(attempt, len(relayed) > 0) {
 			break
@@ -1071,6 +1076,7 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		n.interactiveMu.Unlock()
 		if canTry {
 			dialCtx, dialCancel := context.WithTimeout(ctx, interactiveDialTimeout)
+			attempted = true
 			relayErr := n.dialInteractiveAddresses(dialCtx, target, relayed, false)
 			dialCancel()
 			if relayErr == nil && interactiveConnectedness(n.host.Network().Connectedness(target)) && n.setV3TransportAuthenticated(sessionID, target) {
@@ -1082,7 +1088,11 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 				return
 			}
 			if relayErr != nil {
+				n.recordConnectivityAttemptFailure(target, "interactive-v3-relay-attempt", "interactive-invite-v3", "libp2p-relay-v2", relayErr)
 				lastErr = fmt.Errorf("direct candidates failed (%v); relay candidate failed: %w", lastErr, relayErr)
+			} else if !interactiveConnectedness(n.host.Network().Connectedness(target)) {
+				lastErr = errors.New("libp2p Relay dial did not establish an authenticated connection")
+				n.recordConnectivityAttemptFailure(target, "interactive-v3-relay-attempt", "interactive-invite-v3", "libp2p-relay-v2", lastErr)
 			}
 		}
 	}
@@ -1091,6 +1101,9 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 	}
 	if lastErr == nil {
 		lastErr = errors.New("bounded v3 connectivity attempts did not establish a transport")
+	}
+	if attempted && ctx.Err() == nil && n.natProfiler != nil {
+		n.recordConnectivityAttemptFailure(target, "interactive-v3-attempt", "interactive-invite-v3", "", lastErr)
 	}
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]

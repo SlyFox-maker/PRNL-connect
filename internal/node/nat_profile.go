@@ -18,10 +18,15 @@ import (
 )
 
 const (
-	maxNATProfileSamples      = 128
-	maxNATProfileSummary      = 16
-	maxPeerAssistedRejections = 32
-	natProfileSampleTTL       = 10 * time.Minute
+	maxNATProfileSamples          = 128
+	maxNATProfileSummary          = 16
+	maxPeerAssistedRejections     = 32
+	maxPeerConnectivityHistory    = 128
+	maxPeerConnectivityPerPeer    = 8
+	maxPeerConnectivitySummary    = 8
+	maxConnectivityEndpointLength = 512
+	natProfileSampleTTL           = 10 * time.Minute
+	peerConnectivityEvidenceTTL   = 30 * time.Minute
 )
 
 // NATBehaviorProfile is a local, in-memory summary. It is diagnostic metadata
@@ -34,7 +39,35 @@ type NATBehaviorProfile struct {
 	PortMappings       []NATPortMappingEvidence       `json:"port_mappings,omitempty"`
 	CandidateFreshness []CandidateFreshnessDiagnostic `json:"candidate_freshness,omitempty"`
 	PeerAssisted       PeerAssistedProfile            `json:"peer_assisted"`
+	PeerConnectivity   []PeerConnectivityEvidence     `json:"peer_connectivity,omitempty"`
 	EvidenceLimits     []string                       `json:"evidence_limits"`
+}
+
+// PeerConnectivityEvidence is a local observation about one peer and one
+// attempted or authenticated path. Fresh means the evidence is recent and
+// belongs to current generations; it does not mean the path is still live.
+type PeerConnectivityEvidence struct {
+	PeerID                  string    `json:"peer_id"`
+	EvidenceType            string    `json:"evidence_type"`
+	Transport               string    `json:"transport,omitempty"`
+	AddressFamily           string    `json:"address_family,omitempty"`
+	LocalEndpoint           string    `json:"local_endpoint,omitempty"`
+	RemoteEndpoint          string    `json:"remote_endpoint,omitempty"`
+	SocketID                string    `json:"socket_id,omitempty"`
+	SocketGeneration        uint64    `json:"socket_generation,omitempty"`
+	SocketProvenance        string    `json:"socket_provenance,omitempty"`
+	NetworkGeneration       uint64    `json:"network_generation"`
+	Source                  string    `json:"source"`
+	Direction               string    `json:"direction,omitempty"`
+	ObservedAt              time.Time `json:"observed_at"`
+	ExpiresAt               time.Time `json:"expires_at"`
+	Fresh                   bool      `json:"fresh"`
+	Freshness               string    `json:"freshness"`
+	AuthenticatedConnection bool      `json:"authenticated_connection"`
+	ConnectionType          string    `json:"connection_type"`
+	Outcome                 string    `json:"outcome"`
+	DCUtRResult             string    `json:"dcutr_result,omitempty"`
+	FailureReason           string    `json:"failure_reason,omitempty"`
 }
 
 type NATFamilyProfile struct {
@@ -136,24 +169,15 @@ type natMappingSample struct {
 	At                time.Time
 }
 
-type natDirectPath struct {
-	PeerID            string
-	Family            string
-	Transport         string
-	Direction         string
-	NetworkGeneration uint64
-	At                time.Time
-}
-
 type natBehaviorProfiler struct {
-	mu             sync.RWMutex
-	samples        []natMappingSample
-	directPaths    []natDirectPath
-	accepted       uint64
-	rejected       uint64
-	failureCounts  map[string]uint64
-	recentFailures []PeerAssistedFailureDiagnostic
-	updatedAt      time.Time
+	mu               sync.RWMutex
+	samples          []natMappingSample
+	peerConnectivity []PeerConnectivityEvidence
+	accepted         uint64
+	rejected         uint64
+	failureCounts    map[string]uint64
+	recentFailures   []PeerAssistedFailureDiagnostic
+	updatedAt        time.Time
 }
 
 func newNATBehaviorProfiler() *natBehaviorProfiler {
@@ -254,16 +278,36 @@ func isPublicNATEndpoint(endpoint netip.AddrPort) bool {
 	return true
 }
 
-func (p *natBehaviorProfiler) recordDirectConnection(conn network.Conn, generation uint64, at time.Time) {
-	if p == nil || conn == nil || conn.IsClosed() || at.IsZero() || transportFor(conn.RemoteMultiaddr()) == "libp2p-relay-v2" {
+func (p *natBehaviorProfiler) recordAuthenticatedConnection(conn network.Conn, networkGeneration uint64, socketID string, socketGeneration uint64, socketProvenance string, at time.Time) {
+	if p == nil || conn == nil || at.IsZero() {
 		return
 	}
-	local := conn.LocalMultiaddr()
-	family := ""
-	if _, err := local.ValueForProtocol(multiaddr.P_IP4); err == nil {
-		family = "ipv4"
-	} else if _, err := local.ValueForProtocol(multiaddr.P_IP6); err == nil {
-		family = "ipv6"
+	remotePeer, remoteKey := conn.RemotePeer(), conn.RemotePublicKey()
+	if remotePeer == "" || remoteKey == nil {
+		return
+	}
+	derivedPeer, err := peer.IDFromPublicKey(remoteKey)
+	if err != nil || derivedPeer != remotePeer {
+		return
+	}
+	local, remote := conn.LocalMultiaddr(), conn.RemoteMultiaddr()
+	if local == nil || remote == nil {
+		return
+	}
+	localEndpoint, remoteEndpoint := local.String(), remote.String()
+	if len(localEndpoint) > maxConnectivityEndpointLength || len(remoteEndpoint) > maxConnectivityEndpointLength {
+		return
+	}
+	transport := conn.ConnState().Transport
+	if !validEvidenceToken(transport, 64) {
+		transport = strings.TrimPrefix(transportFor(remote), "libp2p-")
+	}
+	if !validEvidenceToken(transport, 64) {
+		transport = ""
+	}
+	family := evidenceAddressFamily(local)
+	if family == "" {
+		family = evidenceAddressFamily(remote)
 	}
 	if family == "" {
 		return
@@ -274,28 +318,172 @@ func (p *natBehaviorProfiler) recordDirectConnection(conn network.Conn, generati
 	} else if conn.Stat().Direction == network.DirOutbound {
 		direction = "outbound"
 	}
-	if direction == "unknown" {
-		return
+	connectionType := "direct"
+	if _, err := remote.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
+		connectionType = "relay"
 	}
-	transport := strings.TrimPrefix(transportFor(conn.RemoteMultiaddr()), "libp2p-")
-	p.mu.Lock()
-	path := natDirectPath{PeerID: conn.RemotePeer().String(), Family: family, Transport: transport, Direction: direction, NetworkGeneration: generation, At: at}
-	replaced := false
-	for index := range p.directPaths {
-		previous := &p.directPaths[index]
-		if previous.PeerID == path.PeerID && previous.Family == path.Family && previous.Transport == path.Transport && previous.Direction == path.Direction && previous.NetworkGeneration == path.NetworkGeneration {
-			*previous = path
-			replaced = true
-			break
+	evidence := PeerConnectivityEvidence{
+		PeerID: remotePeer.String(), EvidenceType: "connection-path", Transport: transport, AddressFamily: family,
+		LocalEndpoint: localEndpoint, RemoteEndpoint: remoteEndpoint, SocketID: socketID, SocketGeneration: socketGeneration,
+		SocketProvenance: boundedEvidenceText(socketProvenance, 64), NetworkGeneration: networkGeneration,
+		Source: "libp2p-connection-event", Direction: direction, ObservedAt: at, AuthenticatedConnection: true,
+		ConnectionType: connectionType, Outcome: "authenticated-connection-success",
+	}
+	if connectionType == "direct" {
+		evidence.DCUtRResult = "not-confirmed"
+	} else {
+		evidence.DCUtRResult = "not-applicable"
+	}
+	p.recordPeerConnectivity(evidence)
+}
+
+func evidenceAddressFamily(address multiaddr.Multiaddr) string {
+	if address == nil {
+		return ""
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_IP4); err == nil {
+		return "ipv4"
+	}
+	if _, err := address.ValueForProtocol(multiaddr.P_IP6); err == nil {
+		return "ipv6"
+	}
+	return ""
+}
+
+func validEvidenceToken(value string, maxLength int) bool {
+	if value == "" || len(value) > maxLength {
+		return false
+	}
+	for _, char := range value {
+		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' || char == '_' || char == '.') {
+			return false
 		}
 	}
-	if !replaced {
-		p.directPaths = append(p.directPaths, path)
+	return true
+}
+
+func boundedEvidenceText(value string, maxLength int) string {
+	if validEvidenceToken(value, maxLength) {
+		return value
 	}
-	if len(p.directPaths) > maxNATProfileSamples {
-		p.directPaths = append([]natDirectPath(nil), p.directPaths[len(p.directPaths)-maxNATProfileSamples:]...)
+	return ""
+}
+
+func (p *natBehaviorProfiler) recordPeerConnectivity(evidence PeerConnectivityEvidence) {
+	if p == nil || evidence.ObservedAt.IsZero() {
+		return
 	}
-	p.updatedAt = at
+	if _, err := peer.Decode(evidence.PeerID); err != nil {
+		return
+	}
+	if !validEvidenceToken(evidence.EvidenceType, 64) || !validEvidenceToken(evidence.Source, 64) || !validEvidenceToken(evidence.Outcome, 64) {
+		return
+	}
+	if len(evidence.LocalEndpoint) > maxConnectivityEndpointLength || len(evidence.RemoteEndpoint) > maxConnectivityEndpointLength {
+		return
+	}
+	evidence.Transport = boundedEvidenceText(evidence.Transport, 64)
+	evidence.SocketID = boundedEvidenceText(evidence.SocketID, 128)
+	evidence.SocketProvenance = boundedEvidenceText(evidence.SocketProvenance, 64)
+	evidence.FailureReason = boundedEvidenceText(evidence.FailureReason, 64)
+	if !validEvidenceToken(evidence.ConnectionType, 16) {
+		evidence.ConnectionType = "unknown"
+	}
+	if evidence.AddressFamily != "ipv4" && evidence.AddressFamily != "ipv6" {
+		evidence.AddressFamily = ""
+	}
+	if evidence.Direction != "inbound" && evidence.Direction != "outbound" {
+		evidence.Direction = ""
+	}
+	evidence.DCUtRResult = boundedEvidenceText(evidence.DCUtRResult, 32)
+	evidence.ExpiresAt = evidence.ObservedAt.Add(peerConnectivityEvidenceTTL)
+	p.mu.Lock()
+	p.appendPeerConnectivityLocked(evidence)
+	p.updatedAt = evidence.ObservedAt
+	p.mu.Unlock()
+}
+
+func (p *natBehaviorProfiler) appendPeerConnectivityLocked(evidence PeerConnectivityEvidence) {
+	peerCount := 0
+	for _, previous := range p.peerConnectivity {
+		if previous.PeerID == evidence.PeerID {
+			peerCount++
+		}
+	}
+	if peerCount >= maxPeerConnectivityPerPeer {
+		for index, previous := range p.peerConnectivity {
+			if previous.PeerID == evidence.PeerID {
+				p.peerConnectivity = append(p.peerConnectivity[:index], p.peerConnectivity[index+1:]...)
+				break
+			}
+		}
+	}
+	if len(p.peerConnectivity) >= maxPeerConnectivityHistory {
+		p.peerConnectivity = append([]PeerConnectivityEvidence(nil), p.peerConnectivity[1:]...)
+	}
+	p.peerConnectivity = append(p.peerConnectivity, evidence)
+}
+
+func (p *natBehaviorProfiler) recordRecoveryFailure(peerID, transport, reason string, networkGeneration uint64, at time.Time) {
+	p.recordFailedAttempt(peerID, "recovery-attempt", "recovery", transport, reason, networkGeneration, at)
+}
+
+func (p *natBehaviorProfiler) recordFailedAttempt(peerID, evidenceType, source, transport, reason string, networkGeneration uint64, at time.Time) {
+	if !validEvidenceToken(reason, 64) {
+		return
+	}
+	p.recordPeerConnectivity(PeerConnectivityEvidence{
+		PeerID: peerID, EvidenceType: evidenceType, Transport: transport, NetworkGeneration: networkGeneration,
+		Source: source, ObservedAt: at, ConnectionType: "unknown", Outcome: "attempt-failed", FailureReason: reason,
+	})
+}
+
+func (p *natBehaviorProfiler) recordDCUtRResult(peerID, event string, networkGeneration uint64, at time.Time) {
+	result, outcome, connectionType, failureReason, ok := dcutrEvidenceResult(event)
+	if !ok {
+		return
+	}
+	p.recordPeerConnectivity(PeerConnectivityEvidence{
+		PeerID: peerID, EvidenceType: "dcutr-tracer", NetworkGeneration: networkGeneration, Source: "libp2p-dcutr-tracer",
+		ObservedAt: at, ConnectionType: connectionType, Outcome: outcome, DCUtRResult: result, FailureReason: failureReason,
+	})
+}
+
+func dcutrEvidenceResult(event string) (result, outcome, connectionType, failureReason string, ok bool) {
+	switch event {
+	case "direct-dial-succeeded":
+		return "not-required", "direct-dial-succeeded", "direct", "", true
+	case "direct-dial-failed":
+		return "fallback-pending", "direct-dial-failed", "unknown", "direct_dial_failed", true
+	case "hole-punch-coordinated":
+		return "coordinated", "dcutr-coordinated", "unknown", "", true
+	case "hole-punch-attempt-started":
+		return "attempt-started", "dcutr-attempt-started", "unknown", "", true
+	case "hole-punch-succeeded":
+		return "succeeded", "dcutr-succeeded", "direct", "", true
+	case "hole-punch-failed":
+		return "failed", "dcutr-failed", "unknown", "dcutr_failed", true
+	case "hole-punch-candidate-unavailable":
+		return "candidate-unavailable", "dcutr-setup-failed", "unknown", "candidate_unavailable", true
+	case "hole-punch-setup-failed":
+		return "setup-failed", "dcutr-setup-failed", "unknown", "setup_failed", true
+	default:
+		return "", "", "", "", false
+	}
+}
+
+func (p *natBehaviorProfiler) clear() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.samples = nil
+	p.peerConnectivity = nil
+	p.accepted = 0
+	p.rejected = 0
+	p.failureCounts = make(map[string]uint64)
+	p.recentFailures = nil
+	p.updatedAt = time.Time{}
 	p.mu.Unlock()
 }
 
@@ -325,12 +513,13 @@ func (p *natBehaviorProfiler) recordPeerAssisted(accepted bool, peerID, stage, r
 	p.updatedAt = at
 }
 
-func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, candidates []coordination.Candidate, interactive []InteractiveCandidateDiagnostic) NATBehaviorProfile {
+func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, candidates []coordination.Candidate, interactive []InteractiveCandidateDiagnostic, currentSocketGenerations ...map[string]uint64) NATBehaviorProfile {
 	result := NATBehaviorProfile{NetworkGeneration: networkGeneration, IPv4: emptyNATFamily("ipv4"), IPv6: emptyNATFamily("ipv6"),
 		EvidenceLimits: []string{
 			"Filtering behavior remains Unknown: passive observations and successful connections cannot distinguish filtering subtypes; no additional probes are sent.",
 			"A mapped endpoint observation is not proof of inbound reachability or a reusable endpoint for another peer.",
-			"Only observations from the current network and UDP socket generations contribute to current classification; prior evidence is retained as history.",
+			"Only observations from the current network and matching transport socket generations contribute to current classification; prior evidence is retained as history.",
+			"Peer connectivity evidence is local, bounded, and expires; freshness is not proof that a path remains live. Only the active Neighbor state represents a live connection.",
 		}}
 	if now.IsZero() {
 		now = time.Now()
@@ -341,20 +530,29 @@ func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, 
 	p.mu.RLock()
 	result.UpdatedAt = p.updatedAt
 	samples := slices.Clone(p.samples)
-	direct := slices.Clone(p.directPaths)
+	peerConnectivity := slices.Clone(p.peerConnectivity)
 	result.PeerAssisted = PeerAssistedProfile{AcceptedCount: p.accepted, RejectedCount: p.rejected,
 		FailureCounts: make(map[string]uint64, len(p.failureCounts)), RecentFailures: slices.Clone(p.recentFailures)}
 	for reason, count := range p.failureCounts {
 		result.PeerAssisted.FailureCounts[reason] = count
 	}
 	p.mu.RUnlock()
+	var activeSocketGenerations map[string]uint64
+	if len(currentSocketGenerations) > 0 {
+		activeSocketGenerations = currentSocketGenerations[0]
+	}
 	for _, sample := range samples {
 		family := &result.IPv6
 		if sample.Family == "ipv4" {
 			family = &result.IPv4
 		}
 		transport := getNATTransport(family, sample.Transport)
-		current := sample.NetworkGeneration == networkGeneration && !sample.At.After(now) && now.Sub(sample.At) <= natProfileSampleTTL
+		socketCurrent := true
+		if sample.SocketID != "" && sample.SocketGeneration != 0 && activeSocketGenerations != nil {
+			currentGeneration, exists := activeSocketGenerations[sample.SocketID]
+			socketCurrent = exists && currentGeneration == sample.SocketGeneration
+		}
+		current := sample.NetworkGeneration == networkGeneration && !sample.At.After(now) && now.Sub(sample.At) <= natProfileSampleTTL && socketCurrent
 		status := "current"
 		if sample.NetworkGeneration != networkGeneration {
 			status = "network-generation-stale"
@@ -362,6 +560,8 @@ func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, 
 			status = "invalid-future-timestamp"
 		} else if now.Sub(sample.At) > natProfileSampleTTL {
 			status = "expired"
+		} else if !socketCurrent {
+			status = "socket-generation-stale"
 		}
 		transport.RecentSamples = append(transport.RecentSamples, NATMappingSampleSummary{Source: sample.Source,
 			Destination: sample.Destination.String(), MappedEndpoint: sample.Mapped.String(), ObservedAt: sample.At,
@@ -376,26 +576,57 @@ func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, 
 			classifyNATTransport(&family.Mapping[i], now)
 		}
 	}
-	for _, item := range direct {
-		if item.NetworkGeneration != networkGeneration {
+	connectivityHistory := make([]PeerConnectivityEvidence, 0, len(peerConnectivity))
+	for _, item := range peerConnectivity {
+		item.Fresh = false
+		item.Freshness = "fresh"
+		item.ExpiresAt = item.ObservedAt.Add(peerConnectivityEvidenceTTL)
+		switch {
+		case item.ObservedAt.IsZero() || item.ObservedAt.After(now):
+			item.Freshness = "invalid-future-timestamp"
+		case now.Sub(item.ObservedAt) > peerConnectivityEvidenceTTL:
+			item.Freshness = "expired"
+		case item.NetworkGeneration != networkGeneration:
+			item.Freshness = "network-generation-stale"
+		case item.SocketID != "" && item.SocketGeneration != 0 && activeSocketGenerations != nil:
+			currentGeneration, exists := activeSocketGenerations[item.SocketID]
+			if !exists || currentGeneration != item.SocketGeneration {
+				item.Freshness = "socket-generation-stale"
+			}
+		}
+		if item.Freshness == "fresh" {
+			item.Fresh = true
+		}
+		connectivityHistory = append(connectivityHistory, item)
+		if !item.Fresh || item.EvidenceType != "connection-path" || !item.AuthenticatedConnection || item.Outcome != "authenticated-connection-success" || item.ConnectionType != "direct" {
 			continue
 		}
 		family := &result.IPv6
-		if item.Family == "ipv4" {
+		if item.AddressFamily == "ipv4" {
 			family = &result.IPv4
 		}
 		if item.Direction == "inbound" {
 			family.InboundDirectSuccesses++
-			if item.At.After(family.LastInboundDirect) {
-				family.LastInboundDirect = item.At
+			if item.ObservedAt.After(family.LastInboundDirect) {
+				family.LastInboundDirect = item.ObservedAt
 			}
-		} else {
+		} else if item.Direction == "outbound" {
 			family.OutboundDirectSuccesses++
-			if item.At.After(family.LastOutboundDirect) {
-				family.LastOutboundDirect = item.At
+			if item.ObservedAt.After(family.LastOutboundDirect) {
+				family.LastOutboundDirect = item.ObservedAt
 			}
 		}
 	}
+	sort.Slice(connectivityHistory, func(i, j int) bool {
+		if connectivityHistory[i].ObservedAt.Equal(connectivityHistory[j].ObservedAt) {
+			return connectivityHistory[i].PeerID < connectivityHistory[j].PeerID
+		}
+		return connectivityHistory[i].ObservedAt.After(connectivityHistory[j].ObservedAt)
+	})
+	if len(connectivityHistory) > maxPeerConnectivitySummary {
+		connectivityHistory = connectivityHistory[:maxPeerConnectivitySummary]
+	}
+	result.PeerConnectivity = connectivityHistory
 	for _, family := range []*NATFamilyProfile{&result.IPv4, &result.IPv6} {
 		family.AsymmetricAccessibility = "unknown"
 		family.AsymmetryEvidence = "Successful inbound/outbound direct connection counts are shown as observations only; failed inbound attempts are not observable here."

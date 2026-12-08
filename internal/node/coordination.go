@@ -256,6 +256,37 @@ func (n *Node) identifySocket(local ma.Multiaddr) (string, uint64) {
 	return "", 0
 }
 
+func (n *Node) connectionSocketEvidence(local ma.Multiaddr) (string, uint64, string) {
+	switch transportFor(local) {
+	case "libp2p-quic-v1":
+		if id, generation := n.identifySocket(local); id != "" && generation != 0 {
+			return id, generation, "shared-quic-udp-listener"
+		}
+	case "libp2p-tcp":
+		if id, generation := n.identifyTCPSocket(local); id != "" && generation != 0 {
+			return id, generation, "tcp-listener"
+		}
+	}
+	if local != nil {
+		return "", 0, "transport-reported-local-endpoint"
+	}
+	return "", 0, "transport-socket-unavailable"
+}
+
+func (n *Node) currentSocketGenerations() map[string]uint64 {
+	result := make(map[string]uint64)
+	if n == nil || n.host == nil {
+		return result
+	}
+	for _, local := range n.host.Network().ListenAddresses() {
+		id, generation, _ := n.connectionSocketEvidence(local)
+		if id != "" && generation != 0 {
+			result[id] = generation
+		}
+	}
+	return result
+}
+
 func (n *Node) coordinationCandidatePolicy() coordination.CandidatePolicy {
 	policy := coordination.CandidatePolicy{
 		AllowLoopback: n.relayDiagnostic || n.stunDiagnostic,

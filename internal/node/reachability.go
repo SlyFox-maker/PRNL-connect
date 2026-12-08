@@ -39,6 +39,8 @@ type ObservedExternalAddress struct {
 	Scope               string
 	Status              string
 	LastObserved        time.Time
+	ExpiresAt           time.Time
+	Fresh               bool
 	Transport           string
 	SocketID            string
 	SocketGeneration    uint64
@@ -272,9 +274,13 @@ func fresh(check reachabilityCheck, now time.Time, generation uint64) bool {
 	return check.networkGeneration == generation && !check.at.IsZero() && !check.at.After(now.Add(time.Minute)) && now.Sub(check.at) <= reachabilityLifetime
 }
 
-func (m *reachabilityManager) snapshot(now time.Time) ReachabilitySnapshot {
+func (m *reachabilityManager) snapshot(now time.Time, currentSocketGenerations ...map[string]uint64) ReachabilitySnapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	var activeSocketGenerations map[string]uint64
+	if len(currentSocketGenerations) > 0 {
+		activeSocketGenerations = currentSocketGenerations[0]
+	}
 	result := ReachabilitySnapshot{NetworkGeneration: m.networkGeneration, Global: "unknown", IPv4: "unknown", IPv6: "unknown", Source: "none"}
 	if fresh(m.global, now, m.networkGeneration) {
 		result.Global = m.global.status
@@ -348,7 +354,18 @@ func (m *reachabilityManager) snapshot(now time.Time) ReachabilitySnapshot {
 		if item.Provenance == "peer-assisted" && now.Sub(item.LastObserved) > peerAssistedObservationLifetime {
 			continue
 		}
-		if item.NetworkGeneration != m.networkGeneration {
+		lifetime := reachabilityLifetime
+		if item.Provenance == "peer-assisted" {
+			lifetime = peerAssistedObservationLifetime
+		}
+		item.ExpiresAt = item.LastObserved.Add(lifetime)
+		socketCurrent := true
+		if item.SocketID != "" && item.SocketGeneration != 0 && activeSocketGenerations != nil {
+			currentGeneration, exists := activeSocketGenerations[item.SocketID]
+			socketCurrent = exists && currentGeneration == item.SocketGeneration
+		}
+		item.Fresh = item.NetworkGeneration == m.networkGeneration && !item.LastObserved.After(now) && now.Sub(item.LastObserved) <= lifetime && socketCurrent
+		if !item.Fresh {
 			item.Status = "stale · unconfirmed"
 		}
 		result.Observed = append(result.Observed, item)

@@ -423,11 +423,11 @@ func (n *Node) acceptPeerAssistedObservationReason(observation control.EndpointO
 	}
 	remoteAddress := conn.RemoteMultiaddr()
 	changed := n.reachability.observeOnSocketWithEvidence(address, conn.RemotePeer(), "libp2p-"+observation.Transport, socketID, socketGeneration,
-		"peer-assisted", remoteAddress.String(), observation.ConnectionDirection, observation.ObservedAt)
+		"peer-assisted", remoteAddress.String(), observation.ConnectionDirection, now)
 	if n.natProfiler != nil {
 		generation := n.reachability.snapshot(now).NetworkGeneration
 		n.natProfiler.recordMapping("peer-assisted", address.String(), remoteAddress.String(), "libp2p-"+observation.Transport,
-			socketID, socketGeneration, generation, observation.ObservedAt)
+			socketID, socketGeneration, generation, now)
 		n.natProfiler.recordPeerAssisted(true, conn.RemotePeer().String(), "local-validation", "", now)
 	}
 	if changed {

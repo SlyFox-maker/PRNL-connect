@@ -1,6 +1,15 @@
 # PRNL CONNECT Handoff
 
-## Current task — Alternative Connectivity and Transport Research (2026-12-08)
+## Current task — NAT.1 Connectivity Evidence & Peer Intelligence (2026-12-08)
+
+- Worktree: `../PRNL Connect-nat1`, local branch `feature/nat-1-connectivity-evidence`, based exactly on Alternative Connectivity Research checkpoint `832bcc62fb2927463696c9a1d827ccab405794d5`.
+- NAT.1 extends the existing local NAT profiler and Reachability observations. It records bounded per-peer authenticated Direct/Relay paths, attributable Recovery/coordination/Interactive v3 failure categories, and stable DCUtR tracer outcomes. Existing Registry address reuse, Control wire protocol, DHT, candidate stores, and the single Recovery worker retain ownership.
+- No transport, wire message, dependency, parallel Host/worker, Data Plane checkpoint, profile, identity, or system setting changed. No WAN, SSH, STUN, gateway, or external probe was run. No merge, push, or release was performed.
+- Implementation and validation details: [`docs/nat-1-connectivity-evidence.md`](docs/nat-1-connectivity-evidence.md). The stage stops before NAT.2; separate authorization is required.
+- Targeted node and local IPC regressions, targeted Race Detector, `go vet -p 1 ./...`, and Linux/Windows amd64 `go build -p 1 ./...` passed. Physical Windows runtime is NOT RUN. The full test suite was not run.
+- Graphify was used first; the new worktree initially had no generated graph. Scoped `--check`, build, `--freshness`, and HTML parser checks passed; 268 inputs are CURRENT. Generated Graphify output remains ignored.
+
+## Previous task — Alternative Connectivity and Transport Research (2026-12-08)
 
 - Research branch: `research/advanced-adaptive-nat-traversal-r2`, based on Connectivity Core R2 `8780d59f8cd737da7152307c0e711894f0b6b827` and adaptive NAT research `14109fe4afa9d63b010c49689547f66dfa63157c`.
 - The documentation-only report is [`docs/alternative-connectivity-transport-research.md`](docs/alternative-connectivity-transport-research.md). It assesses TCP simultaneous open, ICE/WebRTC, peer-reflexive discovery, adaptive checks, HTTP/WSS relays, WebTransport, PCP Proxy, MASQUE, TURN, alternative transports, IPv6, Tor onion services, and peer-assisted forwarding.

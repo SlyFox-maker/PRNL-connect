@@ -637,6 +637,9 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	n.registry = newRegistry(h.ID().String())
 	recoveryPolicy.setRegistry(n.registry)
 	hpMonitor.setReporter(func(kind string, id peer.ID, err error) {
+		if n.natProfiler != nil {
+			n.natProfiler.recordDCUtRResult(id.String(), kind, n.currentNetworkGeneration(time.Now()), time.Now())
+		}
 		n.emit(Event{Kind: kind, PeerID: id, Err: err, Connections: n.ConnectionCount()})
 	})
 	if options.HolePunchLocalTest {
@@ -1064,7 +1067,9 @@ func (n *Node) Snapshot() Snapshot {
 	peerRecords := n.registry.peerSnapshot()
 	neighbors := n.registry.neighborSnapshot()
 	routeEntries := n.routeSummaries(neighbors, time.Now())
-	reachability := n.reachability.snapshot(time.Now())
+	snapshotTime := time.Now()
+	socketGenerations := n.currentSocketGenerations()
+	reachability := n.reachability.snapshot(snapshotTime, socketGenerations)
 	addressStates := make(map[string]AddressReachability, len(reachability.Addresses))
 	for _, entry := range reachability.Addresses {
 		addressStates[entry.Address] = entry
@@ -1102,7 +1107,7 @@ func (n *Node) Snapshot() Snapshot {
 	coordinationSessions := n.coordination.Snapshot()
 	natProfile := NATBehaviorProfile{NetworkGeneration: reachability.NetworkGeneration, IPv4: emptyNATFamily("ipv4"), IPv6: emptyNATFamily("ipv6")}
 	if n.natProfiler != nil {
-		natProfile = n.natProfiler.snapshot(time.Now(), reachability.NetworkGeneration, n.CandidateSnapshot(time.Now()), n.InteractiveCandidateSnapshot(time.Now()))
+		natProfile = n.natProfiler.snapshot(snapshotTime, reachability.NetworkGeneration, n.CandidateSnapshot(snapshotTime), n.InteractiveCandidateSnapshot(snapshotTime), socketGenerations)
 	}
 	portMappingStatus := portmapping.Snapshot{Mode: "disabled", GatewayStatus: "disabled"}
 	if n.portMapping != nil {
@@ -1513,6 +1518,9 @@ func (n *Node) Close() error {
 		if err := n.host.Close(); err != nil {
 			n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close libp2p host: %w", err))
 		}
+		if n.natProfiler != nil {
+			n.natProfiler.clear()
+		}
 	})
 	return n.closeErr
 }
@@ -1524,7 +1532,10 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 	}
 	if kind == "connected" {
 		if n.natProfiler != nil {
-			n.natProfiler.recordDirectConnection(connection, n.reachability.snapshot(time.Now()).NetworkGeneration, time.Now())
+			now := time.Now()
+			socketID, socketGeneration, socketProvenance := n.connectionSocketEvidence(connection.LocalMultiaddr())
+			n.natProfiler.recordAuthenticatedConnection(connection, n.reachability.snapshot(now).NetworkGeneration,
+				socketID, socketGeneration, socketProvenance, now)
 		}
 		// A libp2p connection is identity-authenticated; stop any external
 		// fallback work and let the internal observation mechanisms take over.

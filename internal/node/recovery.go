@@ -666,6 +666,35 @@ func recoveryFailureClass(err error) string {
 	}
 }
 
+func recoveryFailureEvidenceCode(err error) string {
+	classification := strings.ToLower(recoveryFailureClass(err))
+	var code strings.Builder
+	previousSeparator := false
+	for _, char := range classification {
+		switch {
+		case char >= 'a' && char <= 'z', char >= '0' && char <= '9':
+			code.WriteRune(char)
+			previousSeparator = false
+		case !previousSeparator && code.Len() > 0:
+			code.WriteByte('_')
+			previousSeparator = true
+		}
+		if code.Len() >= 64 {
+			break
+		}
+	}
+	return strings.Trim(code.String(), "_")
+}
+
+func (n *Node) recordConnectivityAttemptFailure(id peer.ID, evidenceType, source, transport string, err error) {
+	if n == nil || n.natProfiler == nil || id == "" || err == nil {
+		return
+	}
+	at := time.Now()
+	n.natProfiler.recordFailedAttempt(id.String(), evidenceType, source, transport,
+		recoveryFailureEvidenceCode(err), n.currentNetworkGeneration(at), at)
+}
+
 func (n *Node) recoveryUnavailableReason(now time.Time) (string, string) {
 	records := n.registry.peerSnapshot()
 	if len(records) == 0 {
@@ -821,6 +850,10 @@ func (n *Node) runRecovery() {
 				state.failures++
 				displayedErr := displayError(err)
 				failureClass := recoveryFailureClass(err)
+				if n.natProfiler != nil {
+					observedAt := time.Now()
+					n.natProfiler.recordRecoveryFailure(chosen.id.String(), transport, recoveryFailureEvidenceCode(err), n.currentNetworkGeneration(observedAt), observedAt)
+				}
 				message := fmt.Sprintf("%s: %s", failureClass, displayedErr)
 				changed := message != state.lastErr
 				state.lastErr = message
@@ -894,6 +927,9 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	if n.Connected(target) {
 		return n.liveStrategy(target), n.liveTransport(target), "", nil
 	}
+	if ctx.Err() == nil {
+		n.recordConnectivityAttemptFailure(target, "recovery-direct-attempt", "recovery-direct", "", directErr)
+	}
 	if ctx.Err() != nil {
 		return "direct", "", "", directErr
 	}
@@ -905,6 +941,9 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 		if dialErr := n.connectForRecovery(ctx, target); dialErr == nil || n.Connected(target) {
 			return "dht-peer-routing", n.liveTransport(target), "", nil
 		} else {
+			if ctx.Err() == nil {
+				n.recordConnectivityAttemptFailure(target, "recovery-refreshed-attempt", "recovery-dht-refresh", "", dialErr)
+			}
 			directErr = fmt.Errorf("%w; refreshed DHT address dial failed: %w", directErr, dialErr)
 		}
 	}
@@ -959,6 +998,9 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 		n.cacheCoordinatorRejections(target)
 		if n.Connected(target) {
 			return n.liveStrategy(target), n.liveTransport(target), session.ID, nil
+		}
+		if ctx.Err() == nil {
+			n.recordConnectivityAttemptFailure(target, "coordinated-quic-attempt", "connection-coordination", "quic-v1", coordErr)
 		}
 		return "coordinated-quic", "", session.ID, fmt.Errorf("direct path failed: %w; coordinated QUIC failed: %w", directErr, coordErr)
 	}

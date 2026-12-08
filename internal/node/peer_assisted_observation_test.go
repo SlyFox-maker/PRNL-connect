@@ -72,6 +72,7 @@ func TestPeerAssistedObservationUsesOnlyAuthenticatedDirectPeer(t *testing.T) {
 		peerID   string
 		wantRole string
 	}{{a.host.ID(), a.PeerID(), "private"}, {c.host.ID(), c.PeerID(), "unknown"}}
+	receivedAtByPeer := make(map[string]time.Time)
 	for _, observer := range observers {
 		state := observer.id
 		observerNode := a
@@ -92,6 +93,9 @@ func TestPeerAssistedObservationUsesOnlyAuthenticatedDirectPeer(t *testing.T) {
 		if observation.SubjectPeerID != b.PeerID() || observation.ObserverPeerID != observer.peerID || observation.ConnectionType != "direct" {
 			t.Fatalf("observation identity/path mismatch: %+v", observation)
 		}
+		receivedAt := time.Now()
+		observation.ObservedAt = receivedAt.Add(-time.Second)
+		receivedAtByPeer[observer.peerID] = receivedAt
 		if !b.acceptPeerAssistedObservation(observation, conn) {
 			t.Fatalf("eligible inbound TCP observation was rejected: %+v", observation)
 		}
@@ -102,6 +106,9 @@ func TestPeerAssistedObservationUsesOnlyAuthenticatedDirectPeer(t *testing.T) {
 			seenObservers[item.SourcePeerID] = true
 			if item.Scope != "loopback" || item.NetworkGeneration != b.reachability.snapshot(time.Now()).NetworkGeneration {
 				t.Fatalf("observation scope/generation was misrepresented: %+v", item)
+			}
+			if !item.Fresh || item.ExpiresAt.Sub(item.LastObserved) != peerAssistedObservationLifetime || item.LastObserved.Before(receivedAtByPeer[item.SourcePeerID]) {
+				t.Fatalf("endpoint observation freshness was not anchored to local receipt: %+v", item)
 			}
 		}
 	}

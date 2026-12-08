@@ -1,12 +1,82 @@
 package node
 
 import (
+	"context"
+	crand "crypto/rand"
+	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/coordination"
 )
+
+type natEvidenceTestConn struct {
+	remotePeer peer.ID
+	remoteKey  libcrypto.PubKey
+	local      multiaddr.Multiaddr
+	remote     multiaddr.Multiaddr
+	transport  string
+	direction  network.Direction
+}
+
+func (c natEvidenceTestConn) Close() error                               { return nil }
+func (c natEvidenceTestConn) CloseWithError(network.ConnErrorCode) error { return nil }
+func (c natEvidenceTestConn) LocalPeer() peer.ID                         { return "local-peer" }
+func (c natEvidenceTestConn) RemotePeer() peer.ID                        { return c.remotePeer }
+func (c natEvidenceTestConn) RemotePublicKey() libcrypto.PubKey          { return c.remoteKey }
+func (c natEvidenceTestConn) ConnState() network.ConnectionState {
+	return network.ConnectionState{Transport: c.transport}
+}
+func (c natEvidenceTestConn) LocalMultiaddr() multiaddr.Multiaddr  { return c.local }
+func (c natEvidenceTestConn) RemoteMultiaddr() multiaddr.Multiaddr { return c.remote }
+func (c natEvidenceTestConn) Stat() network.ConnStats {
+	return network.ConnStats{Stats: network.Stats{Direction: c.direction}}
+}
+func (c natEvidenceTestConn) Scope() network.ConnScope                          { return nil }
+func (c natEvidenceTestConn) ID() string                                        { return "test-connection" }
+func (c natEvidenceTestConn) NewStream(context.Context) (network.Stream, error) { return nil, nil }
+func (c natEvidenceTestConn) GetStreams() []network.Stream                      { return nil }
+func (c natEvidenceTestConn) IsClosed() bool                                    { return false }
+func (c natEvidenceTestConn) As(any) bool                                       { return false }
+
+func natEvidenceIdentity(t *testing.T) (peer.ID, libcrypto.PrivKey, libcrypto.PubKey) {
+	t.Helper()
+	privateKey, publicKey, err := libcrypto.GenerateEd25519Key(crand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPublicKey(publicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, privateKey, publicKey
+}
+
+func natEvidenceAddress(t *testing.T, raw string) multiaddr.Multiaddr {
+	t.Helper()
+	address, err := multiaddr.NewMultiaddr(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
+func natEvidenceConnection(t *testing.T, id peer.ID, key libcrypto.PubKey, remote string) natEvidenceTestConn {
+	t.Helper()
+	return natEvidenceTestConn{
+		remotePeer: id, remoteKey: key,
+		local:     natEvidenceAddress(t, "/ip4/192.0.2.10/udp/41000/quic-v1"),
+		remote:    natEvidenceAddress(t, remote),
+		transport: "quic-v1", direction: network.DirOutbound,
+	}
+}
 
 func natTestUDP(ip string, port int) string {
 	return fmt.Sprintf("/ip4/%s/udp/%d", ip, port)
@@ -167,5 +237,200 @@ func TestPeerAssistedControlFailureCodesAreStable(t *testing.T) {
 		if got := peerAssistedControlFailureCode(fmt.Errorf("%s", message)); got != want {
 			t.Errorf("peerAssistedControlFailureCode(%q) = %q, want %q", message, got, want)
 		}
+	}
+}
+
+func TestPeerConnectivityEvidenceIsPeerSpecificAndRequiresAuthenticatedKey(t *testing.T) {
+	peerA, _, keyA := natEvidenceIdentity(t)
+	peerB, _, keyB := natEvidenceIdentity(t)
+	now := time.Now()
+	profiler := newNATBehaviorProfiler()
+	profiler.recordAuthenticatedConnection(natEvidenceConnection(t, peerA,
+		keyA, "/ip4/198.51.100.20/udp/51000/quic-v1/p2p/"+peerA.String()), 3,
+		"shared-udp-0", 1, "shared-quic-udp-listener", now)
+	profiler.recordAuthenticatedConnection(natEvidenceConnection(t, peerB,
+		keyB, "/ip4/198.51.100.30/udp/52000/quic-v1/p2p/"+peerB.String()), 3,
+		"shared-udp-0", 1, "shared-quic-udp-listener", now.Add(time.Second))
+	profiler.recordRecoveryFailure(peerA.String(), "quic-v1", "connection_attempt_timed_out", 3, now.Add(2*time.Second))
+	// A Peer ID/public-key mismatch is rejected even if the caller supplies
+	// plausible connection addresses and transport metadata.
+	profiler.recordAuthenticatedConnection(natEvidenceConnection(t, peerA, keyB,
+		"/ip4/198.51.100.20/udp/51000/quic-v1/p2p/"+peerA.String()), 3,
+		"shared-udp-0", 1, "shared-quic-udp-listener", now.Add(3*time.Second))
+
+	profile := profiler.snapshot(now.Add(4*time.Second), 3, nil, nil, map[string]uint64{"shared-udp-0": 1})
+	byPeer := map[string][]PeerConnectivityEvidence{}
+	for _, evidence := range profile.PeerConnectivity {
+		byPeer[evidence.PeerID] = append(byPeer[evidence.PeerID], evidence)
+	}
+	if len(byPeer[peerA.String()]) != 2 || len(byPeer[peerB.String()]) != 1 {
+		t.Fatalf("peer evidence was mixed or unauthenticated evidence was accepted: %+v", byPeer)
+	}
+	var connected PeerConnectivityEvidence
+	for _, evidence := range byPeer[peerA.String()] {
+		if evidence.EvidenceType == "connection-path" {
+			connected = evidence
+		}
+	}
+	if connected.PeerID != peerA.String() || connected.Transport != "quic-v1" || connected.AddressFamily != "ipv4" ||
+		connected.LocalEndpoint == "" || connected.RemoteEndpoint == "" || connected.SocketID != "shared-udp-0" ||
+		connected.SocketProvenance != "shared-quic-udp-listener" || !connected.AuthenticatedConnection ||
+		connected.ConnectionType != "direct" || connected.Outcome != "authenticated-connection-success" || !connected.Fresh {
+		t.Fatalf("authenticated direct path evidence incomplete: %+v", connected)
+	}
+	for _, evidence := range byPeer[peerA.String()] {
+		if evidence.EvidenceType == "recovery-attempt" && (evidence.FailureReason != "connection_attempt_timed_out" || evidence.RemoteEndpoint != "") {
+			t.Fatalf("aggregate recovery failure was misattributed to an endpoint: %+v", evidence)
+		}
+	}
+}
+
+func TestPeerConnectivityAttemptFailureStoresOnlyPeerBoundCategory(t *testing.T) {
+	remote, _, _ := natEvidenceIdentity(t)
+	profiler := newNATBehaviorProfiler()
+	node := &Node{natProfiler: profiler, reachability: newReachabilityManager()}
+	node.recordConnectivityAttemptFailure(remote, "interactive-v3-attempt", "interactive-invite-v3", "",
+		errors.New("dial to 198.51.100.20:51000 failed with sensitive detail"))
+	profile := profiler.snapshot(time.Now(), 0, nil, nil)
+	if len(profile.PeerConnectivity) != 1 {
+		t.Fatalf("failed attempt evidence missing: %+v", profile.PeerConnectivity)
+	}
+	evidence := profile.PeerConnectivity[0]
+	if evidence.PeerID != remote.String() || evidence.EvidenceType != "interactive-v3-attempt" || evidence.Source != "interactive-invite-v3" ||
+		evidence.Outcome != "attempt-failed" || evidence.FailureReason != "connection_attempt_failed" ||
+		evidence.LocalEndpoint != "" || evidence.RemoteEndpoint != "" || strings.Contains(evidence.FailureReason, "198.51.100.20") {
+		t.Fatalf("attempt evidence leaked or misattributed error details: %+v", evidence)
+	}
+}
+
+func TestPeerConnectivityClassifiesDirectRelayAndDCUtRSeparately(t *testing.T) {
+	target, _, targetKey := natEvidenceIdentity(t)
+	relay, _, _ := natEvidenceIdentity(t)
+	now := time.Now()
+	profiler := newNATBehaviorProfiler()
+	direct := natEvidenceConnection(t, target, targetKey,
+		"/ip4/198.51.100.20/udp/51000/quic-v1/p2p/"+target.String())
+	relayed := natEvidenceConnection(t, target, targetKey,
+		"/ip4/203.0.113.10/tcp/4001/p2p/"+relay.String()+"/p2p-circuit/p2p/"+target.String())
+	profiler.recordAuthenticatedConnection(direct, 5, "shared-udp-0", 1, "shared-quic-udp-listener", now)
+	profiler.recordAuthenticatedConnection(relayed, 5, "shared-udp-0", 1, "shared-quic-udp-listener", now.Add(time.Second))
+	profiler.recordDCUtRResult(target.String(), "direct-dial-succeeded", 5, now.Add(2*time.Second))
+	profiler.recordDCUtRResult(target.String(), "hole-punch-succeeded", 5, now.Add(3*time.Second))
+	profile := profiler.snapshot(now.Add(4*time.Second), 5, nil, nil, map[string]uint64{"shared-udp-0": 1})
+	var sawDirectPath, sawRelayPath, sawOrdinaryDial, sawHolePunch bool
+	for _, evidence := range profile.PeerConnectivity {
+		switch {
+		case evidence.EvidenceType == "connection-path" && evidence.ConnectionType == "direct":
+			sawDirectPath = true
+			if evidence.DCUtRResult != "not-confirmed" {
+				t.Fatalf("ordinary Direct path was misreported as confirmed DCUtR: %+v", evidence)
+			}
+		case evidence.EvidenceType == "connection-path" && evidence.ConnectionType == "relay":
+			sawRelayPath = true
+			if evidence.DCUtRResult != "not-applicable" {
+				t.Fatalf("Relay path was classified as DCUtR: %+v", evidence)
+			}
+		case evidence.EvidenceType == "dcutr-tracer" && evidence.DCUtRResult == "not-required":
+			sawOrdinaryDial = true
+		case evidence.EvidenceType == "dcutr-tracer" && evidence.DCUtRResult == "succeeded" && evidence.Outcome == "dcutr-succeeded":
+			sawHolePunch = true
+		}
+	}
+	if !sawDirectPath || !sawRelayPath || !sawOrdinaryDial || !sawHolePunch {
+		t.Fatalf("Direct/Relay/DCUtR evidence was not kept distinct: %+v", profile.PeerConnectivity)
+	}
+}
+
+func TestPeerConnectivityFreshnessTracksTTLAndNetworkSocketGenerations(t *testing.T) {
+	remote, _, remoteKey := natEvidenceIdentity(t)
+	profiler := newNATBehaviorProfiler()
+	now := time.Now()
+	profiler.recordAuthenticatedConnection(natEvidenceConnection(t, remote, remoteKey,
+		"/ip4/198.51.100.20/udp/51000/quic-v1/p2p/"+remote.String()), 7,
+		"shared-udp-0", 1, "shared-quic-udp-listener", now.Add(-time.Second))
+	caseSnapshot := func(at time.Time, networkGeneration uint64, sockets map[string]uint64) PeerConnectivityEvidence {
+		t.Helper()
+		profile := profiler.snapshot(at, networkGeneration, nil, nil, sockets)
+		if len(profile.PeerConnectivity) != 1 {
+			t.Fatalf("peer evidence missing from snapshot: %+v", profile.PeerConnectivity)
+		}
+		return profile.PeerConnectivity[0]
+	}
+	if evidence := caseSnapshot(now, 7, map[string]uint64{"shared-udp-0": 1}); !evidence.Fresh {
+		t.Fatalf("fresh path marked stale: %+v", evidence)
+	}
+	if evidence := caseSnapshot(now, 8, map[string]uint64{"shared-udp-0": 1}); evidence.Fresh || evidence.Freshness != "network-generation-stale" {
+		t.Fatalf("network change did not stale path evidence: %+v", evidence)
+	}
+	if evidence := caseSnapshot(now, 7, map[string]uint64{"shared-udp-0": 2}); evidence.Fresh || evidence.Freshness != "socket-generation-stale" {
+		t.Fatalf("socket replacement did not stale path evidence: %+v", evidence)
+	}
+	if evidence := caseSnapshot(now.Add(peerConnectivityEvidenceTTL+time.Second), 7, map[string]uint64{"shared-udp-0": 1}); evidence.Fresh || evidence.Freshness != "expired" {
+		t.Fatalf("expired path evidence stayed fresh: %+v", evidence)
+	}
+}
+
+func TestPeerConnectivityEvidenceResourceBoundsAndEviction(t *testing.T) {
+	profiler := newNATBehaviorProfiler()
+	now := time.Now()
+	for index := 0; index < maxPeerConnectivityHistory/maxPeerConnectivityPerPeer+2; index++ {
+		id, _, _ := natEvidenceIdentity(t)
+		for sample := 0; sample < maxPeerConnectivityPerPeer+2; sample++ {
+			profiler.recordRecoveryFailure(id.String(), "", "connection_attempt_timed_out", 1,
+				now.Add(time.Duration(index*20+sample)*time.Millisecond))
+		}
+	}
+	profiler.mu.RLock()
+	counts := make(map[string]int)
+	for _, evidence := range profiler.peerConnectivity {
+		counts[evidence.PeerID]++
+	}
+	stored := len(profiler.peerConnectivity)
+	profiler.mu.RUnlock()
+	if stored > maxPeerConnectivityHistory {
+		t.Fatalf("history exceeded global limit: %d", stored)
+	}
+	for id, count := range counts {
+		if count > maxPeerConnectivityPerPeer {
+			t.Fatalf("peer %s exceeded per-peer limit: %d", id, count)
+		}
+	}
+	profile := profiler.snapshot(now.Add(time.Second), 1, nil, nil)
+	if len(profile.PeerConnectivity) > maxPeerConnectivitySummary {
+		t.Fatalf("diagnostic snapshot exceeded its cap: %d", len(profile.PeerConnectivity))
+	}
+	if recoveryFailureEvidenceCode(fmt.Errorf("connect 198.51.100.20:51000 failed: secret-token")) != "connection_attempt_failed" {
+		t.Fatal("raw error details leaked into evidence failure codes")
+	}
+}
+
+func TestPeerConnectivityConcurrentUpdatesAndCleanup(t *testing.T) {
+	remote, _, _ := natEvidenceIdentity(t)
+	profiler := newNATBehaviorProfiler()
+	now := time.Now()
+	var workers sync.WaitGroup
+	for worker := 0; worker < 16; worker++ {
+		workers.Add(1)
+		go func(worker int) {
+			defer workers.Done()
+			for sample := 0; sample < 16; sample++ {
+				at := now.Add(time.Duration(worker*16+sample) * time.Millisecond)
+				profiler.recordRecoveryFailure(remote.String(), "quic-v1", "connection_attempt_timed_out", 2, at)
+				profiler.recordDCUtRResult(remote.String(), "hole-punch-failed", 2, at.Add(time.Microsecond))
+				_ = profiler.snapshot(at.Add(time.Second), 2, nil, nil)
+			}
+		}(worker)
+	}
+	workers.Wait()
+	profiler.mu.RLock()
+	stored := len(profiler.peerConnectivity)
+	profiler.mu.RUnlock()
+	if stored > maxPeerConnectivityPerPeer {
+		t.Fatalf("concurrent evidence updates exceeded per-peer bound: %d", stored)
+	}
+	profiler.clear()
+	profile := profiler.snapshot(now, 2, nil, nil)
+	if len(profile.PeerConnectivity) != 0 || !profile.UpdatedAt.IsZero() {
+		t.Fatalf("profiler cleanup retained endpoint evidence or timestamps: %+v", profile)
 	}
 }

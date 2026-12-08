@@ -72,6 +72,45 @@ func TestReachabilityUnknownIndependentFamiliesAndExpiry(t *testing.T) {
 	}
 }
 
+func TestPeerReflexiveObservationKeepsObserverProvenanceAndGenerationFreshness(t *testing.T) {
+	_, publicKey, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer, err := peer.IDFromPublicKey(publicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newReachabilityManager()
+	manager.setNetworkGeneration(4)
+	now := time.Now()
+	observed := multiaddr.StringCast("/ip4/198.51.100.20/udp/51000/quic-v1")
+	destination := multiaddr.StringCast("/ip4/203.0.113.10/udp/41000/quic-v1/p2p/" + observer.String())
+	if !manager.observeOnSocketWithEvidence(observed, observer, "libp2p-quic-v1", "shared-udp-0", 2,
+		"peer-assisted", destination.String(), "outbound", now) {
+		t.Fatal("direct target observation was not retained")
+	}
+	current := manager.snapshot(now, map[string]uint64{"shared-udp-0": 2})
+	if len(current.Observed) != 1 {
+		t.Fatalf("target observation missing: %+v", current.Observed)
+	}
+	evidence := current.Observed[0]
+	if evidence.SourcePeerID != observer.String() || evidence.Provenance != "peer-assisted" || evidence.Status != "observed · unconfirmed" ||
+		!evidence.Fresh || evidence.ExpiresAt != now.Add(peerAssistedObservationLifetime) || evidence.Destination != destination.String() {
+		t.Fatalf("target observer, freshness, or path provenance was lost: %+v", evidence)
+	}
+	manager.setNetworkGeneration(5)
+	networkStale := manager.snapshot(now, map[string]uint64{"shared-udp-0": 2})
+	if len(networkStale.Observed) != 1 || networkStale.Observed[0].Fresh || networkStale.Observed[0].Status != "stale · unconfirmed" {
+		t.Fatalf("network generation change did not stale target observation: %+v", networkStale.Observed)
+	}
+	manager.setNetworkGeneration(4)
+	socketStale := manager.snapshot(now, map[string]uint64{"shared-udp-0": 3})
+	if len(socketStale.Observed) != 1 || socketStale.Observed[0].Fresh || socketStale.Observed[0].Status != "stale · unconfirmed" {
+		t.Fatalf("socket generation change did not stale target observation: %+v", socketStale.Observed)
+	}
+}
+
 type staticLibp2pReachability struct {
 	global                 network.Reachability
 	reachable, unreachable []multiaddr.Multiaddr
