@@ -1,16 +1,24 @@
 # PRNL CONNECT Handoff
 
-## Local stage: Peer-assisted Genesis & Endpoint Reuse
+## Local stage: Genesis & Endpoint Reuse — Arch validation complete (2026-12-08)
 
-- Work is on `feature/peer-assisted-genesis`, based on accepted dd60308. Keep
-  the previous asymmetric fix branch, preserved stash and Data Plane work.
-- See `docs/peer-assisted-genesis.md` for the existing-mechanism audit, explicit
-  Connect fallback through authenticated coordinators, bounded observation
-  refresh, reverse-dial handling and test scope. No wire format was added.
-- New tests use temporary config roots and local-only Cores. No WAN, SSH,
-  external probes, user-profile changes, merge, push or release are authorized.
-- Race Detector and Graphify update remain Arch integration gates; preserve
-  the deferred full Direct-budget-to-Relay integration test from dd60308.
+- The validation worktree is `../PRNL Connect-validation-8587790` on local branch
+  `validation/peer-assisted-genesis`, based exactly on
+  `85877904a878b437c2fe49211125e32981b7c21d`. Its parent is
+  `dd60308f0035a68c5185ffcb468b6b026e66a644` on `origin/fix/asymmetric-genesis`;
+  both published refs were fetched and their ancestry verified.
+- See `docs/peer-assisted-genesis-arch-validation.md` for the Arch test matrix,
+  full Direct-budget-to-Relay integration result, Race Detector, final full
+  suite/vet/build results, Graphify status and remaining evidence limits.
+- Targeted v3, asymmetric Genesis, peer-assisted Genesis/observation, endpoint
+  reuse, cancellation/deadline/resource-bound and worker-lifecycle checks pass.
+  Linux and Windows amd64 cross-builds pass; physical Windows runtime is NOT RUN.
+- Connectivity Core is ready for integration review, but no merge, push, tag or
+  release was performed. No WAN, SSH or external probe was run. Do not continue
+  Data Plane v0.6 or Advanced Adaptive NAT Traversal Research from this record.
+- Preserve local Data Plane v0.6.1, v0.6.2 and v0.6.3 branch checkpoints, the
+  asymmetric fix branch, all user data and caches. Historical Windows reports
+  below retain the evidence available at their original checkpoints.
 
 ## Local review: asymmetric genesis fixes (2026-12-07)
 

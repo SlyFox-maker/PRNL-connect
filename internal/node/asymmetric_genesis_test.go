@@ -210,6 +210,206 @@ func TestInteractiveV3LateAcceptAfterResponderDialBudget(t *testing.T) {
 	}
 }
 
+func TestInteractiveV3DirectBudgetFallsBackToRelay(t *testing.T) {
+	setTestConfigRootForGenesis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	relay := relayTestNode(t, Options{Relay: true, DisableHolePunching: true})
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	options := Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"},
+		PortMappingMode: "disabled", RelayDiagnostic: true,
+		ForceRelay: relay.ListenAddresses()[0], RelayOnlyPeer: relay.PeerID(),
+		STUNMode: "disabled", DisableHolePunching: true,
+	}
+	a, err := StartWithOptions(ctx, keyA, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := StartWithOptions(ctx, keyB, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, pair := range []struct {
+		node *Node
+		peer peer.ID
+	}{{a, idB}, {b, idA}} {
+		pair.node.interactiveMu.Lock()
+		pair.node.interactiveSessions["fixture-hold-direct-relay"] = &interactiveSessionEntry{
+			view: invite.InteractiveSession{PeerID: pair.peer.String(), State: "bounded connectivity checks"},
+			v3:   &interactiveV3Session{checksRunning: true},
+		}
+		pair.node.interactiveMu.Unlock()
+	}
+	if err := waitFor(15*time.Second, func() bool {
+		return a.Snapshot().Relay.ForcedAddress != "" && b.Snapshot().Relay.ForcedAddress != ""
+	}); err != nil {
+		t.Fatalf("test relay reservations were not established: %v", err)
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		return a.reachability.snapshot(a.wallNow()).NetworkGeneration > 0 && b.reachability.snapshot(b.wallNow()).NetworkGeneration > 0
+	}); err != nil {
+		t.Fatalf("network monitor did not establish a generation: %v", err)
+	}
+	if a.Connected(idB) || b.Connected(idA) {
+		t.Fatal("test endpoints connected before the Interactive v3 checks")
+	}
+
+	// Sign a diagnostic loopback-only Invite so this test never dials a public
+	// address. The local Relay circuit hint below is injected only into the
+	// worker fixture: v3 correctly rejects private circuit hints in signed data.
+	var direct ma.Multiaddr
+	for _, address := range a.host.Network().ListenAddresses() {
+		if _, err := address.ValueForProtocol(ma.P_TCP); err == nil {
+			direct = address.Encapsulate(ma.StringCast("/p2p/" + idA.String()))
+			break
+		}
+	}
+	if direct == nil {
+		t.Fatal("initiator has no local TCP listener for diagnostic Invite")
+	}
+	generation := a.reachability.snapshot(a.wallNow()).NetworkGeneration
+	controlState := a.control.LocalState()
+	const directObservation = "0102030405060708090a0b0c0d0e0f10"
+	state := invite.InteractiveCandidateStateV3{
+		PeerID: idA.String(), NetworkID: invite.InteractiveNetworkID, AppVersion: controlState.Version,
+		Roles: interactiveSortedCopy(controlState.Roles), Protocols: interactiveSortedCopy(controlState.ControlProtocols),
+		Transports: interactiveSortedCopy(controlState.Transports), Capabilities: interactiveSortedCopy(controlState.Capabilities),
+		ProxyProtocols: interactiveSortedCopy(controlState.ProxyProtocols), Revision: controlState.Revision,
+		NetworkGeneration: generation, Diagnostic: true,
+		Candidates: []invite.InteractiveCandidateV3{{ObservationID: directObservation, Multiaddr: direct.String(), Transport: "tcp", Family: "ipv4",
+			Source: "diagnostic", Claim: "diagnostic-loopback", NetworkGeneration: generation}},
+	}
+	inviteValue, err := invite.NewInteractiveInviteV3(keyA, idB.String(), state)
+	if err != nil {
+		t.Fatalf("create signed diagnostic Invite: %v", err)
+	}
+	inviteURI, err := invite.FormatInteractiveInviteV3URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := a.wallNow()
+	entry := &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: inviteValue.SessionID, ProtocolVersion: invite.InteractiveSessionV3Schema,
+			PeerID: idB.String(), Direction: "initiator", State: "awaiting v3 accept", CandidateCount: len(state.Candidates),
+			IssuedAt: now, ExpiresAt: now.Add(invite.InteractiveSessionV3MaxLifetime), UpdatedAt: now},
+		v3: &interactiveV3Session{invite: &inviteValue, localCandidateState: &state,
+			proofRequests: make(map[string]interactiveV3ProofReplay), seenCandidatePayloads: make(map[string]string)},
+	}
+	a.interactiveMu.Lock()
+	if err := a.initializeV3EntryLocked(entry, now, map[string]time.Duration{directObservation: a.monotonicElapsed() + interactiveCandidateTTL}); err != nil {
+		a.interactiveMu.Unlock()
+		t.Fatalf("initialize initiator session: %v", err)
+	}
+	entry.v3.manualDeadlineElapsed = a.monotonicElapsed() + invite.InteractiveSessionV3ActionLimit
+	a.interactiveSessions[inviteValue.SessionID] = entry
+	if a.interactiveStarted == nil {
+		a.interactiveStarted = make(map[string]time.Duration)
+	}
+	a.interactiveStarted[inviteValue.SessionID] = entry.localExpiryElapsed
+	a.interactiveMu.Unlock()
+	if _, err := b.ImportInteractiveInviteV3(inviteURI); err != nil {
+		t.Fatalf("import signed diagnostic Invite: %v", err)
+	}
+
+	// Use the real Accept creation and transcript path, but hold its automatic
+	// worker start so the local Relay-only fixture can be added to that worker.
+	b.interactiveMu.Lock()
+	b.interactiveSessions[inviteValue.SessionID].v3.checksRunning = true
+	b.interactiveMu.Unlock()
+	acceptURI, _, acceptErr := b.AcceptInteractiveInviteV3(ctx, inviteValue.SessionID)
+	if acceptErr == nil || acceptURI == "" {
+		t.Fatalf("expected only the deliberate worker-start hold, got URI=%t err=%v", acceptURI != "", acceptErr)
+	}
+	b.interactiveMu.Lock()
+	entryB := b.interactiveSessions[inviteValue.SessionID]
+	entryB.v3.checksRunning = false
+	remote := entryB.v3.invite.State
+	relayAddress, err := ma.NewMultiaddr(a.Snapshot().Relay.ForcedAddress)
+	if err != nil {
+		b.interactiveMu.Unlock()
+		t.Fatalf("could not parse local diagnostic Relay reservation (%T)", err)
+	}
+	const relayObservation = "ffffffffffffffffffffffffffffffff"
+	remote.Candidates = append(remote.Candidates, invite.InteractiveCandidateV3{ObservationID: relayObservation,
+		Multiaddr: relayAddress.String(), Transport: "relay-v2", Family: "ipv4", Source: "relay-reservation",
+		Claim: "active-relay-unverified", NetworkGeneration: remote.NetworkGeneration})
+	entryB.candidateExpiryElapsed["v3:"+relayObservation] = b.monotonicElapsed() + interactiveCandidateTTL
+	if entryB.v3.dialAttempts != 0 {
+		b.interactiveMu.Unlock()
+		t.Fatalf("Accept hold unexpectedly consumed dial budget: %d", entryB.v3.dialAttempts)
+	}
+	b.interactiveMu.Unlock()
+
+	directAddresses, relayAddresses := interactiveV3Addresses(remote, idA)
+	if len(directAddresses) != 1 || len(relayAddresses) != 1 {
+		t.Fatalf("worker fixture has %d direct and %d Relay routes, want one each", len(directAddresses), len(relayAddresses))
+	}
+	if b.testGate == nil || b.testGate.allow(idA, directAddresses[0]) || !b.testGate.allow(idA, relayAddresses[0]) {
+		t.Fatal("test gate does not reject direct routes while allowing the local Relay circuit")
+	}
+	drainNodeEvents(b)
+	if err := b.startInteractiveV3Checks(inviteValue.SessionID, remote); err != nil {
+		t.Fatalf("start bounded direct-to-Relay checks: %v", err)
+	}
+	if err := waitFor(30*time.Second, func() bool {
+		return b.connectionType(idA) == "Relayed" && !b.interactiveSession(inviteValue.SessionID).ChecksRunning
+	}); err != nil {
+		view := b.interactiveSession(inviteValue.SessionID)
+		t.Fatalf("direct-budget worker did not finish on Relay: %v state=%q attempts=%d checks_running=%t",
+			err, view.State, view.Attempts, view.ChecksRunning)
+	}
+	directAttempts := 0
+	for _, event := range drainNodeEvents(b) {
+		if event.Kind == "interactive-v3-connectivity-attempt" && event.InteractiveSession != nil && event.InteractiveSession.ID == inviteValue.SessionID {
+			directAttempts++
+		}
+	}
+	if got, want := b.interactiveSession(inviteValue.SessionID).Attempts, interactiveV3MaxSessionDialCalls; got != want {
+		b.interactiveMu.Lock()
+		internalAttempts := b.interactiveSessions[inviteValue.SessionID].v3.dialAttempts
+		b.interactiveMu.Unlock()
+		t.Fatalf("session snapshot counted %d dials, want %d including the reserved Relay call; internal=%d direct_events=%d state=%q",
+			got, want, internalAttempts, directAttempts, b.interactiveSession(inviteValue.SessionID).State)
+	}
+	if want := interactiveV3MaxSessionDialCalls - 1; directAttempts != want {
+		t.Fatalf("worker emitted %d direct-dial attempts before Relay, want %d", directAttempts, want)
+	}
+	if b.connectionCounts(idA).direct != 0 || b.connectionCounts(idA).relayed == 0 {
+		t.Fatalf("expected authenticated Relay-only transport: %+v", b.connectionCounts(idA))
+	}
+
+	if _, err := a.ImportInteractiveAcceptV3(ctx, acceptURI); err != nil {
+		t.Fatalf("import signed Accept after Relay connection: %v", err)
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		return a.interactiveSession(inviteValue.SessionID).State == "session authenticated"
+	}); err != nil {
+		initiator, responder := a.interactiveSession(inviteValue.SessionID), b.interactiveSession(inviteValue.SessionID)
+		t.Fatalf("v3 proof did not complete over the fallback circuit: %v initiator_state=%q responder_state=%q transport=%q/%q",
+			err, initiator.State, responder.State, initiator.Transport, responder.Transport)
+	}
+	for _, current := range []*Node{a, b} {
+		current.interactiveMu.Lock()
+		delete(current.interactiveSessions, "fixture-hold-direct-relay")
+		current.interactiveMu.Unlock()
+	}
+	if err := waitFor(3*time.Second, func() bool { return !b.interactivePeerChecking(idA) }); err != nil {
+		t.Fatalf("test Recovery hold was not released: %v", err)
+	}
+	if err := b.verifyControlAndPing(ctx, idA); err != nil {
+		t.Fatalf("Control/Ping over fallback Relay: %v", err)
+	}
+	message, err := b.SendChat(ctx, idA, "v3 direct-budget Relay fallback ACK")
+	if err != nil || message.Status != "delivered" {
+		t.Fatalf("Chat over fallback Relay: status=%q err=%v", message.Status, err)
+	}
+}
+
 func TestInteractiveV3CancelStopsChecksWithoutRevivingSession(t *testing.T) {
 	setTestConfigRootForGenesis(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

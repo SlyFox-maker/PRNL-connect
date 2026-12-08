@@ -101,3 +101,12 @@ before compilation. Operations were sequential.
   before final integration.
 
 This is a local review checkpoint, not a release or WAN acceptance gate.
+
+## Arch follow-up
+
+The deferred Race Detector, Graphify refresh and full Direct-budget-to-Relay
+integration gates were completed on the descendant checkpoint
+`85877904a878b437c2fe49211125e32981b7c21d`. See
+[`peer-assisted-genesis-arch-validation.md`](peer-assisted-genesis-arch-validation.md)
+for the combined Arch evidence. This follow-up does not add WAN or gateway
+acceptance and does not change the historical Windows results above.

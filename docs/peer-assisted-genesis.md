@@ -105,3 +105,13 @@ run the affected node/coordination lifecycle tests with `-race` on Arch before
 integration. Graphify is absent on Windows: its scope check can run, but graph
 update/freshness must be completed on the supported Arch workspace. Generated
 graphs, binaries and local diagnostics must not be committed.
+
+## Arch follow-up
+
+The deferred Arch Race Detector, Graphify refresh and full
+Direct-budget-to-Relay integration gates are complete on the descendant
+checkpoint `85877904a878b437c2fe49211125e32981b7c21d`. The Linux/Windows
+cross-builds and full-suite results are in
+[`peer-assisted-genesis-arch-validation.md`](peer-assisted-genesis-arch-validation.md).
+The Windows test results in this report remain historical; no physical Windows
+runtime or WAN test was performed during the Arch follow-up.

@@ -1,13 +1,19 @@
 # Roadmap
 
-## Authorized local follow-up: Peer-assisted Genesis & Endpoint Reuse
+## Completed local follow-up: Peer-assisted Genesis & Endpoint Reuse
 
-This stage is isolated from Data Plane development, based on accepted dd60308.
-It extends explicit connection fallback and refreshes existing authenticated
-endpoint observations through the current coordination/Control protocols.
-See [scope and validation](docs/peer-assisted-genesis.md). It is a local review
-checkpoint; WAN acceptance, Race Detector and Graphify freshness on Arch remain
-required before integration. No subsequent roadmap stage is authorized by it.
+The stage based on `85877904a878b437c2fe49211125e32981b7c21d` has completed its
+Arch Linux validation. Its parent `dd60308f0035a68c5185ffcb468b6b026e66a644`
+remains available as `origin/fix/asymmetric-genesis`. The full evidence record is
+[Peer-assisted Genesis — Arch final validation](docs/peer-assisted-genesis-arch-validation.md);
+the original scope and implementation report remains
+[Peer-assisted Genesis](docs/peer-assisted-genesis.md). Race, Graphify, full
+Direct-budget-to-Relay, v3, peer-assisted, cancellation/deadline/resource-bound,
+and worker-lifecycle checks passed. The Connectivity Core is ready for
+integration review; no merge or push was performed. No WAN/SSH/external probes,
+Data Plane implementation, or Adaptive NAT Traversal research was performed.
+
+No subsequent roadmap stage is authorized by this validation.
 
 **Connectivity Core Final Validation & Freeze is complete in a local checkpoint on `main`, based on synchronized checkpoint `e3c8040f7e008ffed8c80600baa4428c6bf5906e`.** The freeze is an architecture-stability checkpoint, not a public production release. User-reported physical WAN and Chat outcomes are documented separately from automated and source-review evidence. DCUtR stability, broad NAT/CGNAT coverage, exact-binary Windows lifecycle validation and other items in [Known Issues](docs/known-issues.md) remain release gates.
 
