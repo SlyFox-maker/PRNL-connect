@@ -2,6 +2,7 @@
 """Dependency-free tests for the sanitized research harness helpers."""
 
 import importlib.util
+import base64
 import json
 import os
 import gzip
@@ -64,6 +65,70 @@ class HarnessHelpersTest(unittest.TestCase):
             harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "external", "arbitrary"], observer)
         with self.assertRaises(harness.HarnessError):
             harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "arbitrary"], observer)
+
+    def test_safe_cli_operation_omits_invite_and_peer_identifiers(self):
+        self.assertEqual(harness.safe_cli_operation(["invite", "accept", "v3", "private-session-id"]),
+                         "invite.accept")
+        self.assertEqual(harness.safe_cli_operation(["ping", "private-peer-id"]), "ping")
+
+    def test_lab_namespace_map_accepts_ix_and_private_listener_addresses_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "namespaces.json"
+            path.write_text(json.dumps({
+                "public": {"pid": os.getpid(), "listen_ip": "8.8.8.8",
+                           "observer_ip": "8.8.8.9", "expected_mapped_ip": "8.8.8.8"},
+                "nat": {"pid": os.getpid(), "listen_ip": "10.64.11.2",
+                        "observer_ip": "8.8.8.8", "expected_mapped_ip": "8.8.8.21"},
+            }), encoding="ascii")
+            path.chmod(0o600)
+            mapping = harness.load_lab_namespace_map({"PRNL_LAB_NAMESPACE_MAP": str(path)})
+            self.assertEqual(mapping["public"]["observer_ip"], "8.8.8.9")
+            self.assertEqual(mapping["nat"]["listen_ip"], "10.64.11.2")
+            value = json.loads(path.read_text(encoding="ascii"))
+            value["public"]["observer_ip"] = "1.1.1.1"
+            path.write_text(json.dumps(value), encoding="ascii")
+            with self.assertRaises(harness.HarnessError):
+                harness.load_lab_namespace_map({"PRNL_LAB_NAMESPACE_MAP": str(path)})
+
+    def test_three_core_coordinator_bootstrap_uses_quic_and_redacts_reservations(self):
+        peer = "test-peer-id"
+        address = harness.bootstrap_quic_address(
+            {"ListeningAddresses": ["/ip4/8.8.8.10/tcp/4001", "/ip4/8.8.8.10/udp/4002/quic-v1"]},
+            peer,
+        )
+        self.assertEqual(address, f"/ip4/8.8.8.10/udp/4002/quic-v1/p2p/{peer}")
+        self.assertEqual(harness.relay_reservation_count({"Relay": {"UsedRelays": ["private-relay-id"]}}), 1)
+
+    def test_candidate_metadata_summary_returns_sources_without_addresses_or_peer_ids(self):
+        private_address = "/ip4/8.8.8.21/udp/51000/quic-v1/p2p/12D3KooWprivate"
+        payload = json.dumps({"state": {"candidates": [{
+            "multiaddr": private_address, "source": "peer-assisted", "transport": "quic-v1", "family": "ipv4"
+        }]}}, separators=(",", ":")).encode("ascii")
+        token = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invite"
+            path.write_text("prnlconnect://session/v3/invite/" + token + "\n", encoding="ascii")
+            summary = harness.token_candidate_summary(path)
+        self.assertEqual(summary["candidate_sources"], {"peer-assisted": 1})
+        self.assertNotIn(private_address, repr(summary))
+        self.assertNotIn("12D3KooWprivate", repr(summary))
+
+    def test_dcutr_evidence_summary_uses_only_allowlisted_failure_category(self):
+        class Stub:
+            def cli(self, profile, args, timeout):
+                self.asserted = (profile, args, timeout)
+                return {"data": {"peer_connectivity": [{
+                    "peer_id": "target-peer", "evidence_type": "dcutr-tracer",
+                    "outcome": "dcutr-failed", "dcutr_result": "failed",
+                    "failure_reason": "dcutr_failed",
+                }, {
+                    "peer_id": "target-peer", "evidence_type": "other",
+                    "outcome": "unrelated", "failure_reason": "secret payload",
+                }]}}
+
+        result = harness.dcutr_evidence_summary(Stub(), "temporary", "target-peer")
+        self.assertEqual(result, [{"outcome": "dcutr-failed", "dcutr_result": "failed",
+                                   "failure_category": "dcutr_failed"}])
 
     def test_python_gzip_fallback_streams_and_roundtrips_binary(self):
         with tempfile.TemporaryDirectory() as directory:

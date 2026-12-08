@@ -1,42 +1,63 @@
 # PRNL Virtual NAT Research Laboratory
 
-LAB.1–LAB.3.1 are isolated development tools. PRNL does not import `lab/`. The Linux backend creates a rootless user/network namespace, a task-owned virtual IX, endpoint namespaces, and optional nftables/conntrack NAPT routers. The outer controller namespace has no default route or host-facing interface. Router default routes terminate at the isolated synthetic IX gateway. The controller does not need host root and does not change the host network namespace, routes, firewall, sysctls, profiles, identities, or Go caches.
+LAB.1–LAB.3.2 are isolated development tools. PRNL does not import `lab/`. The Linux backend creates a rootless user/network namespace, task-owned virtual IX links, endpoint namespaces, and optional nftables/conntrack NAPT routers. The controller has no default route or host-facing interface. Router default routes terminate at the isolated synthetic IX. It does not need host root and does not change the host namespace, routes, firewall, sysctls, user profiles, identities, or Go caches.
 
-The controller uses Python's standard library and reuses `scripts/research_harness.py` for Core process startup and production Automation CLI/profile IPC Invite operations. It never implements an alternate Invite parser or injects candidates. A small launcher scopes only harness-owned Core processes to their assigned network namespace. Public↔Public Core runs and packet/topology checks disable external STUN; temporary profiles and results are task-owned and bounded. The exploratory manual STUN invocation described in the report is an exception and is disclosed there.
+The controller reuses `scripts/research_harness.py` for Core startup and supported Automation CLI/profile IPC Invite operations. It does not implement an alternate semantic Invite validator or inject candidates. `lab/core_launcher.py` scopes harness-owned Core processes to their assigned namespaces. All profiles, identities, IPC endpoints, and results are task-owned temporary state. Core packet experiments require the separately built, ignored `lab/artifacts/pornaul-lab`; its `pornaul_lab` build tag exposes only a manually invoked local observer selected from the isolated IX. Standard `pornaul` does not parse lab flags or select lab providers. External STUN is never enabled automatically.
 
-## LAB.3.1 findings
+## LAB.3.2 findings
+
+The lab-only Core integration uses the existing External STUN CLI action and existing shared QUIC UDP socket. A genuine local RFC 5389 Binding exchange returns the source endpoint observed at an IX observer. Core records its existing `observed-unverified` provenance, socket identity/generation, and network generation; the harness checks the mapped endpoint against its fixture without treating it as reachable proof. The build-tagged provider selector accepts only the injected isolated observer on `8.8.8.0/24:3478`, and the harness rejects provider override, automatic STUN, a non-lab binary, or an observer call without an isolated profile map. No unrestricted IPC command or production provider-catalog edit was added.
+
+The standard-build regression confirms that `-lab-local-stun-provider` is absent from help and rejected if passed. The lab build requires the explicit namespace marker and a distinct parent network-namespace inode. Existing namespace isolation remains a separate guard. The harness allowlist rejects external STUN operations before CLI execution; Python regression tests exercise both the accepted local observer case and rejected external/no-observer cases.
+
+Real Core runs used commit `64a758afffe5eced8e4b4f65592973d765289535`, binary SHA-256 `82dd833385d0718db9ecf7274e14a5ab170c8a8388f10cf695f520f7ece3bd15`, and seed `20261208`. Public↔Public, NAT↔Public in both placements, Double NAT, and a two-router cascade completed pinned and unpinned Interactive v3 over Direct QUIC. Authenticated Peer ID checks, session proof, Control, bidirectional Ping, bidirectional acknowledged Chat, and cleanup passed. Each NAT endpoint had a fresh, actual shared-socket local STUN mapping observation. The nftables/conntrack mapping and filtering model is still **APPROXIMATED**; each topology has one bounded run and no statistical inference is made.
+
+Two NAT participants without coordinator, Relay, or DCUtR each produced a fresh mapped observation, but Direct-only Interactive v3 timed out without an authenticated session. A separate three-Core run connected both NAT participants to an isolated public coordinator/Relay, obtained two Relay v2 reservations, and completed authenticated Interactive v3 over QUIC Relay. Relay reservations remained after DCUtR failed with the tracer category `dcutr_failed`; no direct upgrade was confirmed. The signed Invite contained one `identify` and two `relay-reservation` candidates, and zero `peer-assisted` candidates. Peer-assisted-only exchange therefore remains **NOT_RUN**.
+
+The negative-control route lookup verified `NO_ROUTE`; the Core session itself timed out and emitted no typed `NO_ROUTE` result. Exact EIM/ADM/APDM, EIF/ADF/APDF, port selection, lifetime, and hairpin vectors remain independently verified by the real-UDP emulator only. Those vectors are not transparent Core NAT experiments. Shared-address CGNAT, asymmetric policy, UDP-only blocking, and kernel hairpin remain unsupported.
+
+The full evidence and the standard-runtime incident disclosure are in [`docs/lab-3-2-core-integration.md`](../docs/lab-3-2-core-integration.md). The older LAB.3.1 report preserves its historical findings and six external-provider invocation disclosure.
+
+## LAB.3.1 packet calibration
 
 `python3 -B -m lab.cli calibrate` runs nine independent IPv4 UDP packet-vector tests through a bounded lab-only user-space emulator. Verified vectors cover endpoint-independent, address-dependent and address-and-port-dependent mapping; the corresponding three filtering rules; preserved, sequential and seeded-random port selection; 120 ms mapping expiry/reallocation; hairpin delivery and drop; resource bounds; concurrent updates; and worker shutdown. This emulator is a UDP datagram fixture, not a transparent IP NAT, not a Core adapter, and not a production dependency.
 
 The Linux topology backend separately uses nftables masquerade plus conntrack. `topology-check` confirms task-local wiring and uses a local RFC 5389 Binding observer to report the real UDP source address seen at the isolated IX. The observed endpoint matched the expected synthetic outer address in NAT↔Public (both placements), NAT↔NAT (both outbound observations), Double NAT, and cascaded NAT. This does **not** classify kernel mapping reuse or filtering: kernel NAPT remains **APPROXIMATED**.
 
-PRNL Core experiments behind NAT are **NOT_RUN**. The existing `stun external` command walks the configured external provider catalog and has no local-only observer allowlist through Automation CLI/IPC. Passing an isolated observer candidate directly to Core would bypass the supported authenticated candidate path, so the lab does not do it. A Core NAT run first failed with `stun_failed`; one follow-up confirmed zero accepted observations. No NAT Core result is claimed. The public↔Public pinned and unpinned Interactive Invite v3 baseline passed on R2 and NAT.1, but it is not a NAT baseline.
+At LAB.3.1 the Core-side local-only observer hook had not yet been added; that historical blocker was addressed by the compile-tagged LAB.3.2 test integration above. The six manual External STUN attempts from the older R2 lab investigation remain disclosed in the LAB.3.1 report and are not repeated here.
 
 The strategy catalogue is machine-readable JSON from `python3 -B -m lab.cli scenarios`. It includes Easy, Medium, Hard, Extreme and Nightmare cases, fixed seeds, topology parameters, expected outcomes, and support statuses. Reusing the same topology, seed and conditions reproduces the experiment identifier. The catalogue has no optimizer and never changes PRNL policy.
 
 ## Status meanings
 
+- `PASS`: the bounded assertion or complete Core workflow passed for the stated topology and build.
+- `FAIL`: an instrumented operation returned a verified failure; it is topology-specific evidence, not a general NAT conclusion.
+- `TIMEOUT`: the bounded deadline expired without an authenticated result.
+- `INCONCLUSIVE`: required evidence was incomplete or ambiguous.
+- `NO_ROUTE`: the isolated route lookup verified that no route exists; the Core may separately report `TIMEOUT`.
 - `VERIFIED`: the stated local assertion passed within its named scope. It does not imply a physical-router or WAN result.
 - `APPROXIMATED`: the lab has a useful fixture, but it does not establish the requested behavior exactly.
 - `UNSUPPORTED`: the lab cannot currently construct or exercise that model.
 - `NOT_RUN`: a scenario is possible in principle but was not executed, usually because a prerequisite or safe interface is missing.
 
-A topology may be `VERIFIED` for namespace wiring while its NAT behavior remains `APPROXIMATED` and its Core experiment is `NOT_RUN`.
+A topology may be `VERIFIED` for namespace wiring while its NAT behavior remains `APPROXIMATED` and an individual Core scenario is `TIMEOUT` or `NOT_RUN`.
 
 ## Topology and behavior scope
 
 | Scenario | Topology / packet status | PRNL Core status |
 |---|---|---|
-| Public↔Public | `VERIFIED` isolated IX | `VERIFIED` for pinned/unpinned v3 Direct QUIC only |
-| NAT↔Public, both NAT placements | `VERIFIED` wiring and local STUN source observation; kernel behavior `APPROXIMATED` | `NOT_RUN` (local-only provider selection missing) |
-| NAT↔NAT | `VERIFIED` wiring and both NAT-originated observations; kernel behavior `APPROXIMATED` | `NOT_RUN` |
-| Double / cascaded NAT | `VERIFIED` wiring and outer mapping observation; not CGNAT | `NOT_RUN` |
+| Public↔Public | `VERIFIED` isolated IX | `PASS`, pinned/unpinned v3 Direct QUIC |
+| NAT↔Public, either placement | `VERIFIED` wiring and local STUN source observation; kernel behavior `APPROXIMATED` | `PASS`, pinned/unpinned v3 Direct QUIC; one run per placement |
+| NAT↔NAT, no coordinator or Relay | `VERIFIED` wiring and both mapped observations; kernel behavior `APPROXIMATED` | `TIMEOUT`, Direct-only session not authenticated |
+| NAT↔NAT with third-Core coordinator/Relay | `VERIFIED` isolated three-Core wiring | `PASS` over QUIC Relay; proof, Control, Ping, Chat and cleanup passed; DCUtR `dcutr_failed`; Relay retained |
+| Peer-assisted candidate exchange | No isolated peer-assist-only topology run | `NOT_RUN`; combined Relay Invite had zero `peer-assisted` candidates |
+| Double / cascaded NAT | `VERIFIED` wiring and outer mapping observation; not CGNAT | `PASS` Direct QUIC, one run per topology |
 | EIM/ADM/APDM, EIF/ADF/APDF, port allocation, lifetime, hairpin | `VERIFIED` in UDP emulator packet vectors only | `UNSUPPORTED` as transparent Core topology |
 | Asymmetric, UDP unavailable, shared CGNAT | `UNSUPPORTED` | `UNSUPPORTED` |
-| Latency/loss | `VERIFIED` qdisc installation with bounded parameters and seed; loss rate is not independently estimated | `NOT_RUN` |
-| IPv6 unavailable | `VERIFIED` endpoints have IPv6 disabled and no global IPv6 address/default route | `NOT_RUN` |
-| Port mapping disabled | Core startup snapshot was `disabled` in paired baselines | `VERIFIED` startup policy; router mapping capability not tested |
-| Negative control | `VERIFIED` route lookup reports `NO_ROUTE` | R2 v3 attempt returned `TIMEOUT` with unknown failure category; Core did not emit typed `NO_ROUTE` |
+| Latency/loss | `VERIFIED` qdisc installation with bounded parameters and seed; loss rate is not independently estimated | `NOT_RUN` for the Core matrix |
+| IPv6 unavailable | `VERIFIED` endpoints have IPv6 disabled and no global IPv6 address/default route | `NOT_RUN` for Core connectivity |
+| Port mapping disabled | Core startup snapshot was `disabled` in paired runs | Startup policy `VERIFIED`; router mapping capability not tested |
+| Negative control | Route lookup `NO_ROUTE` | Core session `TIMEOUT`; no typed Core `NO_ROUTE` result |
 
 Hairpin, short-lifetime, mapping/filtering and port-allocation verification here does not assert RFC 4787 conformance. In particular, the 120 ms lifetime is a deliberately short test fixture. See [RFC 4787](https://datatracker.ietf.org/doc/html/rfc4787) for UDP NAT behavioral requirements.
 
@@ -57,20 +78,20 @@ python3 -B -m lab.cli topology-check --topology latency-loss --delay-ms 50 --los
 python3 -B -m lab.cli topology-check --topology no-route --seed 20261208
 ```
 
-A real-Core run is currently supported only for the isolated public↔Public fixture:
+A real-Core run requires the ignored lab binary. NAT↔NAT with a third isolated coordinator/Relay is also available:
 
 ```sh
 python3 -B -m lab.cli run \
-  --topology public-public \
-  --binary /var/tmp/prnl-lab-build/pornaul \
-  --commit 8780d59f8cd737da7152307c0e711894f0b6b827 \
+  --topology nat-nat --coordinator-relay \
+  --binary lab/artifacts/pornaul-lab \
+  --commit 64a758afffe5eced8e4b4f65592973d765289535 \
   --seed 20261208 \
-  --results /var/tmp/prnl-lab-results/r2.jsonl
+  --results /var/tmp/prnl-lab-results/nat-nat-relay.jsonl
 ```
 
-This checks two clean temporary profiles, authenticated expected Peer IDs and session proof, Direct path and transport, Control, bidirectional Ping, Chat acknowledgements, and cleanup. It does not exercise a coordinator, a third cold peer, Relay v2, DCUtR, or Relay-preserving fallback. The current harness reports those as unsupported/not run rather than inferring behavior.
+The command checks three clean temporary profiles, the coordinator's Relay service, both authenticated bootstrap connections, both Relay reservations, and the supported signed Invite/Accept flow. It records candidate source counts only; the summary is non-authoritative and never changes candidates or connection decisions. The fixture runs DCUtR, then checks Relay retention and the ordinary application protocols. It requires `nat-nat`; other topologies are rejected.
 
-The backend requires Linux, Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, and `ping`. Rootless user/network namespaces must be permitted. It refuses intensive work below 5 GiB free task temporary space or 1 GiB available RAM; concurrency limits are two Core processes and ten namespaces. It never escalates privilege or changes system settings.
+The backend requires Linux, Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, and `ping`. Rootless user/network namespaces must be permitted. It refuses intensive work below 5 GiB free task temporary space or 1 GiB available RAM; the harness supports at most three concurrent Core processes and the backend ten namespaces. It never escalates privilege or changes system settings.
 
 ## NATlab and Patchbay references
 
@@ -80,4 +101,4 @@ The backend requires Linux, Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, a
 
 ## Boundaries
 
-No WAN, SSH, gateway probe, scan, or host-facing network path is part of this lab. Six exploratory R2 NAT harness attempts invoked manual External STUN before its provider-catalog behavior was recognized; the isolated topology had no uplink, the runs failed, and the attempts stopped after tracing that behavior. This crossed the task's External STUN restriction as an action, although the namespace could not reach an external provider. See the disclosure in [the LAB.3.1 evidence report](../docs/lab-3-1-advanced-nat-lab.md). No Data Plane work or NAT.2 starts here. Production Core, dependencies, transport policy and candidate schemas are unchanged. LAB.4–LAB.7 remain future stages, even though the scenario catalogue describes them.
+The intended experiments used no WAN, SSH, external STUN, gateway probe, scan, or host-facing path. The six exploratory R2 External STUN attempts from LAB.3.1 remain disclosed in [that report](../docs/lab-3-1-advanced-nat-lab.md). During LAB.3.2, a regression command accidentally launched the standard binary briefly outside the isolated namespace. It did not issue `stun external`; it was stopped, but generic Core network activity cannot be ruled out. That invocation created repository-local default identity/lock/registry files, which were preserved and not read or removed. Full details are in the [LAB.3.2 report](../docs/lab-3-2-core-integration.md). No standard runtime policy, dependency, or candidate schema changed; lab hooks are compile-tagged. No Data Plane work or NAT.2 starts here. LAB.4–LAB.7 remain future stages and are not authorized by this checkpoint.

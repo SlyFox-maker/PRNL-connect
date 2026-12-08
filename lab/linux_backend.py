@@ -50,7 +50,7 @@ def resource_summary(path: Path = TASK_TEMP_ROOT) -> dict[str, Any]:
         "memory_available_bytes": available_bytes,
         "logical_cpu_count": os.cpu_count() or 1,
         "load_average": load,
-        "max_parallel_cores": 2,
+        "max_parallel_cores": 3,
         "max_namespaces": MAX_NAMESPACES,
     }
 
@@ -416,8 +416,9 @@ table inet prnl_lab_filter {
                 continue
             self._start_local_stun_observer(endpoint, bind_ip, 3478)
 
-    def namespace_map(self, path: Path, profiles: list[tuple[str, str]], *, enable_stun: bool = True) -> None:
-        if len(profiles) > 4:
+    def namespace_map(self, path: Path, profiles: list[tuple[str, str]], *, enable_stun: bool = True,
+                      stun_endpoints: set[str] | None = None) -> None:
+        if len(profiles) > 6:
             raise LabError("profile-to-namespace map exceeds the lab limit", "profile_limit")
         mapping = {}
         for profile, endpoint in profiles:
@@ -427,7 +428,7 @@ table inet prnl_lab_filter {
                 "pid": self.holders[endpoint].pid,
                 "listen_ip": self.endpoint_ips[endpoint],
             }
-            if enable_stun:
+            if enable_stun and (stun_endpoints is None or endpoint in stun_endpoints):
                 target = "peer-b" if endpoint == "peer-a" else "peer-a"
                 item["observer_ip"] = self.endpoint_public_ips[target]
                 item["expected_mapped_ip"] = self.endpoint_public_ips[endpoint]

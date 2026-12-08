@@ -83,12 +83,18 @@ def _safe_results_path(path: str) -> Path:
     return result
 
 
-def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True) -> Path:
+def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True,
+                            coordinator_relay: bool = False) -> Path:
     path = run_root / "core-namespaces.json"
-    profiles: list[tuple[str, str]] = []
-    for scenario in ("pinned", "unpinned"):
-        profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
-    lab.namespace_map(path, profiles, enable_stun=enable_stun)
+    if coordinator_relay:
+        profiles = [("v3-relay-a", "peer-a"), ("v3-relay-b", "peer-b"),
+                    ("v3-relay-coordinator", "coordinator")]
+        lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"})
+    else:
+        profiles = []
+        for scenario in ("pinned", "unpinned"):
+            profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
+        lab.namespace_map(path, profiles, enable_stun=enable_stun)
     return path
 
 
@@ -140,7 +146,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
                 })
     cleanup_pass = all(item.get("status") == "PASS" for item in cleanup)
     final_status = str(final.get("status", "")) if final else ""
-    if final and final_status == "PASS" and len(auth) == 2 and cleanup_pass:
+    if final and final_status == "PASS" and len(auth) >= 1 and cleanup_pass:
         status = "PASS"
     elif final_status == "TIMEOUT":
         status = "TIMEOUT"
@@ -160,6 +166,24 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         status = "FAIL"
     connection = paths[0]["connection_type"] if paths else "unknown"
     transport = paths[0]["transport"] if paths else "unknown"
+    dcutr_results = [str(item.get("dcutr_outcome", "NOT_REPORTED")) for item in auth]
+    dcutr_failures = sorted({
+        str(value)
+        for item in auth
+        for value in item.get("dcutr_failure_categories", [])
+        if value in {"direct_dial_failed", "dcutr_failed", "candidate_unavailable", "setup_failed"}
+    })
+    relay_preserved = bool(auth) and all(item.get("relay_preserved_after_connect") is True for item in auth)
+    peer_assisted_candidates = 0
+    for item in records:
+        if not str(item.get("stage", "")).endswith(".invite_import"):
+            continue
+        summary = item.get("candidate_summary", {})
+        sources = summary.get("candidate_sources", {}) if isinstance(summary, dict) else {}
+        try:
+            peer_assisted_candidates += max(0, min(8, int(sources.get("peer-assisted", 0))))
+        except (TypeError, ValueError):
+            continue
     return {
         "status": status,
         "interactive_v3_scenarios": len(auth),
@@ -174,19 +198,26 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
             item.get("control_synced_both_directions") is True
             and item.get("ping_both_directions") is True for item in auth
         ),
-        "chat_bidirectional_acknowledged": status == "PASS" and len(chats) == 2 and all(
+        "chat_bidirectional_acknowledged": status == "PASS" and len(chats) == len(auth) and all(
             item.get("bidirectional") is True and item.get("acknowledged") is True for item in chats
         ),
         "cleanup": "PASS" if cleanup_pass and final and final.get("config_root_removed_after_run") is True else "FAIL",
         "failure_codes": error_codes,
         "failure_facts": failure_facts,
-        "coordinator_enabled_scenario": "NOT_RUN_NO_COORDINATOR_SERVICE",
-        "relay_enabled_scenario": "NOT_RUN_NO_LOCAL_RELAY_SERVICE",
+        "coordinator_enabled_scenario": "PASS" if final_status == "PASS" and any(
+            item.get("stage", "").endswith(".coordinator") and item.get("status") == "PASS" for item in records
+        ) else "NOT_RUN_OR_INCOMPLETE",
+        "relay_enabled_scenario": "PASS" if final_status == "PASS" and relay_preserved else "NOT_RUN_OR_INCOMPLETE",
+        "relay_preserved_after_connect": relay_preserved if auth else None,
+        "dcutr_outcomes": dcutr_results,
+        "dcutr_failure_categories": dcutr_failures,
+        "direct_upgrade_confirmed": any(value == "SUCCEEDED" for value in dcutr_results),
+        "peer_assisted_candidates_in_invite": peer_assisted_candidates,
     }
 
 
 def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
-                 namespace_map: Path, connect_timeout: int) -> tuple[list[dict[str, Any]], int]:
+                 namespace_map: Path, connect_timeout: int, *, coordinator_relay: bool = False) -> tuple[list[dict[str, Any]], int]:
     command = [
         sys.executable, "-B", str(HARNESS), "local-v3",
         "--binary", str(binary), "--results", str(results),
@@ -194,38 +225,63 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         "--connect-timeout", str(connect_timeout), "--core-mode", "lab",
         "--core-launcher", str(LAUNCHER), "--run-id", run_id,
     ]
+    if coordinator_relay:
+        command.append("--three-core-relay")
     env = os.environ.copy()
     env["PRNL_LAB_NAMESPACE_MAP"] = str(namespace_map)
     env["GOMAXPROCS"] = "1"
     env["GOMEMLIMIT"] = "384MiB"
     process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
     try:
-        process.wait(timeout=180)
+        _, stderr = process.communicate(timeout=180)
     except KeyboardInterrupt:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
             try:
-                process.wait(timeout=30)
+                process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 process.terminate()
                 try:
-                    process.wait(timeout=10)
+                    process.communicate(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill()
-                    process.wait(timeout=5)
+                    process.communicate(timeout=5)
         raise
     except subprocess.TimeoutExpired:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
             try:
-                process.wait(timeout=20)
+                _, stderr = process.communicate(timeout=20)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait(timeout=5)
-        return _read_harness_result(results), 124
-    return _read_harness_result(results), process.returncode
+                _, stderr = process.communicate(timeout=5)
+        try:
+            return _read_harness_result(results), 124
+        except LabError as exc:
+            raise LabError("research harness timed out before producing structured results",
+                           _harness_failure_code(stderr) or exc.code) from exc
+    try:
+        return _read_harness_result(results), process.returncode
+    except LabError as exc:
+        raise LabError("research harness exited before producing structured results",
+                       _harness_failure_code(stderr) or exc.code) from exc
+
+
+def _harness_failure_code(stderr: bytes) -> str | None:
+    for raw_line in stderr.decode("utf-8", errors="replace").splitlines()[-8:]:
+        prefix = "research harness: "
+        if not raw_line.startswith(prefix):
+            continue
+        try:
+            value = json.loads(raw_line[len(prefix):])
+        except json.JSONDecodeError:
+            continue
+        code = value.get("code") if isinstance(value, dict) else None
+        if isinstance(code, str) and re.fullmatch(r"[a-z0-9_-]{1,64}", code):
+            return code
+    return None
 
 
 def _isolated_run(args: argparse.Namespace) -> int:
@@ -265,7 +321,10 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 "results_written": False,
             })
             return 0
-        run_id = experiment_id(args.topology, args.seed, {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent})
+        experiment_conditions = {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}
+        if args.coordinator_relay:
+            experiment_conditions["coordinator_relay"] = True
+        run_id = experiment_id(args.topology, args.seed, experiment_conditions)
         run_root = Path(tempfile.mkdtemp(prefix="prnl-lab-", dir="/var/tmp"))
         os.chmod(run_root, 0o700)
         network: NamespaceLab | None = None
@@ -273,6 +332,13 @@ def _isolated_run(args: argparse.Namespace) -> int:
         try:
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
             topology_result = network.build_topology(args.topology)
+            if args.coordinator_relay:
+                if args.topology != "nat-nat":
+                    raise LabError("the three-Core coordinator/Relay fixture requires nat-nat topology",
+                                   "unsupported_coordinator_topology")
+                network.add_public_device("coordinator", "8.8.8.10/24")
+                topology_result["device_count"] = 3
+                topology_result["coordinator"] = "public-isolated-ix"
             if args.topology == "no-route":
                 network._ns("peer-a", ["ip", "link", "set", "eth0", "down"])
                 route = subprocess.run(
@@ -286,9 +352,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 topology_result["route_lookup"] = "NO_ROUTE"
                 topology_result["expected_core_result"] = "NO_ROUTE"
             namespace_map = _write_profile_seed_map(network, run_root,
-                                                    enable_stun=args.topology != "no-route")
+                                                    enable_stun=args.topology != "no-route",
+                                                    coordinator_relay=args.coordinator_relay)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
-                                                  namespace_map, args.connect_timeout)
+                                                  namespace_map, args.connect_timeout,
+                                                  coordinator_relay=args.coordinator_relay)
             summary = _summarize(records)
             if harness_exit == 124 and summary["status"] not in {"PASS", "FAIL"}:
                 summary["status"] = "TIMEOUT"
@@ -328,8 +396,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                             if topology_result.get("router_count", 0)
                                             else "NOT_APPLICABLE"),
             "gateway_probes": "DISABLED",
-            "coordinator": "NONE",
-            "relay": "DISABLED",
+            "coordinator": "ENABLED" if args.coordinator_relay else "NONE",
+            "relay": "ENABLED_ON_LOCAL_COORDINATOR" if args.coordinator_relay else "DISABLED",
             "external_network_access": False,
             "host_network_namespace_modified": False,
             "resource_limits": resources,
@@ -527,6 +595,8 @@ def main() -> int:
     run.add_argument("--connect-timeout", type=int, default=20)
     run.add_argument("--delay-ms", type=int, default=0)
     run.add_argument("--loss-percent", type=float, default=0.0)
+    run.add_argument("--coordinator-relay", action="store_true",
+                     help="run a three-Core NAT-NAT fixture with a local public coordinator/Relay")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())

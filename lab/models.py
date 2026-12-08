@@ -14,11 +14,10 @@ NOT_RUN = "NOT_RUN"
 # Compatibility alias for older lab callers. New capability output uses VERIFIED.
 SUPPORTED = VERIFIED
 
-CORE_NAT_BLOCKER = (
-    "Current Core Automation CLI has no local-only External STUN provider allowlist. "
-    "The manual External STUN action iterates the built-in provider catalog, so the lab "
-    "cannot obtain a fresh packet-derived candidate without invoking non-lab providers. "
-    "Candidate injection is forbidden; no NAT Core result is claimed."
+CORE_NAT_SCOPE = (
+    "The pornaul-lab build selects only the configured isolated observer for an explicit manual request. "
+    "Linux nftables/conntrack is a stateful NAPT approximation; exact mapping/filtering tuple combinations "
+    "remain verified only by the independent UDP emulator."
 )
 
 
@@ -40,23 +39,28 @@ TOPOLOGIES = {
     item.name: item
     for item in (
         Topology("public-public", "Two public-style devices on an isolated virtual IX.",
-                 core_experiment=VERIFIED, core_attempt=VERIFIED, topology_setup=VERIFIED,
-                 reason="Two-Core pinned and unpinned Interactive Invite v3 completed locally; this is not a NAT test."),
+                 core_experiment="PASS", core_attempt="PASS", topology_setup=VERIFIED,
+                 reason="Two-Core pinned and unpinned Interactive Invite v3 completed locally; Direct QUIC, proof, Control, Ping, Chat and cleanup passed."),
         Topology("nat-public", "One device behind a stateful Linux nftables/conntrack NAPT router.",
-                 nat_layers_a=1, topology_setup=VERIFIED, packet_model=APPROXIMATED,
-                 reason=CORE_NAT_BLOCKER),
+                 nat_layers_a=1, core_experiment="PASS", core_attempt="PASS",
+                 topology_setup=VERIFIED, packet_model=APPROXIMATED,
+                 reason="One seeded two-Core run passed Direct QUIC, proof, Control, bidirectional Ping/Chat and cleanup after a real local STUN mapping observation; kernel mapping/filtering remains approximate."),
         Topology("public-nat", "NAT↔Public with the NAT endpoint assigned to the second peer.",
-                 nat_layers_b=1, topology_setup=VERIFIED, packet_model=APPROXIMATED,
-                 reason=CORE_NAT_BLOCKER),
+                 nat_layers_b=1, core_experiment="PASS", core_attempt="PASS",
+                 topology_setup=VERIFIED, packet_model=APPROXIMATED,
+                 reason="One seeded two-Core run passed Direct QUIC, proof, Control, bidirectional Ping/Chat and cleanup after a real local STUN mapping observation; kernel mapping/filtering remains approximate."),
         Topology("nat-nat", "Two devices behind independent stateful Linux NAPT routers.",
-                 nat_layers_a=1, nat_layers_b=1, topology_setup=VERIFIED, packet_model=APPROXIMATED,
-                 reason=CORE_NAT_BLOCKER),
+                 nat_layers_a=1, nat_layers_b=1, core_experiment="PASS", core_attempt="TIMEOUT",
+                 topology_setup=VERIFIED, packet_model=APPROXIMATED,
+                 reason="Direct-only cold-genesis without Relay/DCUtR timed out. A separate three-Core fixture authenticated both NAT participants to an isolated coordinator, established Relay v2 reservations and completed Interactive v3 over QUIC Relay; exact NAT model remains approximate."),
         Topology("double-nat", "One device behind two stateful Linux NAPT router layers.",
-                 nat_layers_a=2, topology_setup=VERIFIED, packet_model=APPROXIMATED,
-                 reason=CORE_NAT_BLOCKER),
+                 nat_layers_a=2, core_experiment="PASS", core_attempt="PASS",
+                 topology_setup=VERIFIED, packet_model=APPROXIMATED,
+                 reason="One seeded two-Core run passed Direct QUIC, proof, Control, bidirectional Ping/Chat and cleanup after a real local STUN mapping observation; kernel mapping/filtering remains approximate."),
         Topology("cascaded-nat", "Two Linux NAPT routers chained for a one-device cascade.",
-                 nat_layers_a=2, topology_setup=VERIFIED, packet_model=APPROXIMATED,
-                 reason="A cascaded two-router path is wired and packet-observed; it is not shared-address CGNAT."),
+                 nat_layers_a=2, core_experiment="PASS", core_attempt="PASS",
+                 topology_setup=VERIFIED, packet_model=APPROXIMATED,
+                 reason="One seeded two-Core cascaded-path run passed Direct QUIC, proof, Control, bidirectional Ping/Chat and cleanup after a real local STUN mapping observation; this is not CGNAT."),
         Topology("endpoint-dependent-vs-independent", "APDM/APDF versus EIM/EIF packet emulator vectors.",
                  topology_setup=APPROXIMATED, packet_model=VERIFIED,
                  reason="Verified by standalone real-UDP emulator vectors; not transparent Core routing."),
@@ -91,8 +95,8 @@ TOPOLOGIES = {
                  core_experiment=VERIFIED, core_attempt=VERIFIED, topology_setup=VERIFIED,
                  reason="This checks experiment startup policy, not router port-mapping capability."),
         Topology("no-route", "A negative control removes the isolated endpoint route to the IX.",
-                 topology_setup=VERIFIED, packet_model=VERIFIED, core_attempt="TIMEOUT_UNKNOWN",
-                 reason="Route lookup is NO_ROUTE. An R2 v3 CLI/IPC attempt timed out with unknown category; Core did not emit a typed NO_ROUTE."),
+                 topology_setup=VERIFIED, packet_model=VERIFIED, core_attempt="TIMEOUT",
+                 reason="The isolated route lookup verified NO_ROUTE. The bounded Core workflow timed out without a typed Core NO_ROUTE result; no application connection was established."),
     )
 }
 
@@ -174,7 +178,7 @@ COMPLEXITY_LEVELS: dict[str, dict[str, object]] = {
              "expected": "authenticated-direct", "status": VERIFIED},
             {"id": "easy-nat-public-observation", "topology": "nat-public", "mapping": "kernel-napt-approx",
              "filtering": "conntrack-approx", "packet_observation": "local-stun-mapping",
-             "expected": "mapped-endpoint-observed", "core_status": NOT_RUN},
+             "expected": "mapped-endpoint-observed", "core_status": "PASS"},
         ],
     },
     "Medium": {
@@ -182,7 +186,7 @@ COMPLEXITY_LEVELS: dict[str, dict[str, object]] = {
         "scenarios": [
             {"id": "medium-nat-nat", "topology": "nat-nat", "mapping": "kernel-napt-approx",
              "filtering": "conntrack-approx", "delay_ms": 25, "loss_percent": 0,
-             "expected": "two-mappings-observed", "core_status": NOT_RUN},
+             "expected": "authenticated-direct-or-relay-observed", "core_status": NOT_RUN},
             {"id": "medium-ed-vs-ei", "topology": "endpoint-dependent-vs-independent",
              "mapping_a": "APDM", "filtering_a": "APDF", "mapping_b": "EIM",
              "filtering_b": "EIF", "packet_model": VERIFIED, "core_status": UNSUPPORTED},
@@ -223,7 +227,7 @@ COMPLEXITY_LEVELS: dict[str, dict[str, object]] = {
              "kernel_topology": UNSUPPORTED},
             {"id": "nightmare-ipv6-absent", "topology": "ipv6-unavailable", "status": VERIFIED},
             {"id": "nightmare-negative-control", "topology": "no-route", "expected": "NO_ROUTE",
-             "status": VERIFIED, "core_observed": "TIMEOUT_UNKNOWN"},
+             "status": VERIFIED, "core_observed": "TIMEOUT"},
         ],
     },
 }
@@ -244,8 +248,9 @@ def experiment_id(topology: str, seed: int, conditions: dict[str, object] | None
 
 def capability_matrix() -> dict[str, object]:
     return {
-        "schema_version": 3,
-        "status_legend": [VERIFIED, APPROXIMATED, UNSUPPORTED, NOT_RUN],
+        "schema_version": 4,
+        "status_legend": ["PASS", "FAIL", "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE",
+                          VERIFIED, APPROXIMATED, UNSUPPORTED, NOT_RUN],
         "topologies": [
             {
                 "name": item.name,
@@ -271,25 +276,34 @@ def capability_matrix() -> dict[str, object]:
             "production_policy_mutation": False,
         },
         "prnl_experiments": [
-            {"name": "cold-genesis-public-public-no-coordinator-relay-disabled", "status": VERIFIED,
+            {"name": "cold-genesis-public-public-no-coordinator-relay-disabled", "status": "PASS",
              "scope": "two-Core local Interactive Invite v3; pinned and unpinned; Direct QUIC; Relay disabled"},
-            {"name": "cold-genesis-nat-no-coordinator-relay-disabled", "status": NOT_RUN,
-             "reason": CORE_NAT_BLOCKER},
-            {"name": "no-route-negative-control", "status": VERIFIED,
-             "route_state": "NO_ROUTE", "core_outcome": "TIMEOUT_UNKNOWN",
-             "reason": "The route lookup confirmed no route; the bounded Core v3 harness timed out without a typed NO_ROUTE category."},
-            {"name": "cold-genesis-with-coordinator", "status": UNSUPPORTED,
-             "reason": "No bounded three-Core coordination fixture in the current Automation harness."},
-            {"name": "peer-assisted-introduction", "status": UNSUPPORTED,
-             "reason": "The harness lacks a supported CLI/IPC scenario for three cold peers and coordination lifecycle."},
-            {"name": "circuit-relay-v2", "status": UNSUPPORTED,
-             "reason": "No bounded third-Core Relay reservation/dial fixture exists in the current two-Core harness."},
-            {"name": "dcutr-direct-upgrade", "status": UNSUPPORTED,
-             "reason": "The lab v3 harness disables hole punching and does not capture tracer-confirmed outcomes."},
-            {"name": "relay-retained-after-direct-failure", "status": UNSUPPORTED,
-             "reason": "Requires the missing three-Core Relay v2 fixture."},
+            {"name": "nat-public", "status": "PASS", "seed": 20261208,
+             "scope": "two-Core pinned/unpinned Interactive v3; Direct QUIC; fresh local shared-socket STUN observations; kernel NAPT approximated"},
+            {"name": "public-nat", "status": "PASS", "seed": 20261208,
+             "scope": "two-Core pinned/unpinned Interactive v3; Direct QUIC; fresh local shared-socket STUN observations; kernel NAPT approximated"},
+            {"name": "nat-nat-direct-only-no-relay-no-dcutr", "status": "TIMEOUT", "seed": 20261208,
+             "scope": "two fresh mapped observations; no authenticated session; no algorithm defect inferred"},
+            {"name": "double-nat", "status": "PASS", "seed": 20261208,
+             "scope": "two-Core Interactive v3; Direct QUIC; two serial Linux NAPT layers; approximate mapping/filtering"},
+            {"name": "cascaded-nat", "status": "PASS", "seed": 20261208,
+             "scope": "two-Core Interactive v3; Direct QUIC; two-router cascade; not shared-address CGNAT"},
+            {"name": "no-route-negative-control", "status": "NO_ROUTE", "seed": 20261208,
+             "route_state": "NO_ROUTE", "core_outcome": "TIMEOUT",
+             "reason": "The isolated route lookup had no route; Core session timed out without a typed Core NO_ROUTE category."},
+            {"name": "three-core-nat-nat-coordinator-relay", "status": "PASS", "seed": 20261208,
+             "path": "QUIC Relay", "session_proof": "PASS", "control_ping": "PASS", "chat": "PASS",
+             "invite_candidate_sources": {"identify": 1, "relay-reservation": 2},
+             "peer_assisted_candidate_count": 0, "relay_reservations_after_connect": "PASS",
+             "dcutr_outcome": "FAILED", "dcutr_failure_category": "dcutr_failed"},
+            {"name": "relay-preserved-after-dcutr-failure", "status": "PASS", "seed": 20261208,
+             "active_path_after_failure": "QUIC Relay", "reservation_retained": True},
+            {"name": "peer-assisted-candidate-exchange", "status": NOT_RUN,
+             "reason": "Candidate metadata from the three-Core Invite contained Identify and Relay reservation sources but zero peer-assisted candidates; no isolated peer-assisted-only run was performed."},
+            {"name": "dcutr-direct-upgrade", "status": "FAIL", "seed": 20261208,
+             "reason": "The bounded libp2p tracer recorded dcutr_failed and no direct upgrade. Kernel mapping/filtering is approximate, so this is a topology-specific observed failure, not a general NAT conclusion."},
         ],
-        "core_nat_blocker": CORE_NAT_BLOCKER,
+        "core_nat_scope": CORE_NAT_SCOPE,
         "exact_mapping_filtering_verification": VERIFIED,
         "exact_mapping_filtering_scope": "standalone-emulator; kernel nftables NAT remains approximated",
         "packet_mapping_filtering_verification": VERIFIED,

@@ -1,4 +1,4 @@
-//go:build pornaul_lab
+//go:build pornaul_lab && linux
 
 package node
 
