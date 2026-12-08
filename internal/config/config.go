@@ -51,7 +51,12 @@ type Config struct {
 	ExternalSTUNAllowRussian    bool
 	ExternalSTUNDenyRussian     bool
 	ExternalSTUNProviders       []string
+	LabSTUNProvider             string
 	EnableLANDiscovery          bool
+}
+
+type labConfigFlags struct {
+	localSTUNProvider string
 }
 
 type listenFlag []string
@@ -117,6 +122,8 @@ func Parse(args []string) (Config, error) {
 	externalSTUNDenyRussian := flags.Bool("external-stun-deny-russian", false, "prohibit Russian external STUN providers regardless of other settings")
 	var externalSTUNProviders stringListFlag
 	flags.Var(&externalSTUNProviders, "external-stun-provider", "custom STUN endpoint host:port; prefix with ru@ to classify as Russian; may be repeated")
+	var labFlags labConfigFlags
+	registerLabConfigFlags(flags, &labFlags)
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
 	}
@@ -245,6 +252,9 @@ func Parse(args []string) (Config, error) {
 				cfg.ExternalSTUNProviders = slices.Clone(saved.ExternalSTUNProviders)
 			}
 		}
+	}
+	if err := applyLabConfigFlags(&cfg, labFlags); err != nil {
+		return Config{}, err
 	}
 	if strings.HasPrefix(strings.ToLower(cfg.BootstrapPeer), ConnectURIScheme+":") {
 		target, err := ParseConnectTarget(cfg.BootstrapPeer)

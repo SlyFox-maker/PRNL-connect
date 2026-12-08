@@ -146,6 +146,25 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("/ip4/198.18.0.10/udp/0/quic-v1", result)
         self.assertIsNone(namespace_command(arguments, "pair-a", {"pair-a": os.getpid()}))
 
+    def test_namespace_launcher_allows_only_manual_local_stun_for_lab_binary(self):
+        arguments = ["/lab/artifacts/pornaul-lab", "daemon", "start", "-profile", "pair-a",
+                     "-external-stun-mode", "manual", "-listen", "/ip4/0.0.0.0/tcp/0",
+                     "-listen", "/ip4/0.0.0.0/udp/0/quic-v1"]
+        mapping = {"pair-a": {"pid": os.getpid(), "listen_ip": "10.64.11.2",
+                               "observer_ip": "8.8.8.9", "expected_mapped_ip": "8.8.8.8"}}
+        result = namespace_command(arguments, "pair-a", mapping)
+        self.assertIsNotNone(result)
+        self.assertIn("-lab-local-stun-provider", result)
+        self.assertIn("8.8.8.9:3478", result)
+        self.assertIsNone(namespace_command(
+            ["/tmp/pornaul", *arguments[1:]], "pair-a", mapping))
+        self.assertIsNone(namespace_command(
+            [*arguments, "-external-stun-provider", "stun.example.net:3478"], "pair-a", mapping))
+        self.assertIsNone(namespace_command(
+            ["/lab/artifacts/pornaul-lab", *arguments[1:4], "-profile", "pair-a",
+             "-external-stun-mode", "auto", "-listen", "/ip4/0.0.0.0/tcp/0",
+             "-listen", "/ip4/0.0.0.0/udp/0/quic-v1"], "pair-a", mapping))
+
     def test_local_stun_observer_reports_the_actual_packet_source(self):
         transaction = bytes(range(12))
         request = bytes.fromhex("000100002112a442") + transaction

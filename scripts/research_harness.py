@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -79,6 +80,75 @@ def safe_error(code: str, message: str) -> dict[str, Any]:
         "fingerprint_sha256": hashlib.sha256(raw).hexdigest()[:16],
         "message_bytes": len(raw),
     }
+
+
+def load_lab_namespace_map(env: dict[str, str]) -> dict[str, dict[str, Any]]:
+    path_text = env.get("PRNL_LAB_NAMESPACE_MAP", "")
+    if not path_text:
+        raise HarnessError("isolated Core namespace map is required", "lab_namespace_map_missing")
+    path = Path(path_text)
+    try:
+        info = path.lstat()
+        if not path.is_file() or path.is_symlink() or info.st_size > 4096 or info.st_mode & 0o077:
+            raise ValueError("unsafe map file")
+        value = json.loads(path.read_text(encoding="ascii"))
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        raise HarnessError("isolated Core namespace map is invalid", "lab_namespace_map_invalid") from exc
+    if not isinstance(value, dict) or not 1 <= len(value) <= 4:
+        raise HarnessError("isolated Core namespace map has an invalid size", "lab_namespace_map_invalid")
+    allowed_ix = ipaddress.ip_network("8.8.8.0/24")
+    allowed_lan = ipaddress.ip_network("10.64.0.0/16")
+    result: dict[str, dict[str, Any]] = {}
+    for profile, item in value.items():
+        if (not isinstance(profile, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", profile)
+                or not isinstance(item, dict) or not isinstance(item.get("pid"), int)
+                or item["pid"] < 2):
+            raise HarnessError("isolated Core namespace entry is invalid", "lab_namespace_map_invalid")
+        normalized = dict(item)
+        for name in ("listen_ip", "observer_ip", "expected_mapped_ip"):
+            raw = normalized.get(name)
+            if raw is None and name != "listen_ip":
+                continue
+            try:
+                address = ipaddress.ip_address(raw)
+            except (ValueError, TypeError):
+                raise HarnessError("isolated Core namespace address is invalid", "lab_namespace_map_invalid")
+            allowed = allowed_lan if name == "listen_ip" else allowed_ix
+            if address.version != 4 or address not in allowed:
+                raise HarnessError("isolated Core namespace address is outside the lab IX", "lab_namespace_map_invalid")
+            normalized[name] = str(address)
+        if (normalized.get("observer_ip") is None) != (normalized.get("expected_mapped_ip") is None):
+            raise HarnessError("local observer mapping facts are incomplete", "lab_namespace_map_invalid")
+        result[profile] = normalized
+    return result
+
+
+def verify_lab_binary(binary: Path) -> None:
+    expected = (Path(__file__).resolve().parents[1] / "lab" / "artifacts" / "pornaul-lab").resolve()
+    if binary.resolve() != expected or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise HarnessError("Core NAT experiments require lab/artifacts/pornaul-lab", "lab_binary_required")
+    try:
+        completed = subprocess.run([str(binary), "--help"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HarnessError("laboratory Core build could not be identified", "lab_binary_invalid") from exc
+    if completed.returncode != 0 or b"Pornaul laboratory build only" not in completed.stdout:
+        raise HarnessError("selected Core binary lacks the compile-time laboratory interface", "lab_binary_invalid")
+
+
+def validate_lab_operation(core_mode: str, binary_name: str, args: list[str],
+                           profile: dict[str, Any] | None) -> None:
+    if core_mode != "lab":
+        return
+    if args[:1] == ["stun"] and args[1:2] == ["external"]:
+        if (args != ["stun", "external"] or binary_name != "pornaul-lab"
+                or not profile or not profile.get("observer_ip")):
+            raise HarnessError("External STUN is blocked unless the isolated local observer is configured",
+                               "lab_operation_blocked")
+    elif args[:1] == ["stun"] and args[1:2] not in (["status"],):
+        raise HarnessError("unrecognized STUN operation is blocked by the laboratory guard",
+                           "lab_operation_blocked")
 
 
 def validate_token_file(path: Path, expected_prefix: str) -> dict[str, Any]:
@@ -240,8 +310,13 @@ class ResearchHarness:
         self.run_id = run_id or hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:12]
         self.core_launcher = core_launcher.resolve() if core_launcher else None
         self.core_mode = core_mode
+        self.lab_namespace_map = load_lab_namespace_map(self.env) if core_mode == "lab" else {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.logs: list[Any] = []
+
+    def lab_observer(self, profile: str) -> dict[str, Any] | None:
+        item = self.lab_namespace_map.get(profile)
+        return item if item and item.get("observer_ip") else None
 
     def emit(self, stage: str, status: str, started: float, **details: Any) -> None:
         record = {
@@ -256,6 +331,7 @@ class ResearchHarness:
             stream.write(json.dumps(record, ensure_ascii=True, sort_keys=True) + "\n")
 
     def cli(self, profile: str, args: list[str], timeout: float = 30.0, allow_error: bool = False) -> dict[str, Any]:
+        validate_lab_operation(self.core_mode, self.executable.name, args, self.lab_namespace_map.get(profile))
         command = [str(self.executable), *args, "--profile", profile, "--json", "--timeout", f"{timeout:g}s"]
         try:
             completed = subprocess.run(command, env=self.env, stdin=subprocess.DEVNULL,
@@ -288,8 +364,9 @@ class ResearchHarness:
                        "-external-stun-mode", "disabled", "-no-hole-punch", "-relay-diagnostic"]
         elif mode == "lab":
             listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
+            external_mode = "manual" if self.lab_observer(profile) is not None else "disabled"
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
-                       "-external-stun-mode", "disabled", "-no-hole-punch", "-relay-diagnostic"]
+                       "-external-stun-mode", external_mode, "-no-hole-punch", "-relay-diagnostic"]
         elif mode == "gateway":
             listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
             options = ["-port-mapping", "enabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
@@ -651,14 +728,20 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dic
         h.start_core(a, mode=h.core_mode)
         h.start_core(b, mode=h.core_mode)
         sa, sb = h.wait_ready(a), h.wait_ready(b)
-        config_a = verify_startup_config(sa, "disabled")
-        config_b = verify_startup_config(sb, "disabled")
+        external_a = "manual" if h.lab_observer(a) is not None else "disabled"
+        external_b = "manual" if h.lab_observer(b) is not None else "disabled"
+        config_a = verify_startup_config(sa, external_a)
+        config_b = verify_startup_config(sb, external_b)
         aid, bid = peer_id(sa), peer_id(sb)
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary v3 profiles did not create independent identities", "identity_check_failed")
         h.emit(f"{scenario}.readiness", "PASS", started, profile_count=2, max_parallel_cores=2,
                config_a=config_a, config_b=config_b, temporary_profiles=True,
                cold_genesis=True, registry_history_present=False, coordinator="none")
+        if h.core_mode == "lab":
+            for profile in (a, b):
+                if h.lab_observer(profile) is not None:
+                    observe_lab_stun(h, profile, started, f"{scenario}.local_stun.{profile[-1]}")
 
         initiator, responder = (a, b) if scenario == "pinned" else (b, a)
         responder_id = bid if scenario == "pinned" else aid
@@ -790,11 +873,13 @@ def local_v3_suite(args: argparse.Namespace) -> int:
     run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp("prnl-v05177-v3-")
     run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_root = run_root / "config"
-    h = ResearchHarness(Path(args.binary), config_root, Path(args.results).resolve(),
+    binary = Path(args.binary).resolve()
+    if args.core_mode == "lab":
+        verify_lab_binary(binary)
+    h = ResearchHarness(binary, config_root, Path(args.results).resolve(),
                         core_launcher=Path(args.core_launcher) if args.core_launcher else None,
                         core_mode=args.core_mode, run_id=args.run_id)
     started = time.monotonic()
-    binary = Path(args.binary).resolve()
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
            config_isolated=True, max_parallel_cores=2, invite_protocol="v3",
@@ -803,7 +888,21 @@ def local_v3_suite(args: argparse.Namespace) -> int:
     failed = False
     try:
         for scenario in ("pinned", "unpinned"):
-            outcomes.append(run_v3_pair(h, scenario, args.connect_timeout))
+            try:
+                outcomes.append(run_v3_pair(h, scenario, args.connect_timeout))
+            except HarnessError as exc:
+                if args.core_mode != "lab" or exc.code not in {
+                        "v3_session_failed", "v3_connectivity_timeout", "v3_path_not_direct"}:
+                    raise
+                status = "TIMEOUT" if exc.code == "v3_connectivity_timeout" else "INCONCLUSIVE"
+                outcomes.append({"scenario": scenario, "status": status,
+                                 "failure_category": str(field(exc.diagnostic, "last_error_category", "unknown"))
+                                 if exc.diagnostic else "unknown",
+                                 "application_status": "SKIPPED"})
+                h.emit(f"{scenario}.connectivity", status, started,
+                       reason_code=exc.code,
+                       failure_facts=exc.diagnostic or safe_error(exc.code, str(exc)),
+                       application_status="SKIPPED")
     except HarnessError as exc:
         failed = True
         h.emit("local-v3.failure", "FAIL", started,
@@ -816,7 +915,16 @@ def local_v3_suite(args: argparse.Namespace) -> int:
         for log in h.logs:
             log.close()
     live = [name for name, process in h.processes.items() if process.poll() is None]
-    final = "FAIL" if failed or live else "PASS" if len(outcomes) == 2 else "INCONCLUSIVE"
+    if failed or live:
+        final = "FAIL"
+    elif len(outcomes) == 2 and all(item.get("status") == "PASS" for item in outcomes):
+        final = "PASS"
+    elif any(item.get("status") == "TIMEOUT" for item in outcomes):
+        final = "TIMEOUT"
+    elif outcomes and all(item.get("status") in {"NO_ROUTE", "INCONCLUSIVE"} for item in outcomes):
+        final = "INCONCLUSIVE"
+    else:
+        final = "FAIL"
     removed = False
     if not args.keep and owned_root and not live:
         shutil.rmtree(run_root, ignore_errors=True)
@@ -825,7 +933,7 @@ def local_v3_suite(args: argparse.Namespace) -> int:
            leftover_process_count=len(live), bounded_scenarios=2)
     if args.keep or not owned_root or live:
         print(f"Research data retained at {run_root}")
-    return 0 if final == "PASS" else 1
+    return 0 if final == "PASS" or (args.core_mode == "lab" and final in {"TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"}) else 1
 
 
 def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0, *,
@@ -1614,6 +1722,57 @@ def external_stun_summary(snapshot: dict[str, Any]) -> dict[str, Any]:
             "in_flight": bool(field(state, "InFlight", False)),
             "observed_provider_names": providers,
             "observation_count": len(observations)}
+
+
+def observe_lab_stun(h: ResearchHarness, profile: str, started: float, stage: str) -> dict[str, Any]:
+    fixture = h.lab_observer(profile)
+    if fixture is None:
+        raise HarnessError("local STUN observer is missing from the isolated profile map", "lab_observer_missing")
+    h.cli(profile, ["stun", "external"], timeout=12)
+    snapshot = field(h.cli(profile, ["status"], timeout=5), "data", {}) or {}
+    state = field(snapshot, "ExternalSTUN", {}) or {}
+    observations = field(state, "Observations", []) or []
+    observation = next((item for item in observations
+                        if field(item, "Status", "") == "observed · unverified"), None)
+    endpoint = str(field(observation, "Endpoint", "")) if observation else ""
+    match = re.fullmatch(r"/ip4/(8\.8\.8\.\d{1,3})/udp/(\d{1,5})/quic-v1", endpoint)
+    try:
+        mapped_port = int(match.group(2)) if match else 0
+        mapped_ip = ipaddress.ip_address(match.group(1)) if match else None
+        expected_ip = ipaddress.ip_address(fixture["expected_mapped_ip"])
+        observer_ip = ipaddress.ip_address(fixture["observer_ip"])
+        provider_host = str(field(observation, "Provider", "")).rsplit(":", 1)[0] if observation else ""
+        provider_ip = ipaddress.ip_address(provider_host)
+    except (ValueError, TypeError):
+        mapped_port = 0
+        mapped_ip = None
+        expected_ip = ipaddress.ip_address(fixture["expected_mapped_ip"])
+        provider_ip = None
+        observer_ip = ipaddress.ip_address(fixture["observer_ip"])
+    network_generation = int(field(field(snapshot, "network", {}), "generation", 0) or 0)
+    socket_generation = int(field(observation, "SocketGeneration", 0) or 0) if observation else 0
+    observed_generation = int(field(observation, "NetworkGeneration", 0) or 0) if observation else 0
+    socket_id_present = bool(field(observation, "SocketID", "")) if observation else False
+    matched = (observation is not None and mapped_ip == expected_ip and 1 <= mapped_port <= 65535
+               and provider_ip == observer_ip and socket_id_present and socket_generation == 1
+               and network_generation > 0 and observed_generation == network_generation)
+    if not matched:
+        raise HarnessError("Core did not retain a fresh mapped endpoint from the configured local observer",
+                           "lab_stun_observation_failed",
+                           {"observation_count": min(len(observations), 8),
+                            "mapped_endpoint_matches_fixture": mapped_ip == expected_ip,
+                            "shared_socket_provenance_present": socket_id_present,
+                            "network_generation_matches": observed_generation == network_generation})
+    result = {"status": "PASS", "source": "isolated-local-STUN-observer",
+              "provider_is_configured_observer": True,
+              "mapped_ip_matches_fixture": True, "mapped_udp_port_observed": True,
+              "observation_status": "observed-unverified",
+              "shared_socket_provenance_present": True,
+              "network_generation_matches": True,
+              "candidate_is_not_reachability_proof": True,
+              "request_count": int(field(state, "Requests", 0) or 0)}
+    h.emit(stage, "PASS", started, **result)
+    return result
 
 
 def validate_raw_invite(path: Path, prefix: str) -> dict[str, Any]:

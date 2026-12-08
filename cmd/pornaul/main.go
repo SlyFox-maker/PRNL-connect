@@ -151,7 +151,7 @@ Diagnostics (local testing only):
 Port mapping example: -port-mapping disabled
 Automation CLI help: pornaul help automation
 Help: -help, --help
-`
+` + labBuildHelpText()
 }
 
 func automationHelpText() string {
@@ -342,6 +342,9 @@ func runStartupWizardLoop(ctx context.Context, profile string, identityConflict 
 }
 
 func startConfigured(ctx context.Context, cfg config.Config) error {
+	if err := validateBuildRuntime(cfg); err != nil {
+		return err
+	}
 	for {
 		err := startConfiguredOnce(ctx, cfg)
 		if !errors.Is(err, tui.ErrRestartCore) {
@@ -426,6 +429,7 @@ func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 			Version:             version,
 			STUNMode:            cfg.STUNMode,
 			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders},
+			LabSTUNProvider:     cfg.LabSTUNProvider,
 			EnableLANDiscovery:  cfg.EnableLANDiscovery,
 			STUNDiagnostic:      cfg.STUNDiagnostic,
 			RegistryPath:        registryPath,

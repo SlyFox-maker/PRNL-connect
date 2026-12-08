@@ -13,6 +13,7 @@ from pathlib import Path
 
 PROFILE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}\Z")
 MAX_MAP_BYTES = 4096
+LAB_IX_NETWORK = ipaddress.ip_network("8.8.8.0/24")
 
 
 def namespace_command(arguments: list[str], profile: str, mapping: dict[str, object]) -> list[str] | None:
@@ -30,6 +31,32 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
     if parsed_ip.version != 4 or parsed_ip.is_loopback or parsed_ip.is_unspecified:
         return None
     prepared = list(arguments)
+    if any(argument in {"-external-stun-provider", "--external-stun-provider"}
+           for argument in prepared):
+        return None
+    external_mode = "disabled"
+    for index, argument in enumerate(prepared[:-1]):
+        if argument in {"-external-stun-mode", "--external-stun-mode"}:
+            external_mode = prepared[index + 1]
+    observer_ip = value.get("observer_ip")
+    expected_mapped_ip = value.get("expected_mapped_ip")
+    if observer_ip is not None:
+        try:
+            observer = ipaddress.ip_address(observer_ip)
+            mapped = ipaddress.ip_address(expected_mapped_ip)
+        except (ValueError, TypeError):
+            return None
+        if (Path(prepared[0]).name != "pornaul-lab" or observer.version != 4 or mapped.version != 4
+                or observer not in LAB_IX_NETWORK or mapped not in LAB_IX_NETWORK
+                or external_mode != "manual"
+                or any(argument in {"-lab-local-stun-provider", "--lab-local-stun-provider"}
+                       for argument in prepared)):
+            return None
+        prepared.extend(["-lab-local-stun-provider", f"{observer}:3478"])
+    elif external_mode != "disabled" or any(
+            argument in {"-lab-local-stun-provider", "--lab-local-stun-provider"}
+            for argument in prepared):
+        return None
     replaced = 0
     for index, argument in enumerate(prepared[:-1]):
         if argument == "-listen" and prepared[index + 1].startswith("/ip4/0.0.0.0/"):

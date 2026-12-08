@@ -30,6 +30,7 @@ research-vps2.local.md
 /bin/
 /build/
 /dist/
+/lab/artifacts/
 *.exe
 *.test
 *.out

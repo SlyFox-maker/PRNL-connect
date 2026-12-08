@@ -352,10 +352,7 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 }
 
 func (n *Node) performExternalSTUN(ctx context.Context, policy ExternalSTUNPolicy, explicitRequest bool) error {
-	providers := externalSTUNAutomaticProviders(policy)
-	if explicitRequest {
-		providers = externalSTUNProviders(policy)
-	}
+	providers := runtimeExternalSTUNProviders(n.labSTUNProvider, policy, explicitRequest)
 	if n != nil && n.externalSTUN != nil {
 		providers = n.externalSTUN.preferRecentSuccess(providers, time.Now())
 	}

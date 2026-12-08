@@ -52,6 +52,19 @@ class HarnessHelpersTest(unittest.TestCase):
     def test_local_platform_label_is_not_misreported(self):
         self.assertEqual(harness.local_platform_label(), "Windows" if os.name == "nt" else "Arch")
 
+    def test_lab_external_stun_guard_requires_only_the_isolated_observer(self):
+        observer = {"observer_ip": "8.8.8.9", "expected_mapped_ip": "8.8.8.8"}
+        harness.validate_lab_operation("local", "pornaul", ["stun", "external"], None)
+        harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "external"], observer)
+        with self.assertRaises(harness.HarnessError):
+            harness.validate_lab_operation("lab", "pornaul", ["stun", "external"], observer)
+        with self.assertRaises(harness.HarnessError):
+            harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "external"], None)
+        with self.assertRaises(harness.HarnessError):
+            harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "external", "arbitrary"], observer)
+        with self.assertRaises(harness.HarnessError):
+            harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "arbitrary"], observer)
+
     def test_python_gzip_fallback_streams_and_roundtrips_binary(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "pornaul"
@@ -372,20 +385,28 @@ class HarnessHelpersTest(unittest.TestCase):
     def test_lab_core_launcher_wraps_only_core_start_and_uses_wildcard_listeners(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            binary = root / "pornaul"
+            binary = root / "pornaul-lab"
             launcher = root / "launcher.py"
             binary.write_bytes(b"binary")
             launcher.write_text("pass\n", encoding="ascii")
-            instance = harness.ResearchHarness(
-                binary, root / "config", root / "results.jsonl",
-                core_launcher=launcher, core_mode="lab", run_id="1234567890abcdef1234",
-            )
-            with mock.patch.object(harness.subprocess, "Popen") as popen:
-                instance.start_core("v3-pinned-a", mode=instance.core_mode)
+            namespace_map = root / "namespaces.json"
+            namespace_map.write_text(json.dumps({"v3-pinned-a": {
+                "pid": os.getpid(), "listen_ip": "10.64.11.2", "observer_ip": "8.8.8.9",
+                "expected_mapped_ip": "8.8.8.8",
+            }}), encoding="ascii")
+            namespace_map.chmod(0o600)
+            with mock.patch.dict(os.environ, {"PRNL_LAB_NAMESPACE_MAP": str(namespace_map)}):
+                instance = harness.ResearchHarness(
+                    binary, root / "config", root / "results.jsonl",
+                    core_launcher=launcher, core_mode="lab", run_id="1234567890abcdef1234",
+                )
+                with mock.patch.object(harness.subprocess, "Popen") as popen:
+                    instance.start_core("v3-pinned-a", mode=instance.core_mode)
             command = popen.call_args.args[0]
             process_env = popen.call_args.kwargs["env"]
             self.assertEqual(command[:3], [harness.sys.executable, "-B", str(launcher.resolve())])
             self.assertIn("/ip4/0.0.0.0/udp/0/quic-v1", command)
+            self.assertIn("manual", command)
             self.assertEqual(process_env["PRNL_HARNESS_CORE_PROFILE"], "v3-pinned-a")
             self.assertEqual(instance.run_id, "1234567890abcdef1234")
             for stream in instance.logs:

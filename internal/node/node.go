@@ -81,6 +81,7 @@ type Options struct {
 	HolePunchLocalTest  bool
 	STUNMode            string
 	ExternalSTUN        ExternalSTUNPolicy
+	LabSTUNProvider     string
 	EnableLANDiscovery  bool
 	ClockSource         networkclock.Source
 	// testConnectionGater adds restrictions for package-local integration tests.
@@ -329,6 +330,7 @@ type Node struct {
 	lanDiscovery          mdns.Service
 	portMapping           *portmapping.Manager
 	externalSTUN          *externalSTUNState
+	labSTUNProvider       string
 	natProfiler           *natBehaviorProfiler
 	clock                 *networkclock.Monitor
 	clockObservationQueue chan peer.ID
@@ -498,6 +500,10 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	if err != nil {
 		return nil, err
 	}
+	labSTUNProvider, err := validateRuntimeSTUNConfig(options.LabSTUNProvider, options.ExternalSTUN)
+	if err != nil {
+		return nil, err
+	}
 	source := &relayCandidateSource{}
 	quicSockets := &sharedQUICManager{}
 	recoveryPolicy := &recoveryAddressPolicy{diagnostic: options.RelayDiagnostic || options.STUNDiagnostic}
@@ -615,6 +621,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		stunBackoffs:          make(map[string]stunProbeBackoff),
 		stunProbeQueue:        make(chan stunProbe, 32),
 		externalSTUN:          externalSTUN,
+		labSTUNProvider:       labSTUNProvider,
 		registryPath:          options.RegistryPath,
 		registrySave:          make(chan struct{}, 1),
 	}

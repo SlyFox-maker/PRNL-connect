@@ -83,12 +83,12 @@ def _safe_results_path(path: str) -> Path:
     return result
 
 
-def _write_profile_seed_map(lab: NamespaceLab, run_root: Path) -> Path:
+def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True) -> Path:
     path = run_root / "core-namespaces.json"
     profiles: list[tuple[str, str]] = []
     for scenario in ("pinned", "unpinned"):
         profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
-    lab.namespace_map(path, profiles)
+    lab.namespace_map(path, profiles, enable_stun=enable_stun)
     return path
 
 
@@ -139,8 +139,15 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
                     "last_error_category": last_error.get("category", "unknown") if isinstance(last_error, dict) else "unknown",
                 })
     cleanup_pass = all(item.get("status") == "PASS" for item in cleanup)
-    if final and final.get("status") == "PASS" and len(auth) == 2 and cleanup_pass:
+    final_status = str(final.get("status", "")) if final else ""
+    if final and final_status == "PASS" and len(auth) == 2 and cleanup_pass:
         status = "PASS"
+    elif final_status == "TIMEOUT":
+        status = "TIMEOUT"
+    elif final_status == "NO_ROUTE":
+        status = "NO_ROUTE"
+    elif final_status == "INCONCLUSIVE":
+        status = "INCONCLUSIVE"
     elif any("timeout" in code.casefold() or "deadline" in code.casefold() for code in error_codes):
         status = "TIMEOUT"
     elif ("no-route" in failure_categories
@@ -230,11 +237,17 @@ def _isolated_run(args: argparse.Namespace) -> int:
     try:
         results = _safe_results_path(args.results)
         binary = Path(args.binary).expanduser().resolve(strict=True)
-        if not binary.is_file() or not os.access(binary, os.X_OK):
-            raise LabError("selected PRNL binary is not executable", "binary_invalid")
+        try:
+            from scripts.research_harness import verify_lab_binary
+            verify_lab_binary(binary)
+        except Exception as exc:
+            raise LabError("Core NAT experiments require the isolated pornaul-lab build",
+                           "lab_binary_required") from exc
         if not re.fullmatch(r"[0-9a-fA-F]{7,64}", args.commit):
             raise LabError("commit must be a 7..64 digit hexadecimal revision", "commit_invalid")
-        if args.topology not in {"public-public", "no-route"}:
+        core_topologies = {"public-public", "nat-public", "public-nat", "nat-nat",
+                           "double-nat", "cascaded-nat", "no-route"}
+        if args.topology not in core_topologies:
             topology = TOPOLOGIES[args.topology]
             _print({
                 "experiment_id": experiment_id(args.topology, args.seed, {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}),
@@ -272,7 +285,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 topology_result["negative_control"] = True
                 topology_result["route_lookup"] = "NO_ROUTE"
                 topology_result["expected_core_result"] = "NO_ROUTE"
-            namespace_map = _write_profile_seed_map(network, run_root)
+            namespace_map = _write_profile_seed_map(network, run_root,
+                                                    enable_stun=args.topology != "no-route")
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
                                                   namespace_map, args.connect_timeout)
             summary = _summarize(records)
@@ -286,19 +300,33 @@ def _isolated_run(args: argparse.Namespace) -> int:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
             return_code = 1
-        expected_status = "NO_ROUTE" if args.topology == "no-route" else "PASS"
+        if args.topology == "no-route":
+            overall_status = "NO_ROUTE" if topology_result.get("route_lookup") == "NO_ROUTE" else "FAIL"
+            core_status = summary["status"]
+        else:
+            overall_status = summary["status"]
+            core_status = summary["status"]
+        if args.topology == "public-public" and overall_status != "PASS":
+            return_code = 1
+        elif args.topology not in {"public-public", "no-route"} and overall_status not in {
+                "PASS", "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"}:
+            return_code = 1
         _print({
+            "status": overall_status,
             "experiment_id": run_id,
             "seed": args.seed,
             "topology": args.topology,
             "commit": args.commit.lower(),
             "binary_sha256_prefix": hashlib.sha256(binary.read_bytes()).hexdigest()[:16],
             "topology_result": topology_result,
+            "core_connectivity_status": core_status,
             "result": summary,
             "namespace_cleanup": "PASS" if cleanup_pass else "FAIL",
             "structured_harness_results": str(results),
-            "external_stun": "DISABLED",
-            "mapping_filtering_fidelity": "NOT_APPLICABLE",
+            "external_stun": "MANUAL_LOCAL_OBSERVER" if args.topology != "no-route" else "DISABLED",
+            "mapping_filtering_fidelity": ("KERNEL_NFT_CONNTRACK_APPROXIMATED"
+                                            if topology_result.get("router_count", 0)
+                                            else "NOT_APPLICABLE"),
             "gateway_probes": "DISABLED",
             "coordinator": "NONE",
             "relay": "DISABLED",
@@ -306,7 +334,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "host_network_namespace_modified": False,
             "resource_limits": resources,
         })
-        return 0 if summary["status"] == expected_status and return_code == 0 else 1
+        return 0 if return_code == 0 and overall_status in {
+            "PASS", "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"} else 1
     except (LabError, OSError, ValueError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
         code = exc.code if isinstance(exc, LabError) else type(exc).__name__.casefold()
         _print({"status": UNSUPPORTED if code.startswith("unsupported") or code in {"disk_space_low", "isolation_not_active"} else "FAIL",

@@ -392,6 +392,7 @@ table inet prnl_lab_filter {
                 for setting in ("all", "default", "lo", "eth0"):
                     self._ns(endpoint, ["sysctl", "-q", "-w",
                                         f"net.ipv6.conf.{setting}.disable_ipv6=1"])
+        self.ensure_peer_observers()
         self.apply_link_conditions()
         self.assert_isolated_fabric()
         return {
@@ -408,17 +409,29 @@ table inet prnl_lab_filter {
             "host_network_namespace_modified": False,
         }
 
-    def namespace_map(self, path: Path, profiles: list[tuple[str, str]]) -> None:
+    def ensure_peer_observers(self) -> None:
+        for endpoint in ("peer-a", "peer-b"):
+            bind_ip = self.endpoint_public_ips[endpoint]
+            if (bind_ip, 3478) in self.observer_bindings:
+                continue
+            self._start_local_stun_observer(endpoint, bind_ip, 3478)
+
+    def namespace_map(self, path: Path, profiles: list[tuple[str, str]], *, enable_stun: bool = True) -> None:
         if len(profiles) > 4:
             raise LabError("profile-to-namespace map exceeds the lab limit", "profile_limit")
         mapping = {}
         for profile, endpoint in profiles:
             if endpoint not in self.holders:
                 raise LabError("profile map refers to an unknown namespace", "namespace_map_invalid")
-            mapping[profile] = {
+            item: dict[str, Any] = {
                 "pid": self.holders[endpoint].pid,
                 "listen_ip": self.endpoint_ips[endpoint],
             }
+            if enable_stun:
+                target = "peer-b" if endpoint == "peer-a" else "peer-a"
+                item["observer_ip"] = self.endpoint_public_ips[target]
+                item["expected_mapped_ip"] = self.endpoint_public_ips[endpoint]
+            mapping[profile] = item
         path.write_text(json.dumps(mapping, sort_keys=True, separators=(",", ":")) + "\n", encoding="ascii")
         os.chmod(path, 0o600)
 
