@@ -1,5 +1,13 @@
 # PRNL CONNECT Handoff
 
+## Current task — Advanced Adaptive NAT Traversal Research (2026-12-08)
+
+- Research branch: `research/advanced-adaptive-nat-traversal-r2`, created from the exact reported `origin/main` checkpoint `8780d59f8cd737da7152307c0e711894f0b6b827`.
+- The documentation-only report is [`docs/advanced-adaptive-nat-traversal-research.md`](docs/advanced-adaptive-nat-traversal-research.md). It reviews the current Connectivity Core and accepted Asymmetric Genesis, Peer-Assisted Genesis, and Endpoint Reuse changes against current standards and public implementations.
+- No production source, dependencies, protocols, router/firewall settings, profiles, identities, or Data Plane checkpoints were changed. No Go tests or application builds, WAN, SSH, STUN, gateway, or external probes were run for this research stage.
+- This checkpoint does not authorize implementation. The adaptive selector, any ICE/QUIC extension, probe policy, and new relay infrastructure require a separate architecture and implementation task. Stop here after review; do not resume Data Plane or begin another research stage automatically.
+- Graphify was queried at the exact base source checkpoint. In this worktree, `--check`, `build`, and `--freshness` passed after the documentation update; the 4,610,919-byte `graph.html` is valid HTML and freshness is CURRENT across 266 inputs.
+
 ## Current state: Connectivity Core Freeze r2 integrated (2026-12-08)
 
 - The Connectivity Core was fast-forwarded from `dd15c464bc5693af804ea28807507bbe30efd2a8` through the reviewed checkpoint `13b8e23e1f84d23ce5007c780c58ea2ab6654fb4`. The validation branch remains published at the exact checkpoint.

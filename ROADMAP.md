@@ -1,6 +1,12 @@
 # Roadmap
 
-## Integrated checkpoint: Connectivity Core Freeze r2
+## Current checkpoint: Advanced Adaptive NAT Traversal Research
+
+The documentation-only research is recorded in [Advanced Adaptive NAT Traversal Research](docs/advanced-adaptive-nat-traversal-research.md) on branch `research/advanced-adaptive-nat-traversal-r2`, based on `8780d59f8cd737da7152307c0e711894f0b6b827`. It compares the current Connectivity Core and accepted Genesis/Endpoint Reuse fixes with current standards and public implementations, then outlines a bounded per-peer selector that preserves existing Host, Recovery, Control, DCUtR, Relay, and resource ownership.
+
+No production code, dependency, protocol, router setting, or Data Plane checkpoint was changed. No Go tests or application builds, WAN tests, SSH, or external probes were run. This is research only. Any adaptive policy implementation, ICE/QUIC extension, additional probes, or relay infrastructure requires separate scope and review. Stop here; do not continue Data Plane or start another stage automatically.
+
+## Integrated foundation: Connectivity Core Freeze r2
 
 The Genesis and Endpoint Reuse changes were reviewed across the full range from
 `dd15c464bc5693af804ea28807507bbe30efd2a8` through
@@ -18,8 +24,8 @@ performed. This is not a public production release.
 
 The v0.6.1, v0.6.2 and v0.6.3 Data Plane checkpoints are published on their
 existing feature branches at the original SHAs. They remain separate from
-`main` and were not rebased. Stop here before Advanced Adaptive NAT Traversal
-Research; the next roadmap stage needs a separate task.
+`main` and were not rebased. The NAT Traversal work above is a separate
+documentation-only research branch; it does not alter those checkpoints.
 
 No subsequent roadmap stage is authorized by this integration.
 
