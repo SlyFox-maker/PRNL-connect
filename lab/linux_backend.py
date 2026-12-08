@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import platform
+import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -121,7 +123,10 @@ class NamespaceLab:
         self.loss_percent = loss_percent
         self.seed = seed
         self.holders: dict[str, subprocess.Popen[bytes]] = {}
+        self.workers: dict[str, subprocess.Popen[bytes]] = {}
+        self.observer_bindings: set[tuple[str, int]] = set()
         self.endpoint_ips: dict[str, str] = {}
+        self.endpoint_public_ips: dict[str, str] = {}
         self.host_ifaces: set[str] = {"lo"}
         self.root_netns_inode = os.stat("/proc/self/ns/net").st_ino
         self._run(["ip", "link", "set", "lo", "up"])
@@ -181,6 +186,7 @@ class NamespaceLab:
         suffix = "a" if endpoint.endswith("a") else "b"
         self._veth(f"ix-{suffix}", f"tmp-{suffix}", endpoint, "eth0", address, bridge=True)
         self.endpoint_ips[endpoint] = address.partition("/")[0]
+        self.endpoint_public_ips[endpoint] = address.partition("/")[0]
         return pid
 
     def apply_link_conditions(self) -> None:
@@ -192,9 +198,13 @@ class NamespaceLab:
                 condition.extend(["delay", f"{self.delay_ms}ms"])
             if self.loss_percent:
                 condition.extend(["loss", f"{self.loss_percent:g}%"])
+                condition.extend(["seed", str(self.seed & 0xFFFFFFFF)])
             self._ns(endpoint, condition)
-            if "netem" not in self._ns(endpoint, ["tc", "qdisc", "show", "dev", "eth0"]).casefold():
+            qdisc = self._ns(endpoint, ["tc", "qdisc", "show", "dev", "eth0"]).casefold()
+            if "netem" not in qdisc:
                 raise LabError("tc netem condition was not present after configuration", "link_condition_not_applied")
+            if self.loss_percent and f"seed {self.seed & 0xFFFFFFFF}" not in qdisc:
+                raise LabError("tc netem did not retain the deterministic loss seed", "link_seed_not_applied")
 
     def add_nat_side(self, endpoint: str, *, side_index: int, layers: int = 1) -> int:
         if layers not in (1, 2):
@@ -221,6 +231,7 @@ class NamespaceLab:
         for index, router in enumerate(routers):
             if index == layers - 1:
                 wan_addr = f"8.8.8.{20 + side_index}/24"
+                self.endpoint_public_ips[endpoint] = wan_addr.partition("/")[0]
                 self._veth(f"w{side_index}x", f"wan{side_index}", router, "wan0", wan_addr, bridge=True)
                 self._ns(router, ["ip", "route", "add", "default", "via", "8.8.8.1"])
             else:
@@ -257,7 +268,99 @@ table inet prnl_lab_filter {
 }
 '''
             self._ns(router, ["nft", "-f", "-"], input_text=rules)
+            if index == layers - 1:
+                self._start_local_stun_observer(router, self.endpoint_public_ips[endpoint], 3478)
         return device
+
+    def _start_local_stun_observer(self, namespace: str, bind_ip: str, port: int = 3478) -> str:
+        worker_name = f"{namespace}:{port}"
+        if worker_name in self.workers or (bind_ip, port) in self.observer_bindings:
+            raise LabError("duplicate local observer worker", "worker_name_conflict")
+        script = Path(__file__).with_name("local_stun_observer.py")
+        process = subprocess.Popen(
+            ["nsenter", f"--net=/proc/{self.holders[namespace].pid}/ns/net", "--",
+             sys.executable, "-B", str(script), "--bind-ip", bind_ip, "--port", str(port)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.workers[worker_name] = process
+        try:
+            if process.stdout is None:
+                raise LabError("local observer readiness pipe is unavailable", "observer_start_failed")
+            selector = selectors.DefaultSelector()
+            selector.register(process.stdout, selectors.EVENT_READ)
+            ready = bool(selector.select(timeout=3.0))
+            selector.close()
+            line = process.stdout.readline(32) if ready else b""
+            if line.strip() != b"READY" or process.poll() is not None:
+                raise LabError("local observer did not bind its task-owned UDP endpoint", "observer_start_failed")
+        except BaseException:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2)
+            if process.stdout is not None:
+                process.stdout.close()
+            self.workers.pop(worker_name, None)
+            raise
+        self.observer_bindings.add((bind_ip, port))
+        return worker_name
+
+    def _stop_local_stun_observer(self, worker_name: str, bind_ip: str, port: int) -> bool:
+        process = self.workers.pop(worker_name, None)
+        if process is None:
+            return False
+        clean = True
+        if process.poll() is None:
+            process.send_signal(signal.SIGTERM)
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    clean = False
+        if process.stdout is not None:
+            process.stdout.close()
+        self.observer_bindings.discard((bind_ip, port))
+        return clean
+
+    def probe_endpoint_mapping(self, source_endpoint: str, target_endpoint: str, *, seed: int) -> dict[str, Any]:
+        source_ip = self.endpoint_ips[source_endpoint]
+        target_public_ip = self.endpoint_public_ips[target_endpoint]
+        expected_mapped_ip = self.endpoint_public_ips[source_endpoint]
+        temporary_observer = None
+        if (target_public_ip, 3478) not in self.observer_bindings:
+            temporary_observer = self._start_local_stun_observer(target_endpoint, target_public_ip, 3478)
+        script = Path(__file__).with_name("local_stun_probe.py")
+        command = ["nsenter", f"--net=/proc/{self.holders[source_endpoint].pid}/ns/net", "--",
+                   sys.executable, "-B", str(script), "--source-ip", source_ip,
+                   "--target-ip", target_public_ip, "--expected-mapped-ip", expected_mapped_ip,
+                   "--seed", str(seed)]
+        try:
+            try:
+                result = subprocess.run(command, stdin=subprocess.DEVNULL, text=True,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                         timeout=7, check=False)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise LabError("isolated local STUN packet probe could not complete", "local_observer_packet_failed") from exc
+            if len(result.stdout.encode("utf-8")) > 4096:
+                raise LabError("local STUN probe result exceeded its bound", "local_observer_result_invalid")
+            try:
+                response = json.loads(result.stdout)
+            except json.JSONDecodeError as exc:
+                raise LabError("local STUN probe returned invalid structured output", "local_observer_result_invalid") from exc
+            if result.returncode != 0 and response.get("status") not in {"FAIL", "PASS"}:
+                raise LabError("local STUN packet mapping vector returned an invalid status", "local_observer_result_invalid")
+            return response
+        finally:
+            if temporary_observer is not None:
+                if not self._stop_local_stun_observer(temporary_observer, target_public_ip, 3478):
+                    raise LabError("temporary local STUN observer did not stop cleanly", "observer_cleanup_failed")
 
     def build_topology(self, topology_name: str) -> dict[str, Any]:
         try:
@@ -265,7 +368,7 @@ table inet prnl_lab_filter {
         except KeyError as exc:
             raise LabError("unknown topology", "unknown_topology") from exc
         if topology.cgnat:
-            raise LabError("CGNAT is catalogued as approximated but its shared subscriber allocator is not implemented",
+            raise LabError("CGNAT is catalogued but its shared subscriber allocator is not implemented",
                            "unsupported_topology")
         if topology_name in {"asymmetric", "udp-unavailable", "hairpin-enabled", "hairpin-disabled"}:
             raise LabError("topology is catalogued but has no verified packet-policy backend",
@@ -284,6 +387,11 @@ table inet prnl_lab_filter {
             else:
                 self.add_public_device("peer-b", "8.8.8.9/24")
             nat_layers = [topology.nat_layers_a, topology.nat_layers_b]
+        if topology_name == "ipv6-unavailable":
+            for endpoint in ("peer-a", "peer-b"):
+                for setting in ("all", "default", "lo", "eth0"):
+                    self._ns(endpoint, ["sysctl", "-q", "-w",
+                                        f"net.ipv6.conf.{setting}.disable_ipv6=1"])
         self.apply_link_conditions()
         self.assert_isolated_fabric()
         return {
@@ -294,6 +402,7 @@ table inet prnl_lab_filter {
             "mapping_model": APPROXIMATED if sum(nat_layers) else "NOT_APPLICABLE",
             "filtering_model": APPROXIMATED if sum(nat_layers) else "NOT_APPLICABLE",
             "link_condition": {"delay_ms": self.delay_ms, "loss_percent": self.loss_percent,
+                               "seed": self.seed,
                                "status": SUPPORTED},
             "external_network_access": False,
             "host_network_namespace_modified": False,
@@ -324,6 +433,23 @@ table inet prnl_lab_filter {
 
     def cleanup(self) -> bool:
         clean = True
+        for name, process in reversed(list(self.workers.items())):
+            if process.poll() is None:
+                try:
+                    process.send_signal(signal.SIGTERM)
+                    process.wait(timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
+                    clean = False
+                    try:
+                        process.kill()
+                        process.wait(timeout=2)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            if process.poll() is None:
+                clean = False
+            if process.stdout is not None:
+                process.stdout.close()
+            self.workers.pop(name, None)
         for name, process in reversed(list(self.holders.items())):
             if process.poll() is None:
                 try:

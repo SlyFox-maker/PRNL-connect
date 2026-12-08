@@ -10,9 +10,12 @@ from lab import cli as lab_cli
 from lab.cli import _summarize
 from lab.core_launcher import namespace_command
 from lab.linux_backend import NamespaceLab
+from lab.local_stun_observer import MAGIC_COOKIE, response_for
+from lab.local_stun_probe import decode_binding_response
 from lab.models import (
     APPROXIMATED,
     NAT_BEHAVIORS,
+    NOT_RUN,
     SUPPORTED,
     TOPOLOGIES,
     UNSUPPORTED,
@@ -52,6 +55,7 @@ class ExperimentModelTests(unittest.TestCase):
         holder = Holder()
         lab = NamespaceLab.__new__(NamespaceLab)
         lab.holders = {"owned": holder}
+        lab.workers = {}
         self.assertTrue(lab.cleanup())
         self.assertEqual(holder.signal_sent, signal.SIGTERM)
         self.assertEqual(lab.holders, {})
@@ -84,22 +88,47 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertNotEqual(first, experiment_id("public-public", 20261209, {"delay_ms": 0, "loss_percent": 0}))
         self.assertNotEqual(first, experiment_id("public-public", 20261208, {"delay_ms": 10, "loss_percent": 0}))
 
-    def test_only_verified_public_pair_is_enabled_for_prnl_core_measurement(self):
-        self.assertEqual(TOPOLOGIES["public-public"].core_experiment, SUPPORTED)
-        for name in ("nat-public", "nat-nat", "double-nat", "cgnat", "hairpin-enabled"):
+    def test_prnl_core_measurements_are_separated_from_topology_support(self):
+        self.assertEqual(TOPOLOGIES["public-public"].topology_setup, SUPPORTED)
+        for name in ("nat-public", "public-nat", "nat-nat", "double-nat", "cascaded-nat"):
             with self.subTest(name=name):
-                self.assertEqual(TOPOLOGIES[name].core_experiment, UNSUPPORTED)
+                self.assertEqual(TOPOLOGIES[name].topology_setup, SUPPORTED)
+                self.assertEqual(TOPOLOGIES[name].core_experiment, NOT_RUN)
+        self.assertEqual(TOPOLOGIES["cgnat"].topology_setup, UNSUPPORTED)
+        self.assertEqual(TOPOLOGIES["hairpin-enabled"].topology_setup, APPROXIMATED)
         scenarios = {item["name"]: item["status"] for item in capability_matrix()["prnl_experiments"]}
-        self.assertEqual(scenarios["cold-genesis-no-coordinator-no-relay"], SUPPORTED)
+        self.assertEqual(scenarios["cold-genesis-public-public-no-coordinator-relay-disabled"], "VERIFIED")
+        self.assertEqual(scenarios["cold-genesis-nat-no-coordinator-relay-disabled"], NOT_RUN)
         self.assertEqual(scenarios["cold-genesis-with-coordinator"], UNSUPPORTED)
-        self.assertEqual(scenarios["cold-genesis-with-relay"], UNSUPPORTED)
+        self.assertEqual(scenarios["circuit-relay-v2"], UNSUPPORTED)
 
     def test_ordinary_kernel_nat_is_never_reported_as_exact(self):
         matrix = capability_matrix()
         self.assertEqual(NAT_BEHAVIORS["kernel-stateful-napt"]["status"], APPROXIMATED)
-        self.assertEqual(matrix["exact_mapping_filtering_verification"], UNSUPPORTED)
-        self.assertEqual(NAT_BEHAVIORS["endpoint-independent-mapping"]["status"], UNSUPPORTED)
-        self.assertEqual(NAT_BEHAVIORS["endpoint-independent-filtering"]["status"], UNSUPPORTED)
+        self.assertEqual(matrix["exact_mapping_filtering_verification"], "VERIFIED")
+        self.assertEqual(matrix["exact_mapping_filtering_scope"],
+                         "standalone-emulator; kernel nftables NAT remains approximated")
+        self.assertEqual(NAT_BEHAVIORS["endpoint-independent-mapping"]["status"], "VERIFIED")
+        self.assertEqual(NAT_BEHAVIORS["address-dependent-mapping"]["status"], "VERIFIED")
+        self.assertEqual(NAT_BEHAVIORS["address-port-dependent-mapping"]["status"], "VERIFIED")
+        self.assertEqual(NAT_BEHAVIORS["endpoint-independent-filtering"]["status"], "VERIFIED")
+        self.assertEqual(NAT_BEHAVIORS["address-dependent-filtering"]["status"], "VERIFIED")
+        self.assertEqual(NAT_BEHAVIORS["address-port-dependent-filtering"]["status"], "VERIFIED")
+        self.assertFalse(matrix["emulator_transparent_to_core"])
+
+    def test_strategy_explorer_has_deterministic_seeded_levels_and_negative_control(self):
+        levels = capability_matrix()["complexity_levels"]
+        self.assertEqual(list(levels), ["Easy", "Medium", "Hard", "Extreme", "Nightmare"])
+        for level in levels.values():
+            self.assertIsInstance(level["seed"], int)
+            self.assertTrue(level["scenarios"])
+        nightmare = levels["Nightmare"]["scenarios"]
+        negative = next(item for item in nightmare if item["topology"] == "no-route")
+        self.assertEqual(negative["expected"], "NO_ROUTE")
+        self.assertEqual(negative["status"], "VERIFIED")
+        self.assertEqual(negative["core_observed"], "TIMEOUT_UNKNOWN")
+        self.assertEqual(TOPOLOGIES["no-route"].core_attempt, "TIMEOUT_UNKNOWN")
+        self.assertEqual(capability_matrix()["core_nat_blocker"], TOPOLOGIES["nat-public"].reason)
 
     def test_experiment_id_rejects_unknown_topology_and_out_of_range_seed(self):
         with self.assertRaises(ValueError):
@@ -116,6 +145,28 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("/ip4/198.18.0.10/tcp/0", result)
         self.assertIn("/ip4/198.18.0.10/udp/0/quic-v1", result)
         self.assertIsNone(namespace_command(arguments, "pair-a", {"pair-a": os.getpid()}))
+
+    def test_local_stun_observer_reports_the_actual_packet_source(self):
+        transaction = bytes(range(12))
+        request = bytes.fromhex("000100002112a442") + transaction
+        response = response_for(request, ("198.18.0.20", 42000))
+        self.assertIsNotNone(response)
+        assert response is not None
+        self.assertEqual(response[:2], bytes.fromhex("0101"))
+        self.assertEqual(response[8:20], transaction)
+        self.assertEqual(response[25], 0x01)
+        self.assertEqual(response[26:28], (42000 ^ (MAGIC_COOKIE >> 16)).to_bytes(2, "big"))
+        encoded_address = int.from_bytes(response[28:32], "big")
+        self.assertEqual(encoded_address ^ MAGIC_COOKIE, int.from_bytes(bytes((198, 18, 0, 20)), "big"))
+
+    def test_local_stun_probe_requires_matching_transaction_and_xor_mapping(self):
+        transaction = bytes(range(12))
+        request = bytes.fromhex("000100002112a442") + transaction
+        response = response_for(request, ("198.18.0.20", 42000))
+        assert response is not None
+        self.assertEqual(decode_binding_response(response, transaction), ("198.18.0.20", 42000))
+        self.assertIsNone(decode_binding_response(response, bytes(reversed(transaction))))
+        self.assertIsNone(decode_binding_response(response[:-1], transaction))
 
 
 if __name__ == "__main__":

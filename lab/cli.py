@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import platform
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
 from typing import Any
 
@@ -232,14 +234,16 @@ def _isolated_run(args: argparse.Namespace) -> int:
             raise LabError("selected PRNL binary is not executable", "binary_invalid")
         if not re.fullmatch(r"[0-9a-fA-F]{7,64}", args.commit):
             raise LabError("commit must be a 7..64 digit hexadecimal revision", "commit_invalid")
-        if args.topology != "public-public":
+        if args.topology not in {"public-public", "no-route"}:
             topology = TOPOLOGIES[args.topology]
             _print({
                 "experiment_id": experiment_id(args.topology, args.seed, {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}),
                 "topology": args.topology,
                 "status": UNSUPPORTED,
-                "reason": topology.reason or "No verified PRNL path measurement is available for this topology.",
-                "topology_setup": SUPPORTED if args.topology in {"nat-public", "nat-nat", "double-nat"} else UNSUPPORTED,
+                "reason": topology.reason or "PRNL Core measurement is not available for this topology.",
+                "topology_setup": topology.topology_setup,
+                "core_experiment": "NOT_RUN",
+                "blocking_reason": topology.reason,
                 "mapping_model": APPROXIMATED if topology.nat_layers_a + topology.nat_layers_b else UNSUPPORTED,
                 "filtering_model": APPROXIMATED if topology.nat_layers_a + topology.nat_layers_b else UNSUPPORTED,
                 "attempt_count": "NOT_RUN",
@@ -256,6 +260,18 @@ def _isolated_run(args: argparse.Namespace) -> int:
         try:
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
             topology_result = network.build_topology(args.topology)
+            if args.topology == "no-route":
+                network._ns("peer-a", ["ip", "link", "set", "eth0", "down"])
+                route = subprocess.run(
+                    ["nsenter", f"--net=/proc/{network.holders['peer-a'].pid}/ns/net", "--",
+                     "ip", "route", "get", "8.8.8.9"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=3, check=False)
+                if route.returncode == 0:
+                    raise LabError("negative-control endpoint still has a route", "negative_control_route_present")
+                topology_result["negative_control"] = True
+                topology_result["route_lookup"] = "NO_ROUTE"
+                topology_result["expected_core_result"] = "NO_ROUTE"
             namespace_map = _write_profile_seed_map(network, run_root)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
                                                   namespace_map, args.connect_timeout)
@@ -270,6 +286,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
             return_code = 1
+        expected_status = "NO_ROUTE" if args.topology == "no-route" else "PASS"
         _print({
             "experiment_id": run_id,
             "seed": args.seed,
@@ -281,6 +298,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "namespace_cleanup": "PASS" if cleanup_pass else "FAIL",
             "structured_harness_results": str(results),
             "external_stun": "DISABLED",
+            "mapping_filtering_fidelity": "NOT_APPLICABLE",
             "gateway_probes": "DISABLED",
             "coordinator": "NONE",
             "relay": "DISABLED",
@@ -288,8 +306,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "host_network_namespace_modified": False,
             "resource_limits": resources,
         })
-        return 0 if summary["status"] == "PASS" and return_code == 0 else 1
-    except (LabError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        return 0 if summary["status"] == expected_status and return_code == 0 else 1
+    except (LabError, OSError, ValueError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
         code = exc.code if isinstance(exc, LabError) else type(exc).__name__.casefold()
         _print({"status": UNSUPPORTED if code.startswith("unsupported") or code in {"disk_space_low", "isolation_not_active"} else "FAIL",
                 "reason_code": code, "external_network_access": False, "host_network_namespace_modified": False})
@@ -308,16 +326,100 @@ def _isolated_topology_check(args: argparse.Namespace) -> int:
     try:
         network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
         topology = network.build_topology(args.topology)
-        target = "8.8.8.9" if args.topology != "nat-nat" else "8.8.8.22"
-        probe = subprocess.run(["nsenter", f"--net=/proc/{network.holders['peer-a'].pid}/ns/net",
+        if args.topology == "no-route":
+            network._ns("peer-a", ["ip", "link", "set", "eth0", "down"])
+            route = subprocess.run(["nsenter", f"--net=/proc/{network.holders['peer-a'].pid}/ns/net",
+                                    "--", "ip", "route", "get", "8.8.8.9"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=3, check=False)
+            no_route = route.returncode != 0
+            result = {"status": "NO_ROUTE" if no_route else "FAIL",
+                      "negative_control": True,
+                      "expected_result": "NO_ROUTE",
+                      "route_lookup": "NO_ROUTE" if no_route else "ROUTE_PRESENT",
+                      "udp_mapping_filtering": "NOT_RUN",
+                      "external_network_access": False,
+                      "host_network_namespace_modified": False}
+            result["cleanup"] = "PASS" if network.cleanup() else "FAIL"
+            if result["cleanup"] != "PASS":
+                result["status"] = "FAIL"
+            _print(result)
+            return 0 if result["status"] == "NO_ROUTE" else 1
+        if args.topology == "ipv6-unavailable":
+            endpoint_results = []
+            for endpoint in ("peer-a", "peer-b"):
+                addresses = json.loads(network._ns(endpoint, ["ip", "-j", "-6", "addr", "show"]))
+                routes = json.loads(network._ns(endpoint, ["ip", "-j", "-6", "route", "show", "default"]))
+                global_addresses = [address for link in addresses for address in link.get("addr_info", [])
+                                    if address.get("scope") == "global"]
+                disabled = network._ns(endpoint, ["sysctl", "-n", "net.ipv6.conf.all.disable_ipv6"]).strip()
+                endpoint_results.append({"global_ipv6_addresses": len(global_addresses),
+                                         "default_ipv6_routes": len(routes),
+                                         "ipv6_disabled": disabled == "1"})
+            verified = all(item["global_ipv6_addresses"] == 0
+                           and item["default_ipv6_routes"] == 0
+                           and item["ipv6_disabled"] for item in endpoint_results)
+            result = {"status": "VERIFIED" if verified else "FAIL",
+                      "topology": args.topology,
+                      "endpoints": endpoint_results,
+                      "ipv6_candidates": False,
+                      "core_experiment": "NOT_RUN",
+                      "external_network_access": False,
+                      "host_network_namespace_modified": False}
+            cleanup_pass = network.cleanup()
+            result["cleanup"] = "PASS" if cleanup_pass else "FAIL"
+            if not cleanup_pass:
+                result["status"] = "FAIL"
+            _print(result)
+            return 0 if result["status"] == "VERIFIED" else 1
+        mapping_observations: dict[str, Any] = {"status": "NOT_APPLICABLE",
+                                                "directions": 0, "external_network_access": False}
+        nat_layers = TOPOLOGIES[args.topology].nat_layers_a, TOPOLOGIES[args.topology].nat_layers_b
+        if args.loss_percent > 0 and sum(nat_layers):
+            mapping_observations["status"] = "NOT_RUN_PACKET_LOSS_CONDITION"
+        elif sum(nat_layers):
+            try:
+                directions = []
+                if nat_layers[0]:
+                    directions.append(network.probe_endpoint_mapping("peer-a", "peer-b", seed=args.seed))
+                if nat_layers[1]:
+                    reverse_seed = (args.seed + 1) % (2**63)
+                    directions.append(network.probe_endpoint_mapping("peer-b", "peer-a", seed=reverse_seed))
+                mapping_pass = all(item.get("status") == "PASS" for item in directions)
+                mapping_observations = {"status": "PASS" if mapping_pass else "FAIL",
+                                        "directions": len(directions),
+                                        "direction_results": [{"status": item.get("status", "unknown"),
+                                                              "response": item.get("response", "unknown"),
+                                                              "provider_source_matches_target": item.get("provider_source_matches_target", False),
+                                                              "mapped_endpoint_matches_expected_lab_endpoint": item.get("mapped_address_matches_expected_lab_endpoint", False),
+                                                              "reason_code": item.get("reason_code", "none")}
+                                                             for item in directions],
+                                        "source_match": all(item.get("provider_source_matches_target") for item in directions),
+                                        "mapped_endpoint_match": all(item.get("mapped_address_matches_expected_lab_endpoint") for item in directions),
+                                        "duration_ms": [item.get("duration_ms") for item in directions],
+                                        "external_network_access": False}
+            except LabError as exc:
+                mapping_observations = {"status": "FAIL", "reason_code": exc.code,
+                                        "directions": 0, "external_network_access": False}
+        if args.topology == "public-nat":
+            probe_endpoint, target = "peer-b", "8.8.8.8"
+        elif args.topology in {"nat-nat", "double-nat", "cascaded-nat"}:
+            probe_endpoint, target = "peer-a", "8.8.8.1"
+        else:
+            probe_endpoint = "peer-a"
+            target = "8.8.8.9"
+        probe = subprocess.run(["nsenter", f"--net=/proc/{network.holders[probe_endpoint].pid}/ns/net",
                                 "--", "ping", "-c", "1", "-W", "2", target],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, timeout=5, check=False)
-        result = {"status": "PASS" if probe.returncode == 0 else "FAIL",
+        result = {"status": "PASS" if probe.returncode == 0 and mapping_observations["status"] in {
+                      "PASS", "NOT_RUN_PACKET_LOSS_CONDITION", "NOT_APPLICABLE"} else "FAIL",
                   "topology_result": topology,
                   "outbound_return_path_probe": "PASS" if probe.returncode == 0 else "FAIL",
+                  "outbound_return_path_target": "isolated-ix-gateway" if target == "8.8.8.1" else "synthetic-peer-address",
                   "probe_protocol": "ICMP",
-                  "udp_mapping_filtering": "NOT_RUN",
+                  "udp_mapping_filtering": (APPROXIMATED if sum(nat_layers) else "NOT_APPLICABLE"),
+                  "local_stun_mapping_observation": mapping_observations,
                   "external_network_access": False,
                   "host_network_namespace_modified": False}
     except (LabError, OSError, subprocess.TimeoutExpired) as exc:
@@ -331,7 +433,49 @@ def _isolated_topology_check(args: argparse.Namespace) -> int:
     if not cleanup_pass:
         result["status"] = "FAIL"
     _print(result)
-    return 0 if result["status"] in {"PASS", UNSUPPORTED} else 1
+    return 0 if result["status"] in {"PASS", UNSUPPORTED, "NO_ROUTE"} else 1
+
+
+def _isolated_calibrate() -> int:
+    resources_ok, resource_reason, resources = _resources_allowed()
+    if not resources_ok:
+        _print({"status": UNSUPPORTED, "reason": resource_reason, "resources": resources,
+                "external_network_access": False, "host_network_namespace_modified": False})
+        return 0
+    try:
+        subprocess.run(["ip", "link", "set", "lo", "up"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=3, check=True)
+        from lab.nat_emulator import _assert_isolated
+        _assert_isolated()
+        suite = unittest.defaultTestLoader.loadTestsFromName("lab.test_nat_emulator")
+        output = io.StringIO()
+        result = unittest.TextTestRunner(stream=output, verbosity=0).run(suite)
+        failed = [test.id().rsplit(".", 1)[-1] for test, _ in result.failures + result.errors]
+        _print({
+            "status": "PASS" if result.wasSuccessful() else "FAIL",
+            "calibration": "real UDP datagrams via lab-only emulator",
+            "mapping_models": ["endpoint-independent", "address-dependent", "address-port-dependent"],
+            "filtering_models": ["endpoint-independent", "address-dependent", "address-port-dependent"],
+            "port_allocation": ["preserve", "sequential", "seeded-random"],
+            "mapping_lifetime": "VERIFIED" if result.wasSuccessful() else "FAIL",
+            "hairpinning": "VERIFIED" if result.wasSuccessful() else "FAIL",
+            "packet_vectors": result.testsRun,
+            "failed_vectors": failed,
+            "maximum_mappings": 256,
+            "transparent_system_nat": False,
+            "production_runtime": False,
+            "external_network_access": False,
+            "host_network_namespace_modified": False,
+            "resources": resources,
+        })
+        return 0 if result.wasSuccessful() else 1
+    except (LabError, OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        code = exc.code if isinstance(exc, LabError) else type(exc).__name__.casefold()
+        _print({"status": UNSUPPORTED if code in {"disk_space_low", "isolation_not_active"} else "FAIL",
+                "reason_code": code, "external_network_access": False,
+                "host_network_namespace_modified": False})
+        return 0 if code in {"disk_space_low", "isolation_not_active"} else 1
 
 
 def main() -> int:
@@ -339,6 +483,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("preflight", help="check local tools, resources, and rootless isolated-network permissions")
     sub.add_parser("scenarios", help="show topology and NAT model support status")
+    sub.add_parser("calibrate", help="verify isolated UDP NAT mapping, filtering, lifetime, allocation, and hairpin vectors")
     topology = sub.add_parser("topology-check", help="build and verify a local-only virtual topology")
     topology.add_argument("--topology", choices=tuple(TOPOLOGIES), required=True)
     topology.add_argument("--delay-ms", type=int, default=0)
@@ -360,6 +505,10 @@ def main() -> int:
     if args.command == "scenarios":
         _print(capability_matrix())
         return 0
+    if args.command == "calibrate":
+        if not os.environ.get("PRNL_LAB_INNER"):
+            _reexec_isolated(["calibrate"])
+        return _isolated_calibrate()
     if args.delay_ms < 0 or args.delay_ms > 2000 or args.loss_percent < 0 or args.loss_percent > 50:
         parser.error("delay must be 0..2000 ms and loss must be 0..50 percent")
     if args.seed < 0 or args.seed > 2**63 - 1:

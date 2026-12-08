@@ -1,29 +1,65 @@
 # PRNL Virtual NAT Research Laboratory
 
-LAB.1–LAB.3 create a separate, local-only research harness. PRNL does not import this package. The Linux backend creates an ephemeral rootless user/network namespace, a task-owned virtual IX bridge, device namespaces, and optional nftables stateful NAPT routers. It never attaches an interface to the host network. The controller/IX namespace has no default route; NAPT router namespaces route only to the synthetic IX gateway.
+LAB.1–LAB.3.1 are isolated development tools. PRNL does not import `lab/`. The Linux backend creates a rootless user/network namespace, a task-owned virtual IX, endpoint namespaces, and optional nftables/conntrack NAPT routers. The outer controller namespace has no default route or host-facing interface. Router default routes terminate at the isolated synthetic IX gateway. The controller does not need host root and does not change the host network namespace, routes, firewall, sysctls, profiles, identities, or Go caches.
 
-The controller uses Python's standard library. It reuses `scripts/research_harness.py` for real Core startup and the production Automation CLI/profile IPC Invite flow. A small launcher puts only harness-owned Core processes in their assigned device namespaces; CLI calls remain on the local profile IPC path. Every lab experiment uses fresh temporary profiles and identities, disables Relay, port mapping, distributed/external STUN, and hole punching, and removes profiles and logs after the run.
+The controller uses Python's standard library and reuses `scripts/research_harness.py` for Core process startup and production Automation CLI/profile IPC Invite operations. It never implements an alternate Invite parser or injects candidates. A small launcher scopes only harness-owned Core processes to their assigned network namespace. Public↔Public Core runs and packet/topology checks disable external STUN; temporary profiles and results are task-owned and bounded. The exploratory manual STUN invocation described in the report is an exception and is disclosed there.
 
-## Current fidelity
+## LAB.3.1 findings
 
-The repeatable `public-public` topology is supported for end-to-end Core experiments. PRNL requires public-classified candidates, so the isolated namespace assigns synthetic global-unicast literals to its virtual IX. Those addresses exist only in the task-owned network namespace, which has no default route or host-facing interface. They are never probed externally. The scenario seed determines private router subnets and the stable 20-character experiment ID. Identity keys remain fresh random task-local keys; Peer IDs are not stored in results.
+`python3 -B -m lab.cli calibrate` runs nine independent IPv4 UDP packet-vector tests through a bounded lab-only user-space emulator. Verified vectors cover endpoint-independent, address-dependent and address-and-port-dependent mapping; the corresponding three filtering rules; preserved, sequential and seeded-random port selection; 120 ms mapping expiry/reallocation; hairpin delivery and drop; resource bounds; concurrent updates; and worker shutdown. This emulator is a UDP datagram fixture, not a transparent IP NAT, not a Core adapter, and not a production dependency.
 
-`nat-public`, `nat-nat`, and `double-nat` can be provisioned with real Linux nftables masquerade and conntrack. `topology-check` verifies an outbound ICMP request/reply path and reports that UDP mapping/filtering was **NOT RUN**. This is a network wiring check, not a NAT behavior classification or PRNL connectivity result. Stateful Linux NAPT is explicitly **APPROXIMATED**.
+The Linux topology backend separately uses nftables masquerade plus conntrack. `topology-check` confirms task-local wiring and uses a local RFC 5389 Binding observer to report the real UDP source address seen at the isolated IX. The observed endpoint matched the expected synthetic outer address in NAT↔Public (both placements), NAT↔NAT (both outbound observations), Double NAT, and cascaded NAT. This does **not** classify kernel mapping reuse or filtering: kernel NAPT remains **APPROXIMATED**.
 
-Exact endpoint-independent/address-dependent/address-and-port-dependent mapping and filtering, asymmetric access, shared CGNAT allocation, UDP-only blocking, and hairpin behavior are currently **UNSUPPORTED**. A PRNL NAT experiment is not run when Core lacks an isolated, authenticated mapping-observer/candidate path; external STUN and gateway probes stay disabled. No ConnectionGater substitution is used. `scenarios` prints this support matrix before any experiment.
+PRNL Core experiments behind NAT are **NOT_RUN**. The existing `stun external` command walks the configured external provider catalog and has no local-only observer allowlist through Automation CLI/IPC. Passing an isolated observer candidate directly to Core would bypass the supported authenticated candidate path, so the lab does not do it. A Core NAT run first failed with `stun_failed`; one follow-up confirmed zero accepted observations. No NAT Core result is claimed. The public↔Public pinned and unpinned Interactive Invite v3 baseline passed on R2 and NAT.1, but it is not a NAT baseline.
 
-Latency and loss are bounded with `tc netem` on the virtual device links (`0..2000 ms`, `0..50%`). These conditions do not imply a particular Internet path or measured field performance.
+The strategy catalogue is machine-readable JSON from `python3 -B -m lab.cli scenarios`. It includes Easy, Medium, Hard, Extreme and Nightmare cases, fixed seeds, topology parameters, expected outcomes, and support statuses. Reusing the same topology, seed and conditions reproduces the experiment identifier. The catalogue has no optimizer and never changes PRNL policy.
 
-## Requirements and commands
+## Status meanings
 
-Linux with Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, and `ping`. Rootless user/network namespaces must be permitted. This host passed the unprivileged namespace, veth, nft, and tc preflight; no additional permission was needed. If another machine blocks user namespaces, the lab reports `UNSUPPORTED` and does not attempt privilege escalation or change sysctls.
+- `VERIFIED`: the stated local assertion passed within its named scope. It does not imply a physical-router or WAN result.
+- `APPROXIMATED`: the lab has a useful fixture, but it does not establish the requested behavior exactly.
+- `UNSUPPORTED`: the lab cannot currently construct or exercise that model.
+- `NOT_RUN`: a scenario is possible in principle but was not executed, usually because a prerequisite or safe interface is missing.
 
-From the repository root:
+A topology may be `VERIFIED` for namespace wiring while its NAT behavior remains `APPROXIMATED` and its Core experiment is `NOT_RUN`.
+
+## Topology and behavior scope
+
+| Scenario | Topology / packet status | PRNL Core status |
+|---|---|---|
+| Public↔Public | `VERIFIED` isolated IX | `VERIFIED` for pinned/unpinned v3 Direct QUIC only |
+| NAT↔Public, both NAT placements | `VERIFIED` wiring and local STUN source observation; kernel behavior `APPROXIMATED` | `NOT_RUN` (local-only provider selection missing) |
+| NAT↔NAT | `VERIFIED` wiring and both NAT-originated observations; kernel behavior `APPROXIMATED` | `NOT_RUN` |
+| Double / cascaded NAT | `VERIFIED` wiring and outer mapping observation; not CGNAT | `NOT_RUN` |
+| EIM/ADM/APDM, EIF/ADF/APDF, port allocation, lifetime, hairpin | `VERIFIED` in UDP emulator packet vectors only | `UNSUPPORTED` as transparent Core topology |
+| Asymmetric, UDP unavailable, shared CGNAT | `UNSUPPORTED` | `UNSUPPORTED` |
+| Latency/loss | `VERIFIED` qdisc installation with bounded parameters and seed; loss rate is not independently estimated | `NOT_RUN` |
+| IPv6 unavailable | `VERIFIED` endpoints have IPv6 disabled and no global IPv6 address/default route | `NOT_RUN` |
+| Port mapping disabled | Core startup snapshot was `disabled` in paired baselines | `VERIFIED` startup policy; router mapping capability not tested |
+| Negative control | `VERIFIED` route lookup reports `NO_ROUTE` | R2 v3 attempt returned `TIMEOUT` with unknown failure category; Core did not emit typed `NO_ROUTE` |
+
+Hairpin, short-lifetime, mapping/filtering and port-allocation verification here does not assert RFC 4787 conformance. In particular, the 120 ms lifetime is a deliberately short test fixture. See [RFC 4787](https://datatracker.ietf.org/doc/html/rfc4787) for UDP NAT behavioral requirements.
+
+## Commands
+
+Use only isolated laboratory commands for packet/topology checks:
 
 ```sh
 python3 -B -m lab.cli preflight
 python3 -B -m lab.cli scenarios
+python3 -B -m lab.cli calibrate
 python3 -B -m lab.cli topology-check --topology nat-public --seed 20261208
+python3 -B -m lab.cli topology-check --topology public-nat --seed 20261208
+python3 -B -m lab.cli topology-check --topology nat-nat --seed 20261208
+python3 -B -m lab.cli topology-check --topology cascaded-nat --seed 20261208
+python3 -B -m lab.cli topology-check --topology ipv6-unavailable --seed 20261208
+python3 -B -m lab.cli topology-check --topology latency-loss --delay-ms 50 --loss-percent 2 --seed 20261208
+python3 -B -m lab.cli topology-check --topology no-route --seed 20261208
+```
+
+A real-Core run is currently supported only for the isolated public↔Public fixture:
+
+```sh
 python3 -B -m lab.cli run \
   --topology public-public \
   --binary /var/tmp/prnl-lab-build/pornaul \
@@ -32,13 +68,16 @@ python3 -B -m lab.cli run \
   --results /var/tmp/prnl-lab-results/r2.jsonl
 ```
 
-The `run` command executes pinned and unpinned Interactive Invite v3 scenarios, each from clean profiles, and requires authenticated Peer ID/session proof and a Direct path, Control synchronization, bidirectional Ping, bidirectional acknowledged Chat, and clean shutdown. It records path/transport classification. A local coordinator fixture and a three-Core Relay v2 fixture are not implemented, so coordinator-enabled and Relay-enabled cases are reported as NOT_RUN. Its JSON summary reports connection timing and the metrics available through current Core diagnostics; attempt count remains unavailable. Results are bounded to 8 MiB and one record to 64 KiB. Existing output paths are never overwritten.
+This checks two clean temporary profiles, authenticated expected Peer IDs and session proof, Direct path and transport, Control, bidirectional Ping, Chat acknowledgements, and cleanup. It does not exercise a coordinator, a third cold peer, Relay v2, DCUtR, or Relay-preserving fallback. The current harness reports those as unsupported/not run rather than inferring behavior.
 
-The lab refuses to start if `/var/tmp` has less than 5 GiB free or available memory is below 1 GiB. It uses one controller, no more than two Core processes, and at most ten namespaces. Python `-B` avoids bytecode caches. No dependency manager is needed.
+The backend requires Linux, Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, and `ping`. Rootless user/network namespaces must be permitted. It refuses intensive work below 5 GiB free task temporary space or 1 GiB available RAM; concurrency limits are two Core processes and ten namespaces. It never escalates privilege or changes system settings.
 
-Generated profiles, binaries, result JSONL, PCAP, and temporary data are excluded by `lab/.gitignore` and the Graphify source allowlist. The currently implemented backend is Linux-only; portable scenario metadata is separate so a later Windows backend can be added without changing the PRNL Core.
+## NATlab and Patchbay references
 
-## Research references
+[NATlab](https://github.com/danderson/natlab) exposes packet-level NAT dimensions including mapping reuse, IP pooling, port assignment, mapping refresh/timers, filtering, and hairpin source behavior. Its approach motivates keeping mapping and filtering independent and testing packets instead of trusting a router preset. This project does not copy its implementation or add it as a dependency.
 
-- [NATlab](https://github.com/danderson/natlab) intercepts packets and implements configurable NAT translation. Its upstream repository declares GPL-3.0; no code was copied or added as a dependency.
-- [Patchbay](https://github.com/n0-computer/patchbay) uses per-node Linux namespaces, veth, nftables, and `tc netem`. Its current upstream declares dual MIT/Apache-2.0 licensing. It was studied but not added as a dependency or copied into this project.
+[Patchbay's NAT guide](https://github.com/n0-computer/patchbay/blob/main/docs/guide/nat-and-firewalls.md) and [hole-punching reference](https://github.com/n0-computer/patchbay/blob/main/docs/reference/holepunching.md) use network namespaces and nftables to test kernel packet paths and describe which custom combinations the backend can express. PRNL LAB's current masquerade+conntrack fixture is much narrower; it does not claim Patchbay's configurable behavior. No Patchbay code or dependency was added.
+
+## Boundaries
+
+No WAN, SSH, gateway probe, scan, or host-facing network path is part of this lab. Six exploratory R2 NAT harness attempts invoked manual External STUN before its provider-catalog behavior was recognized; the isolated topology had no uplink, the runs failed, and the attempts stopped after tracing that behavior. This crossed the task's External STUN restriction as an action, although the namespace could not reach an external provider. See the disclosure in [the LAB.3.1 evidence report](../docs/lab-3-1-advanced-nat-lab.md). No Data Plane work or NAT.2 starts here. Production Core, dependencies, transport policy and candidate schemas are unchanged. LAB.4–LAB.7 remain future stages, even though the scenario catalogue describes them.
