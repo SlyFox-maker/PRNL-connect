@@ -1,10 +1,10 @@
 # Roadmap
 
-**Current stage — NAT.1 Connectivity Evidence & Peer Intelligence.** Implemented on the isolated `feature/nat-1-connectivity-evidence` branch based on Alternative Connectivity Research checkpoint `832bcc62fb2927463696c9a1d827ccab405794d5`. This stage records bounded, local, peer-specific evidence from the existing Core. It does not change network wire formats, candidate selection, transports, dependencies, or Data Plane checkpoints. See [NAT.1 report](nat-1-connectivity-evidence.md) and [Connectivity Core architecture](architecture/connectivity-core.md).
+**Current stage — LAB.1–LAB.3 Virtual NAT Research Laboratory.** Implemented as isolated development tooling on `feature/lab-1-3-virtual-nat-lab`, based on NAT.1 checkpoint `c05db9ef01b61d85aad0687b2f5cc3bf8e66a279`. It adds a rootless Linux namespace lab, approximate Linux NAPT topologies, and bounded real-Core cold-genesis measurements through the existing Automation CLI/IPC harness. Production code and dependencies are unchanged. Exact NAT mapping/filtering packet behavior is not yet verified. See the [LAB.1–LAB.3 report](lab-1-3-virtual-nat-lab.md) and [lab guide](../lab/README.md).
 
 ## NAT.1–NAT.8 connectivity roadmap
 
-NAT.1 is the current authorized stage. Each later stage requires its own authorization; completion of NAT.1 does not start NAT.2.
+NAT.1 is complete. NAT.2 and every later stage require separate authorization; completion of NAT.1 does not start NAT.2.
 
 1. **NAT.1 — Connectivity Evidence & Peer Intelligence:** record bounded per-peer authenticated path history, target-observed endpoints, failure categories and DCUtR tracer outcomes. Preserve existing Registry, Recovery, Control, DHT and candidate ownership.
 2. **NAT.2 — TCP simultaneous-open coverage:** validate pinned go-libp2p DCUtR and socket reuse on Linux and Windows; only consider bounded TCP coordination over the existing authenticated pathway if evidence identifies a specific gap. Retain Relay fallback.
@@ -14,6 +14,21 @@ NAT.1 is the current authorized stage. Each later stage requires its own authori
 6. **NAT.6 — Relay choice and peer-assisted relay:** assess Relay v2 and consenting peer relay pools, keeping transit consent separate from route claims, capabilities and Genesis.
 7. **NAT.7 — Deployment-specific proxy and mapping:** consider PCP Proxy, MASQUE, TURN-TCP or CONNECT only for a documented deployment need with reviewed client/server behavior and no provider discovery probes.
 8. **NAT.8 — Controlled field validation and platform gate:** after separate authorization, run finite consented tests with exact build IDs, transport/path diagnostics, privacy review, and Linux/Windows native evidence. WAN validation remains separately authorized.
+
+## LAB.1–LAB.8 virtual network research roadmap
+
+LAB.1–LAB.3 are the current authorized stage. Later items require separate authorization. The lab is isolated research tooling and does not authorize production connectivity changes or optimization.
+
+1. **LAB.1 — Virtual network environment:** rootless Linux namespaces, virtual IX bridge, bounded routers and cleanup. Implemented for supported local scenarios.
+2. **LAB.2 — NAT models:** provision Public↔Public, NAT↔Public, NAT↔NAT and Double NAT fixtures. Linux nftables masquerade/conntrack is only an approximation; mapping/filtering packet vectors remain NOT RUN. Asymmetric, endpoint-independent/dependent, CGNAT, UDP-blocked and hairpin models remain unsupported.
+3. **LAB.3 — PRNL automation:** run fresh profiles through the production Automation CLI/IPC Invite path and verify identity, session proof, Direct path, Control, Ping, Chat and cleanup. Implemented for cold Public↔Public Direct QUIC on Connectivity Core R2 and NAT.1; coordinator and Relay service scenarios remain NOT RUN.
+4. **LAB.4 — UDP mapping/filtering vectors:** add controlled source/destination tuple observations and verify response filtering for each supported emulator, with packet counts and bounded synthetic addresses.
+5. **LAB.5 — Advanced NAT fixtures:** implement independently verified endpoint-independent/address-dependent mapping and filtering, asymmetry, UDP restrictions, hairpin and shared CGNAT allocation, or keep any infeasible model explicitly unsupported.
+6. **LAB.6 — Connectivity strategy experiments:** add only separately approved Core experiments once LAB packet evidence can attribute the path; preserve the production Core and compare exact source/build checkpoints.
+7. **LAB.7 — Bounded regression corpus:** add repeatable scenario sets, sanitized result indexing, and regression comparisons without automatic code or setting changes.
+8. **LAB.8 — Validation matrix and reporting:** add cross-platform lab adapters where feasible, structured HTML/SQLite reporting if justified, and documented limits for every backend and transport.
+
+None of LAB.4–LAB.8 is authorized by completion of LAB.1–LAB.3. Do not add an optimizer, alter production selection policy, or start NAT.2 without a separate task.
 
 ## Forward roadmap
 

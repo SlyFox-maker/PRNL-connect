@@ -1,5 +1,15 @@
 # PRNL CONNECT Handoff
 
+## Current task — LAB.1–LAB.3 Virtual NAT Research Laboratory (2026-12-08)
+
+- Worktree: `../PRNL Connect-lab123`, branch `feature/lab-1-3-virtual-nat-lab`, based on NAT.1 checkpoint `c05db9ef01b61d85aad0687b2f5cc3bf8e66a279`. This stage is local and is not merged or published.
+- The new root-level `lab/` package is development tooling only. It uses Python standard library, rootless Linux user/network namespaces, task-owned veth/bridge/router namespaces, nftables/conntrack and `tc netem`. `scripts/research_harness.py` continues to create PRNL profiles and drives the existing Automation CLI/IPC Invite flow. No PRNL production source or dependency changed.
+- Public↔Public PRNL cold-genesis tests passed on Connectivity Core R2 `8780d59f8cd737da7152307c0e711894f0b6b827` and NAT.1 `c05db9ef01b61d85aad0687b2f5cc3bf8e66a279`; both pinned and unpinned Interactive Invite v3 scenarios authenticated Direct QUIC sessions and passed session proof, Control, bidirectional Ping, Chat, and cleanup. See the [LAB report](docs/lab-1-3-virtual-nat-lab.md) for bounded timings and limitations.
+- Public↔Public, NAT↔Public, NAT↔NAT and Double NAT local topology checks passed their ICMP return-path smoke checks. These do not verify UDP mapping/filter behavior. Linux nftables masquerade is **APPROXIMATED**; exact mapping/filtering behavior, CGNAT, asymmetry, UDP blocking and hairpin are unsupported or not run. PRNL Core experiments behind NAT, coordinator scenarios and Relay-enabled scenarios remain NOT RUN.
+- No WAN, SSH, STUN, gateway, port scan or external probe was run. The controller/IX namespace has no default route or host-facing interface; NAPT-router defaults terminate at its synthetic IX gateway, and public-classified test addresses exist only in isolated namespaces. No host firewall, route, interface, sysctl, profile, identity or persistent Go cache was modified. Task-owned temporary binaries/results were removed after recording hashes and measurements.
+- Python tests and Graphify/report validation are recorded in the report. Linux namespace backend is supported on this host. Windows native runtime is NOT RUN; no Windows backend is implemented.
+- This task stops after LAB.1–LAB.3. LAB.4 onward, NAT.2, production connectivity changes, merge, push and release require separate authorization.
+
 ## Current task — NAT.1 Connectivity Evidence & Peer Intelligence (2026-12-08)
 
 - Worktree: `../PRNL Connect-nat1`, local branch `feature/nat-1-connectivity-evidence`, based exactly on Alternative Connectivity Research checkpoint `832bcc62fb2927463696c9a1d827ccab405794d5`.

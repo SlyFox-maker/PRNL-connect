@@ -37,6 +37,7 @@ PYTHON_SOURCES = {
     "scripts/test_research_harness.py",
     "scripts/graphify_project.py",
 }
+LAB_DOCS = {"lab/README.md", "lab/AGENTS.md"}
 LOCAL_SKILL = ".agents/skills/graphify/SKILL.md"
 REPORT_PATH = "docs/graphify-integration.md"
 FORBIDDEN_SUFFIXES = {
@@ -92,6 +93,10 @@ def _allowed_path(path: str) -> bool:
         return p.suffix == ".go"
     if path in PYTHON_SOURCES:
         return True
+    if p.parts[0] == "lab" and len(p.parts) == 2 and p.suffix.lower() == ".py":
+        return True
+    if path in LAB_DOCS:
+        return True
     if path == LOCAL_SKILL:
         return True
     if path in ROOT_DOCS:
@@ -108,7 +113,7 @@ def _allowed_path(path: str) -> bool:
 def tracked_allowlist() -> list[str]:
     roots = [
         "cmd", "internal", "scripts/research_harness.py", "scripts/test_research_harness.py",
-        "scripts/graphify_project.py", LOCAL_SKILL, *sorted(ROOT_DOCS), "docs",
+        "scripts/graphify_project.py", "lab", LOCAL_SKILL, *sorted(ROOT_DOCS), "docs",
     ]
     tracked = subprocess.check_output(["git", "ls-files", "-s", "-z", "--", *roots], cwd=ROOT)
     untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", *roots], cwd=ROOT)

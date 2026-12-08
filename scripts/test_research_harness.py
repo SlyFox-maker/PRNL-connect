@@ -369,6 +369,28 @@ class HarnessHelpersTest(unittest.TestCase):
             self.assertEqual(instance.env["GOMAXPROCS"], "1")
             self.assertEqual(instance.env["GOMEMLIMIT"], "384MiB")
 
+    def test_lab_core_launcher_wraps_only_core_start_and_uses_wildcard_listeners(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "pornaul"
+            launcher = root / "launcher.py"
+            binary.write_bytes(b"binary")
+            launcher.write_text("pass\n", encoding="ascii")
+            instance = harness.ResearchHarness(
+                binary, root / "config", root / "results.jsonl",
+                core_launcher=launcher, core_mode="lab", run_id="1234567890abcdef1234",
+            )
+            with mock.patch.object(harness.subprocess, "Popen") as popen:
+                instance.start_core("v3-pinned-a", mode=instance.core_mode)
+            command = popen.call_args.args[0]
+            process_env = popen.call_args.kwargs["env"]
+            self.assertEqual(command[:3], [harness.sys.executable, "-B", str(launcher.resolve())])
+            self.assertIn("/ip4/0.0.0.0/udp/0/quic-v1", command)
+            self.assertEqual(process_env["PRNL_HARNESS_CORE_PROFILE"], "v3-pinned-a")
+            self.assertEqual(instance.run_id, "1234567890abcdef1234")
+            for stream in instance.logs:
+                stream.close()
+
     def test_gateway_report_omits_mapped_addresses(self):
         class FakeHarness:
             def cli(self, *_args, **_kwargs):

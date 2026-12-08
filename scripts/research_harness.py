@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import shlex
 import signal
@@ -62,6 +63,7 @@ def classify_error(code: str, message: str) -> str:
         ("unexpected-message-type", ("message type does not match", "unexpected message type")),
         ("network-mismatch", ("network id", "different network")),
         ("identity-mismatch", ("peer id", "identity", "signer", "this node")),
+        ("no-route", ("no usable candidates", "all bounded direct candidate attempts failed", "no candidate could be dialed")),
     )
     for category, needles in categories:
         if any(needle in text for needle in needles):
@@ -212,7 +214,9 @@ class HarnessError(RuntimeError):
 
 class ResearchHarness:
     def __init__(self, executable: Path, config_root: Path, results: Path, *,
-                 create_config: bool = True, payload_root: Path | None = None) -> None:
+                 create_config: bool = True, payload_root: Path | None = None,
+                 core_launcher: Path | None = None, core_mode: str = "local",
+                 run_id: str | None = None) -> None:
         self.executable = executable.resolve()
         self.config_root = config_root.resolve()
         if create_config:
@@ -233,7 +237,9 @@ class ResearchHarness:
             self.env["GOMEMLIMIT"] = "384MiB"
         self.results = results
         self.results.parent.mkdir(parents=True, exist_ok=True)
-        self.run_id = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:12]
+        self.run_id = run_id or hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:12]
+        self.core_launcher = core_launcher.resolve() if core_launcher else None
+        self.core_mode = core_mode
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.logs: list[Any] = []
 
@@ -280,6 +286,10 @@ class ResearchHarness:
             listen = ["/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"]
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", "disabled", "-no-hole-punch", "-relay-diagnostic"]
+        elif mode == "lab":
+            listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
+            options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
+                       "-external-stun-mode", "disabled", "-no-hole-punch", "-relay-diagnostic"]
         elif mode == "gateway":
             listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
             options = ["-port-mapping", "enabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
@@ -293,10 +303,17 @@ class ResearchHarness:
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", "auto", "-external-stun-deny-russian", "-no-hole-punch"]
         command = [str(self.executable), "daemon", "start", "-profile", profile, "-headless", *options]
+        process_env = self.env
+        if self.core_launcher is not None:
+            if not self.core_launcher.is_file():
+                raise HarnessError("configured Core launcher is not a regular file", "core_launcher_missing")
+            process_env = self.env.copy()
+            process_env["PRNL_HARNESS_CORE_PROFILE"] = profile
+            command = [sys.executable, "-B", str(self.core_launcher), *command]
         for address in listen:
             command.extend(["-listen", address])
         process_options: dict[str, Any] = {
-            "env": self.env,
+            "env": process_env,
             "stdin": subprocess.DEVNULL,
             "stdout": log,
             "stderr": subprocess.STDOUT,
@@ -593,7 +610,22 @@ def wait_v3_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
         sb = field(h.cli(b, ["status"], timeout=4), "data", {})
         session = v3_session(h, session_profile, session_id)
         if field(session, "session_failure", False):
-            raise HarnessError("Interactive Invite v3 proof/checks failed", "v3_session_failed")
+            core_session = field(session, "session", {}) or {}
+            state = str(field(session, "session_state", "unknown"))
+            if state not in {"unreachable", "proof failed", "connectivity budget exhausted"}:
+                state = "unknown"
+            failure_stage = str(field(core_session, "failure_stage", ""))
+            if failure_stage not in {"candidate_freshness", "direct_upgrade", "post_connect_validation", "connectivity_check", "session"}:
+                failure_stage = "unknown"
+            last_error = str(field(core_session, "last_error", ""))
+            diagnostic = {
+                "session_state": state,
+                "failure_stage": failure_stage,
+                "candidate_count": max(0, min(32, int(field(core_session, "candidate_count", 0) or 0))),
+                "attempts": max(0, min(32, int(field(core_session, "attempts", 0) or 0))),
+                "last_error": safe_error("unknown", last_error) if last_error else None,
+            }
+            raise HarnessError("Interactive Invite v3 proof/checks failed", "v3_session_failed", diagnostic)
         if (is_connected(sa, bid) and is_connected(sb, aid) and has_control_record(sa, bid)
                 and has_control_record(sb, aid) and field(session, "transport_authenticated", False)
                 and field(session, "proof_state", "") == "completed"
@@ -610,8 +642,14 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dic
     a, b = f"v3-{scenario}-a", f"v3-{scenario}-b"
     started = time.monotonic()
     try:
-        h.start_core(a)
-        h.start_core(b)
+        previous_a = profile_state_summary(h.config_root, a)
+        previous_b = profile_state_summary(h.config_root, b)
+        if any(state["profile_directory_present"] or state["identity_file_present"]
+               or state["registry_file_valid"] for state in (previous_a, previous_b)):
+            raise HarnessError("Cold Genesis requires profiles without prior identity or registry state",
+                               "cold_genesis_state_not_clean")
+        h.start_core(a, mode=h.core_mode)
+        h.start_core(b, mode=h.core_mode)
         sa, sb = h.wait_ready(a), h.wait_ready(b)
         config_a = verify_startup_config(sa, "disabled")
         config_b = verify_startup_config(sb, "disabled")
@@ -619,7 +657,8 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dic
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary v3 profiles did not create independent identities", "identity_check_failed")
         h.emit(f"{scenario}.readiness", "PASS", started, profile_count=2, max_parallel_cores=2,
-               config_a=config_a, config_b=config_b, temporary_profiles=True)
+               config_a=config_a, config_b=config_b, temporary_profiles=True,
+               cold_genesis=True, registry_history_present=False, coordinator="none")
 
         initiator, responder = (a, b) if scenario == "pinned" else (b, a)
         responder_id = bid if scenario == "pinned" else aid
@@ -651,6 +690,7 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dic
         accepted = field(field(accept_result, "data", {}), "session", {}) or {}
         if field(accepted, "id", "") != session_id:
             raise HarnessError("v3 Accept was not bound to the imported session", "v3_session_mismatch")
+        connectivity_started = time.monotonic()
         imported_accept = h.cli(initiator, ["invite", "import-accept", "v3", "--input", str(accept_path)], timeout=20)
         import_data = field(imported_accept, "data", {}) or {}
         if scenario == "unpinned":
@@ -668,6 +708,7 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dic
             raise HarnessError("pinned responder was not accepted by the expected Peer ID", "v3_pinned_identity_invalid")
 
         sa, sb, session = wait_v3_connectivity(h, a, b, aid, bid, initiator, session_id, timeout)
+        connectivity_duration_ms = max(0, round((time.monotonic() - connectivity_started) * 1000))
         path_a, path_b = active_path(sa, bid), active_path(sb, aid)
         if (path_a["connection_type"].casefold() != "direct"
                 or path_b["connection_type"].casefold() != "direct"):
@@ -679,7 +720,9 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0) -> dic
         h.emit(f"{scenario}.authentication", "PASS", started,
                expected_peer_authenticated=True, transport_authenticated=True,
                proof_complete=(field(session, "proof_state", "") == "completed"),
+               proof_state=str(field(session, "proof_state", "unknown")),
                control_synced_both_directions=True, ping_both_directions=True, ping_rtt_ms=ping_rtt,
+               connectivity_duration_ms=connectivity_duration_ms,
                path_a=path_a, path_b=path_b, accept_bytes=accept_meta["bytes"],
                invite_exchange_count=2, relay="disabled", port_mapping="disabled")
 
@@ -747,7 +790,9 @@ def local_v3_suite(args: argparse.Namespace) -> int:
     run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp("prnl-v05177-v3-")
     run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_root = run_root / "config"
-    h = ResearchHarness(Path(args.binary), config_root, Path(args.results).resolve())
+    h = ResearchHarness(Path(args.binary), config_root, Path(args.results).resolve(),
+                        core_launcher=Path(args.core_launcher) if args.core_launcher else None,
+                        core_mode=args.core_mode, run_id=args.run_id)
     started = time.monotonic()
     binary = Path(args.binary).resolve()
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
@@ -2161,6 +2206,9 @@ def main() -> int:
     local_v3.add_argument("--commit", default="unknown")
     local_v3.add_argument("--source-state", default="working-tree-with-local-changes")
     local_v3.add_argument("--connect-timeout", type=float, default=45.0)
+    local_v3.add_argument("--core-mode", choices=("local", "lab"), default="local")
+    local_v3.add_argument("--core-launcher", help="optional argv-safe launcher used only for harness-owned Core processes")
+    local_v3.add_argument("--run-id", help="caller-supplied sanitized run identifier for reproducible result grouping")
     local_v3.add_argument("--keep", action="store_true")
     local_v3.set_defaults(func=local_v3_suite)
     existing = subs.add_parser("existing", help="test only an already running, explicitly named profile pair")
@@ -2206,6 +2254,10 @@ def main() -> int:
         parser.error("runs must be 1..20 and connect-timeout must be 5..180 seconds")
     if args.mode == "local-v3" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
+    if args.mode == "local-v3" and args.core_mode == "lab" and not args.core_launcher:
+        parser.error("--core-mode lab requires --core-launcher")
+    if args.mode == "local-v3" and args.run_id and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", args.run_id):
+        parser.error("run-id must contain 8..64 ASCII letters, digits, '_' or '-'")
     if args.mode == "windows-gateway-profile" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
     try:

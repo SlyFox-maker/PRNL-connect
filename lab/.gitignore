@@ -1,0 +1,12 @@
+/results/
+/profiles/
+/binaries/
+/tmp/
+/out/
+*.jsonl
+*.pcap
+*.pcapng
+*.key
+*.pem
+*.test
+*.exe
