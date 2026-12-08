@@ -1,6 +1,16 @@
 # PRNL CONNECT Handoff
 
-## Current task — Advanced Adaptive NAT Traversal Research (2026-12-08)
+## Current task — Alternative Connectivity and Transport Research (2026-12-08)
+
+- Research branch: `research/advanced-adaptive-nat-traversal-r2`, based on Connectivity Core R2 `8780d59f8cd737da7152307c0e711894f0b6b827` and adaptive NAT research `14109fe4afa9d63b010c49689547f66dfa63157c`.
+- The documentation-only report is [`docs/alternative-connectivity-transport-research.md`](docs/alternative-connectivity-transport-research.md). It assesses TCP simultaneous open, ICE/WebRTC, peer-reflexive discovery, adaptive checks, HTTP/WSS relays, WebTransport, PCP Proxy, MASQUE, TURN, alternative transports, IPv6, Tor onion services, and peer-assisted forwarding.
+- The preferred sequence is bounded TCP/DCUtR validation, one adaptive attempt arbiter, local-only ICE comparison, then an optional consented TCP relay experiment. No new transport or dependency is authorized by this report.
+- No production source, dependencies, protocols, network settings, profiles, identities, or Data Plane checkpoints were changed. No WAN, SSH, STUN, gateway, port scan, external probe, merge, push, or release was performed.
+- This checkpoint is research only. Stop here before implementation, Data Plane work, or another stage; each requires separate scope approval.
+- Graphify was used first and was CURRENT before edits. `--check`, `build`, and `--freshness` passed after the report and handoff updates: 267 inputs, CURRENT. Generated `graph.html` is 4,655,830 bytes and passed an HTML parser check; generated Graphify artifacts remain ignored.
+- This was a documentation/research checkpoint; no Go tests, application builds, WAN tests, SSH, or external probes were run.
+
+## Previous task — Advanced Adaptive NAT Traversal Research (2026-12-08)
 
 - Research branch: `research/advanced-adaptive-nat-traversal-r2`, created from the exact reported `origin/main` checkpoint `8780d59f8cd737da7152307c0e711894f0b6b827`.
 - The documentation-only report is [`docs/advanced-adaptive-nat-traversal-research.md`](docs/advanced-adaptive-nat-traversal-research.md). It reviews the current Connectivity Core and accepted Asymmetric Genesis, Peer-Assisted Genesis, and Endpoint Reuse changes against current standards and public implementations.

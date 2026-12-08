@@ -1,6 +1,14 @@
 # Roadmap
 
-## Current checkpoint: Advanced Adaptive NAT Traversal Research
+## Current checkpoint: Alternative Connectivity and Transport Research
+
+The documentation-only study is recorded in [Alternative Connectivity and Transport Research](docs/alternative-connectivity-transport-research.md) on branch `research/advanced-adaptive-nat-traversal-r2`, based on Connectivity Core R2 `8780d59f8cd737da7152307c0e711894f0b6b827` and prior adaptive NAT research `14109fe4afa9d63b010c49689547f66dfa63157c`. It compares TCP simultaneous open, ICE/WebRTC, HTTP relays, PCP Proxy, MASQUE, TURN, alternative transports, IPv6, Tor onion services, and peer-assisted relaying.
+
+The report recommends bounded TCP/DCUtR validation first, local-only ICE and TCP-relay experiments, and a single Core-owned transport attempt arbiter. It rejects transport substitution as a NAT bypass and keeps relaying optional, authenticated, consented, and resource-bounded.
+
+No production code or dependencies changed. No WAN, SSH, external probe, port scan, system networking change, profile/identity change, Data Plane change, merge, push, or release was performed. The research checkpoint is documentation only and does not authorize implementation. Stop here pending separate review and scope approval.
+
+## Previous checkpoint: Advanced Adaptive NAT Traversal Research
 
 The documentation-only research is recorded in [Advanced Adaptive NAT Traversal Research](docs/advanced-adaptive-nat-traversal-research.md) on branch `research/advanced-adaptive-nat-traversal-r2`, based on `8780d59f8cd737da7152307c0e711894f0b6b827`. It compares the current Connectivity Core and accepted Genesis/Endpoint Reuse fixes with current standards and public implementations, then outlines a bounded per-peer selector that preserves existing Host, Recovery, Control, DCUtR, Relay, and resource ownership.
 
