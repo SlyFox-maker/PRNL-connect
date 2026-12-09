@@ -143,6 +143,19 @@ func TestInteractiveV4CoordinatorEntryIsBoundToSignerInviterAndSession(t *testin
 	}
 }
 
+func TestInteractiveV4CoordinatorEntryRejectsInvalidTTLBeforeEncoding(t *testing.T) {
+	coordinatorKey := v3FixedKey(0x44)
+	inviterID, err := peer.IDFromPrivateKey(v3FixedKey(0x45))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ttl := range []time.Duration{-time.Second, InteractiveSessionV4MaxLifetime + time.Millisecond, time.Duration(1<<63 - 1)} {
+		if _, err := NewInteractiveCoordinatorEntryV4(coordinatorKey, inviterID.String(), strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 64), ttl, 1, []string{"connection-coordination-v2"}, []InteractiveCandidateV3{}); err == nil {
+			t.Fatalf("coordinator entry accepted invalid TTL %s", ttl)
+		}
+	}
+}
+
 func TestInteractiveV4RejectsTamperingDuplicatesAndUnknownFields(t *testing.T) {
 	_, _, _, _, _, inviteValue, acceptValue := v4TestPair(t, true)
 	tampered := inviteValue

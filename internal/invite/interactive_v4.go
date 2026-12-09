@@ -224,6 +224,9 @@ func NewInteractiveCoordinatorEntryV4(key libcrypto.PrivKey, inviter string, ses
 	if key == nil {
 		return InteractiveCoordinatorEntryV4{}, errors.New("coordinator identity key is required")
 	}
+	if ttl <= 0 || ttl > InteractiveSessionV4MaxLifetime {
+		return InteractiveCoordinatorEntryV4{}, errors.New("interactive v4 coordinator entry TTL is outside supported limits")
+	}
 	inviterID, err := peer.Decode(inviter)
 	if err != nil {
 		return InteractiveCoordinatorEntryV4{}, errors.New("inviter Peer ID is invalid")
