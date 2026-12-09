@@ -3,7 +3,7 @@
 **Context checkpoint date:** 2026-12-09 (America/Mexico_City)
 **Canonical branch:** `main`
 **Current production-code checkpoint:** `235e48ae091736a77d6748156c6f17803ef088c6`
-**State:** NAT.2 integrated; NAT.3 architecture audit and first plan checkpoint are complete on `feature/nat-3-distributed-coordination`, based on `0d21391ba2c00d25a50f4ba86e138ee39c2e2478`. Wire format and coordinator consent design await review. No NAT.3 production implementation has started. This engineering checkpoint is not a public production release.
+**State:** NAT.2 integrated; NAT.3 implementation is active on `feature/nat-3-distributed-coordination`, based on accepted design checkpoint `54fe0e03677a87bd4e0280367e9b9a5de65b549c` and source baseline `0d21391ba2c00d25a50f4ba86e138ee39c2e2478`. NAT.3 is unpinned Invite v4/Accept v4 plus Coordination v2; implementation progress and test evidence are recorded in [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md). This engineering checkpoint is not a public production release.
 
 This file is the compact handoff for future work. Detailed evidence remains in the linked stage reports; where a short summary and a report differ in scope or certainty, the report's explicit evidence boundary governs.
 
@@ -121,7 +121,7 @@ The research ref `research/advanced-adaptive-nat-traversal` remains preserved at
 
 ### NAT.3 — Distributed Coordination & Peer-Assisted Genesis
 
-The first architecture checkpoint is complete; implementation is waiting for approval of the wire-format and authorization choices in [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md). The recommended direction is a separate v4 Invite/Accept and versioned coordination protocol, preserving v1/v3 unchanged, with explicitly opted-in coordinators, named-invitee scoped grants, bounded sequential failover, and reuse of current Host/Recovery/candidate/evidence owners. No protocol change or production implementation has been made. The NAT.2 mixed-version 3/4 result and legacy Freeze R2 responder race remain assigned to NAT.8.2.
+The architecture and Unpinned-only handshake are approved. `invite v4` creates a real v4 Invite; `connect <URL>` auto-detects Invite/Accept and runs the same consent-reviewed lifecycle through TUI or Automation CLI/IPC. Recipient identity comes from the v4 signed Accept and explicit inviter confirmation, then is bound into a coordinator grant signed by C. Invite possession alone only permits a bounded pending request; C does not disclose target candidates or coordinate before A's signed authorization. Grants are volatile, monotonic, single-use, and invalid after coordinator restart. Direct or existing Relay may reach C; target connectivity is classified separately and requires A-B proof. V1/v2/v3 remain unchanged and no automatic downgrade occurs. Pinned Invites are excluded from NAT.3 CLI/TUI/tests. See [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md). The NAT.2 mixed-version 3/4 result and legacy Freeze R2 responder race remain assigned to NAT.8.2.
 
 ### Later Connectivity and Lab work
 

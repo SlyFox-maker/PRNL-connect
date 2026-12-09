@@ -22,7 +22,7 @@ All Connectivity Core, NAT traversal, transport selection, Recovery, and Genesis
 | NAT.1 — Connectivity Evidence & Peer Intelligence | Integrated | Bounded, peer-specific authenticated path evidence and provenance. |
 | LAB.1–LAB.3.3 | Integrated research tooling/evidence | Isolated virtual topology and Core experiments; asymmetric cold-genesis target was not reproduced. Approximate/unsupported models remain labeled as such. |
 | NAT.2.1–NAT.2.5 | Integrated | Candidate ranking, scheduling, timing, path selection, and integration validation. Preserve the mixed-version 3/4 outcome. |
-| NAT.3 — Distributed Coordination & Peer-Assisted Genesis | Architecture checkpoint complete; implementation awaits wire/consent approval | Plan recommends a separate v4 Invite/Accept and coordination protocol, explicit coordinator opt-in and scoped grants, and bounded sequential failover while preserving v1/v3. No production changes yet. See [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md). |
+| NAT.3 — Distributed Coordination & Peer-Assisted Genesis | In progress on `feature/nat-3-distributed-coordination` | `invite v4` creates a real Unpinned Invite; universal `connect <URL>` auto-detects Invite/Accept. Coordinator grants follow signed Accept and explicit inviter confirmation. Preserve v1/v2/v3 without downgrade; max three sequential coordinators; existing Relay may reach a coordinator. See [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md). |
 | NAT.4–NAT.7 | Planned, not started | Additional traversal/transport strategies require separate scoped decisions and must preserve existing Direct/Relay/Recovery paths. |
 | NAT.8.1 — Connectivity Diagnostics & Metrics Export | Planned, not started | Bounded, privacy-reviewed local diagnostic export. |
 | NAT.8.2 — Grand Challenge | Mandatory future gate | Include the NAT.2 Ubuntu → R2 Arch failed Direct-only cell, the legacy R2 responder-state race, expanded matched topology/version comparisons, and explanation of path failures. Do not alter Freeze R2 to manufacture a pass. |
@@ -53,4 +53,4 @@ These branches remain separate from Connectivity Core `main` and have not been r
 - **v0.12 — Android.**
 - **v1.0 — Production release:** only after security, compatibility, platform, operational, and approved field gates are defined and passed. No date or release claim is implied.
 
-Roadmap entries are not implementation authorization. NAT.3 implementation remains paused until the wire-format and coordinator-consent proposals are reviewed and approved; no further work starts automatically.
+Roadmap entries are not implementation authorization. NAT.3 is the only active connectivity implementation stage; NAT.4 and Data Plane remain unauthorized.
