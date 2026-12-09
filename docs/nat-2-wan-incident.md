@@ -2,9 +2,9 @@
 
 ## Scope and safety boundary
 
-This work investigates the reported contradiction between an apparently active Direct QUIC connection, bidirectional Chat, one-way Ping failure, and failed Interactive Invite v3 proof. The source checkpoint is NAT.2.5 `af998a3ae746a52455383b0145fa5f21176b4b2f`; the local corrective branch is based on documentation child `ea903f5c788b52912702a579841cb510c3ba1bca`.
+This work investigates the reported contradiction between an apparently active Direct QUIC connection, bidirectional Chat, one-way Ping failure, and failed Interactive Invite v3 proof. The source checkpoint is NAT.2.5 `af998a3ae746a52455383b0145fa5f21176b4b2f`; the corrective branch is based on documentation child `ea903f5c788b52912702a579841cb510c3ba1bca`. The final tested code checkpoint is `2fb542b3d37f04b223b7f24ec77ad5227a23dc99`.
 
-WAN access is restricted to the explicitly authorized Arch workstation and Pornaul Ubuntu account. Tests use temporary named profiles and identities, no coordinator/Relay/third-party STUN, and only task-owned Core processes. User processes, profiles, identities, system routes, firewall, and SSH configuration are left unchanged. No NAT.3, merge, tag, or release is part of this work.
+WAN access is restricted to the explicitly authorized Arch workstation and Pornaul Ubuntu account. Tests use task-owned named profiles and identities and task-owned Core processes. The final NAT.2 runs used only the approved Cloudflare STUN endpoint with the transient exact-provider restriction; coordinator, Relay, port mapping, and distributed STUN were disabled. User processes, profiles, identities, system routes, firewall, and SSH configuration were left unchanged. No NAT.3, merge, tag, or release is part of this work.
 
 ## Source review findings
 
@@ -112,9 +112,47 @@ The corrective code adds transient `-external-stun-only-provider host:port`. It 
 
 Targeted configuration, CLI, and External STUN tests pass. The External STUN tests also pass under the Race Detector; `pornaul-lab` isolation regressions and targeted `go vet` pass. No external STUN request has been made with this new option yet; the next run uses only `stun.cloudflare.com:3478`.
 
-## Remaining work
+## Final authorized WAN validation continuation (2026-12-09)
 
-1. Build the corrective source checkpoint natively on both approved devices and run the one-shot Cloudflare-only STUN request on fresh task-owned profiles; keep Russian and all other provider requests excluded.
-2. If current candidates permit a route, complete v3 in both directions and require authenticated expected Peer ID, session proof, actual path/transport, Control and bidirectional Ping before Chat; then run controlled Recovery.
-3. Compare with the exact Freeze R2 binary where the provider-scope constraints permit, clearly separating direct compatibility evidence from any unavailable direction.
-4. Keep NAT.3, merge and release out of scope until the requested WAN matrix and integration gates are complete and separately accepted.
+### Build and provider safety
+
+The tested standard code is `2fb542b3d37f04b223b7f24ec77ad5227a23dc99`. Its only Go-source changes relative to the earlier targeted Race run at `434b6c5` were none. Both authorized devices built standard `pornaul` natively from the exact clean SHA, with matching `vcs.revision` and `vcs.modified=false`:
+
+| Device | SHA-256 |
+|---|---|
+| Arch | `0611240f5f851559fafa098630535eeff9c0d270ca8021931b742ac4a0751c8c` |
+| Pornaul Ubuntu | `6d50ac4886a49fd14cab4ec12ba858b51ef0e5af33fa64c0cfa4e948de5c6afa` |
+
+The task binaries used `-external-stun-only-provider stun.cloudflare.com:3478`, manual External STUN, and the Russian-provider deny rule. Each explicit observation was reported as `observed · unverified`; it was used only as a fresh, policy-validated dial candidate, not as reachability proof. No Russian or other STUN provider was queried. Port mapping, Relay, and distributed STUN were disabled, and no coordinator or third-party peer was used.
+
+### NAT.2 cold Invite trials
+
+Both trials used isolated task-owned profiles on Arch and Ubuntu, with the same `2fb542b` standard binaries. Full expected Peer IDs matched locally; raw IDs and addresses are intentionally omitted here.
+
+| Trial | Invite result | Authenticated path and proof | Ping RTTs | Chat |
+|---|---|---|---|---|
+| Arch invited Ubuntu | PASS; Invite had 2 usable candidates | Direct QUIC IPv4; initiator proof completed and session authenticated; responder reported response sent with peer receipt unknown | Arch→Ubuntu 374.207 ms; Ubuntu→Arch 258.708 ms | Acknowledged both directions |
+| Ubuntu invited Arch | PASS; Invite had 1 usable candidate | Direct QUIC IPv4; initiator proof completed and session authenticated; responder reported response sent with peer receipt unknown | Arch→Ubuntu 263.201 ms; Ubuntu→Arch 301.025 ms | Acknowledged both directions |
+
+The responder's `response_sent_peer_receipt_unknown` is the established one-way proof receipt state, covered by the existing v3 proof regression; it is not reported as an initiator proof failure. Both ends showed the expected authenticated peer and Direct QUIC path, with no Relay connection. These observations establish these two successful WAN runs only; they are not a general NAT success rate or a measured connection-time comparison. Direct TCP was not observed or separately tested.
+
+### Controlled Recovery
+
+During the Arch→Ubuntu trial, the Arch CLI deliberately disconnected the task peer. Recovery restored the authenticated Direct QUIC path in 11.649 seconds. The event stream contained a failed Recovery attempt during simultaneous recovery activity followed by a successful direct reconnection; this was not treated as a defect because the final authenticated path was restored. Post-recovery Ping measured 261.193 ms Arch→Ubuntu and 261.300 ms Ubuntu→Arch. Acknowledged Chat succeeded in both directions after recovery. Both task Cores were stopped through their own CLI/IPC; task-owned profiles and identities were preserved.
+
+### Freeze R2 compatibility boundary
+
+The exact `connectivity-core-freeze-r2` tag is `13b8e23e1f84d23ce5007c780c58ea2ab6654fb4`. Standard native builds were prepared and verified at that revision: Arch SHA-256 `8facbba97336c2862d344bfcefbf465e7dda3d9889800211cf8c43f26b34d994`; Pornaul Ubuntu SHA-256 `8c80abf877ed767881df2cf8e5275d6bee5d075444ff4117d283226843a60a2f`.
+
+R2's `-external-stun-provider` adds an endpoint to its built-in provider catalog and cannot restrict the request to Cloudflare. An explicit R2 STUN request can therefore proceed to other catalog endpoints. To honor the Cloudflare-only approval, External STUN remained disabled on the R2 test profile. R2 Invite creation then returned `candidate_count=0` and `external_stun_requests=0`; no connection attempt was made. R2↔NAT.2 backward-connectivity validation is therefore `NOT RUN`, not a connectivity failure. No Freeze tag or `main` ref was changed.
+
+### Integration checks
+
+- `GOMAXPROCS=1 GOMEMLIMIT=512MiB go test -p 1 ./... -count=1`: PASS; `internal/node` completed in 291.317 seconds.
+- `GOMAXPROCS=1 GOMEMLIMIT=512MiB go vet -p 1 ./...`: PASS.
+- External STUN/config/CLI focused tests, standard-build laboratory isolation tests, and the targeted External STUN Race Detector passed earlier on the same Go source; no Go files changed after that Race run.
+- Linux native build metadata on both authorized devices: exact `2fb542b` revision, `vcs.modified=false`, standard build.
+- Windows amd64 `CGO_ENABLED=0` cross-build: PASS; embedded revision `2fb542b3d37f04b223b7f24ec77ad5227a23dc99`, `vcs.modified=false`, SHA-256 `ef9ded2d6c6628001ced210bbd1909dd1fe573cd9b7c9fd333034e8a9eca5c22`. Physical Windows runtime: `NOT RUN`.
+- Earlier targeted regression evidence for the accepted v3 responder proof fix, CLI status mapping, candidate policy, and lab isolation remains applicable because the corresponding source is unchanged.
+
+The authenticated bidirectional NAT.2 WAN scenario and Recovery passed. The full Freeze R2 compatibility gate remains open because R2 cannot enforce the approved one-provider policy. This branch has not been merged; NAT.3, `main`, Freeze tags, force-push, and release remain untouched.
