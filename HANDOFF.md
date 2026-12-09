@@ -1,6 +1,16 @@
 # PRNL CONNECT Handoff
 
-## Current task — NAT.2.3 Adaptive Connection Timing (2026-12-08)
+## Current task — NAT.2.4 Adaptive Network & Transport Selection (2026-12-08)
+
+- Worktree: `../PRNL Connect-nat24`, branch `feature/nat-2-4-adaptive-network-transport-selection`, based on NAT.2.3 `088723a3f56708a3aad3e4987ff3c8f1cebe56f9`. Code commit: `9d7f1be46703322b9563c7574149f773e2dfe091`; final local checkpoint includes the report/documentation commit. No merge, push, or release.
+- `pollNetworkChange` now invalidates Recovery's cached OS interface prefixes before updating network-generation state and waking Recovery. This prevents a short stale interface-classification window after network change. No scheduler, transport, route table, policy budget, wire format, dependency, or Data Plane changes.
+- Existing libp2p scheduler remains authoritative for QUIC/TCP, IPv4/IPv6, Happy Eyeballs and Relay ordering. New tests cover unsupported-transport hints, single-stack candidate retention, QUIC/TCP fallback delay, cache refresh and concurrent invalidation. NAT.1 evidence freshness, candidate eligibility, fairness, cancellation, attempt budgets and Relay behavior remain unchanged.
+- Targeted node tests, targeted Race Detector, default/lab compile-time isolation tests, `go vet -p 1 ./internal/node`, and Linux/Windows amd64 CGO-disabled cross-builds passed. Full Go suite and physical Windows runtime are NOT RUN. Exact commands and limitations are in [`docs/nat-2-4-adaptive-network-transport-selection.md`](docs/nat-2-4-adaptive-network-transport-selection.md).
+- Matched single-seed `20261208` lab A/B ran Public↔Public, NAT↔Public, Public↔NAT, and `no-route`. All Direct cases passed proof, Control/Ping/Chat and cleanup on both binaries. The negative control remained topology `NO_ROUTE` and Core `TIMEOUT`. NAT behavior is nftables/conntrack **APPROXIMATED**. Temporary identities changed Peer ID ordering in two pairs; per-address dial events and selected endpoints are unavailable, so no performance or causal selection claim is made. IPv6-only/dual-stack Core and UDP-blocked/TCP fallback are unsupported; coordinator/Relay was not rerun because its known fixture instability is unrelated and remains open for NAT.2.5.
+- No WAN, SSH, external probes, user profiles/identities, system routes/settings, or Data Plane checkpoints were used or changed. Stop before NAT.2.5/NAT.3. Graphify status and final checkpoint are recorded in the report.
+- Graphify `--check`, build, `--freshness`, and HTML validation passed: 305 inputs, 4,524 nodes, 12,075 edges, 215 communities, CURRENT; HTML 5,095,726 bytes. Generated output remains ignored/local.
+
+## Previous task — NAT.2.3 Adaptive Connection Timing (2026-12-08)
 
 - Worktree: `../PRNL Connect-nat23`, branch `feature/nat-2-3-adaptive-connection-timing`, based on NAT.2.2 `c5d82088a57ec6cb32c21400ace2e8720addc486`. Implementation checkpoint: `d424ed767bbf2709535cbff87568229f8ec32cdf`. The completed report and documentation checkpoint are in [`docs/nat-2-3-adaptive-connection-timing.md`](docs/nat-2-3-adaptive-connection-timing.md); changes are local only, with no merge, push, or release.
 - Interactive Invite v3 bounds the check context by remaining monotonic session expiry; retry waits consume only available slack while preserving the complete timeout for every remaining direct attempt and one Relay dial when Relay is already available. A target-specific authenticated connection event wakes the wait promptly. The wait holds no dial semaphore and unrelated peers do not wake it.

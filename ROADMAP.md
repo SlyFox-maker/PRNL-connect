@@ -1,8 +1,8 @@
 # Roadmap
 
-## Current local implementation checkpoint — NAT.2.3
+## Current local implementation checkpoint — NAT.2.4
 
-Adaptive connection timing is implemented locally on branch `feature/nat-2-3-adaptive-connection-timing`, based on NAT.2.2 `c5d82088a57ec6cb32c21400ace2e8720addc486`. Interactive Invite v3 now bounds its check window by the existing monotonic session expiry, shortens retry waits only from available slack while preserving a full timeout for remaining direct attempts and a Relay reserve, and wakes early for an authenticated connection to the target Peer ID. No path-bound authenticated RTT is available for disconnected candidates, so the existing retry-delay default remains. The detailed source audit, tests, and matched lab evidence are in [`docs/nat-2-3-adaptive-connection-timing.md`](docs/nat-2-3-adaptive-connection-timing.md). Warm-state Recovery and per-address dial tracing remain required NAT.2.5 items. NAT.2.4 and NAT.2.5 have not started.
+Adaptive network/transport selection work is complete locally on branch `feature/nat-2-4-adaptive-network-transport-selection`, based on NAT.2.3 `088723a3f56708a3aad3e4987ff3c8f1cebe56f9`. Code commit: `9d7f1be46703322b9563c7574149f773e2dfe091`. The change invalidates Recovery's cached OS interface prefixes as soon as the existing network monitor reports a new snapshot/generation, before Recovery is woken. This closes a brief stale-interface classification window without replacing libp2p's existing QUIC/TCP, IPv6/IPv4, Happy Eyeballs, or Relay scheduler, changing routes, or adding transport. Targeted tests, race checks, vet, standard/lab compile-isolation tests, and Linux/Windows amd64 cross-builds pass. Matched one-seed Public↔Public and both NAT↔Public lab pairs preserved Direct QUIC outcomes; the no-route control remained `NO_ROUTE` at topology level and Core `TIMEOUT`. These runs do not establish a selection-performance gain; NAT mappings are approximated and Peer ID ordering was not controlled. Details are in [`docs/nat-2-4-adaptive-network-transport-selection.md`](docs/nat-2-4-adaptive-network-transport-selection.md). NAT.2.5 warm Recovery, per-address dial tracing, IPv6/dual-stack and transport-availability fixtures, and coordinator/Relay fixture diagnosis remain open. NAT.2.5 and NAT.3 have not started.
 
 ## Permanent Connectivity validation policy
 
@@ -14,7 +14,7 @@ The documentation-only study is recorded in [Alternative Connectivity and Transp
 
 The report recommends bounded TCP/DCUtR validation first, local-only ICE and TCP-relay experiments, and a single Core-owned transport attempt arbiter. It rejects transport substitution as a NAT bypass and keeps relaying optional, authenticated, consented, and resource-bounded.
 
-That research checkpoint changed no production code or dependencies and was documentation only. NAT.2.1 through NAT.2.3 are local implementation checkpoints on their feature branches; later work remains separately scoped and authorized.
+That research checkpoint changed no production code or dependencies and was documentation only. NAT.2.1 through NAT.2.4 are local implementation checkpoints on their feature branches; later work remains separately scoped and authorized.
 
 ## Previous checkpoint: Advanced Adaptive NAT Traversal Research
 
