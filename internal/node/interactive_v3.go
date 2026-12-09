@@ -927,7 +927,17 @@ func (n *Node) startInteractiveV3Checks(sessionID string, remote invite.Interact
 		n.emitInteractive("interactive-v3-candidates-stale", view, errors.New(view.LastError))
 		return errors.New(view.LastError)
 	}
-	ctx, cancel := context.WithTimeout(n.ctx, invite.InteractiveSessionV3CheckWindow)
+	elapsed := n.monotonicElapsed()
+	checkWindow := invite.InteractiveSessionV3CheckWindow
+	if entry.localExpirySet {
+		checkWindow = interactiveV3CheckWindow(elapsed, entry.localExpiryElapsed)
+	}
+	if checkWindow <= 0 {
+		n.interactiveMu.Unlock()
+		return errors.New("interactive v3 session has no remaining monotonic connectivity window")
+	}
+	checkDeadlineElapsed := elapsed + checkWindow
+	ctx, cancel := context.WithTimeout(n.ctx, checkWindow)
 	stopCancel := context.AfterFunc(n.ctx, cancel)
 	entry.cancel = cancel
 	entry.v3.checkRunID++
@@ -951,11 +961,11 @@ func (n *Node) startInteractiveV3Checks(sessionID string, remote invite.Interact
 	n.interactiveMu.Unlock()
 	n.cancelRecoveryForInteractivePeer(target)
 	n.emitInteractive("interactive-v3-checks-started", view, nil)
-	go n.runInteractiveV3Checks(sessionID, target, remote, ctx, cancel, stopCancel, runID)
+	go n.runInteractiveV3Checks(sessionID, target, remote, ctx, cancel, stopCancel, runID, checkDeadlineElapsed)
 	return nil
 }
 
-func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote invite.InteractiveCandidateStateV3, ctx context.Context, cancel context.CancelFunc, stopCancel func() bool, runID uint64) {
+func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote invite.InteractiveCandidateStateV3, ctx context.Context, cancel context.CancelFunc, stopCancel func() bool, runID uint64, checkDeadlineElapsed time.Duration) {
 	defer n.workers.Done()
 	defer n.completeInteractiveV3Checks(sessionID, runID, cancel, stopCancel)
 	if target == "" || target == n.host.ID() {
@@ -978,8 +988,10 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 	var lastErr error
 	attempted := false
 	directCtx := ctx
+	directDeadlineElapsed := checkDeadlineElapsed
 	if len(relayed) > 0 {
 		// Reserve one dial's time as well as one call for relay fallback.
+		directDeadlineElapsed -= interactiveDialTimeout
 		if deadline, ok := ctx.Deadline(); ok {
 			var directCancel context.CancelFunc
 			directCtx, directCancel = context.WithDeadline(ctx, deadline.Add(-interactiveDialTimeout))
@@ -990,6 +1002,16 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		if err := directCtx.Err(); err != nil {
 			lastErr = err
 			break
+		}
+		if ctx.Err() == nil && interactiveConnectedness(n.host.Network().Connectedness(target)) {
+			if n.setV3TransportAuthenticated(sessionID, target) {
+				if n.interactiveV3ShouldInitiateProof(sessionID) {
+					if err := n.runInteractiveV3Proof(sessionID, target, ctx, cancel, stopCancel); err != nil {
+						n.finishV3(sessionID, "proof failed", err)
+					}
+				}
+				return
+			}
 		}
 		direct, relayed = n.interactiveV3AddressesForSession(sessionID, remote, target)
 		if len(direct) == 0 {
@@ -1051,9 +1073,14 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		if !v3DirectDialRetryAllowed(lastErr, attempt, len(relayed) > 0) {
 			break
 		}
-		if err := waitInteractive(directCtx, time.Second+time.Duration(attempt)*time.Second+time.Duration(attempt%3)*150*time.Millisecond); err != nil {
-			lastErr = err
-			break
+		attemptsRemaining := v3DirectDialLimit(len(relayed) > 0) - attempt
+		requestedDelay := time.Second + time.Duration(attempt)*time.Second + time.Duration(attempt%3)*150*time.Millisecond
+		delay := boundedInteractiveRetryDelay(requestedDelay, directDeadlineElapsed-n.monotonicElapsed(), attemptsRemaining, interactiveDialTimeout)
+		if delay > 0 {
+			if _, err := n.waitInteractiveForPeerOrDelay(directCtx, target, delay); err != nil {
+				lastErr = err
+				break
+			}
 		}
 	}
 	if ctx.Err() == nil && interactiveConnectedness(n.host.Network().Connectedness(target)) {
@@ -1125,11 +1152,15 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 }
 
 func v3DirectDialAvailable(attempts int, hasRelay bool) bool {
+	return attempts < v3DirectDialLimit(hasRelay)
+}
+
+func v3DirectDialLimit(hasRelay bool) int {
 	limit := interactiveV3MaxSessionDialCalls
 	if hasRelay {
 		limit--
 	}
-	return attempts < limit
+	return limit
 }
 
 func v3DirectDialRetryAllowed(err error, attempts int, hasRelay bool) bool {

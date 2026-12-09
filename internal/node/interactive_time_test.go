@@ -61,6 +61,53 @@ func TestInteractiveLocalDeadlineCannotExceedVersionLifetime(t *testing.T) {
 	}
 }
 
+func TestInteractiveV3CheckWindowIsCappedBySessionExpiry(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		remaining time.Duration
+		want      time.Duration
+	}{
+		{name: "ordinary window", remaining: 2 * time.Minute, want: invite.InteractiveSessionV3CheckWindow},
+		{name: "near session expiry", remaining: 9 * time.Second, want: 9 * time.Second},
+		{name: "expired session", remaining: 0, want: 0},
+		{name: "already passed deadline", remaining: -time.Second, want: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const nowElapsed = 10 * time.Second
+			got := interactiveV3CheckWindow(nowElapsed, nowElapsed+test.remaining)
+			if got != test.want {
+				t.Fatalf("check window = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+func TestBoundedInteractiveRetryDelaySharesRemainingDirectBudget(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		requested         time.Duration
+		remainingDirect   time.Duration
+		attemptsRemaining int
+		dialTimeout       time.Duration
+		want              time.Duration
+	}{
+		{name: "ordinary no RTT fallback", requested: 2150 * time.Millisecond, remainingDirect: 53 * time.Second, attemptsRemaining: 4, dialTimeout: 7 * time.Second, want: 2150 * time.Millisecond},
+		{name: "reduced slack is shared fairly", requested: 2150 * time.Millisecond, remainingDirect: 31 * time.Second, attemptsRemaining: 4, dialTimeout: 7 * time.Second, want: 750 * time.Millisecond},
+		{name: "no slack means immediate next decision", requested: 2 * time.Second, remainingDirect: 28 * time.Second, attemptsRemaining: 4, dialTimeout: 7 * time.Second, want: 0},
+		{name: "no remaining attempt", requested: 2 * time.Second, remainingDirect: 20 * time.Second, attemptsRemaining: 0, dialTimeout: 7 * time.Second, want: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := boundedInteractiveRetryDelay(test.requested, test.remainingDirect, test.attemptsRemaining, test.dialTimeout)
+			if got != test.want {
+				t.Fatalf("retry delay = %s, want %s", got, test.want)
+			}
+			if got > test.requested {
+				t.Fatalf("retry delay %s exceeds requested backoff %s", got, test.requested)
+			}
+		})
+	}
+}
+
 func TestInviteTimeErrorReportsClockJumpWithoutRelaxingValidation(t *testing.T) {
 	source := networkclock.NewManualSource(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC))
 	n := &Node{clock: networkclock.NewMonitor(source), events: make(chan Event, 2)}

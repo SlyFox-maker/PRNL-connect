@@ -460,6 +460,89 @@ func TestInteractiveDialCancelsAfterAuthenticatedInboundConnection(t *testing.T)
 	}
 }
 
+func TestInteractiveWaitWakesForTargetAndDoesNotBlockOtherPeers(t *testing.T) {
+	setTestConfigRootForGenesis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	keyC, idC := newInteractiveNodeKey(t)
+	listen := "/ip4/127.0.0.1/tcp/0"
+	a := startV3DiagnosticNodeOn(t, ctx, keyA, listen)
+	b := startV3DiagnosticNodeOn(t, ctx, keyB, listen)
+	c := startV3DiagnosticNodeOn(t, ctx, keyC, listen)
+	if err := b.host.Connect(ctx, peer.AddrInfo{ID: a.host.ID(), Addrs: a.host.Addrs()}); err != nil {
+		t.Fatalf("establish unrelated authenticated peer: %v", err)
+	}
+
+	type waitResult struct {
+		reason interactiveWaitReason
+		err    error
+	}
+	waitStarted := make(chan struct{})
+	waitDone := make(chan waitResult, 1)
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	go func() {
+		close(waitStarted)
+		reason, err := a.waitInteractiveForPeerOrDelay(waitCtx, idC, 10*time.Second)
+		waitDone <- waitResult{reason: reason, err: err}
+	}()
+	<-waitStarted
+
+	pingCtx, cancelPing := context.WithTimeout(ctx, 3*time.Second)
+	if _, err := a.Ping(pingCtx, idB); err != nil {
+		cancelPing()
+		t.Fatalf("unrelated peer Ping stalled during the bounded wait: %v", err)
+	}
+	cancelPing()
+	select {
+	case result := <-waitDone:
+		t.Fatalf("wait for %s ended on an unrelated peer event: %+v", idC, result)
+	default:
+	}
+
+	if err := c.host.Connect(ctx, peer.AddrInfo{ID: a.host.ID(), Addrs: a.host.Addrs()}); err != nil {
+		t.Fatalf("establish delayed authenticated reverse connection: %v", err)
+	}
+	select {
+	case result := <-waitDone:
+		if result.err != nil || result.reason != interactiveWaitPeerConnected {
+			t.Fatalf("wait result = %+v, want authenticated target connection", result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("authenticated target connection did not end the bounded wait")
+	}
+	if !a.Connected(idC) {
+		t.Fatal("target connection event was not backed by authenticated Connected state")
+	}
+
+	if err := a.Disconnect(idB); err != nil {
+		t.Fatalf("disconnect test peer before cancellation check: %v", err)
+	}
+	if err := waitFor(3*time.Second, func() bool { return !a.Connected(idB) }); err != nil {
+		t.Fatal("unrelated peer did not disconnect before cancellation check")
+	}
+	cancelStarted := make(chan struct{})
+	cancelDone := make(chan waitResult, 1)
+	cancelCtx, cancelWaitCtx := context.WithCancel(ctx)
+	go func() {
+		close(cancelStarted)
+		reason, err := a.waitInteractiveForPeerOrDelay(cancelCtx, idB, time.Hour)
+		cancelDone <- waitResult{reason: reason, err: err}
+	}()
+	<-cancelStarted
+	cancelWaitCtx()
+	select {
+	case result := <-cancelDone:
+		if result.reason != interactiveWaitCancelled || !errors.Is(result.err, context.Canceled) {
+			t.Fatalf("cancelled wait result = %+v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel did not stop the bounded wait promptly")
+	}
+}
+
 func TestInteractiveNetworkGenerationInvalidatesPendingSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

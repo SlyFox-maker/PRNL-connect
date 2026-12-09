@@ -1,16 +1,27 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 )
 
 const interactiveCandidateDeadlineLimit = 64
+
+type interactiveWaitReason string
+
+const (
+	interactiveWaitDelayElapsed    interactiveWaitReason = "delay_elapsed"
+	interactiveWaitPeerConnected   interactiveWaitReason = "authenticated_peer_connected"
+	interactiveWaitContextDeadline interactiveWaitReason = "context_deadline"
+	interactiveWaitCancelled       interactiveWaitReason = "cancelled"
+)
 
 // monotonicElapsed is process-local and must never be serialized. Production
 // nodes get it from the same injectable source used by NetworkClock.
@@ -37,6 +48,78 @@ func monotonicDeadline(nowWall time.Time, nowElapsed time.Duration, expires time
 		remaining = maximum
 	}
 	return nowElapsed + remaining, true
+}
+
+func interactiveV3CheckWindow(nowElapsed, sessionDeadlineElapsed time.Duration) time.Duration {
+	remaining := sessionDeadlineElapsed - nowElapsed
+	if remaining <= 0 {
+		return 0
+	}
+	return min(invite.InteractiveSessionV3CheckWindow, remaining)
+}
+
+// boundedInteractiveRetryDelay preserves one full timeout for every remaining
+// direct attempt. It spends only the slack left in the monotonic direct window.
+func boundedInteractiveRetryDelay(requested, directRemaining time.Duration, attemptsRemaining int, dialTimeout time.Duration) time.Duration {
+	if requested <= 0 || directRemaining <= 0 || attemptsRemaining <= 0 || dialTimeout <= 0 {
+		return 0
+	}
+	slack := directRemaining - time.Duration(attemptsRemaining)*dialTimeout
+	if slack <= 0 {
+		return 0
+	}
+	perAttempt := slack / time.Duration(attemptsRemaining)
+	return min(requested, perAttempt)
+}
+
+// waitInteractiveForPeerOrDelay waits without holding the dial semaphore. A
+// matching ConnectedF is emitted only after libp2p authenticates the Peer ID.
+func (n *Node) waitInteractiveForPeerOrDelay(ctx context.Context, target peer.ID, duration time.Duration) (interactiveWaitReason, error) {
+	if n == nil || n.host == nil || target == "" || target == n.host.ID() {
+		return "", errors.New("a running node and remote peer are required")
+	}
+	if ctx == nil {
+		return "", errors.New("interactive wait context is required")
+	}
+	if n.Connected(target) {
+		return interactiveWaitPeerConnected, nil
+	}
+	if duration <= 0 {
+		return interactiveWaitDelayElapsed, nil
+	}
+	connected := make(chan struct{}, 1)
+	notifier := &network.NotifyBundle{ConnectedF: func(_ network.Network, conn network.Conn) {
+		if conn.RemotePeer() == target {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		}
+	}}
+	n.host.Network().Notify(notifier)
+	defer n.host.Network().StopNotify(notifier)
+	if n.Connected(target) {
+		return interactiveWaitPeerConnected, nil
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-connected:
+		return interactiveWaitPeerConnected, nil
+	case <-timer.C:
+		if n.Connected(target) {
+			return interactiveWaitPeerConnected, nil
+		}
+		return interactiveWaitDelayElapsed, nil
+	case <-ctx.Done():
+		if n.Connected(target) {
+			return interactiveWaitPeerConnected, nil
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return interactiveWaitContextDeadline, ctx.Err()
+		}
+		return interactiveWaitCancelled, ctx.Err()
+	}
 }
 
 func (n *Node) invitationTimeError(err error) error {
