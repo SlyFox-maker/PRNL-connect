@@ -1,5 +1,14 @@
 # PRNL CONNECT Handoff
 
+## Current task — NAT.2 WAN Validation Preparation (2026-12-09)
+
+- Accepted source checkpoint: NAT.2.5 `af998a3ae746a52455383b0145fa5f21176b4b2f` on `feature/nat-2-5-integration`. The source worktree was clean at task start. Standard NAT.2.5 binaries are prepared as root `pornaul` and `pornaul.exe`; their embedded Go VCS revision is the accepted checkpoint with `vcs.modified=false`.
+- Freeze R2 tag and source checkpoint remain available at `connectivity-core-freeze-r2` / `13b8e23e1f84d23ce5007c780c58ea2ab6654fb4`, with standard Linux and Windows comparison binaries under `lab/artifacts/connectivity-core-freeze-r2/`. A separate exact-checkpoint lab binary is `lab/artifacts/pornaul-lab-nat25/`; all lab artifacts are ignored and distinct from standard binaries.
+- Manual procedures and hashes are in [`docs/nat-2-wan-validation-checklist.md`](docs/nat-2-wan-validation-checklist.md). No WAN, SSH, external probe, or physical Windows runtime was run. Preserve task profiles/identities until manual comparison and rollback checks are complete.
+- Backward Connectivity Compatibility is now mandatory at future major Core/NAT/transport/Recovery/Genesis checkpoints, recorded in root [`AGENTS.md`](AGENTS.md), [`lab/AGENTS.md`](lab/AGENTS.md), and the [permanent validation workflow](docs/laboratory-first-validation-workflow.md).
+- Graphify scoped check/build/freshness passed after documentation updates: CURRENT across 311 inputs, 4,634 nodes, 12,349 edges, 237 communities; generated HTML parsed successfully.
+- Do not start NAT.3, merge, push, release, delete worktrees, or involve additional users before Connectivity Core Freeze R3. Integration and cleanup remain separately gated.
+
 ## Current task — NAT.2.5 Integration & Extended Laboratory Validation (2026-12-09)
 
 - Worktree: `../PRNL Connect-nat25`, branch `feature/nat-2-5-integration`, based on NAT.2.4 `273f10cb57c7f50f87a0172a830444c26bc5db3c`. Local checkpoint only; no merge, push, or release.

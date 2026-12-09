@@ -113,6 +113,12 @@ Linux and Windows are equal target platforms. Design every feature, architecture
 - Keep automation and diagnostics independent of PTY and clipboard. Invite input must accept a complete value from a file or stdin; token exports must not overwrite existing files.
 - Recommend Windows Terminal for Windows TUI development and visual review. Preserve basic classic Console Host operation with ASCII fallback; the full Unicode/Braille design is shared with compatible Windows and Linux terminals.
 
+## Backward Connectivity Compatibility
+
+- At every major Connectivity Core, NAT traversal, transport selection, Recovery, or Genesis checkpoint, preserve established working connection methods when adding new capabilities. New strategies are additive; they must not silently disable, replace, or starve existing Direct, Relay, DCUtR, entry-point, or Recovery paths.
+- Compare the candidate checkpoint with the preceding stable freeze using the same supported test matrix. For cross-version acceptance, test both software-version placements and both Interactive Invite initiator directions where the pair supports them. Require authenticated Peer ID, completed session proof, Direct/Relay classification, Control, Ping, Chat, and Recovery checks appropriate to the stage.
+- Keep the previous stable binaries and source reference available for comparison and rollback until the new checkpoint passes its separately approved validation gate. Stop and document any lost previously working path before accepting the checkpoint. An intentional compatibility break requires separate explicit review and a migration/rollback plan.
+
 ## Third-party dependencies and licensing
 
 - When adding or updating any Go dependency, update `THIRD_PARTY_NOTICES.md` with the resolved version, upstream author/copyright holder, official repository, license, and Pornaul purpose.

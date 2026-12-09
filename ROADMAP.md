@@ -1,5 +1,9 @@
 # Roadmap
 
+## Current step — NAT.2 manual WAN validation preparation
+
+Preparation is complete from accepted NAT.2.5 `af998a3ae746a52455383b0145fa5f21176b4b2f`. Standard Linux/Windows binaries for this revision and Freeze R2 comparison builds are staged as ignored local artifacts and checksummed in the [manual WAN checklist](docs/nat-2-wan-validation-checklist.md). The lab binary remains separate. No WAN, SSH, or external probes were run; the user will conduct field tests manually. Backward Connectivity Compatibility is mandatory at future major connectivity checkpoints. NAT.3, merge, push, and release have not started.
+
 ## Current local implementation checkpoint — NAT.2.5
 
 NAT.2.5 integration validation is complete locally on `feature/nat-2-5-integration`, based on NAT.2.4 `273f10cb57c7f50f87a0172a830444c26bc5db3c`. It adds bounded lab-only per-Core dial tracing, a controlled warm-Recovery fixture, and validation of accumulated NAT.2 behavior. Review reproduced a NAT.2.2 Relay regression caused by canceling `Host.Connect` on the first low-level connection notification, before Identify completed. The fix keeps early cancellation only for direct Interactive Invite attempts and leaves Recovery, Coordination, and Relay connections to libp2p's scheduler. Full Go tests, targeted Race tests, Python harness tests, and vet passed after the fix. The matched warm Public↔Public run selected the same fallback Direct TCP endpoint; NAT.2.5 recorded fresh peer-specific path rank, but one run per build does not establish faster recovery. Detailed evidence and outstanding lab limits are in [`docs/nat-2-5-integration-validation.md`](docs/nat-2-5-integration-validation.md). NAT.3, WAN/SSH, merge, push, and release have not started.

@@ -24,6 +24,12 @@ At completion of major NAT.2, NAT.3, and subsequent stages:
 - Verify that laboratory-only interfaces remain compile-time isolated from the standard user binaries.
 - Record authenticated connection success, session proof, connection direction, transport, Direct or Relay path, time to connection, failure category, application checks, cleanup, and any unsupported or unrun cases relevant to the stage.
 
+## Backward Connectivity Compatibility
+
+Backward connectivity compatibility is a mandatory acceptance gate for every major Connectivity Core, NAT traversal, transport-selection, Recovery, and Genesis checkpoint. New strategies must be additive. Preserve established Direct and Relay connection paths, DCUtR, entry-point use, and Recovery behavior; do not silently disable or starve an existing working path when adding a candidate source or transport.
+
+Compare with the preceding stable freeze under equivalent conditions. For mixed-version checks, test both version placements and both Interactive Invite initiator directions where supported. Require expected authenticated Peer ID, completed session proof, Direct/Relay classification, Control, Ping, Chat, and relevant Recovery behavior. Preserve the prior source reference and standard binaries for rollback until the new checkpoint passes its separately approved gate. If an existing path regresses, stop acceptance, reproduce and explain it, or obtain separate explicit review for a compatibility break with a migration and rollback plan.
+
 A lab PASS proves only the stated assertion in the isolated topology and build. It does not prove operation on physical routers, carrier networks, or the public Internet.
 
 ## Field validation gate
