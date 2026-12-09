@@ -19,8 +19,9 @@ Extend the existing isolated lab runner so Interactive Invite v4 can be exercise
 - `python3 -B -m unittest lab.test_lab scripts.test_research_harness` — PASS, 85 tests, 1 existing skip.
 - `python3 -B scripts/research_harness.py local-v4 --help` — PASS.
 - `python3 -B -m lab.cli run --help` — PASS.
+- `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node ./internal/coordination -run '^(TestInteractiveV4|TestCoordinationV2)' -count=1` — PASS.
 - `git diff --check` — PASS.
-- Go build/test and v4 Core lab execution are `NOT_RUN`: available RAM was below the 1 GiB laboratory resource gate; the ignored `lab/artifacts/pornaul-lab` binary is absent.
+- Full Go suite/vet, race, cross-build, and v4 Core lab execution are still `NOT_RUN`. Available RAM remains below the 1 GiB laboratory resource gate; the ignored `lab/artifacts/pornaul-lab` binary is absent.
 
 ## Evidence and limits
 
