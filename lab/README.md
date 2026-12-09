@@ -1,6 +1,6 @@
 # PRNL Virtual NAT Research Laboratory
 
-LAB.1–LAB.3.2 are isolated development tools. PRNL does not import `lab/`. The Linux backend creates a rootless user/network namespace, task-owned virtual IX links, endpoint namespaces, and optional nftables/conntrack NAPT routers. The controller has no default route or host-facing interface. Router default routes terminate at the isolated synthetic IX. It does not need host root and does not change the host namespace, routes, firewall, sysctls, user profiles, identities, or Go caches.
+LAB.1–LAB.3.3 are isolated development tools. PRNL does not import `lab/`. The Linux backend creates a rootless user/network namespace, task-owned virtual IX links, endpoint namespaces, and optional nftables/conntrack NAPT routers. The controller has no default route or host-facing interface. Router default routes terminate at the isolated synthetic IX. It does not need host root and does not change the host namespace, routes, firewall, sysctls, user profiles, identities, or Go caches.
 
 The controller reuses `scripts/research_harness.py` for Core startup and supported Automation CLI/profile IPC Invite operations. It does not implement an alternate semantic Invite validator or inject candidates. `lab/core_launcher.py` scopes harness-owned Core processes to their assigned namespaces. All profiles, identities, IPC endpoints, and results are task-owned temporary state. Core packet experiments require the separately built, ignored `lab/artifacts/pornaul-lab`; its `pornaul_lab` build tag exposes only a manually invoked local observer selected from the isolated IX. Standard `pornaul` does not parse lab flags or select lab providers. External STUN is never enabled automatically.
 
@@ -18,13 +18,13 @@ The negative-control route lookup verified `NO_ROUTE`; the Core session itself t
 
 The full evidence and the standard-runtime incident disclosure are in [`docs/lab-3-2-core-integration.md`](../docs/lab-3-2-core-integration.md). The older LAB.3.1 report preserves its historical findings and six external-provider invocation disclosure.
 
-## Mandatory next research gate: asymmetric cold genesis (LAB.3.3)
+## LAB.3.3 asymmetric cold-genesis results
 
-Before NAT.2 implementation or a Connectivity Core connectivity-policy change, the roadmap requires isolated, paired A→B and B→A cold-genesis experiments between independent NATs. The target is a genuine packet-path asymmetry: A→B fails to establish an authenticated connection while B→A establishes authenticated Direct. Do not use ConnectionGater or peer-specific dial denial to manufacture this result.
+The LAB.3.3 research gate is complete, but the requested A→B failure / B→A authenticated Direct asymmetry was **not reproduced**. No peer-specific block was used. Four paired cold experiments across heterogeneous 1↔2 and 2↔1 NAPT depths produced TIMEOUT in both directions.
 
-Run cold pairs with task-owned NAT/conntrack state, temporary profiles and identities, peer history, and session state reset between directions. Keep warm-state pairs separate and intentionally preserve those states. Use multiple deterministic seeds, independent repetitions, packet-level evidence, and reduction to the smallest reproducing set of network conditions. Investigate mapping/filtering, stateful firewall rules, nested NAT and CGNAT, port allocation and mapping lifetime, IPv4/IPv6, TCP/UDP, shared sockets, QUIC handshake timing, interface changes, and Invite timing. Include the field-derived cases: reverse-direction success, repeat Invite, Recovery after participant restart, introduction through a third peer, delayed Direct path, network/endpoint change, and cold Genesis without coordinator or Relay.
+The lab backend was extended with a static UDP/QUIC port-forward fixture on one participant only. The task-local DNAT and firewall rule were verified on every layer. In three completed cold pairs (six Core runs, two seed pairs for mapping on A and one for mapping on B), both Invite directions completed authenticated Direct QUIC. The static mapping selected the opposite endpoint as actual QUIC dialer; it did not create Invite-direction asymmetry. A fourth pair stopped before namespace or Core startup because RAM fell below the 1 GiB gate.
 
-Compare Connectivity Core R2, NAT.1, and later separately authorized checkpoints on identical fixtures. Record Direct and Relay outcomes independently, authentication/session proof, connection direction, transport, DCUtR result, elapsed time, failure reason, NAT and packet evidence, and cleanup. If this backend cannot model a required behavior, document the exact capability needed before proposing a separate lab extension. Do not treat a virtual model as equivalent to unknown field equipment. LAB.3.3 is research only; it authorizes no production strategy, security-policy, or backend implementation. Any implementation requires separate stage approval.
+The experiment altered neither production Core nor automatic port-mapping policy. Exact mapping/filtering profiles, independent mapping lifetimes, CGNAT, TCP-only fallback, IPv6, warm-state runs, and field-derived recovery scenarios remain unsupported or not run. Kernel mapping/filtering stays **APPROXIMATED**. See [`docs/lab-3-3-asymmetric-cold-genesis.md`](../docs/lab-3-3-asymmetric-cold-genesis.md) for per-seed evidence, packet summaries, harness fixes, resource-gate details, and backend requirements. LAB.3.3 does not start NAT.2 or LAB.4.
 
 ## LAB.3.1 packet calibration
 
@@ -57,14 +57,16 @@ A topology may be `VERIFIED` for namespace wiring while its NAT behavior remains
 | Public↔Public | `VERIFIED` isolated IX | `PASS`, pinned/unpinned v3 Direct QUIC |
 | NAT↔Public, either placement | `VERIFIED` wiring and local STUN source observation; kernel behavior `APPROXIMATED` | `PASS`, pinned/unpinned v3 Direct QUIC; one run per placement |
 | NAT↔NAT, no coordinator or Relay | `VERIFIED` wiring and both mapped observations; kernel behavior `APPROXIMATED` | `TIMEOUT`, Direct-only session not authenticated |
+| Heterogeneous NAT↔NAT, 1↔2 and 2↔1 layers | `VERIFIED` wiring and mapped observations; firewall/NAPT behavior `APPROXIMATED` | 8/8 cold directional runs `TIMEOUT`; no asymmetry reproduced |
+| Heterogeneous NAT↔NAT with one-side static UDP forward | Task-local DNAT/allow rules verified on selected side's 1 or 2 NAT layers | 6/6 completed cold runs across 3 pairs `PASS` Direct QUIC; one final pair was stopped by the RAM gate; both Invite directions succeeded |
 | NAT↔NAT with third-Core coordinator/Relay | `VERIFIED` isolated three-Core wiring | `PASS` over QUIC Relay; proof, Control, Ping, Chat and cleanup passed; DCUtR `dcutr_failed`; Relay retained |
 | Peer-assisted candidate exchange | No isolated peer-assist-only topology run | `NOT_RUN`; combined Relay Invite had zero `peer-assisted` candidates |
 | Double / cascaded NAT | `VERIFIED` wiring and outer mapping observation; not CGNAT | `PASS` Direct QUIC, one run per topology |
 | EIM/ADM/APDM, EIF/ADF/APDF, port allocation, lifetime, hairpin | `VERIFIED` in UDP emulator packet vectors only | `UNSUPPORTED` as transparent Core topology |
-| Asymmetric, UDP unavailable, shared CGNAT | `UNSUPPORTED` | `UNSUPPORTED` |
+| Directional mapping/filtering, UDP unavailable, shared CGNAT | Exact packet policies and shared allocator remain `UNSUPPORTED`; one-sided static UDP DNAT is a separate verified fixture | Target A→B-fail / B→A-Direct asymmetry `NOT_REPRODUCED`; TCP-only and CGNAT Core tests `NOT_RUN` |
 | Latency/loss | `VERIFIED` qdisc installation with bounded parameters and seed; loss rate is not independently estimated | `NOT_RUN` for the Core matrix |
 | IPv6 unavailable | `VERIFIED` endpoints have IPv6 disabled and no global IPv6 address/default route | `NOT_RUN` for Core connectivity |
-| Port mapping disabled | Core startup snapshot was `disabled` in paired runs | Startup policy `VERIFIED`; router mapping capability not tested |
+| Automatic port mapping disabled | Core startup snapshot was `disabled` in the paired runs | Startup policy `VERIFIED`; static lab DNAT cases are reported separately and do not simulate UPnP/PCP |
 | Negative control | Route lookup `NO_ROUTE` | Core session `TIMEOUT`; no typed Core `NO_ROUTE` result |
 
 Hairpin, short-lifetime, mapping/filtering and port-allocation verification here does not assert RFC 4787 conformance. In particular, the 120 ms lifetime is a deliberately short test fixture. See [RFC 4787](https://datatracker.ietf.org/doc/html/rfc4787) for UDP NAT behavioral requirements.
@@ -80,10 +82,25 @@ python3 -B -m lab.cli calibrate
 python3 -B -m lab.cli topology-check --topology nat-public --seed 20261208
 python3 -B -m lab.cli topology-check --topology public-nat --seed 20261208
 python3 -B -m lab.cli topology-check --topology nat-nat --seed 20261208
+python3 -B -m lab.cli topology-check --topology nat-nat-single-double --seed 20261211
+python3 -B -m lab.cli topology-check --topology nat-nat-double-single --seed 20261212
+python3 -B -m lab.cli topology-check --topology nat-nat-single-double-portmap-a --seed 20261211
+python3 -B -m lab.cli topology-check --topology nat-nat-single-double-portmap-b --seed 20261212
 python3 -B -m lab.cli topology-check --topology cascaded-nat --seed 20261208
 python3 -B -m lab.cli topology-check --topology ipv6-unavailable --seed 20261208
 python3 -B -m lab.cli topology-check --topology latency-loss --delay-ms 50 --loss-percent 2 --seed 20261208
 python3 -B -m lab.cli topology-check --topology no-route --seed 20261208
+```
+
+The LAB.3.3 paired runner defaults to the heterogeneous depth and one-side static-forward NAT↔NAT fixtures. Use a new private task-owned output directory for each run:
+
+```sh
+python3 -B -m lab.asymmetric_search \
+  --binary lab/artifacts/pornaul-lab \
+  --commit 64a758afffe5eced8e4b4f65592973d765289535 \
+  --output-root /var/tmp/prnl-lab33/heterogeneous-search \
+  --seeds 20261211,20261212 \
+  --max-runs 16
 ```
 
 A real-Core run requires the ignored lab binary. NAT↔NAT with a third isolated coordinator/Relay is also available:

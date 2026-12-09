@@ -1,6 +1,16 @@
 # PRNL CONNECT Handoff
 
-## Current task — LAB.3.2 Core Integration & Verified NAT Experiments (2026-12-08)
+## Current task — LAB.3.3 Asymmetric Cold Genesis Research & Experimental Reproduction (2026-12-08)
+
+- Worktree: `../PRNL Connect-lab123`, branch `feature/lab-3-1-advanced-nat-lab`; LAB.3.2 base `238c880bce3b58ba4b2a579754141090f7dea567` plus documentation checkpoint `0235c72`.
+- Result: requested A→B failure / authenticated Direct B→A success **NOT REPRODUCED**. No ConnectionGater or peer-specific dial block was used. Eight cold Core runs across 1↔2 and 2↔1 NAPT depths timed out symmetrically.
+- A lab-only static UDP/QUIC port forward on one side passed authenticated Direct QUIC in both Invite directions for six completed runs across three pairs. The actual dialer was the peer opposite the mapped side. A final pair was stopped before namespace/Core startup by the 1 GiB RAM gate.
+- Changes are confined to `lab/`, `scripts/research_harness.py`, tests, roadmap, handoff and the LAB.3.3 report. Production Core, user profiles/identities, Data Plane, dependency set, and connectivity policy were not changed. No WAN, external STUN, SSH, gateway, merge, push, or release was performed.
+- Targeted Python regression: 60 tests passed, one expected skip. Four heterogeneous topology checks passed. Go tests/race/vet/build were not run because no Go or production Core source changed.
+- Detailed results, packet/conntrack summaries, limits and remaining backend requirements: [`docs/lab-3-3-asymmetric-cold-genesis.md`](docs/lab-3-3-asymmetric-cold-genesis.md). Final Graphify status: CURRENT; 300 inputs, 4,445 nodes, 11,913 edges, 209 communities; generated HTML parsed successfully. The local checkpoint SHA is included in the task completion report.
+- Stop at LAB.3.3. NAT.2 and LAB.4 have not started.
+
+## Previous task — LAB.3.2 Core Integration & Verified NAT Experiments (2026-12-08)
 
 - Worktree: `../PRNL Connect-lab123`, branch `feature/lab-3-1-advanced-nat-lab`, based on LAB.3.1 `da3de67b57dc86025495cb2ac6c3e7462cb62659`. Local checkpoint only; no merge, push, release, NAT.2, or LAB.4 was started.
 - Compile-tagged `pornaul_lab` enables the local observer selection in the lab binary. Standard `pornaul` help/runtime does not expose lab flags or providers. Core STUN used the shared QUIC socket and real Binding requests to the isolated IX observer; observations retained `observed-unverified` provenance and generation checks.

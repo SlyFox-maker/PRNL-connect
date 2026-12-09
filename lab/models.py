@@ -19,6 +19,7 @@ CORE_NAT_SCOPE = (
     "Linux nftables/conntrack is a stateful NAPT approximation; exact mapping/filtering tuple combinations "
     "remain verified only by the independent UDP emulator."
 )
+LAB_STATIC_QUIC_FORWARD_PORT = 42000
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class Topology:
     description: str
     nat_layers_a: int = 0
     nat_layers_b: int = 0
+    static_port_forward_side: str = ""
     cgnat: bool = False
     core_experiment: str = NOT_RUN
     core_attempt: str = NOT_RUN
@@ -53,6 +55,22 @@ TOPOLOGIES = {
                  nat_layers_a=1, nat_layers_b=1, core_experiment="PASS", core_attempt="TIMEOUT",
                  topology_setup=VERIFIED, packet_model=APPROXIMATED,
                  reason="Direct-only cold-genesis without Relay/DCUtR timed out. A separate three-Core fixture authenticated both NAT participants to an isolated coordinator, established Relay v2 reservations and completed Interactive v3 over QUIC Relay; exact NAT model remains approximate."),
+        Topology("nat-nat-single-double", "Peer A is behind one NAPT layer and peer B behind two independent NAPT layers.",
+                 nat_layers_a=1, nat_layers_b=2, topology_setup=VERIFIED,
+                 packet_model=APPROXIMATED, core_experiment="NOT_RUN", core_attempt="NOT_RUN",
+                 reason="Heterogeneous NAT depth only. Mapping/filtering policy remains the same Linux conntrack approximation at every layer; no port mapping is configured."),
+        Topology("nat-nat-double-single", "Peer A is behind two NAPT layers and peer B behind one independent NAPT layer.",
+                 nat_layers_a=2, nat_layers_b=1, topology_setup=VERIFIED,
+                 packet_model=APPROXIMATED, core_experiment="NOT_RUN", core_attempt="NOT_RUN",
+                 reason="Heterogeneous NAT depth only. Mapping/filtering policy remains the same Linux conntrack approximation at every layer; no port mapping is configured."),
+        Topology("nat-nat-single-double-portmap-a", "Peer A has a static lab UDP port forward; A has one NAT layer and B has two.",
+                 nat_layers_a=1, nat_layers_b=2, static_port_forward_side="A",
+                 topology_setup=VERIFIED, packet_model=APPROXIMATED,
+                 reason="A task-local UDP/QUIC port forward is installed through every NAT layer on A only; it is not UPnP/PCP and the Core automatic mapping policy remains disabled."),
+        Topology("nat-nat-single-double-portmap-b", "Peer B has a static lab UDP port forward; A has one NAT layer and B has two.",
+                 nat_layers_a=1, nat_layers_b=2, static_port_forward_side="B",
+                 topology_setup=VERIFIED, packet_model=APPROXIMATED,
+                 reason="A task-local UDP/QUIC port forward is installed through every NAT layer on B only; it is not UPnP/PCP and the Core automatic mapping policy remains disabled."),
         Topology("double-nat", "One device behind two stateful Linux NAPT router layers.",
                  nat_layers_a=2, core_experiment="PASS", core_attempt="PASS",
                  topology_setup=VERIFIED, packet_model=APPROXIMATED,

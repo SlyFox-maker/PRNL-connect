@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import json
+import ipaddress
 import os
 import platform
+import re
 import selectors
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
-from lab.models import APPROXIMATED, SUPPORTED, TOPOLOGIES, UNSUPPORTED
+from lab.models import (APPROXIMATED, LAB_STATIC_QUIC_FORWARD_PORT, SUPPORTED,
+                        TOPOLOGIES, UNSUPPORTED)
 
 
 TASK_TEMP_ROOT = Path("/var/tmp")
@@ -22,12 +26,176 @@ MIN_FREE_BYTES = 5 * 1024**3
 MAX_NAMESPACES = 10
 MAX_DELAY_MS = 2000
 MAX_LOSS_PERCENT = 50.0
+MAX_CAPTURE_PACKETS = 2048
+MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 
 
 class LabError(RuntimeError):
     def __init__(self, message: str, code: str = "lab_error") -> None:
         super().__init__(message)
         self.code = code
+
+
+def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str, int, int, int] | None:
+    """Return source/destination IP, IP protocol, and transport ports for bounded packet summaries."""
+    offset = 0
+    ether_type = 0
+    if link_type == 1:  # Ethernet
+        if len(packet) < 14:
+            return None
+        ether_type = int.from_bytes(packet[12:14], "big")
+        offset = 14
+        while ether_type in {0x8100, 0x88A8}:
+            if len(packet) < offset + 4:
+                return None
+            ether_type = int.from_bytes(packet[offset + 2:offset + 4], "big")
+            offset += 4
+    elif link_type == 101:  # DLT_RAW
+        if not packet:
+            return None
+        ether_type = 0x0800 if packet[0] >> 4 == 4 else 0x86DD if packet[0] >> 4 == 6 else 0
+    else:
+        return None
+
+    if ether_type == 0x0800:
+        if len(packet) < offset + 20:
+            return None
+        header_length = (packet[offset] & 0x0F) * 4
+        if header_length < 20 or len(packet) < offset + header_length:
+            return None
+        protocol = packet[offset + 9]
+        source = str(ipaddress.IPv4Address(packet[offset + 12:offset + 16]))
+        destination = str(ipaddress.IPv4Address(packet[offset + 16:offset + 20]))
+        transport_offset = offset + header_length
+    elif ether_type == 0x86DD:
+        if len(packet) < offset + 40:
+            return None
+        protocol = packet[offset + 6]
+        source = str(ipaddress.IPv6Address(packet[offset + 8:offset + 24]))
+        destination = str(ipaddress.IPv6Address(packet[offset + 24:offset + 40]))
+        transport_offset = offset + 40
+    else:
+        return None
+
+    if protocol == 17 and len(packet) >= transport_offset + 8:
+        source_port, destination_port = struct.unpack_from("!HH", packet, transport_offset)
+        return source, destination, protocol, source_port, destination_port
+    if protocol == 6 and len(packet) >= transport_offset + 20:
+        source_port, destination_port = struct.unpack_from("!HH", packet, transport_offset)
+        return source, destination, protocol, source_port, destination_port
+    return source, destination, protocol, 0, 0
+
+
+def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
+                    inbound_addresses: set[str] | None = None) -> dict[str, Any]:
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_CAPTURE_BYTES:
+        return {"status": "INCONCLUSIVE", "reason": "capture_missing_or_oversized"}
+    raw = path.read_bytes()
+    if len(raw) < 24:
+        return {"status": "INCONCLUSIVE", "reason": "capture_header_missing"}
+    endian_by_magic = {
+        b"\xd4\xc3\xb2\xa1": "<",
+        b"\xa1\xb2\xc3\xd4": ">",
+        b"\x4d\x3c\xb2\xa1": "<",
+        b"\xa1\xb2\x3c\x4d": ">",
+    }
+    endian = endian_by_magic.get(raw[:4])
+    if endian is None:
+        return {"status": "INCONCLUSIVE", "reason": "capture_format_unsupported"}
+    link_type = struct.unpack_from(endian + "I", raw, 20)[0]
+    counts = {"packets": 0, "ipv4_packets": 0, "ipv6_packets": 0,
+              "udp_packets": 0, "tcp_packets": 0, "udp_stun_packets": 0,
+              "udp_application_packets": 0, "udp_outbound_packets": 0,
+              "udp_inbound_packets": 0, "tcp_outbound_packets": 0,
+              "tcp_inbound_packets": 0}
+    udp_source_ports: set[int] = set()
+    udp_targets: set[tuple[str, int]] = set()
+    offset = 24
+    while offset + 16 <= len(raw):
+        _, _, captured_length, _ = struct.unpack_from(endian + "IIII", raw, offset)
+        offset += 16
+        if captured_length > 65536 or offset + captured_length > len(raw):
+            return {"status": "INCONCLUSIVE", "reason": "capture_record_invalid"}
+        packet = raw[offset:offset + captured_length]
+        offset += captured_length
+        decoded = _decode_captured_transport(packet, link_type)
+        if decoded is None:
+            continue
+        source, destination, protocol, source_port, destination_port = decoded
+        counts["packets"] += 1
+        counts["ipv6_packets" if ":" in source else "ipv4_packets"] += 1
+        outgoing = source in outbound_addresses
+        incoming = destination in (inbound_addresses if inbound_addresses is not None else outbound_addresses)
+        if protocol == 17:
+            counts["udp_packets"] += 1
+            if source_port == 3478 or destination_port == 3478:
+                counts["udp_stun_packets"] += 1
+            else:
+                counts["udp_application_packets"] += 1
+            if outgoing:
+                counts["udp_outbound_packets"] += 1
+                if interface == "wan0" and destination_port != 3478:
+                    udp_source_ports.add(source_port)
+                    udp_targets.add((destination, destination_port))
+            elif incoming:
+                counts["udp_inbound_packets"] += 1
+        elif protocol == 6:
+            counts["tcp_packets"] += 1
+            if outgoing:
+                counts["tcp_outbound_packets"] += 1
+            elif incoming:
+                counts["tcp_inbound_packets"] += 1
+    counts["distinct_wan_udp_source_ports"] = len(udp_source_ports) if interface == "wan0" else 0
+    counts["distinct_wan_udp_targets"] = len(udp_targets) if interface == "wan0" else 0
+    counts["status"] = "PASS"
+    return counts
+
+
+def _summarize_conntrack(text: str) -> dict[str, Any]:
+    if len(text.encode("utf-8", errors="replace")) > 256 * 1024:
+        return {"status": "INCONCLUSIVE", "reason": "conntrack_snapshot_oversized"}
+    udp_entries = tcp_entries = udp_unreplied = udp_assured = 0
+    udp_sockets: set[tuple[str, str, str]] = set()
+    udp_remote_tuples: set[tuple[str, str, str, str]] = set()
+    udp_external_ports: set[str] = set()
+    mapping_ports_by_socket: dict[tuple[str, str, str], set[str]] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 8 or fields[2] not in {"udp", "tcp"}:
+            continue
+        source = re.findall(r"\bsrc=([^\s]+)", line)
+        destination = re.findall(r"\bdst=([^\s]+)", line)
+        source_port = re.findall(r"\bsport=([0-9]+)", line)
+        destination_port = re.findall(r"\bdport=([0-9]+)", line)
+        if min(len(source), len(destination), len(source_port), len(destination_port)) < 2:
+            continue
+        protocol = fields[2]
+        if protocol == "tcp":
+            tcp_entries += 1
+            continue
+        udp_entries += 1
+        if "[UNREPLIED]" in line:
+            udp_unreplied += 1
+        if "[ASSURED]" in line:
+            udp_assured += 1
+        local_socket = (protocol, source[0], source_port[0])
+        udp_sockets.add(local_socket)
+        udp_remote_tuples.add((source[0], source_port[0], destination[0], destination_port[0]))
+        mapped_port = destination_port[1]
+        udp_external_ports.add(mapped_port)
+        mapping_ports_by_socket.setdefault(local_socket, set()).add(mapped_port)
+    return {
+        "status": "PASS",
+        "udp_entries": udp_entries,
+        "tcp_entries": tcp_entries,
+        "udp_unreplied_entries": udp_unreplied,
+        "udp_assured_entries": udp_assured,
+        "distinct_udp_local_sockets": len(udp_sockets),
+        "distinct_udp_remote_tuples": len(udp_remote_tuples),
+        "distinct_udp_external_mapping_ports": len(udp_external_ports),
+        "local_sockets_with_multiple_external_ports": sum(
+            1 for ports in mapping_ports_by_socket.values() if len(ports) > 1),
+    }
 
 
 def resource_summary(path: Path = TASK_TEMP_ROOT) -> dict[str, Any]:
@@ -78,6 +246,7 @@ def preflight() -> dict[str, Any]:
         "external_network_access": False,
         "host_network_namespace_modified": False,
         "root_required_for_controller": False,
+        "bounded_packet_capture_available": shutil.which("tcpdump") is not None,
     }
     if platform.system() != "Linux":
         result.update(status=UNSUPPORTED, reason="The namespace backend is Linux-only; portable scenario definitions remain available.")
@@ -124,6 +293,7 @@ class NamespaceLab:
         self.seed = seed
         self.holders: dict[str, subprocess.Popen[bytes]] = {}
         self.workers: dict[str, subprocess.Popen[bytes]] = {}
+        self.packet_captures: dict[str, dict[str, Any]] = {}
         self.observer_bindings: set[tuple[str, int]] = set()
         self.endpoint_ips: dict[str, str] = {}
         self.endpoint_public_ips: dict[str, str] = {}
@@ -206,7 +376,8 @@ class NamespaceLab:
             if self.loss_percent and f"seed {self.seed & 0xFFFFFFFF}" not in qdisc:
                 raise LabError("tc netem did not retain the deterministic loss seed", "link_seed_not_applied")
 
-    def add_nat_side(self, endpoint: str, *, side_index: int, layers: int = 1) -> int:
+    def add_nat_side(self, endpoint: str, *, side_index: int, layers: int = 1,
+                     static_port_forward: bool = False) -> int:
         if layers not in (1, 2):
             raise LabError("only one or two Linux NAPT layers are supported", "unsupported_nat_depth")
         device = self.add_namespace(endpoint)
@@ -228,12 +399,15 @@ class NamespaceLab:
         self._ns(routers[0], ["ip", "link", "set", "lan0", "up"])
         self._ns(endpoint, ["ip", "route", "add", "default", "via", f"10.64.{first_net}.1"])
 
+        previous_router_wan_ip = ""
         for index, router in enumerate(routers):
+            forward_target = (self.endpoint_ips[endpoint] if index == 0 else previous_router_wan_ip)
             if index == layers - 1:
                 wan_addr = f"8.8.8.{20 + side_index}/24"
                 self.endpoint_public_ips[endpoint] = wan_addr.partition("/")[0]
                 self._veth(f"w{side_index}x", f"wan{side_index}", router, "wan0", wan_addr, bridge=True)
                 self._ns(router, ["ip", "route", "add", "default", "via", "8.8.8.1"])
+                previous_router_wan_ip = wan_addr.partition("/")[0]
             else:
                 net = first_net + index + 1
                 outer = routers[index + 1]
@@ -251,9 +425,26 @@ class NamespaceLab:
                 self._ns(router, ["ip", "link", "set", "wan0", "up"])
                 self._ns(outer, ["ip", "link", "set", "lan0", "up"])
                 self._ns(router, ["ip", "route", "add", "default", "via", f"10.64.{net}.1"])
+                previous_router_wan_ip = f"10.64.{net}.2"
             self._ns(router, ["sysctl", "-q", "-w", "net.ipv4.ip_forward=1"])
+            prerouting = ""
+            mapped_forward = ""
+            if static_port_forward:
+                target = ipaddress.ip_address(forward_target)
+                prerouting = (
+                    ' chain prerouting {\n'
+                    '  type nat hook prerouting priority dstnat;\n'
+                    f'  iifname "wan0" udp dport {LAB_STATIC_QUIC_FORWARD_PORT} '
+                    f'dnat to {target}:{LAB_STATIC_QUIC_FORWARD_PORT}\n'
+                    ' }\n'
+                )
+                mapped_forward = (
+                    f'  iifname "wan0" oifname "lan0" ip daddr {target} '
+                    f'udp dport {LAB_STATIC_QUIC_FORWARD_PORT} accept\n'
+                )
             rules = '''
 table ip prnl_lab_nat {
+''' + prerouting + '''
  chain postrouting {
   type nat hook postrouting priority srcnat;
   oifname "wan0" masquerade
@@ -264,7 +455,7 @@ table inet prnl_lab_filter {
   type filter hook forward priority filter; policy drop;
   ct state established,related accept
   iifname "lan0" oifname "wan0" accept
- }
+''' + mapped_forward + ''' }
 }
 '''
             self._ns(router, ["nft", "-f", "-"], input_text=rules)
@@ -379,11 +570,13 @@ table inet prnl_lab_filter {
             nat_layers = [0, 0]
         else:
             if topology.nat_layers_a:
-                self.add_nat_side("peer-a", side_index=1, layers=topology.nat_layers_a)
+                self.add_nat_side("peer-a", side_index=1, layers=topology.nat_layers_a,
+                                  static_port_forward=topology.static_port_forward_side == "A")
             else:
                 self.add_public_device("peer-a", "8.8.8.8/24")
             if topology.nat_layers_b:
-                self.add_nat_side("peer-b", side_index=2, layers=topology.nat_layers_b)
+                self.add_nat_side("peer-b", side_index=2, layers=topology.nat_layers_b,
+                                  static_port_forward=topology.static_port_forward_side == "B")
             else:
                 self.add_public_device("peer-b", "8.8.8.9/24")
             nat_layers = [topology.nat_layers_a, topology.nat_layers_b]
@@ -395,11 +588,20 @@ table inet prnl_lab_filter {
         self.ensure_peer_observers()
         self.apply_link_conditions()
         self.assert_isolated_fabric()
+        port_forward_evidence = self.verify_static_port_forwards(topology_name)
+        if port_forward_evidence["status"] not in {"PASS", "NOT_APPLICABLE"}:
+            raise LabError("static task-local UDP port forward did not install on every NAT layer",
+                           "static_port_forward_invalid")
         return {
             "topology": topology_name,
             "device_count": 2,
             "router_count": sum(nat_layers),
             "nat_layers": nat_layers,
+            "static_udp_port_forward_sides": ([topology.static_port_forward_side]
+                                               if topology.static_port_forward_side else []),
+            "static_udp_port_forward_port": (LAB_STATIC_QUIC_FORWARD_PORT
+                                             if topology.static_port_forward_side else None),
+            "static_udp_port_forward_evidence": port_forward_evidence,
             "mapping_model": APPROXIMATED if sum(nat_layers) else "NOT_APPLICABLE",
             "filtering_model": APPROXIMATED if sum(nat_layers) else "NOT_APPLICABLE",
             "link_condition": {"delay_ms": self.delay_ms, "loss_percent": self.loss_percent,
@@ -415,6 +617,26 @@ table inet prnl_lab_filter {
             if (bind_ip, 3478) in self.observer_bindings:
                 continue
             self._start_local_stun_observer(endpoint, bind_ip, 3478)
+
+    def verify_static_port_forwards(self, topology_name: str) -> dict[str, Any]:
+        topology = TOPOLOGIES[topology_name]
+        side = topology.static_port_forward_side
+        if not side:
+            return {"status": "NOT_APPLICABLE", "side": "NONE", "router_layers_verified": 0}
+        side_index = 1 if side == "A" else 2
+        expected_layers = topology.nat_layers_a if side == "A" else topology.nat_layers_b
+        verified_layers = 0
+        for index in range(expected_layers):
+            router = f"r{side_index}{index}"
+            nat_rules = self._ns(router, ["nft", "list", "chain", "ip", "prnl_lab_nat", "prerouting"])
+            filter_rules = self._ns(router, ["nft", "list", "chain", "inet", "prnl_lab_filter", "forward"])
+            if (f"udp dport {LAB_STATIC_QUIC_FORWARD_PORT}" not in nat_rules
+                    or " dnat to " not in nat_rules
+                    or f"udp dport {LAB_STATIC_QUIC_FORWARD_PORT} accept" not in filter_rules):
+                return {"status": "FAIL", "side": side, "router_layers_verified": verified_layers}
+            verified_layers += 1
+        return {"status": "PASS", "side": side, "router_layers_verified": verified_layers,
+                "external_network_access": False}
 
     def namespace_map(self, path: Path, profiles: list[tuple[str, str]], *, enable_stun: bool = True,
                       stun_endpoints: set[str] | None = None) -> None:
@@ -436,6 +658,156 @@ table inet prnl_lab_filter {
         path.write_text(json.dumps(mapping, sort_keys=True, separators=(",", ":")) + "\n", encoding="ascii")
         os.chmod(path, 0o600)
 
+    def start_packet_captures(self, directory: Path) -> dict[str, Any]:
+        tcpdump = shutil.which("tcpdump")
+        if not tcpdump:
+            raise LabError("bounded packet evidence requires local tcpdump", "packet_capture_unavailable")
+        if (not directory.is_dir() or directory.is_symlink()
+                or directory.resolve().parent != TASK_TEMP_ROOT.resolve()
+                or directory.stat().st_uid != os.geteuid()
+                or directory.stat().st_mode & 0o077):
+            raise LabError("packet capture output must be a task-owned directory", "packet_capture_path_invalid")
+        routers = sorted(name for name in self.holders if name.startswith("r"))
+        if not routers:
+            return {"status": "NOT_APPLICABLE", "capture_count": 0}
+        started: list[str] = []
+        try:
+            for router in routers:
+                side = "A" if router.startswith("r1") else "B"
+                router_index = int(router[2:])
+                layer = str(router_index + 1)
+                pid = self.holders[router].pid
+                for interface in ("lan0", "wan0"):
+                    address_output = self._ns(router, ["ip", "-j", "addr", "show", "dev", interface])
+                    address_data = json.loads(address_output)
+                    local_addresses = {
+                        str(address["local"])
+                        for link in address_data
+                        for address in link.get("addr_info", [])
+                        if address.get("family") in {"inet", "inet6"} and address.get("local")
+                    }
+                    if not local_addresses:
+                        raise LabError("router capture interface has no assigned address", "packet_capture_interface_invalid")
+                    if interface == "lan0":
+                        side_number = "1" if side == "A" else "2"
+                        if router_index == 0:
+                            peer_namespace, peer_interface = f"peer-{side.lower()}", "eth0"
+                        else:
+                            peer_namespace, peer_interface = f"r{side_number}{router_index - 1}", "wan0"
+                        peer_output = self._ns(peer_namespace, ["ip", "-j", "addr", "show", "dev", peer_interface])
+                        peer_data = json.loads(peer_output)
+                        peer_addresses = {
+                            str(address["local"])
+                            for link in peer_data
+                            for address in link.get("addr_info", [])
+                            if address.get("family") in {"inet", "inet6"} and address.get("local")
+                        }
+                        if not peer_addresses:
+                            raise LabError("router capture peer interface has no assigned address",
+                                           "packet_capture_interface_invalid")
+                        outbound_addresses = inbound_addresses = peer_addresses
+                    else:
+                        outbound_addresses = inbound_addresses = local_addresses
+                    key = f"peer-{side.lower()}-layer-{layer}-{interface}"
+                    path = directory / f"{key}.pcap"
+                    command = ["nsenter", f"--net=/proc/{pid}/ns/net", "--", tcpdump,
+                               "-n", "-U", "-s", "256", "-c", str(MAX_CAPTURE_PACKETS),
+                               "-i", interface, "-w", str(path), "udp or tcp"]
+                    process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                               start_new_session=True)
+                    self.packet_captures[key] = {
+                        "process": process, "path": path, "local_addresses": local_addresses,
+                        "outbound_addresses": outbound_addresses,
+                        "inbound_addresses": inbound_addresses,
+                        "side": side, "layer": layer, "interface": interface,
+                    }
+                    started.append(key)
+                    for _ in range(10):
+                        if process.poll() is not None:
+                            raise LabError("packet capture could not attach inside its router namespace",
+                                           "packet_capture_start_failed")
+                        time.sleep(0.02)
+            return {"status": "PASS", "capture_count": len(started),
+                    "interfaces": [{"side": self.packet_captures[key]["side"],
+                                    "layer": self.packet_captures[key]["layer"],
+                                    "interface": self.packet_captures[key]["interface"]}
+                                   for key in started],
+                    "packet_limit_per_interface": MAX_CAPTURE_PACKETS,
+                    "snap_length_bytes": 256}
+        except BaseException:
+            self.stop_packet_captures()
+            raise
+
+    def stop_packet_captures(self) -> dict[str, Any]:
+        captures = self.packet_captures
+        if not captures:
+            return {"status": "NOT_RUN", "capture_count": 0}
+        summaries = []
+        clean = True
+        for key, item in list(captures.items()):
+            process = item["process"]
+            try:
+                if process.poll() is None:
+                    process.send_signal(signal.SIGINT)
+                process.wait(timeout=4)
+            except (OSError, subprocess.TimeoutExpired):
+                clean = False
+                try:
+                    if process.poll() is None:
+                        process.terminate()
+                    process.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        process.kill()
+                        process.wait(timeout=2)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            summary = _summarize_pcap(item["path"], item["outbound_addresses"], item["interface"],
+                                      item["inbound_addresses"])
+            if process.returncode not in {0, -signal.SIGINT} or summary.get("status") != "PASS":
+                clean = False
+            summaries.append({"side": item["side"], "layer": item["layer"],
+                              "interface": item["interface"], **summary})
+            captures.pop(key, None)
+        return {"status": "PASS" if clean else "INCONCLUSIVE",
+                "capture_count": len(summaries), "captures": summaries,
+                "raw_packets_retained": False}
+
+    def capture_conntrack_summaries(self) -> dict[str, Any]:
+        routers = sorted(name for name in self.holders if name.startswith("r"))
+        if not routers:
+            return {"status": "NOT_APPLICABLE", "router_count": 0, "routers": []}
+        reader = (
+            "import json,pathlib; paths=(pathlib.Path('/proc/net/nf_conntrack'),"
+            "pathlib.Path('/proc/net/ip_conntrack')); p=next((x for x in paths if x.is_file()),None); "
+            "print(json.dumps({'status':'UNAVAILABLE','reason':'proc_entry_missing'})) if p is None else "
+            "print(json.dumps({'status':'PASS','snapshot':p.open(encoding='ascii',errors='replace').read(262145)}))"
+        )
+        results = []
+        for router in routers:
+            side = "A" if router.startswith("r1") else "B"
+            layer = str(int(router[2:]) + 1)
+            try:
+                output = self._ns(router, ["python3", "-B", "-c", reader], timeout=5)
+                if len(output.encode("utf-8", errors="replace")) > 272 * 1024:
+                    summary = {"status": "INCONCLUSIVE", "reason": "conntrack_snapshot_oversized"}
+                else:
+                    snapshot = json.loads(output)
+                    if snapshot.get("status") != "PASS":
+                        summary = {"status": "UNAVAILABLE", "reason": "proc_entry_missing"}
+                    elif len(snapshot.get("snapshot", "").encode("utf-8")) > 256 * 1024:
+                        summary = {"status": "INCONCLUSIVE", "reason": "conntrack_snapshot_oversized"}
+                    else:
+                        summary = _summarize_conntrack(snapshot["snapshot"])
+            except (LabError, OSError, ValueError, json.JSONDecodeError, KeyError):
+                summary = {"status": "UNAVAILABLE", "reason": "conntrack_snapshot_read_failed"}
+            results.append({"side": side, "layer": layer, **summary})
+        statuses = {item.get("status") for item in results}
+        overall = "PASS" if statuses == {"PASS"} else "UNAVAILABLE" if statuses == {"UNAVAILABLE"} else "INCONCLUSIVE"
+        return {"status": overall, "router_count": len(results), "routers": results,
+                "raw_conntrack_retained": False}
+
     def assert_isolated_fabric(self) -> None:
         links = json.loads(self._run(["ip", "-j", "link", "show"]))
         names = {str(item.get("ifname", "")) for item in links}
@@ -447,6 +819,9 @@ table inet prnl_lab_filter {
 
     def cleanup(self) -> bool:
         clean = True
+        if getattr(self, "packet_captures", None):
+            capture_result = self.stop_packet_captures()
+            clean = capture_result["status"] in {"PASS", "NOT_RUN"}
         for name, process in reversed(list(self.workers.items())):
             if process.poll() is None:
                 try:

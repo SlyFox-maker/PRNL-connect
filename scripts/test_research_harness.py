@@ -20,6 +20,13 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_research_harness_file_entrypoint_imports_lab_models(self):
+        completed = subprocess.run(["python3", "-B", str(MODULE_PATH), "local-v3", "--help"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, check=False, timeout=10)
+        self.assertEqual(completed.returncode, 0, completed.stderr.decode("utf-8", errors="replace"))
+        self.assertIn(b"lab-fixed-quic-listener-side", completed.stdout)
+
     class FakeClock:
         def __init__(self):
             self.now = 0.0
@@ -89,6 +96,23 @@ class HarnessHelpersTest(unittest.TestCase):
             path.write_text(json.dumps(value), encoding="ascii")
             with self.assertRaises(harness.HarnessError):
                 harness.load_lab_namespace_map({"PRNL_LAB_NAMESPACE_MAP": str(path)})
+
+    def test_connection_direction_is_cross_checked_without_peer_or_address_output(self):
+        snapshot = {"knownpeers": [{"peerid": "private-id", "activeconnections": [{
+            "connectiontype": "Direct", "transport": "QUIC", "securityprotocol": "TLS",
+            "direction": "outbound", "localaddress": "/ip4/10.0.0.2/udp/5000",
+            "remoteaddress": "/ip4/8.8.8.22/udp/5001",
+        }]}]}
+        path = harness.active_path(snapshot, "private-id")
+        self.assertEqual(path["connection_direction"], "outbound")
+        self.assertNotIn("private-id", repr(path))
+        self.assertNotIn("10.0.0.2", repr(path))
+        self.assertEqual(harness.infer_connection_dialer(
+            {"connection_direction": "outbound"}, {"connection_direction": "inbound"}), "A")
+        self.assertEqual(harness.infer_connection_dialer(
+            {"connection_direction": "inbound"}, {"connection_direction": "outbound"}), "B")
+        self.assertEqual(harness.infer_connection_dialer(
+            {"connection_direction": "unknown"}, {"connection_direction": "unknown"}), "unknown")
 
     def test_three_core_coordinator_bootstrap_uses_quic_and_redacts_reservations(self):
         peer = "test-peer-id"
@@ -428,12 +452,24 @@ class HarnessHelpersTest(unittest.TestCase):
         result = harness.verify_startup_config(snapshot, "auto")
         self.assertTrue(result["tcp_listener_active"])
         self.assertTrue(result["quic_listener_active"])
+        self.assertTrue(harness.verify_startup_config(snapshot, "auto", expected_quic_port=4002)[
+            "fixed_quic_listener_verified"])
+        with self.assertRaises(harness.HarnessError):
+            harness.verify_startup_config(snapshot, "auto", expected_quic_port=42000)
         snapshot["PortMapping"]["Mode"] = "enabled"
         result = harness.verify_startup_config(snapshot, "auto", "enabled")
         self.assertEqual(result["port_mapping"], "enabled")
         snapshot["ExternalSTUN"]["Policy"]["DenyRussian"] = False
         with self.assertRaises(harness.HarnessError):
             harness.verify_startup_config(snapshot, "auto", "enabled")
+
+    def test_directional_v3_run_expects_one_outcome_and_legacy_suite_expects_two(self):
+        self.assertEqual(harness.expected_v3_outcome_count(
+            three_core_relay=False, requested_direction="a-to-b"), 1)
+        self.assertEqual(harness.expected_v3_outcome_count(
+            three_core_relay=False, requested_direction=""), 2)
+        self.assertEqual(harness.expected_v3_outcome_count(
+            three_core_relay=True, requested_direction=""), 1)
 
     def test_windows_harness_redirects_user_config_to_task_root(self):
         if os.name != "nt":

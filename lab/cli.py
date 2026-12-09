@@ -116,7 +116,10 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     final = next((item for item in reversed(records) if item.get("stage") == "local-v3"), None)
     auth = [item for item in records if str(item.get("stage", "")).endswith(".authentication")]
     chats = [item for item in records if str(item.get("stage", "")).endswith(".chat")]
-    failures = [item for item in records if str(item.get("stage", "")).endswith(".failure")]
+    failures = [item for item in records
+                if str(item.get("stage", "")).endswith(".failure")
+                or (str(item.get("stage", "")).endswith(".connectivity")
+                    and item.get("status") not in {"PASS", "NOT_RUN"})]
     cleanup = [item for item in records if str(item.get("stage", "")).startswith("cleanup.")]
     paths = []
     for item in auth:
@@ -125,15 +128,23 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
             if isinstance(path, dict):
                 paths.append({"connection_type": path.get("connection_type", "unknown"),
                               "transport": path.get("transport", "unknown"),
-                              "security_protocol": path.get("security_protocol", "unknown")})
+                              "security_protocol": path.get("security_protocol", "unknown"),
+                              "connection_direction": path.get("connection_direction", "unknown")})
     error_codes = []
     failure_categories = []
     failure_facts = []
     for failure in failures:
-        value = failure.get("error")
+        code = failure.get("reason_code")
+        if isinstance(code, str) and re.fullmatch(r"[a-z0-9_-]{1,64}", code):
+            error_codes.append(code)
+        value = failure.get("error") or failure.get("failure_facts")
         if isinstance(value, dict):
-            error_codes.append(str(value.get("code", "unknown")))
+            value_code = value.get("code")
+            if isinstance(value_code, str) and re.fullmatch(r"[a-z0-9_-]{1,64}", value_code):
+                error_codes.append(value_code)
             last_error = value.get("last_error")
+            if not isinstance(last_error, dict) and isinstance(value.get("category"), str):
+                failure_categories.append(value["category"])
             if isinstance(last_error, dict):
                 failure_categories.append(str(last_error.get("category", "unknown")))
             if value.get("session_state") or value.get("candidate_count") is not None:
@@ -175,6 +186,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     })
     relay_preserved = bool(auth) and all(item.get("relay_preserved_after_connect") is True for item in auth)
     peer_assisted_candidates = 0
+    readiness = next((item for item in records if str(item.get("stage", "")).endswith(".readiness")), {})
     for item in records:
         if not str(item.get("stage", "")).endswith(".invite_import"):
             continue
@@ -192,6 +204,11 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         else "FAIL" if auth or failures else "NOT_RUN",
         "path_classification": connection,
         "transport": transport,
+        "connection_directions": [item.get("connection_direction", "unknown") for item in paths],
+        "actual_connection_dialers": [item.get("actual_connection_dialer", "unknown") for item in auth],
+        "requested_initiator_side": readiness.get("requested_initiator_side", "unknown"),
+        "peer_id_order": readiness.get("peer_id_order", "unknown"),
+        "core_start_order": readiness.get("core_start_order", "unknown"),
         "time_to_connection_ms": [item.get("connectivity_duration_ms") for item in auth],
         "attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS",
         "control_ping": status == "PASS" and all(
@@ -203,6 +220,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "cleanup": "PASS" if cleanup_pass and final and final.get("config_root_removed_after_run") is True else "FAIL",
         "failure_codes": error_codes,
+        "failure_categories": failure_categories,
         "failure_facts": failure_facts,
         "coordinator_enabled_scenario": "PASS" if final_status == "PASS" and any(
             item.get("stage", "").endswith(".coordinator") and item.get("status") == "PASS" for item in records
@@ -217,7 +235,10 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
-                 namespace_map: Path, connect_timeout: int, *, coordinator_relay: bool = False) -> tuple[list[dict[str, Any]], int]:
+                 namespace_map: Path, connect_timeout: int, *, coordinator_relay: bool = False,
+                 direction: str = "", invite_pinning: str = "pinned",
+                 core_start_order: str = "a-first",
+                 fixed_quic_listener_side: str = "") -> tuple[list[dict[str, Any]], int]:
     command = [
         sys.executable, "-B", str(HARNESS), "local-v3",
         "--binary", str(binary), "--results", str(results),
@@ -227,6 +248,11 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     ]
     if coordinator_relay:
         command.append("--three-core-relay")
+    if direction:
+        command.extend(["--direction", direction, "--invite-pinning", invite_pinning,
+                        "--core-start-order", core_start_order])
+    if fixed_quic_listener_side:
+        command.extend(["--lab-fixed-quic-listener-side", fixed_quic_listener_side])
     env = os.environ.copy()
     env["PRNL_LAB_NAMESPACE_MAP"] = str(namespace_map)
     env["GOMAXPROCS"] = "1"
@@ -284,6 +310,18 @@ def _harness_failure_code(stderr: bytes) -> str | None:
     return None
 
 
+def _topology_probe_target(topology: str) -> tuple[str, str]:
+    if topology == "public-nat":
+        return "peer-b", "8.8.8.8"
+    if topology in {"nat-nat", "nat-nat-single-double", "nat-nat-double-single",
+                    "nat-nat-single-double-portmap-a", "nat-nat-single-double-portmap-b",
+                    "double-nat", "cascaded-nat"}:
+        return "peer-a", "8.8.8.1"
+    if topology == "nat-public":
+        return "peer-a", "8.8.8.9"
+    return "peer-a", "8.8.8.9"
+
+
 def _isolated_run(args: argparse.Namespace) -> int:
     resources_ok, resource_reason, resources = _resources_allowed()
     if not resources_ok:
@@ -302,6 +340,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
         if not re.fullmatch(r"[0-9a-fA-F]{7,64}", args.commit):
             raise LabError("commit must be a 7..64 digit hexadecimal revision", "commit_invalid")
         core_topologies = {"public-public", "nat-public", "public-nat", "nat-nat",
+                           "nat-nat-single-double", "nat-nat-double-single",
+                           "nat-nat-single-double-portmap-a", "nat-nat-single-double-portmap-b",
                            "double-nat", "cascaded-nat", "no-route"}
         if args.topology not in core_topologies:
             topology = TOPOLOGIES[args.topology]
@@ -324,14 +364,23 @@ def _isolated_run(args: argparse.Namespace) -> int:
         experiment_conditions = {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}
         if args.coordinator_relay:
             experiment_conditions["coordinator_relay"] = True
+        if args.direction:
+            experiment_conditions.update({"direction": args.direction,
+                                          "invite_pinning": args.invite_pinning,
+                                          "core_start_order": args.core_start_order})
+        static_forward_side = TOPOLOGIES[args.topology].static_port_forward_side
+        if static_forward_side:
+            experiment_conditions["static_port_forward_side"] = static_forward_side
         run_id = experiment_id(args.topology, args.seed, experiment_conditions)
         run_root = Path(tempfile.mkdtemp(prefix="prnl-lab-", dir="/var/tmp"))
         os.chmod(run_root, 0o700)
         network: NamespaceLab | None = None
+        topology_result: dict[str, Any] = {}
         cleanup_pass = False
         try:
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
             topology_result = network.build_topology(args.topology)
+            fixed_quic_listener_side = static_forward_side.casefold()
             if args.coordinator_relay:
                 if args.topology != "nat-nat":
                     raise LabError("the three-Core coordinator/Relay fixture requires nat-nat topology",
@@ -351,17 +400,28 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 topology_result["negative_control"] = True
                 topology_result["route_lookup"] = "NO_ROUTE"
                 topology_result["expected_core_result"] = "NO_ROUTE"
+            if args.capture_packets:
+                topology_result["packet_capture"] = network.start_packet_captures(run_root)
             namespace_map = _write_profile_seed_map(network, run_root,
                                                     enable_stun=args.topology != "no-route",
                                                     coordinator_relay=args.coordinator_relay)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
                                                   namespace_map, args.connect_timeout,
-                                                  coordinator_relay=args.coordinator_relay)
+                                                  coordinator_relay=args.coordinator_relay,
+                                                  direction=args.direction or "",
+                                                  invite_pinning=args.invite_pinning,
+                                                  core_start_order=args.core_start_order,
+                                                  fixed_quic_listener_side=fixed_quic_listener_side)
             summary = _summarize(records)
             if harness_exit == 124 and summary["status"] not in {"PASS", "FAIL"}:
                 summary["status"] = "TIMEOUT"
             return_code = harness_exit
         finally:
+            if network and args.capture_packets and topology_result:
+                topology_result["conntrack_evidence"] = network.capture_conntrack_summaries()
+            packet_evidence = network.stop_packet_captures() if network else {"status": "NOT_RUN"}
+            if topology_result:
+                topology_result["packet_evidence"] = packet_evidence
             cleanup_pass = network.cleanup() if network else True
             shutil.rmtree(run_root)
         if not cleanup_pass:
@@ -387,6 +447,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "commit": args.commit.lower(),
             "binary_sha256_prefix": hashlib.sha256(binary.read_bytes()).hexdigest()[:16],
             "topology_result": topology_result,
+            "direction": args.direction or "LEGACY_PAIRED_SUITE",
+            "invite_pinning": args.invite_pinning if args.direction else "LEGACY_PINNED_AND_UNPINNED",
+            "core_start_order": args.core_start_order,
             "core_connectivity_status": core_status,
             "result": summary,
             "namespace_cleanup": "PASS" if cleanup_pass else "FAIL",
@@ -498,13 +561,7 @@ def _isolated_topology_check(args: argparse.Namespace) -> int:
             except LabError as exc:
                 mapping_observations = {"status": "FAIL", "reason_code": exc.code,
                                         "directions": 0, "external_network_access": False}
-        if args.topology == "public-nat":
-            probe_endpoint, target = "peer-b", "8.8.8.8"
-        elif args.topology in {"nat-nat", "double-nat", "cascaded-nat"}:
-            probe_endpoint, target = "peer-a", "8.8.8.1"
-        else:
-            probe_endpoint = "peer-a"
-            target = "8.8.8.9"
+        probe_endpoint, target = _topology_probe_target(args.topology)
         probe = subprocess.run(["nsenter", f"--net=/proc/{network.holders[probe_endpoint].pid}/ns/net",
                                 "--", "ping", "-c", "1", "-W", "2", target],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -597,6 +654,14 @@ def main() -> int:
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
                      help="run a three-Core NAT-NAT fixture with a local public coordinator/Relay")
+    run.add_argument("--direction", choices=("a-to-b", "b-to-a"),
+                     help="run only the requested Interactive Invite initiator direction in a fresh topology")
+    run.add_argument("--invite-pinning", choices=("pinned", "unpinned"), default="pinned",
+                     help="identity policy for a direction-specific run (default: pinned)")
+    run.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first",
+                     help="start order for direction-specific Core experiments")
+    run.add_argument("--capture-packets", action="store_true",
+                     help="capture bounded packet metadata on task-owned NAT router interfaces")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())

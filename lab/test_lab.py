@@ -4,15 +4,16 @@ import unittest
 import os
 import signal
 import json
+import struct
 import tempfile
 from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
 from lab import cli as lab_cli
-from lab.cli import _summarize
+from lab.cli import _summarize, _topology_probe_target
 from lab.core_launcher import namespace_command
-from lab.linux_backend import NamespaceLab
+from lab.linux_backend import NamespaceLab, _summarize_conntrack, _summarize_pcap
 from lab.local_stun_observer import MAGIC_COOKIE, response_for
 from lab.local_stun_probe import decode_binding_response
 from lab.models import (
@@ -28,6 +29,49 @@ from lab.models import (
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_packet_capture_summary_is_bounded_and_redacts_addresses(self):
+        ethernet = (b"\x00" * 12) + b"\x08\x00"
+        ip_header = bytearray(20)
+        ip_header[0] = 0x45
+        ip_header[2:4] = (28).to_bytes(2, "big")
+        ip_header[8] = 64
+        ip_header[9] = 17
+        ip_header[12:16] = bytes((8, 8, 8, 21))
+        ip_header[16:20] = bytes((8, 8, 8, 22))
+        udp = struct.pack("!HHHH", 51000, 3478, 8, 0)
+        packet = ethernet + bytes(ip_header) + udp
+        udp_application = struct.pack("!HHHH", 51000, 51001, 8, 0)
+        application_packet = ethernet + bytes(ip_header) + udp_application
+        header = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
+        record = (struct.pack("<IIII", 0, 0, len(packet), len(packet)) + packet
+                  + struct.pack("<IIII", 0, 1, len(application_packet), len(application_packet))
+                  + application_packet)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private.pcap"
+            path.write_bytes(header + record)
+            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0")
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["udp_stun_packets"], 1)
+        self.assertEqual(result["udp_outbound_packets"], 2)
+        self.assertEqual(result["distinct_wan_udp_source_ports"], 1)
+        self.assertNotIn("8.8.8.21", repr(result))
+
+    def test_conntrack_summary_reports_mapping_and_reply_state_without_tuples(self):
+        snapshot = "\n".join((
+            "ipv4 2 udp 17 29 src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=3478 "
+            "src=8.8.8.22 dst=8.8.8.21 sport=3478 dport=40000 [UNREPLIED]",
+            "ipv4 2 udp 17 29 src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=51001 "
+            "src=8.8.8.22 dst=8.8.8.21 sport=51001 dport=40001 [ASSURED]",
+        ))
+        result = _summarize_conntrack(snapshot)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["udp_entries"], 2)
+        self.assertEqual(result["udp_unreplied_entries"], 1)
+        self.assertEqual(result["udp_assured_entries"], 1)
+        self.assertEqual(result["distinct_udp_external_mapping_ports"], 2)
+        self.assertEqual(result["local_sockets_with_multiple_external_ports"], 1)
+        self.assertNotIn("10.64.1.2", repr(result))
+
     def test_harness_cancellation_signals_owned_process_and_reraises(self):
         process = mock.Mock()
         process.poll.return_value = None
@@ -38,6 +82,23 @@ class ExperimentModelTests(unittest.TestCase):
                                      "c05db9e", "1234567890abcdef1234", Path("/unused/map.json"), 20)
         process.send_signal.assert_called_once_with(signal.SIGINT)
         process.terminate.assert_not_called()
+
+    def test_directional_harness_run_forwards_only_allowlisted_control_parameters(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                 "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 8,
+                                 direction="b-to-a", invite_pinning="pinned", core_start_order="b-first",
+                                 fixed_quic_listener_side="b")
+        command = popen.call_args.args[0]
+        self.assertIn("--direction", command)
+        self.assertEqual(command[command.index("--direction") + 1], "b-to-a")
+        self.assertEqual(command[command.index("--invite-pinning") + 1], "pinned")
+        self.assertEqual(command[command.index("--core-start-order") + 1], "b-first")
+        self.assertEqual(command[command.index("--lab-fixed-quic-listener-side") + 1], "b")
 
     def test_harness_failure_parser_exposes_only_bounded_code(self):
         stderr = (b"research harness: {\"category\":\"unknown\",\"code\":\"lab_binary_invalid\","
@@ -107,6 +168,22 @@ class ExperimentModelTests(unittest.TestCase):
         records[2]["acknowledged"] = False
         self.assertFalse(_summarize(records)["chat_bidirectional_acknowledged"])
 
+    def test_summary_preserves_directional_timeout_reason_without_overclassifying(self):
+        records = [
+            {"stage": "pinned.readiness", "status": "PASS", "peer_id_order": "A_LT_B",
+             "requested_initiator_side": "A", "core_start_order": "a-first"},
+            {"stage": "pinned.connectivity", "status": "TIMEOUT", "reason_code": "v3_connectivity_timeout",
+             "failure_facts": {"category": "unknown", "code": "v3_connectivity_timeout"}},
+            {"stage": "cleanup.pinned", "status": "PASS"},
+            {"stage": "local-v3", "status": "TIMEOUT", "config_root_removed_after_run": True},
+        ]
+        result = _summarize(records)
+        self.assertEqual(result["status"], "TIMEOUT")
+        self.assertIn("v3_connectivity_timeout", result["failure_codes"])
+        self.assertIn("unknown", result["failure_categories"])
+        self.assertEqual(result["peer_id_order"], "A_LT_B")
+        self.assertEqual(result["requested_initiator_side"], "A")
+
     def test_experiment_id_is_stable_for_equivalent_conditions(self):
         first = experiment_id("public-public", 20261208, {"delay_ms": 0, "loss_percent": 0})
         second = experiment_id("public-public", 20261208, {"loss_percent": 0, "delay_ms": 0})
@@ -130,6 +207,60 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(scenarios["relay-preserved-after-dcutr-failure"], "PASS")
         self.assertEqual(scenarios["peer-assisted-candidate-exchange"], NOT_RUN)
         self.assertEqual(scenarios["dcutr-direct-upgrade"], "FAIL")
+
+    def test_heterogeneous_nat_topologies_keep_both_peers_behind_distinct_nat_depths(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.delay_ms = 0
+        lab.loss_percent = 0.0
+        lab.seed = 7
+        with mock.patch.object(NamespaceLab, "add_nat_side", return_value=1) as add_nat, \
+             mock.patch.object(NamespaceLab, "ensure_peer_observers"), \
+             mock.patch.object(NamespaceLab, "apply_link_conditions"), \
+             mock.patch.object(NamespaceLab, "assert_isolated_fabric"):
+            single_double = lab.build_topology("nat-nat-single-double")
+            self.assertEqual(single_double["nat_layers"], [1, 2])
+            self.assertEqual(single_double["router_count"], 3)
+            self.assertEqual(add_nat.call_args_list, [
+                mock.call("peer-a", side_index=1, layers=1, static_port_forward=False),
+                mock.call("peer-b", side_index=2, layers=2, static_port_forward=False),
+            ])
+            add_nat.reset_mock()
+            double_single = lab.build_topology("nat-nat-double-single")
+            self.assertEqual(double_single["nat_layers"], [2, 1])
+            self.assertEqual(double_single["router_count"], 3)
+            self.assertEqual(add_nat.call_args_list, [
+                mock.call("peer-a", side_index=1, layers=2, static_port_forward=False),
+                mock.call("peer-b", side_index=2, layers=1, static_port_forward=False),
+            ])
+        self.assertEqual(single_double["mapping_model"], APPROXIMATED)
+        self.assertEqual(double_single["filtering_model"], APPROXIMATED)
+
+    def test_static_port_mapping_is_single_sided_and_explicitly_lab_only(self):
+        self.assertEqual(TOPOLOGIES["nat-nat-single-double-portmap-a"].static_port_forward_side, "A")
+        self.assertEqual(TOPOLOGIES["nat-nat-single-double-portmap-b"].static_port_forward_side, "B")
+        self.assertIn("not UPnP/PCP", TOPOLOGIES["nat-nat-single-double-portmap-a"].reason)
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.delay_ms = 0
+        lab.loss_percent = 0.0
+        lab.seed = 7
+        with mock.patch.object(NamespaceLab, "add_nat_side", return_value=1) as add_nat, \
+             mock.patch.object(NamespaceLab, "ensure_peer_observers"), \
+             mock.patch.object(NamespaceLab, "apply_link_conditions"), \
+             mock.patch.object(NamespaceLab, "assert_isolated_fabric"), \
+             mock.patch.object(NamespaceLab, "verify_static_port_forwards",
+                               return_value={"status": "PASS", "side": "A", "router_layers_verified": 1}):
+            result = lab.build_topology("nat-nat-single-double-portmap-a")
+        self.assertEqual(result["static_udp_port_forward_sides"], ["A"])
+        self.assertEqual(result["static_udp_port_forward_evidence"]["status"], "PASS")
+        self.assertEqual(add_nat.call_args_list, [
+            mock.call("peer-a", side_index=1, layers=1, static_port_forward=True),
+            mock.call("peer-b", side_index=2, layers=2, static_port_forward=False),
+        ])
+
+    def test_heterogeneous_nat_topology_check_probes_isolated_gateway_not_unmapped_peer(self):
+        for name in ("nat-nat-single-double", "nat-nat-double-single"):
+            with self.subTest(name=name):
+                self.assertEqual(_topology_probe_target(name), ("peer-a", "8.8.8.1"))
 
     def test_ordinary_kernel_nat_is_never_reported_as_exact(self):
         matrix = capability_matrix()
