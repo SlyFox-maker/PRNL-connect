@@ -21,6 +21,11 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_v4_coordinator_reservations_are_required_only_for_relay_path(self):
+        self.assertTrue(harness._v4_relay_reservations_required(True, False))
+        self.assertFalse(harness._v4_relay_reservations_required(True, True))
+        self.assertFalse(harness._v4_relay_reservations_required(False, False))
+
     def test_lab_namespace_map_allows_six_bounded_profiles_and_rejects_more(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "namespace-map.json"
@@ -243,6 +248,7 @@ class HarnessHelpersTest(unittest.TestCase):
                 core_mode="lab", core_launcher=None, run_id="test-run", commit="0" * 40,
                 source_state="test", direction="a-to-b", connect_timeout=3.0,
                 core_start_order="a-first", keep=True, three_core_relay=True,
+                coordinator_direct_control=True,
             )
             with mock.patch.object(harness, "verify_lab_binary"), \
                  mock.patch.object(harness, "ResearchHarness", return_value=harness_instance), \
@@ -262,6 +268,7 @@ class HarnessHelpersTest(unittest.TestCase):
             self.assertEqual(run_pair.call_args.args[1:3], ("v4", "a-to-b"))
             self.assertEqual(run_pair.call_args.kwargs["coordinator_peer"], "temporary-coordinator")
             self.assertEqual(run_pair.call_args.kwargs["bootstrap_address"], "isolated-entry")
+            self.assertTrue(run_pair.call_args.kwargs["coordinator_direct_control"])
 
     def test_dcutr_evidence_summary_uses_only_allowlisted_failure_category(self):
         class Stub:

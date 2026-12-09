@@ -52,6 +52,22 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertTrue(lab_cli._supports_coordinator_relay_fixture("public-public"))
         self.assertTrue(lab_cli._supports_coordinator_relay_fixture("nat-nat"))
         self.assertFalse(lab_cli._supports_coordinator_relay_fixture("nat-public"))
+        self.assertTrue(lab_cli._coordinator_direct_control("public-public"))
+        self.assertFalse(lab_cli._coordinator_direct_control("nat-nat"))
+
+    def test_coordinator_direct_control_is_forwarded_to_lab_runner(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("pornaul-lab"), Path("results.jsonl"), "a" * 40,
+                                 "run-id", Path("namespace-map.json"), 30,
+                                 coordinator_relay=True, coordinator_direct_control=True,
+                                 invite_protocol="v4")
+        command = popen.call_args.args[0]
+        self.assertIn("--three-core-relay", command)
+        self.assertIn("--coordinator-direct-control", command)
 
     def test_public_coordinator_uses_distinct_isolated_ix_interface(self):
         lab = NamespaceLab.__new__(NamespaceLab)

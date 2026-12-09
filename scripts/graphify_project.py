@@ -62,6 +62,7 @@ SENSITIVE_PATTERNS = {
 }
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_CORPUS_BYTES = 20 * 1024 * 1024
+HTML_NODE_LIMIT = 5000
 OUTPUT_FILES = {".prnl-graphify-managed", "graph.json", "GRAPH_REPORT.md", "graph.html", "input-manifest.json"}
 
 
@@ -248,7 +249,20 @@ def _verify_freshness(paths: list[str]) -> tuple[str, str]:
         return "STALE", f"graph source coverage differs (expected {len(expected_sources)}, found {len(graph_sources)})"
     if any(Path(source).is_absolute() or ".." in PurePosixPath(source).parts for source in graph_sources):
         return "STALE", "graph contains a non-portable or out-of-scope source path"
-    if f"{len(graph.get('nodes', []))} nodes" not in html_path.read_text(encoding="utf-8", errors="replace"):
+    html = html_path.read_text(encoding="utf-8", errors="replace")
+    graph_node_count = len(graph.get("nodes", []))
+    if graph_node_count > HTML_NODE_LIMIT:
+        report_text = report_path.read_text(encoding="utf-8", errors="replace")
+        report_summary = re.search(
+            r"(?m)^- (\d+) nodes · \d+ edges · (\d+) communities(?:\s|$)", report_text)
+        html_summary = re.search(
+            r'<div id="stats">(\d+) nodes &middot; \d+ edges &middot; (\d+) communities</div>', html)
+        if (report_summary is None or html_summary is None
+                or int(report_summary.group(1)) != graph_node_count
+                or int(html_summary.group(1)) != int(report_summary.group(2))
+                or int(html_summary.group(2)) != int(report_summary.group(2))):
+            return "STALE", "aggregated HTML visualization does not match current graph communities"
+    elif f"{graph_node_count} nodes" not in html:
         return "STALE", "HTML visualization does not match the current graph node count"
     return "CURRENT", f"{len(paths)} inputs match their working-tree SHA-256; graph sources cover the complete allowlist"
 
@@ -329,7 +343,8 @@ def build_graph(paths: list[str]) -> dict[str, object]:
     if not to_json(graph, groups, str(graph_path), force=True, community_labels=labels):
         raise SystemExit("Graphify refused to write graph.json")
     html_path = out / "graph.html"
-    if not to_html(graph, groups, str(html_path), community_labels=labels or None, node_limit=5000):
+    if not to_html(graph, groups, str(html_path), community_labels=labels or None,
+                   node_limit=HTML_NODE_LIMIT):
         raise SystemExit("Graphify failed to write graph.html")
     report = generate(
         graph,

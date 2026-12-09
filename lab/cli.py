@@ -83,6 +83,11 @@ def _supports_coordinator_relay_fixture(topology: str) -> bool:
     return topology in {"nat-nat", "public-public"}
 
 
+def _coordinator_direct_control(topology: str) -> bool:
+    """Public peers test target Direct while an opted-in coordinator is present."""
+    return topology == "public-public"
+
+
 def _safe_results_path(path: str) -> Path:
     result = Path(path).expanduser().resolve(strict=False)
     if result.exists() or result.is_symlink():
@@ -284,6 +289,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  namespace_map: Path, connect_timeout: int, work_dir: Path | None = None, *, coordinator_relay: bool = False,
+                 coordinator_direct_control: bool = False,
                  direction: str = "", invite_pinning: str = "pinned",
                  core_start_order: str = "a-first",
                  fixed_quic_listener_side: str = "", warm_recovery: bool = False,
@@ -305,6 +311,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.extend(["--work-dir", str(work_dir)])
     if coordinator_relay:
         command.append("--three-core-relay")
+    if coordinator_direct_control:
+        command.append("--coordinator-direct-control")
     if direction:
         command.extend(["--direction", direction])
         if invite_protocol == "v3":
@@ -649,6 +657,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   harness_work_dir,
                                                   invite_protocol=args.invite_protocol,
                                                   coordinator_relay=args.coordinator_relay,
+                                                  coordinator_direct_control=(args.coordinator_relay
+                                                                               and _coordinator_direct_control(args.topology)),
                                                   direction=args.direction or "",
                                                   invite_pinning=invite_pinning,
                                                   core_start_order=args.core_start_order,
@@ -909,7 +919,7 @@ def main() -> int:
     run.add_argument("--delay-ms", type=int, default=0)
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
-                     help="run a three-Core NAT-NAT fixture with a local public coordinator/Relay")
+                     help="run a three-Core NAT-NAT Relay case or public-public direct coordinator control")
     run.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                      help="run only the requested Interactive Invite initiator direction in a fresh topology")
     run.add_argument("--invite-pinning", choices=("pinned", "unpinned"), default=None,
