@@ -20,6 +20,22 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_lab_namespace_map_allows_six_bounded_profiles_and_rejects_more(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "namespace-map.json"
+            def write_count(count):
+                value = {f"profile-{index}": {"pid": os.getpid(), "listen_ip": "10.64.1.2"}
+                         for index in range(count)}
+                path.write_text(json.dumps(value), encoding="ascii")
+                path.chmod(0o600)
+            with mock.patch.dict(os.environ, {"PRNL_LAB_NAMESPACE_MAP": str(path)}):
+                write_count(6)
+                self.assertEqual(len(harness.load_lab_namespace_map(os.environ)), 6)
+                write_count(7)
+                with self.assertRaises(harness.HarnessError) as caught:
+                    harness.load_lab_namespace_map(os.environ)
+                self.assertEqual(caught.exception.code, "lab_namespace_map_invalid")
+
     def test_active_paths_preserves_all_current_transports(self):
         snapshot = {"knownpeers": [{
             "peerid": "expected-peer", "activeconnections": [
@@ -168,17 +184,47 @@ class HarnessHelpersTest(unittest.TestCase):
 
     def test_candidate_metadata_summary_returns_sources_without_addresses_or_peer_ids(self):
         private_address = "/ip4/8.8.8.21/udp/51000/quic-v1/p2p/12D3KooWprivate"
+        private_coordinator = "12D3KooWcoordinatorprivate"
         payload = json.dumps({"state": {"candidates": [{
             "multiaddr": private_address, "source": "peer-assisted", "transport": "quic-v1", "family": "ipv4"
-        }]}}, separators=(",", ":")).encode("ascii")
+        }]}, "coordinators": [{"coordinator": private_coordinator,
+                               "candidates": [{"multiaddr": private_address}]}]},
+            separators=(",", ":")).encode("ascii")
         token = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "invite"
             path.write_text("prnlconnect://session/v3/invite/" + token + "\n", encoding="ascii")
             summary = harness.token_candidate_summary(path)
         self.assertEqual(summary["candidate_sources"], {"peer-assisted": 1})
+        self.assertEqual(summary["coordinator_count"], 1)
         self.assertNotIn(private_address, repr(summary))
         self.assertNotIn("12D3KooWprivate", repr(summary))
+        self.assertNotIn(private_coordinator, repr(summary))
+
+    def test_control_capability_gate_requires_the_expected_peer_record(self):
+        snapshot = {"PeerRecords": [
+            {"peer_id": "other-peer", "capabilities": ["connection-coordination-v2"]},
+            {"peer_id": "expected-peer", "capabilities": ["connection-coordination-v2"]},
+        ]}
+        self.assertTrue(harness.has_control_capability(
+            snapshot, "expected-peer", "connection-coordination-v2"))
+        self.assertFalse(harness.has_control_capability(
+            snapshot, "missing-peer", "connection-coordination-v2"))
+        self.assertFalse(harness.has_control_capability(
+            snapshot, "other-peer", "connection-coordination-v1"))
+
+    def test_event_kind_summary_redacts_peer_and_invite_fields(self):
+        secret_uri = "prnlconnect://session/v4/invite/private-token"
+        class Stub:
+            def cli(self, profile, args, timeout):
+                self.asserted = (profile, args, timeout)
+                return {"data": [{"kind": "interactive-v4-coordinator-grant-received",
+                                  "peer_id": "private-peer-id", "interactive_session": {"last_error": secret_uri}}]}
+        stub = Stub()
+        kinds = harness.event_kinds(stub, "temporary-profile")
+        self.assertEqual(kinds, {"interactive-v4-coordinator-grant-received"})
+        self.assertNotIn("private-peer-id", repr(kinds))
+        self.assertNotIn(secret_uri, repr(kinds))
 
     def test_dcutr_evidence_summary_uses_only_allowlisted_failure_category(self):
         class Stub:

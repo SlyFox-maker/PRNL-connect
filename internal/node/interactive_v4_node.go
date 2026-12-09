@@ -76,6 +76,9 @@ func (n *Node) CreateInteractiveInviteV4(ctx context.Context) (string, invite.In
 	view = n.sessionViewLocked(entry, now)
 	n.interactiveMu.Unlock()
 	n.emitInteractive("interactive-v4-invite-created", view, nil)
+	if len(value.Coordinators) != 0 {
+		n.emitInteractive("interactive-v4-coordinator-entries-created", view, nil)
+	}
 	return uri, view, nil
 }
 
@@ -484,6 +487,8 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		attemptCancel()
 		if err != nil {
 			n.emitInteractive("interactive-v4-coordinator-attempt-failed", n.interactiveSession(sessionID), err)
+		} else {
+			n.emitInteractive("interactive-v4-coordinator-grant-authorized", n.interactiveSession(sessionID), nil)
 		}
 		n.incrementInteractiveV4CoordinatorAttempt(sessionID)
 		if n.Connected(target) {
@@ -799,6 +804,7 @@ func (n *Node) receiveV4Grant(ctx context.Context, coordinator peer.ID, grant co
 	case wake <- struct{}{}:
 	default:
 	}
+	n.emitInteractive("interactive-v4-coordinator-grant-received", n.interactiveSession(grant.SessionID), nil)
 	if !running {
 		return n.startInteractiveV4Checks(grant.SessionID)
 	}

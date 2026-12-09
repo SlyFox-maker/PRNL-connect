@@ -283,7 +283,7 @@ def load_lab_namespace_map(env: dict[str, str]) -> dict[str, dict[str, Any]]:
         value = json.loads(path.read_text(encoding="ascii"))
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
         raise HarnessError("isolated Core namespace map is invalid", "lab_namespace_map_invalid") from exc
-    if not isinstance(value, dict) or not 1 <= len(value) <= 4:
+    if not isinstance(value, dict) or not 1 <= len(value) <= 6:
         raise HarnessError("isolated Core namespace map has an invalid size", "lab_namespace_map_invalid")
     allowed_ix = ipaddress.ip_network("8.8.8.0/24")
     allowed_lan = ipaddress.ip_network("10.64.0.0/16")
@@ -499,20 +499,50 @@ def application_version(executable: Path) -> str:
 
 
 def token_candidate_summary(path: Path) -> dict[str, Any]:
-    """Decode candidate provenance without returning addresses or Peer IDs."""
+    """Decode Invite candidates/coordinator count without returning addresses or Peer IDs."""
     token = path.read_bytes().rstrip(b"\n").decode("ascii")
     payload = token.rsplit("/", 1)[-1]
     padding = "=" * ((4 - len(payload) % 4) % 4)
     document = json.loads(base64.urlsafe_b64decode(payload + padding))
     state = field(document, "state", {})
     candidates = field(state, "candidates", []) or []
+    coordinators = field(document, "coordinators", []) or []
     counts: dict[str, dict[str, int]] = {"source": {}, "transport": {}, "family": {}}
     for candidate in candidates:
         for group, name in (("source", "source"), ("transport", "transport"), ("family", "family")):
             value = str(field(candidate, name, "unknown"))
             counts[group][value] = counts[group].get(value, 0) + 1
-    return {"candidate_count": len(candidates), "candidate_sources": counts["source"],
+    return {"candidate_count": len(candidates), "coordinator_count": len(coordinators),
+            "candidate_sources": counts["source"],
             "candidate_transports": counts["transport"], "candidate_families": counts["family"]}
+
+
+def has_control_capability(snapshot: dict[str, Any], remote: str, capability: str) -> bool:
+    for item in field(snapshot, "PeerRecords", []) or []:
+        if field(item, "peer_id", "") != remote:
+            continue
+        capabilities = field(item, "capabilities", []) or []
+        return capability in capabilities
+    return False
+
+
+def event_kinds(h: ResearchHarness, profile: str) -> set[str]:
+    response = h.cli(profile, ["events", "200"], timeout=8)
+    values = field(response, "data", []) or []
+    return {str(field(item, "kind", "")) for item in values if isinstance(item, dict)}
+
+
+def wait_control_capability(h: ResearchHarness, profile: str, remote: str, capability: str,
+                            timeout: float = 15.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    snapshot: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        snapshot = field(h.cli(profile, ["status"], timeout=4), "data", {})
+        if is_connected(snapshot, remote) and has_control_capability(snapshot, remote, capability):
+            return snapshot
+        time.sleep(0.25)
+    raise HarnessError("peer did not publish the required authenticated Control capability",
+                       "control_capability_timeout")
 
 
 class HarnessError(RuntimeError):
@@ -1647,14 +1677,20 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
 
 
 def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
-                core_start_order: str = "a-first") -> dict[str, Any]:
-    """Run the existing CLI/IPC Invite v4 lifecycle over two isolated Cores."""
+                core_start_order: str = "a-first", coordinator_peer: str = "",
+                bootstrap_address: str = "") -> dict[str, Any]:
+    """Run Invite v4 over two isolated Cores, optionally with a third coordinator/Relay Core."""
     if direction not in {"a-to-b", "b-to-a"}:
         raise HarnessError("v4 direction is outside the allowlist", "invalid_connection_direction")
     if core_start_order not in {"a-first", "b-first"}:
         raise HarnessError("Core startup order is outside the laboratory allowlist", "invalid_start_order")
+    relay_fixture = bool(coordinator_peer and bootstrap_address)
+    if bool(coordinator_peer) != bool(bootstrap_address):
+        raise HarnessError("v4 coordinator fixture requires both an identity and entry address",
+                           "coordinator_fixture_invalid")
     suffix = direction
-    a, b = f"v4-{suffix}-a", f"v4-{suffix}-b"
+    profile_prefix = f"v4-relay-{suffix}" if relay_fixture else f"v4-{suffix}"
+    a, b = f"{profile_prefix}-a", f"{profile_prefix}-b"
     started = time.monotonic()
     try:
         previous_a = profile_state_summary(h.config_root, a)
@@ -1664,26 +1700,50 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             raise HarnessError("v4 cold Genesis requires fresh temporary profiles", "cold_genesis_state_not_clean")
         initiator, responder = (a, b) if direction == "a-to-b" else (b, a)
         start_order = (a, b) if core_start_order == "a-first" else (b, a)
+        bootstrap_options = ["-bootstrap-peer", bootstrap_address] if relay_fixture else []
         for profile in start_order:
             side = "a" if profile == a else "b"
-            h.start_core(profile, mode=h.core_mode, disable_hole_punch=True, relay_diagnostic=True,
+            h.start_core(profile, mode=h.core_mode, disable_hole_punch=not relay_fixture,
+                         relay_diagnostic=not relay_fixture,
+                         extra_options=bootstrap_options,
                          trace_profile=f"participant-{side}",
                          trace_role="invite-initiator" if profile == initiator else "invite-responder")
         sa, sb = h.wait_ready(a), h.wait_ready(b)
         external_a = "manual" if h.lab_observer(a) is not None else "disabled"
         external_b = "manual" if h.lab_observer(b) is not None else "disabled"
-        config_a = verify_startup_config(sa, external_a, relay_mode="disabled", hole_punch_enabled=False)
-        config_b = verify_startup_config(sb, external_b, relay_mode="disabled", hole_punch_enabled=False)
+        config_a = verify_startup_config(sa, external_a, relay_mode="disabled",
+                                         hole_punch_enabled=relay_fixture)
+        config_b = verify_startup_config(sb, external_b, relay_mode="disabled",
+                                         hole_punch_enabled=relay_fixture)
         aid, bid = peer_id(sa), peer_id(sb)
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary v4 profiles did not create independent identities", "identity_check_failed")
         invite_creator_id, responder_id = (aid, bid) if direction == "a-to-b" else (bid, aid)
-        h.emit(f"{scenario}.v4.readiness", "PASS", started, profile_count=2,
-               max_parallel_cores=2, temporary_profiles=True, cold_genesis=True,
+        h.emit(f"{scenario}.v4.readiness", "PASS", started,
+               profile_count=3 if relay_fixture else 2,
+               max_parallel_cores=3 if relay_fixture else 2,
+               temporary_profiles=True, cold_genesis=True,
                requested_invite_direction=direction.upper(),
                core_start_order=core_start_order,
                peer_id_order="A_LT_B" if aid < bid else "B_LT_A",
-               config_a=config_a, config_b=config_b, raw_peer_ids_and_addresses_redacted=True)
+               config_a=config_a, config_b=config_b,
+               coordinator="opted-in-local-relay" if relay_fixture else "none",
+               raw_peer_ids_and_addresses_redacted=True)
+        if relay_fixture:
+            for profile in (a, b):
+                h.cli(profile, ["wait", "peer-connected", coordinator_peer], timeout=35)
+                snapshot = wait_control_capability(h, profile, coordinator_peer,
+                                                   "connection-coordination-v2")
+                reservations = wait_relay_reservation(h, profile)
+                if relay_reservation_count(reservations) < 1:
+                    raise HarnessError("participant did not reserve the local coordinator Relay",
+                                       "relay_reservation_missing")
+                if not is_connected(snapshot, coordinator_peer):
+                    raise HarnessError("participant lost its coordinator connection before Invite",
+                                       "coordinator_connection_missing")
+            h.emit(f"{scenario}.v4.coordinator-links", "PASS", started,
+                   authenticated_participant_links=2, v2_opt_in_capability_verified=True,
+                   relay_reservations_verified=True, peer_ids_and_addresses_redacted=True)
         if h.core_mode == "lab":
             for profile in (a, b):
                 if h.lab_observer(profile) is not None:
@@ -1698,12 +1758,16 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         session_id = str(field(invite_session, "id", ""))
         if not session_id or field(invite_session, "peer_id", ""):
             raise HarnessError("v4 Invite did not create an unpinned local session", "v4_invite_contract_invalid")
+        if relay_fixture and invite_candidates["coordinator_count"] < 1:
+            raise HarnessError("v4 Invite omitted the explicitly opted-in connected coordinator",
+                               "v4_coordinator_entry_missing")
         invite_uri = invite_path.read_text(encoding="ascii").rstrip("\n")
         h.emit(f"{scenario}.v4.invite", "PASS", started, invite_bytes=invite_meta["bytes"],
                invite_sha256=invite_meta["sha256"], candidate_count=invite_candidates["candidate_count"],
                candidate_sources=invite_candidates["candidate_sources"],
                candidate_transports=invite_candidates["candidate_transports"],
                candidate_families=invite_candidates["candidate_families"],
+               coordinator_count=invite_candidates["coordinator_count"],
                recipient_preselected=False, invite_values_and_peer_ids_redacted=True)
 
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
@@ -1731,13 +1795,28 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         valid_paths = {"direct", "relayed", "direct + relayed"}
         if path_a["connection_type"].casefold() not in valid_paths or path_b["connection_type"].casefold() not in valid_paths:
             raise HarnessError("v4 did not expose an authenticated Direct or Relay target path", "v4_path_not_confirmed")
-        if path_a["connection_type"].casefold() != "direct" or path_b["connection_type"].casefold() != "direct":
+        if not relay_fixture and (path_a["connection_type"].casefold() != "direct"
+                                  or path_b["connection_type"].casefold() != "direct"):
             raise HarnessError("two-Core v4 baseline did not establish an authenticated Direct path",
                                "v4_path_not_direct")
         ping_a = h.cli(a, ["ping", bid], timeout=15)
         ping_b = h.cli(b, ["ping", aid], timeout=15)
         chat_a = run_chat_check(h, a, b, aid, bid, f"{scenario}-v4-chat-ab")
         chat_b = run_chat_check(h, b, a, bid, aid, f"{scenario}-v4-chat-ba")
+        coordinator_grant_flow = "NOT_APPLICABLE"
+        if relay_fixture:
+            inviter_events, responder_events = event_kinds(h, initiator), event_kinds(h, responder)
+            grant_authorized = "interactive-v4-coordinator-grant-authorized" in inviter_events
+            grant_received = "interactive-v4-coordinator-grant-received" in responder_events
+            coordinator_grant_flow = ("PASS" if grant_authorized and grant_received else
+                                      "NOT_TRIGGERED" if not grant_authorized and not grant_received else
+                                      "INCONCLUSIVE")
+            grant_status = "PASS" if coordinator_grant_flow == "PASS" else (
+                "NOT_RUN" if coordinator_grant_flow == "NOT_TRIGGERED" else "INCONCLUSIVE")
+            h.emit(f"{scenario}.v4.coordinator-grant", grant_status, started,
+                   inviter_authorization_accepted=grant_authorized,
+                   responder_grant_received=grant_received,
+                   event_values_and_peer_ids_redacted=True)
         elapsed = max(0, round((time.monotonic() - connectivity_started) * 1000))
         h.emit(f"{scenario}.v4.authentication", "PASS", started,
                authenticated_expected_peer=True, transport_authenticated=True, proof_complete=True,
@@ -1750,14 +1829,18 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                             field(field(ping_b, "data", {}), "rtt_ms", None)],
                chat_both_directions=True, connectivity_duration_ms=elapsed,
                invite_candidate_count=invite_candidates["candidate_count"],
-               invite_exchange_count=2, relay="disabled", coordinator="none",
+               invite_exchange_count=2,
+               relay="available-on-local-coordinator" if relay_fixture else "disabled",
+               coordinator="opted-in-entry-present" if relay_fixture else "none",
+               coordinator_grant_flow=coordinator_grant_flow,
                raw_peer_ids_and_addresses_redacted=True)
         h.emit(f"{scenario}.v4.chat", "PASS", started, bidirectional=True, acknowledged=True,
                payload_bytes_each_direction=[chat_a["payload_bytes"], chat_b["payload_bytes"]],
                sha256_verified=True)
         return {"status": "PASS", "direction": direction, "transport_a": path_a["transport"],
                 "transport_b": path_b["transport"], "actual_dialer": actual_dialer,
-                "proof_complete": True, "connectivity_duration_ms": elapsed}
+                "proof_complete": True, "connectivity_duration_ms": elapsed,
+                "coordinator_grant_flow": coordinator_grant_flow}
     finally:
         clean_a = h.stop_core(a)
         clean_b = h.stop_core(b)
@@ -1781,16 +1864,47 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     started = time.monotonic()
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
-           config_isolated=True, max_parallel_cores=2, invite_protocol="v4-unpinned",
+           config_isolated=True, max_parallel_cores=3 if args.three_core_relay else 2,
+           invite_protocol="v4-unpinned",
            resources=local_resource_summary(binary.parent))
     outcomes: list[dict[str, Any]] = []
     failed = False
     directions = (args.direction,) if args.direction else ("a-to-b", "b-to-a")
+    coordinator = "v4-relay-coordinator"
+    coordinator_started = False
+    coordinator_peer = ""
+    bootstrap_address = ""
     try:
+        if args.three_core_relay:
+            if args.core_mode != "lab":
+                raise HarnessError("three-Core v4 coordination is available only in the isolated lab build",
+                                   "lab_mode_required")
+            previous = profile_state_summary(config_root, coordinator)
+            if previous["profile_directory_present"] or previous["identity_file_present"] or previous["registry_file_valid"]:
+                raise HarnessError("v4 coordinator fixture requires fresh temporary profile state",
+                                   "cold_genesis_state_not_clean")
+            h.start_core(coordinator, mode="lab", trace_profile="coordinator", trace_role="coordinator",
+                         extra_options=["-bootstrap", "-relay-mode", "enabled", "-coordination-service"],
+                         disable_hole_punch=True, relay_diagnostic=False)
+            coordinator_started = True
+            coordinator_snapshot = h.wait_ready(coordinator)
+            coordinator_peer = peer_id(coordinator_snapshot)
+            if not coordinator_peer:
+                raise HarnessError("temporary v4 coordinator did not expose its local Peer ID",
+                                   "coordinator_identity_missing")
+            external_mode = "manual" if h.lab_observer(coordinator) is not None else "disabled"
+            verify_startup_config(coordinator_snapshot, external_mode, relay_mode="enabled",
+                                  hole_punch_enabled=False)
+            bootstrap_address = bootstrap_quic_address(coordinator_snapshot, coordinator_peer)
+            h.emit("coordinator.v4.readiness", "PASS", started, explicit_coordination_opt_in=True,
+                   relay_service_enabled=True, bootstrap_role_declared=True, isolated_public_ix=True,
+                   listener_transport="QUIC", peer_id_and_address_redacted=True)
         for direction in directions:
             try:
                 outcomes.append(run_v4_pair(h, "v4", direction, args.connect_timeout,
-                                            core_start_order=args.core_start_order))
+                                            core_start_order=args.core_start_order,
+                                            coordinator_peer=coordinator_peer,
+                                            bootstrap_address=bootstrap_address))
             except HarnessError as exc:
                 failed = True
                 status = ("TIMEOUT" if "timeout" in exc.code else
@@ -1809,6 +1923,12 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                 "line": frame.lineno} for frame in frames],
                error=safe_error("harness_internal_error", str(exc)))
     finally:
+        if coordinator_started:
+            clean = h.stop_core(coordinator)
+            h.emit("coordinator.v4.cleanup", "PASS" if clean else "FAIL", started,
+                   temporary_profile_only=True, core_stopped=clean)
+            if not clean:
+                failed = True
         for log in h.logs:
             log.close()
     live = [name for name, process in h.processes.items() if process.poll() is None]
@@ -3968,6 +4088,8 @@ def main() -> int:
     local_v4.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                           help="run one cold Invite initiator direction; default runs both independently")
     local_v4.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first")
+    local_v4.add_argument("--three-core-relay", action="store_true",
+                          help="use an opted-in coordinator with Relay service in the isolated NAT fixture")
     local_v4.add_argument("--core-mode", choices=("local", "lab"), default="local")
     local_v4.add_argument("--core-launcher", help="argv-safe launcher used only for harness-owned Core processes")
     local_v4.add_argument("--run-id", help="caller-supplied sanitized result grouping identifier")

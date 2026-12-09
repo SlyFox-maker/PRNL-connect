@@ -207,6 +207,20 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertNotIn("--invite-pinning", command)
         self.assertNotIn("--three-core-relay", command)
 
+    def test_v4_harness_run_can_enable_three_core_coordinator_fixture(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                 "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
+                                 direction="a-to-b", coordinator_relay=True, invite_protocol="v4")
+        command = popen.call_args.args[0]
+        self.assertIn("local-v4", command)
+        self.assertIn("--three-core-relay", command)
+        self.assertEqual(command.count("--three-core-relay"), 1)
+
     def test_harness_failure_parser_exposes_only_bounded_code(self):
         stderr = (b"research harness: {\"category\":\"unknown\",\"code\":\"lab_binary_invalid\","
                   b"\"fingerprint_sha256\":\"1234\"}\n")
@@ -270,6 +284,24 @@ class ExperimentModelTests(unittest.TestCase):
                                            ("v4-b-to-a-b", "10.64.2.2")):
             self.assertEqual(value[profile]["listen_ip"], expected_endpoint)
 
+    def test_three_core_v4_namespace_map_covers_both_directions_and_public_coordinator(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.holders = {name: SimpleNamespace(pid=index + 30)
+                       for index, name in enumerate(("peer-a", "peer-b", "coordinator"))}
+        lab.endpoint_ips = {"peer-a": "10.64.1.2", "peer-b": "10.64.2.2", "coordinator": "8.8.8.10"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22", "coordinator": "8.8.8.10"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "core-namespaces.json"
+            lab_cli._write_profile_seed_map(lab, Path(directory), coordinator_relay=True, invite_protocol="v4")
+            value = json.loads(path.read_text(encoding="ascii"))
+        self.assertEqual(len(value), 5)
+        for direction in ("a-to-b", "b-to-a"):
+            self.assertEqual(value[f"v4-relay-{direction}-a"]["listen_ip"], "10.64.1.2")
+            self.assertEqual(value[f"v4-relay-{direction}-b"]["listen_ip"], "10.64.2.2")
+        coordinator = value["v4-relay-coordinator"]
+        self.assertEqual(coordinator["listen_ip"], "8.8.8.10")
+        self.assertNotIn("observer_ip", coordinator)
+
     def test_summary_reports_control_ping_and_chat_proof_separately(self):
         records = [
             {"stage": "pinned.authentication", "status": "PASS", "proof_complete": True,
@@ -305,20 +337,15 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["interactive_v4_scenarios"], 1)
         self.assertNotIn("interactive_v3_scenarios", result)
 
-    def test_v4_unsupported_coordinator_and_forward_fixtures_stop_before_setup(self):
-        cases = (
-            SimpleNamespace(invite_pinning=None, invite_protocol="v4", coordinator_relay=True,
-                            topology="nat-nat"),
-            SimpleNamespace(invite_pinning=None, invite_protocol="v4", coordinator_relay=False,
-                            topology="nat-nat-single-double-portmap-a"),
-        )
-        for args in cases:
-            with self.subTest(topology=args.topology), mock.patch.object(lab_cli, "_print") as output:
-                self.assertEqual(lab_cli._isolated_run(args), 0)
-                result = output.call_args.args[0]
-                self.assertEqual(result["status"], UNSUPPORTED)
-                self.assertFalse(result["external_network_access"])
-                self.assertFalse(result["host_network_namespace_modified"])
+    def test_v4_static_forward_fixture_remains_unsupported_before_setup(self):
+        args = SimpleNamespace(invite_pinning=None, invite_protocol="v4", coordinator_relay=False,
+                               topology="nat-nat-single-double-portmap-a")
+        with mock.patch.object(lab_cli, "_print") as output:
+            self.assertEqual(lab_cli._isolated_run(args), 0)
+        result = output.call_args.args[0]
+        self.assertEqual(result["status"], UNSUPPORTED)
+        self.assertFalse(result["external_network_access"])
+        self.assertFalse(result["host_network_namespace_modified"])
 
     def test_summary_preserves_directional_timeout_reason_without_overclassifying(self):
         records = [

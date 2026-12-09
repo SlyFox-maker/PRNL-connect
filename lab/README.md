@@ -10,9 +10,21 @@ The lab is the primary experimental validation tool for approved Connectivity Co
 
 ## NAT.3 Invite v4 laboratory runner
 
-`python3 -B -m lab.cli run --invite-protocol v4` exercises the actual Automation CLI/IPC `invite v4` and `connect <URL> --confirm-peer` flow with fresh task-owned identities. By default it runs independent A→B and B→A cold pairs; `--direction` selects one. The initial v4 runner covers two-Core cold scenarios on supported existing topologies and requires the ignored `lab/artifacts/pornaul-lab` build. It checks expected full identities internally, authenticated target session proof, Direct QUIC path, Control, bidirectional Ping and acknowledged Chat, then cleans only its own profiles and processes. Results redact raw Peer IDs, candidates and URIs.
+`python3 -B -m lab.cli run --invite-protocol v4` exercises the actual Automation CLI/IPC `invite v4` and `connect <URL> --confirm-peer` flow with fresh task-owned identities. By default it runs independent A→B and B→A cold pairs; `--direction` selects one. On supported existing topologies it covers two-Core cold runs. On `nat-nat`, `--coordinator-relay` enables a third isolated public Core with explicit Coordination v2 opt-in and Relay service. Each direction receives separate fresh participant profiles; the coordinator profile is task-owned. The runner checks expected full identities internally, authenticated target session proof, Control, bidirectional Ping and acknowledged Chat, then cleans only its own profiles and processes. Results redact raw Peer IDs, candidates and URIs.
 
-This first runner does not cover v4 coordinator authorization, three-Core Relay-assisted coordination, warm Recovery, or task-local static port forwarding. Those scenarios remain `NOT_RUN` until their corresponding bounded fixtures are added. A v3 lab PASS remains a compatibility check and is not evidence for Invite v4. The isolated two-Core Go integration test is also not NAT evidence. Follow the NAT.3 A–L order and resource gate in [`docs/nat-3-distributed-coordination-plan.md`](../docs/nat-3-distributed-coordination-plan.md).
+The three-Core fixture verifies participant connections to the explicitly opted-in coordinator, the advertised v4 coordinator entry, Relay reservations, and whether the v4 authorization/grant events actually occurred. If ordinary Direct Genesis succeeds first, the coordinator grant is reported as `NOT_RUN`; the runner does not claim coordination was exercised. Warm Recovery, multi-coordinator failover, fixed forwarding, delayed-reverse checks, and v4 negative-control are still not implemented. No v4 Core experiment has run yet because `pornaul-lab` is absent and available RAM remains below the 1 GiB gate. A v3 lab PASS is compatibility evidence only; the isolated two-Core Go integration is not NAT evidence. Follow the NAT.3 A–L order and resource gate in [`docs/nat-3-distributed-coordination-plan.md`](../docs/nat-3-distributed-coordination-plan.md).
+
+To request the local coordinator/Relay fixture explicitly, use:
+
+```sh
+python3 -B -m lab.cli run \
+  --topology nat-nat --coordinator-relay --invite-protocol v4 \
+  --binary lab/artifacts/pornaul-lab \
+  --commit <40-character-checkpoint-sha> \
+  --results /var/tmp/prnl-lab-results/nat-nat-v4-coordinator.jsonl
+```
+
+This is still a rootless, isolated IX experiment. The runner uses the standard CLI/IPC flow; the local lab observer and coordinator are task-owned. A reported coordinator grant `PASS` requires the authenticated authorization and the responder's redeemed grant receipt events. Candidate entry presence alone is not counted as grant use.
 
 ## NAT.2.5 integrated validation
 

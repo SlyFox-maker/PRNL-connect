@@ -88,8 +88,15 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
     path = run_root / "core-namespaces.json"
     if coordinator_relay:
         prefix = "v4" if invite_protocol == "v4" else "v3"
-        profiles = [(f"{prefix}-relay-a", "peer-a"), (f"{prefix}-relay-b", "peer-b"),
-                    (f"{prefix}-relay-coordinator", "coordinator")]
+        if invite_protocol == "v4":
+            profiles = []
+            for direction in ("a-to-b", "b-to-a"):
+                profiles.extend(((f"{prefix}-relay-{direction}-a", "peer-a"),
+                                 (f"{prefix}-relay-{direction}-b", "peer-b")))
+            profiles.append((f"{prefix}-relay-coordinator", "coordinator"))
+        else:
+            profiles = [(f"{prefix}-relay-a", "peer-a"), (f"{prefix}-relay-b", "peer-b"),
+                        (f"{prefix}-relay-coordinator", "coordinator")]
         lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"})
     else:
         profiles = []
@@ -253,9 +260,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  invite_protocol: str = "v3") -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
-    if invite_protocol == "v4" and (coordinator_relay or warm_recovery or warm_generation_change
-                                     or fixed_quic_listener_side):
-        raise LabError("the initial v4 lab runner supports two-Core cold runs only",
+    if invite_protocol == "v4" and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
+        raise LabError("the v4 lab runner supports cold runs only; this fixture is not implemented",
                        "unsupported_v4_lab_scenario")
     command = [
         sys.executable, "-B", str(HARNESS), f"local-{invite_protocol}",
@@ -509,12 +515,6 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
 
 def _isolated_run(args: argparse.Namespace) -> int:
     invite_pinning = args.invite_pinning or "pinned"
-    if args.invite_protocol == "v4" and args.coordinator_relay:
-        _print({"status": UNSUPPORTED,
-                "reason": "Interactive Invite v4 three-Core coordinator/Relay fixture is not implemented",
-                "coordinator": "NOT_RUN", "relay": "NOT_RUN",
-                "external_network_access": False, "host_network_namespace_modified": False})
-        return 0
     if args.invite_protocol == "v4" and TOPOLOGIES[args.topology].static_port_forward_side:
         _print({"status": UNSUPPORTED,
                 "reason": "Interactive Invite v4 static-forward fixture is not implemented",
