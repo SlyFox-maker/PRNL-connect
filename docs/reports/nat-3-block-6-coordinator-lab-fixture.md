@@ -12,6 +12,7 @@ Extend the existing isolated lab runner so Interactive Invite v4 can be exercise
 - A v4 Invite must actually contain an entry for the opted-in coordinator. `invite v4`, both `connect <URL>` phases, identity confirmation, target proof, Control, Ping and Chat remain the production Core operations.
 - The harness reads only event-kind strings when checking coordinator traversal. Grant traversal is `PASS` only when the inviter's authorization-accepted event and the responder's post-validation grant-received event are both present. If target Direct succeeds before coordination is needed, the grant step is `NOT_RUN` rather than inferred from entry presence.
 - The laboratory summary keeps coordinator availability, actual grant execution, and Relay reservation preservation as separate result fields; an advertised entry or enabled fixture cannot by itself produce grant-flow `PASS`.
+- Core regression coverage now asserts that a successful direct v4 path does not consume a coordinator attempt and that the per-session coordinator attempt counter stops at three.
 - A→B and B→A use separate temporary profile names and identities. The bounded namespace map remains capped at six entries, while no more than three Core processes are started at once.
 - The v4 lab candidate summary now reports a count of coordinator entries without exposing coordinator IDs, candidates, endpoints or Invite values.
 
@@ -21,6 +22,7 @@ Extend the existing isolated lab runner so Interactive Invite v4 can be exercise
 - `python3 -B scripts/research_harness.py local-v4 --help` — PASS.
 - `python3 -B -m lab.cli run --help` — PASS.
 - `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node ./internal/coordination -run '^(TestInteractiveV4|TestCoordinationV2)' -count=1` — PASS.
+- `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node -run '^TestInteractiveV4' -count=1` — PASS after adding the direct-no-coordinator and three-attempt-bound regressions.
 - `git diff --check` — PASS.
 - Full Go suite/vet, race, cross-build, and v4 Core lab execution are still `NOT_RUN`. Available RAM remains below the 1 GiB laboratory resource gate; the ignored `lab/artifacts/pornaul-lab` binary is absent.
 

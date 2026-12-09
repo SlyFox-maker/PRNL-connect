@@ -66,12 +66,33 @@ func TestInteractiveV4UnpinnedConsentConnectAndProof(t *testing.T) {
 	if got := b.interactiveSession(responderSession.ID); got.PeerID != idA.String() || !strings.Contains(got.State, "proof response sent") {
 		t.Fatalf("responder did not retain the authenticated Invite proof result: %+v", got)
 	}
+	a.interactiveMu.Lock()
+	coordinatorAttempts := a.interactiveSessions[inviterSession.ID].v4.coordinatorAttempts
+	a.interactiveMu.Unlock()
+	if coordinatorAttempts != 0 {
+		t.Fatalf("direct v4 success attempted unnecessary coordinators: %d", coordinatorAttempts)
+	}
 	attempts := a.interactiveSession(inviterSession.ID).Attempts
 	if _, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, idB); err != nil {
 		t.Fatalf("repeated connect for the authenticated Accept should be idempotent: %v", err)
 	}
 	if got := a.interactiveSession(inviterSession.ID); got.Attempts != attempts || got.State != "session authenticated" {
 		t.Fatalf("repeated connect restarted an authenticated v4 session: before=%d after=%+v", attempts, got)
+	}
+}
+
+func TestInteractiveV4CoordinatorAttemptsAreCappedAtThree(t *testing.T) {
+	n := &Node{interactiveSessions: map[string]*interactiveSessionEntry{
+		"bounded": {v4: &interactiveV4Session{}},
+	}}
+	for i := 0; i < interactiveV4MaxCoordinatorAttempts+4; i++ {
+		n.incrementInteractiveV4CoordinatorAttempt("bounded")
+	}
+	if got := n.interactiveV4CoordinatorAttempts("bounded"); got != interactiveV4MaxCoordinatorAttempts {
+		t.Fatalf("coordinator attempts=%d, want hard limit %d", got, interactiveV4MaxCoordinatorAttempts)
+	}
+	if got := n.interactiveV4CoordinatorAttempts("missing"); got != interactiveV4MaxCoordinatorAttempts {
+		t.Fatalf("missing v4 session must report exhausted coordinator budget, got %d", got)
 	}
 }
 
