@@ -136,6 +136,9 @@ func (n *Node) pollNetworkChange() {
 	if err != nil || change == nil {
 		return
 	}
+	if n.recoveryPolicy != nil {
+		n.recoveryPolicy.invalidateInterfaceCache()
+	}
 	previousGeneration := n.reachability.snapshot(time.Now()).NetworkGeneration
 	var clockBefore networkclock.Snapshot
 	if n.clock != nil {

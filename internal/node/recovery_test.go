@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +38,27 @@ func TestUsableRecordAddressesChecksIdentityScopeAndAge(t *testing.T) {
 	record.AddressesObservedAt = now.Add(-peerLifetime - time.Second)
 	if len(usableRecordAddresses(record, now)) != 0 {
 		t.Fatal("expired addresses remained dialable")
+	}
+}
+
+func TestUsableRecordAddressesRetainsSupportedTransportFallbacks(t *testing.T) {
+	now := time.Now()
+	id := registryTestID(t)
+	record := PeerRecord{
+		PeerID: id, Source: "configuration", LastSeen: now, AddressesObservedAt: now,
+		Addresses: []string{
+			"/ip4/8.8.4.1/udp/4101", // UDP without a supported libp2p transport.
+			"/ip4/8.8.4.2/tcp/4102",
+			"/ip6/2606:4700:4700::1111/udp/4103/quic-v1",
+		},
+	}
+	addresses := usableRecordAddresses(record, now)
+	got := make(map[string]bool, len(addresses))
+	for _, address := range addresses {
+		got[address.String()] = true
+	}
+	if got["/ip4/8.8.4.1/udp/4101"] || !got["/ip4/8.8.4.2/tcp/4102"] || !got["/ip6/2606:4700:4700::1111/udp/4103/quic-v1"] {
+		t.Fatalf("supported TCP/QUIC fallbacks after unsupported UDP hint = %v", addresses)
 	}
 }
 
@@ -694,6 +716,92 @@ func TestRecoveryRankerKeepsNativeIPv6ToIPv4FallbackSchedule(t *testing.T) {
 	if ranked[1].Delay <= ranked[0].Delay || ranked[1].Delay > 300*time.Millisecond {
 		t.Fatalf("IPv4 fallback delay = %s; want bounded native Happy Eyeballs delay", ranked[1].Delay)
 	}
+}
+
+func TestRecoveryRankerPreservesSingleStackAndTransportFallbacks(t *testing.T) {
+	tests := []struct {
+		name          string
+		addresses     []string
+		first         string
+		second        string
+		secondMinWait time.Duration
+	}{
+		{
+			name:      "IPv4 only",
+			addresses: []string{"/ip4/1.1.1.1/udp/4001/quic-v1"},
+			first:     "/ip4/1.1.1.1/udp/4001/quic-v1",
+		},
+		{
+			name:      "IPv6 only",
+			addresses: []string{"/ip6/2606:4700:4700::1111/udp/4001/quic-v1"},
+			first:     "/ip6/2606:4700:4700::1111/udp/4001/quic-v1",
+		},
+		{
+			name:          "QUIC preferred while TCP remains a fallback",
+			addresses:     []string{"/ip4/1.1.1.1/tcp/4001", "/ip4/1.1.1.1/udp/4001/quic-v1"},
+			first:         "/ip4/1.1.1.1/udp/4001/quic-v1",
+			second:        "/ip4/1.1.1.1/tcp/4001",
+			secondMinWait: swarm.PublicTCPDelay,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			addresses := make([]multiaddr.Multiaddr, 0, len(test.addresses))
+			for _, raw := range test.addresses {
+				addresses = append(addresses, multiaddr.StringCast(raw))
+			}
+			ranked := (&recoveryAddressPolicy{}).rank(addresses)
+			if len(ranked) != len(test.addresses) || ranked[0].Addr.String() != test.first {
+				t.Fatalf("ranked addresses = %+v, want first %s", ranked, test.first)
+			}
+			if test.second != "" && (ranked[1].Addr.String() != test.second || ranked[1].Delay < test.secondMinWait) {
+				t.Fatalf("second fallback = %+v, want %s delayed by at least %s", ranked[1], test.second, test.secondMinWait)
+			}
+		})
+	}
+}
+
+func TestRecoveryAddressPolicyRefreshesInterfaceCacheAfterInvalidation(t *testing.T) {
+	now := time.Now()
+	stalePrefix := netip.MustParsePrefix("192.0.2.0/24")
+	policy := &recoveryAddressPolicy{
+		interfacesAt: now.Add(-time.Second),
+		interfaces:   []interfacePrefix{{prefix: stalePrefix, virtual: true}},
+	}
+	if cached := policy.localPrefixes(now); len(cached) != 1 || cached[0].prefix != stalePrefix {
+		t.Fatalf("recent interface snapshot was not reused: %+v", cached)
+	}
+	policy.invalidateInterfaceCache()
+	if !policy.interfacesAt.IsZero() || len(policy.interfaces) != 0 {
+		t.Fatalf("network-generation invalidation retained stale prefixes: at=%s prefixes=%+v", policy.interfacesAt, policy.interfaces)
+	}
+	_ = policy.localPrefixes(now)
+	if !policy.interfacesAt.Equal(now) {
+		t.Fatalf("invalidated interface snapshot was not refreshed, timestamp=%s want=%s", policy.interfacesAt, now)
+	}
+}
+
+func TestRecoveryAddressPolicyInterfaceRefreshAndInvalidationAreConcurrentSafe(t *testing.T) {
+	policy := &recoveryAddressPolicy{}
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		<-start
+		for range 12 {
+			policy.localPrefixes(time.Now())
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		<-start
+		for range 12 {
+			policy.invalidateInterfaceCache()
+		}
+	}()
+	close(start)
+	workers.Wait()
 }
 
 func TestCoordinatorRankingUsesRecentSuccessThenFreshAuthenticatedState(t *testing.T) {

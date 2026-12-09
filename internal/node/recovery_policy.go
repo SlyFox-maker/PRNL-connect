@@ -149,6 +149,18 @@ func (p *recoveryAddressPolicy) localPrefixes(now time.Time) []interfacePrefix {
 	return slices.Clone(result)
 }
 
+// invalidateInterfaceCache makes the next address-policy check use the OS's
+// current interfaces after the network monitor advances its generation.
+func (p *recoveryAddressPolicy) invalidateInterfaceCache() {
+	if p == nil {
+		return
+	}
+	p.interfacesMu.Lock()
+	p.interfacesAt = time.Time{}
+	p.interfaces = nil
+	p.interfacesMu.Unlock()
+}
+
 func isContainerInterface(name string) bool {
 	name = strings.ToLower(name)
 	for _, prefix := range []string{"docker", "br-", "veth", "virbr", "podman", "cni", "flannel", "lxc", "containerd", "vboxnet", "vmnet", "vethernet"} {
