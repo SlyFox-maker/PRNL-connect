@@ -71,6 +71,8 @@ Both Core processes were stopped through their profile-local CLI. The persistent
 
 The final responder snapshot from the run above showed `session_state=waiting for initiator connection` but `acceptance_state=awaiting_local_accept`, even though the explicit Accept command had succeeded and emitted the Accept token. Source review confirmed that `interactiveV3Result` mapped known accepted states but sent this valid responder-wait state through a default that mislabeled consent as pending. The mapper now reports `acceptance_state=accepted` while retaining `session_outcome=pending`; this is a diagnostic mapping correction and does not change consent, Core state, candidate policy, or connectivity behavior. A targeted regression assertion and the bounded CLI/IPC v3 workflow pass. This mapping correction was made after the WAN run and was not separately exercised over WAN; no usable route was available for such a retest.
 
+The mapping correction is published in code checkpoint `14f0e553647d25630c26337f9e7afe07f5fdcf74`. Standard Linux binaries were rebuilt natively on both devices from that exact clean checkpoint: SHA-256 `f83d2b6ddb5a7f44eb97427f9b8c824be7b1e74856f2fa0d18849c684b3d555a` (Arch) and `3f3c498ecdf4bd3c886bbadd540764d5b737bbf214b0356d06745d042ffa2400` (Pornaul). Both embed the exact revision with `vcs.modified=false`; the standard laboratory build marker is absent. No connectivity policy or Core networking code changed after the WAN run.
+
 ## Validation evidence
 
 - Focused Go tests for the responder proof path, existing v3 proof cases, and cancellation: PASS.
@@ -81,7 +83,8 @@ The final responder snapshot from the run above showed `session_state=waiting fo
 - Graphify scoped check/build/freshness: PASS, CURRENT (312 inputs, 4,686 nodes, 12,490 edges, 216 communities); generated HTML parsed by the builder. Graphify is local-only and was followed by source/test verification.
 - `TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY` passed with the options-first invocation regression; `TestStandardBuildExposesNoLaboratoryRuntimeInterface` passed.
 - The responder waiting-state `acceptance_state` regression passed in `TestInteractiveInviteV3AutomationCommandContract`; the CLI/IPC v3 workflow passed on the mapping correction.
-- Native Linux standard binaries on both devices matched the exact corrective SHA, with `vcs.modified=false`; no lab-build marker was present.
+- The binaries used for the direct WAN run were native Linux standard builds of `fd0560530ec5cad554f30fa346954e6ded0fd167`, with matching embedded revision, `vcs.modified=false`, and no lab-build marker.
+- The final status-mapping code checkpoint `14f0e553647d25630c26337f9e7afe07f5fdcf74` was rebuilt natively on both devices; hashes and metadata are recorded above. The WAN run itself used the prior code checkpoint `fd0560530ec5cad554f30fa346954e6ded0fd167` and was not repeated because no route was available and no network behavior changed.
 - The remote Invite import failure mode was isolated and the direct import now passes; authenticated WAN connectivity and proof remain `NOT RUN` because both test Cores advertised zero global endpoints and produced zero usable candidates.
 - Physical Windows runtime: `NOT RUN`. Cross-platform behavior is not established by Linux builds or loopback evidence.
 
