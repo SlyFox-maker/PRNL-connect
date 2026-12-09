@@ -78,6 +78,11 @@ def _needs_local_stun_observer(topology: str) -> bool:
     return topology not in {"public-public", "no-route"}
 
 
+def _supports_coordinator_relay_fixture(topology: str) -> bool:
+    """Keep the target-NAT case and direct-path-with-coordinator control available."""
+    return topology in {"nat-nat", "public-public"}
+
+
 def _safe_results_path(path: str) -> Path:
     result = Path(path).expanduser().resolve(strict=False)
     if result.exists() or result.is_symlink():
@@ -613,8 +618,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             topology_result = network.build_topology(args.topology)
             fixed_quic_listener_side = static_forward_side.casefold()
             if args.coordinator_relay:
-                if args.topology != "nat-nat":
-                    raise LabError("the three-Core coordinator/Relay fixture requires nat-nat topology",
+                if not _supports_coordinator_relay_fixture(args.topology):
+                    raise LabError("the three-Core coordinator/Relay fixture requires nat-nat or public-public topology",
                                    "unsupported_coordinator_topology")
                 network.add_public_device("coordinator", "8.8.8.10/24")
                 topology_result["device_count"] = 3
@@ -703,7 +708,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "dial_trace": dial_trace,
             "namespace_cleanup": "PASS" if cleanup_pass else "FAIL",
             "structured_harness_results": str(results),
-            "external_stun": "MANUAL_LOCAL_OBSERVER" if args.topology != "no-route" else "DISABLED",
+            "external_stun": "MANUAL_LOCAL_OBSERVER" if _needs_local_stun_observer(args.topology) else "DISABLED",
             "mapping_filtering_fidelity": ("KERNEL_NFT_CONNTRACK_APPROXIMATED"
                                             if topology_result.get("router_count", 0)
                                             else "NOT_APPLICABLE"),

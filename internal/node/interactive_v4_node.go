@@ -473,8 +473,9 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 			continue
 		}
 		attemptCtx, attemptCancel := context.WithTimeout(ctx, operationTimeout)
+		attemptCtx, stopOnTarget := n.contextUntilInteractivePeerConnection(attemptCtx, target)
 		_ = n.connectV4Coordinator(attemptCtx, coordinator, coordinatorEntry.Candidates)
-		if attemptCtx.Err() == nil {
+		if attemptCtx.Err() == nil && !n.Connected(target) {
 			inviteValue, acceptValue := n.interactiveV4Invite(sessionID), n.interactiveV4Accept(sessionID)
 			if inviteValue == nil || acceptValue == nil {
 				err = errors.New("v4 session transcript disappeared before coordinator authorization")
@@ -484,14 +485,16 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		} else {
 			err = attemptCtx.Err()
 		}
+		stopOnTarget()
 		attemptCancel()
-		if err != nil {
+		targetConnected := n.Connected(target)
+		if err != nil && !targetConnected {
 			n.emitInteractive("interactive-v4-coordinator-attempt-failed", n.interactiveSession(sessionID), err)
-		} else {
+		} else if err == nil {
 			n.emitInteractive("interactive-v4-coordinator-grant-authorized", n.interactiveSession(sessionID), nil)
 		}
 		n.incrementInteractiveV4CoordinatorAttempt(sessionID)
-		if n.Connected(target) {
+		if targetConnected {
 			break
 		}
 		_, _ = n.waitInteractiveForPeerOrDelay(ctx, target, boundedWait(ctx, 2*time.Second))
@@ -528,8 +531,12 @@ func (n *Node) runInteractiveV4CoordinatorWaits(ctx context.Context, sessionID s
 	if inviteValue == nil || acceptValue == nil {
 		return
 	}
+	target, err := peer.Decode(acceptValue.Initiator)
+	if err != nil || target == n.host.ID() {
+		return
+	}
 	for _, entry := range inviteValue.Coordinators {
-		if ctx.Err() != nil || n.interactiveV4CoordinatorAttempts(sessionID) >= interactiveV4MaxCoordinatorAttempts {
+		if ctx.Err() != nil || n.Connected(target) || n.interactiveV4CoordinatorAttempts(sessionID) >= interactiveV4MaxCoordinatorAttempts {
 			return
 		}
 		if !n.v4CoordinatorCurrent(sessionID, entry.Coordinator) {
@@ -544,9 +551,14 @@ func (n *Node) runInteractiveV4CoordinatorWaits(ctx context.Context, sessionID s
 			continue
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+		attemptCtx, stopOnTarget := n.contextUntilInteractivePeerConnection(attemptCtx, target)
 		_, err = n.coordinationV2.AwaitGrant(attemptCtx, entry, *inviteValue, *acceptValue)
+		stopOnTarget()
 		cancel()
 		n.incrementInteractiveV4CoordinatorAttempt(sessionID)
+		if n.Connected(target) {
+			return
+		}
 		if err != nil {
 			n.emitInteractive("interactive-v4-coordinator-wait-failed", n.interactiveSession(sessionID), err)
 		}

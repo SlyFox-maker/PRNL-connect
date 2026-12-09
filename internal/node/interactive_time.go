@@ -122,6 +122,32 @@ func (n *Node) waitInteractiveForPeerOrDelay(ctx context.Context, target peer.ID
 	}
 }
 
+// contextUntilInteractivePeerConnection cancels one bounded coordination
+// attempt once the target Peer ID has authenticated a connection. The caller
+// still completes the v4 session proof before reporting success.
+func (n *Node) contextUntilInteractivePeerConnection(parent context.Context, target peer.ID) (context.Context, func()) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	if n == nil || n.host == nil || target == "" || target == n.host.ID() {
+		return ctx, cancel
+	}
+	notifier := &network.NotifyBundle{ConnectedF: func(_ network.Network, conn network.Conn) {
+		if conn.RemotePeer() == target {
+			cancel()
+		}
+	}}
+	n.host.Network().Notify(notifier)
+	if n.Connected(target) {
+		cancel()
+	}
+	return ctx, func() {
+		n.host.Network().StopNotify(notifier)
+		cancel()
+	}
+}
+
 func (n *Node) invitationTimeError(err error) error {
 	if err == nil || n == nil || n.clock == nil {
 		return err

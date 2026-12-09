@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/invite"
 )
 
@@ -93,6 +94,98 @@ func TestInteractiveV4CoordinatorAttemptsAreCappedAtThree(t *testing.T) {
 	}
 	if got := n.interactiveV4CoordinatorAttempts("missing"); got != interactiveV4MaxCoordinatorAttempts {
 		t.Fatalf("missing v4 session must report exhausted coordinator budget, got %d", got)
+	}
+}
+
+func TestInteractiveV4CoordinatorContextCancelsAfterAuthenticatedTargetConnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, _ := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+
+	attemptCtx, stopWatching := a.contextUntilInteractivePeerConnection(ctx, b.host.ID())
+	defer stopWatching()
+	connectErr := a.host.Connect(attemptCtx, peer.AddrInfo{ID: b.host.ID(), Addrs: b.host.Addrs()})
+	if connectErr != nil && !a.Connected(b.host.ID()) {
+		t.Fatalf("direct authenticated target connection failed: %v", connectErr)
+	}
+	if err := waitFor(3*time.Second, func() bool {
+		return a.Connected(b.host.ID()) && attemptCtx.Err() == context.Canceled
+	}); err != nil {
+		t.Fatalf("authenticated target connection did not cancel the coordinator attempt context: connected=%t context=%v: %v",
+			a.Connected(b.host.ID()), attemptCtx.Err(), err)
+	}
+}
+
+func TestInteractiveV4CoordinatorWaitsSkipAlreadyConnectedTarget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	keyC, idC := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: idB, Addrs: b.host.Addrs()}); err != nil {
+		t.Fatalf("prepare authenticated direct target connection: %v", err)
+	}
+
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinatorCandidate := invite.InteractiveCandidateV3{
+		ObservationID: "101112131415161718191a1b1c1d1e1f",
+		Multiaddr:     "/ip4/9.9.9.10/udp/4403/quic-v1/p2p/" + idC.String(),
+		Transport:     "quic-v1", Family: "ipv4", Source: "listener",
+		Claim: "observed-unverified", NetworkGeneration: 1, SocketGeneration: 2,
+	}
+	coordinatorEntry, err := invite.NewInteractiveCoordinatorEntryV4(
+		keyC, idA.String(), sessionID, "202122232425262728292a2b2c2d2e2f",
+		"303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+		15*time.Minute, 1, []string{"connection-coordination-v2"},
+		[]invite.InteractiveCandidateV3{coordinatorCandidate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeState := func(id peer.ID, ip, port, observation string) invite.InteractiveCandidateStateV3 {
+		return invite.InteractiveCandidateStateV3{
+			PeerID: id.String(), NetworkID: invite.InteractiveNetworkID, AppVersion: "0.5.17.5.2",
+			Roles: []string{"peer"}, Protocols: []string{"/pornaul/control/1.0.0"},
+			Transports: []string{"libp2p-quic-v1"}, Capabilities: []string{"control"},
+			ProxyProtocols: []string{}, NetworkGeneration: 1,
+			Candidates: []invite.InteractiveCandidateV3{{
+				ObservationID: observation,
+				Multiaddr:     "/ip4/" + ip + "/udp/" + port + "/quic-v1/p2p/" + id.String(),
+				Transport:     "quic-v1", Family: "ipv4", Source: "listener",
+				Claim: "observed-unverified", NetworkGeneration: 1, SocketGeneration: 2,
+			}},
+		}
+	}
+	inviteState := makeState(idA, "8.8.4.4", "4101", "404142434445464748494a4b4c4d4e4f")
+	acceptState := makeState(idB, "1.1.1.1", "4202", "505152535455565758595a5b5c5d5e5f")
+	inviteValue, err := invite.NewInteractiveInviteV4(keyA, sessionID, challenge, inviteState,
+		[]invite.InteractiveCoordinatorEntryV4{coordinatorEntry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptValue, err := invite.NewInteractiveAcceptV4(keyB, inviteValue, acceptState)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entry := &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: sessionID, PeerID: idA.String(), Direction: "responder", State: "bounded connectivity checks"},
+		v4:   &interactiveV4Session{invite: &inviteValue, accept: &acceptValue},
+	}
+	b.interactiveMu.Lock()
+	b.initializeInteractiveV4EntryLocked(entry, acceptState, nil, nil)
+	b.interactiveSessions[sessionID] = entry
+	b.interactiveMu.Unlock()
+	b.runInteractiveV4CoordinatorWaits(ctx, sessionID)
+	if attempts := b.interactiveV4CoordinatorAttempts(sessionID); attempts != 0 {
+		t.Fatalf("already authenticated target consumed %d coordinator attempts", attempts)
 	}
 }
 

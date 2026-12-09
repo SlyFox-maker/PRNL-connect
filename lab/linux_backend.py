@@ -353,7 +353,9 @@ class NamespaceLab:
 
     def add_public_device(self, endpoint: str, address: str) -> int:
         pid = self.add_namespace(endpoint)
-        suffix = "a" if endpoint.endswith("a") else "b"
+        suffix = {"peer-a": "a", "peer-b": "b", "coordinator": "c"}.get(endpoint)
+        if suffix is None:
+            raise LabError("public device name is outside the lab allowlist", "invalid_public_device")
         self._veth(f"ix-{suffix}", f"tmp-{suffix}", endpoint, "eth0", address, bridge=True)
         self.endpoint_ips[endpoint] = address.partition("/")[0]
         self.endpoint_public_ips[endpoint] = address.partition("/")[0]

@@ -98,20 +98,20 @@ Backward compatibility is additive: v1 and v3 messages/handlers remain byte-for-
 
 ## Required laboratory matrix A–L
 
-| Case | Expected evidence |
-|---|---|
-| A. Direct A↔B works | Existing path succeeds without unnecessary coordinator work. |
-| B. Direct initially fails; B reaches C; C can reach A | Authenticated A-B result only; coordinator link alone is not success. |
-| C. First C unavailable, second available | Sequential bounded failover; no unbounded retries. |
-| D. Target observation stale | Refresh through A or reject/expire it; never dial it as proven reachable. |
-| E. Wrong target identity/signature | Reject before candidate use or session completion. |
-| F. Coordinator disconnects mid-session | Cancel its work and try the next allowed coordinator within the original deadline. |
-| G. Several coordinators available | One-at-a-time selection, fair order, bounded work; cancel extras after A-B authentication. |
-| H. A-B becomes authenticated | Cancel pending coordination; finish only after A-B proof. |
-| I. Recovery through an alternate coordinator | Revalidate capability, generation and grant after network change/restart; no stale trust. |
-| J. All coordinators unavailable | Bounded terminal failure and complete cleanup. |
-| K. Existing Invite with no alternate entries | V3 path and current behavior remain unchanged. |
-| L. No permitted route | Correct `NO_ROUTE`/bounded failure; never report false success. |
+| Case | Expected evidence | Current evidence |
+|---|---|---|
+| A. Direct A↔B works | Existing path succeeds without unnecessary coordinator work. | `PASS` isolated two-Core public↔public v4, both directions, Direct QUIC, proof/Control/Ping/Chat. |
+| B. Direct initially fails; B reaches C; C can reach A | Authenticated A-B result only; coordinator link alone is not success. | `PASS` isolated NAT↔NAT three-Core v4, both directions over QUIC Relay; authorization, redeemed grant, target proof and applications verified. NAT model is approximate. |
+| C. First C unavailable, second available | Sequential bounded failover; no unbounded retries. | `NOT_RUN`; current Core fixture has one coordinator. |
+| D. Target observation stale | Refresh through A or reject/expire it; never dial it as proven reachable. | `NOT_RUN` as a lab case. |
+| E. Wrong target identity/signature | Reject before candidate use or session completion. | Targeted v4 wrong-confirmed-Peer-ID and invite-signature/tamper regressions pass; no separate lab run. |
+| F. Coordinator disconnects mid-session | Cancel its work and try the next allowed coordinator within the original deadline. | `NOT_RUN`; no multi-coordinator disconnect fixture. |
+| G. Several coordinators available | One-at-a-time selection, fair order, bounded work; cancel extras after A-B authentication. | Three-attempt cap regression passes; multi-coordinator fixture `NOT_RUN`. |
+| H. A-B becomes authenticated | Cancel pending coordination; finish only after A-B proof. | Targeted Node cancellation/skip regressions and Race Detector pass. Public↔public three-Core Core-lab control is implemented but `NOT_RUN` under the RAM gate. |
+| I. Recovery through an alternate coordinator | Revalidate capability, generation and grant after network change/restart; no stale trust. | `NOT_RUN`; warm Recovery fixture remains unsupported. |
+| J. All coordinators unavailable | Bounded terminal failure and complete cleanup. | `NOT_RUN`; no multi-coordinator Core fixture. |
+| K. Existing Invite with no alternate entries | V3 path and current behavior remain unchanged. | Legacy v3 parsing/proof regressions remain passing; no dedicated mixed v3/v4 alternate-entry lab run. |
+| L. No permitted route | Correct `NO_ROUTE`/bounded failure; never report false success. | v4 `NOT_RUN`; negative-control fixture remains unsupported. |
 
 Each case is labeled `PASS`, `FAIL`, `TIMEOUT`, `INCONCLUSIVE`, `UNSUPPORTED`, or `NOT_RUN`; actual transport and authentication evidence are required. Virtual NAT behavior is not generalized to physical networks.
 
@@ -128,7 +128,7 @@ Each case is labeled `PASS`, `FAIL`, `TIMEOUT`, `INCONCLUSIVE`, `UNSUPPORTED`, o
 
 Create a local report and commit after each logically complete block: (1) v4 signed Invite/Accept types and parser; (2) v2 coordinator permit, authorization, and one-use grant service; (3) Node Genesis/Recovery integration and proof lifecycle; (4) `invite v4` plus universal `connect <URL>` behavior in TUI and Automation CLI/IPC; (5) bounded v4 two-Core runner; (6) bounded three-Core coordinator/Relay fixture; (7) supported A–L scenarios and major-checkpoint validation. Each report records exact changed behavior, targeted tests, relevant lab outcomes, limitations, and Graphify state. Do not create additional worktrees or expand the lab harness unless an observed blocker requires it.
 
-Blocks 1–4 and runner blocks 5–6 have local reports and checkpoints. Block 6 now has successful Core-lab evidence: the two-Core public↔public v4 baseline passed both Invite directions over Direct QUIC; the three-Core NAT↔NAT run passed both directions over QUIC Relay, with coordinator authorization and responder grant receipt, target proof, Control, Ping, Chat, and Relay reservation preservation verified. The signed Invite contained one coordinator entry and Identify/Relay-reservation candidates. External STUN was correctly marked `NOT_NEEDED` after Core canceled the manual request before sending a packet because an internal candidate was available; that candidate was not treated as reachability proof. These results apply only to the isolated approximate nftables/conntrack model. A–L evidence and major-checkpoint validation remain open; warm Recovery, static-forward and negative-control v4 fixtures are still unsupported/not run.
+Blocks 1–4 and runner blocks 5–6 have local reports and checkpoints. Block 6 has successful Core-lab evidence: the two-Core public↔public v4 baseline passed both Invite directions over Direct QUIC; the three-Core NAT↔NAT run passed both directions over QUIC Relay, with coordinator authorization and responder grant receipt, target proof, Control, Ping, Chat, and Relay reservation preservation verified. The signed Invite contained one coordinator entry and Identify/Relay-reservation candidates. External STUN was correctly marked `NOT_NEEDED` after Core canceled the manual request before sending a packet because an internal candidate was available; that candidate was not treated as reachability proof. These results apply only to the isolated approximate nftables/conntrack model. Block 7 adds cancellation of an in-flight coordinator operation after the authenticated target connection and stops subsequent attempts; targeted Node tests and Race Detector pass. A public↔public-with-coordinator fixture for case H is available but the Core run is `NOT_RUN` under the 1 GiB resource gate. A–L evidence and major-checkpoint validation remain open; warm Recovery, static-forward and negative-control v4 fixtures are still unsupported/not run.
 
 ## Approved constraints
 

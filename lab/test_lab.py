@@ -48,6 +48,22 @@ class ExperimentModelTests(unittest.TestCase):
             )
         self.assertFalse(recorder.enable_stun)
 
+    def test_coordinator_relay_fixture_includes_direct_path_control(self):
+        self.assertTrue(lab_cli._supports_coordinator_relay_fixture("public-public"))
+        self.assertTrue(lab_cli._supports_coordinator_relay_fixture("nat-nat"))
+        self.assertFalse(lab_cli._supports_coordinator_relay_fixture("nat-public"))
+
+    def test_public_coordinator_uses_distinct_isolated_ix_interface(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.endpoint_ips = {}
+        lab.endpoint_public_ips = {}
+        with mock.patch.object(lab, "add_namespace", return_value=1234), \
+             mock.patch.object(lab, "_veth") as veth:
+            self.assertEqual(lab.add_public_device("coordinator", "8.8.8.10/24"), 1234)
+        veth.assert_called_once_with("ix-c", "tmp-c", "coordinator", "eth0", "8.8.8.10/24", bridge=True)
+        self.assertEqual(lab.endpoint_ips["coordinator"], "8.8.8.10")
+        self.assertEqual(lab.endpoint_public_ips["coordinator"], "8.8.8.10")
+
     def test_dial_trace_summary_keeps_plan_and_observation_distinct_and_omits_raw_values(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
