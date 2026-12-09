@@ -300,6 +300,7 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertIn("go-tmp", script)
         self.assertIn("git -C", script)
         self.assertIn("checkout --detach", script)
+        self.assertIn('cd "$repo"', script)
         self.assertNotIn("sudo", script)
         with self.assertRaises(harness.HarnessError):
             harness.remote_git_build_script("https://github.example/team/project.git", "refs/heads/../bad",

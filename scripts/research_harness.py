@@ -235,6 +235,7 @@ def remote_git_build_script(origin: str, fetch_ref: str, checkpoint: str, run_id
         "[ \"$head\" = \"$checkpoint\" ] || fail remote_git_checkout_mismatch",
         "worktree_status=$(git -C \"$repo\" status --porcelain --untracked-files=all) || fail remote_git_status_failed",
         "[ -z \"$worktree_status\" ] || fail remote_git_worktree_dirty",
+        "cd \"$repo\"",
         "build_dir=$builds/$checkpoint",
         "mkdir -p \"$build_dir\"; chmod 700 \"$build_dir\"",
         "binary=$build_dir/pornaul",
