@@ -60,6 +60,7 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 }
 
 func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
+	confirmedPeer := "confirmed-peer-id"
 	cases := []struct {
 		args    []string
 		command string
@@ -77,6 +78,9 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 		{[]string{"invite", "update", "v3", "approve", "session"}, "invite.v3.update-approve", []string{"session"}},
 		{[]string{"session", "status", "v3"}, "session.v3.status", nil},
 		{[]string{"session", "cancel", "v3", "session"}, "session.v3.cancel", []string{"session"}},
+		{[]string{"invite", "v4"}, "invite.v4.create", nil},
+		{[]string{"invite", "create", "v4"}, "invite.v4.create", nil},
+		{[]string{"connect", "prnlconnect://session/v4/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v4/invite/payload"}},
 	}
 	for _, tc := range cases {
 		command, args, err := mapAutomationCommand(tc.args[0], tc.args[1:])
@@ -89,6 +93,13 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 	}
 	if !automationCommandReturnsToken("invite.v3.create") || !automationCommandReturnsToken("invite.v3.update-create") || automationCommandReturnsToken("invite.v3.update-send") {
 		t.Fatal("v3 CLI token output classification is incorrect")
+	}
+	if !automationCommandReturnsToken("invite.v4.create") || !automationCommandConsumesToken("invite.connect") || !automationCommandReturnsToken("invite.connect") {
+		t.Fatal("v4 Invite/connect CLI token input or output classification is incorrect")
+	}
+	options, args, err := parseAutomationOptions([]string{"connect", "prnlconnect://session/v4/accept/payload", "--confirm-peer", confirmedPeer})
+	if err != nil || options.confirmPeer != confirmedPeer || strings.Join(args, " ") != "connect prnlconnect://session/v4/accept/payload" {
+		t.Fatalf("same-command v4 identity confirmation was not parsed: options=%+v args=%v err=%v", options, args, err)
 	}
 	for _, tc := range []struct {
 		state, outcome, acceptance string
@@ -301,6 +312,172 @@ func TestInteractiveInviteV3AutomationCLIAndIPCWorkflow(t *testing.T) {
 	runCLI("v3-cli-a", "session", "cancel", "v3", thirdID)
 	if !a.Connected(idB) {
 		t.Fatal("cancelling a pending v3 session closed an independent authenticated connection")
+	}
+}
+
+func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	userConfig, err := os.MkdirTemp("", "p-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	t.Setenv("XDG_CONFIG_HOME", userConfig)
+	t.Setenv("APPDATA", userConfig)
+
+	keyA, idA := cliNodeKey(t)
+	keyB, idB := cliNodeKey(t)
+	startCore := func(keyIndex int) *node.Node {
+		t.Helper()
+		key := keyA
+		if keyIndex == 1 {
+			key = keyB
+		}
+		core, err := node.StartWithOptions(ctx, key, node.Options{
+			ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, RelayMode: "disabled", STUNMode: "disabled", PortMappingMode: "disabled",
+			DisableHolePunching: true, Version: version,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		return core
+	}
+	a, b := startCore(0), startCore(1)
+	profiles := make(map[string]string)
+	var servers []*localapi.Server
+	var serveWG sync.WaitGroup
+	serverCtx, stopServers := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		stopServers()
+		for _, server := range servers {
+			_ = server.Close()
+		}
+		serveWG.Wait()
+	})
+	for name, core := range map[string]*node.Node{"v4-cli-a": a, "v4-cli-b": b} {
+		profileDir, err := config.ProfileDir(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profiles[name] = profileDir
+		server, err := localapi.Listen(profileDir, automationHandler(core, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, server)
+		serveWG.Add(1)
+		go func(server *localapi.Server) {
+			defer serveWG.Done()
+			_ = server.Serve(serverCtx)
+		}(server)
+	}
+
+	sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	defer func() { os.Stdout = oldStdout; _ = sink.Close() }()
+	os.Stdout = sink
+	outputDir := t.TempDir()
+	invitePath := filepath.Join(outputDir, "invite-v4.txt")
+	acceptPath := filepath.Join(outputDir, "accept-v4.txt")
+	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-a", "invite", "v4", "--output", invitePath, "--json"}); err != nil {
+		t.Fatalf("invite v4: %v", err)
+	}
+	inviteURI, err := readAutomationInput(invitePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := invite.ParseInteractiveInviteV4URI(inviteURI)
+	if err != nil || value.Initiator != idA.String() || value.State.Diagnostic != true {
+		t.Fatalf("invite v4 did not export a real local diagnostic v4 Invite: diagnostic=%t err=%v", value.State.Diagnostic, err)
+	}
+	if a.Snapshot().InteractiveSessions[len(a.Snapshot().InteractiveSessions)-1].PeerID != "" {
+		t.Fatal("v4 Invite creation unexpectedly required or pinned a recipient Peer ID")
+	}
+
+	expectIdentityPrompt := func(profile, token, expectedPeer string) {
+		t.Helper()
+		stdoutFile, err := os.CreateTemp(outputDir, "identity-prompt-*.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := stdoutFile.Name()
+		old := os.Stdout
+		os.Stdout = stdoutFile
+		runErr := runAutomationCLI(ctx, []string{"--profile", profile, "connect", token, "--json"})
+		os.Stdout = old
+		if closeErr := stdoutFile.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		var exitErr *automationExitError
+		if !errors.As(runErr, &exitErr) || exitErr.code != 4 {
+			t.Fatalf("connect without --confirm-peer did not stop for identity consent: %v", runErr)
+		}
+		encoded, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Code  string         `json:"code"`
+			Error string         `json:"error"`
+			Data  map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(encoded, &response); err != nil {
+			t.Fatalf("identity prompt is not structured JSON: %v", err)
+		}
+		if response.Code != "identity_confirmation_required" || response.Data["peer_id"] != expectedPeer || strings.Contains(string(encoded), token) {
+			t.Fatalf("connect did not expose only the reviewed full Peer ID: %s", encoded)
+		}
+	}
+
+	expectIdentityPrompt("v4-cli-b", inviteURI, idA.String())
+	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-b", "connect", inviteURI, "--confirm-peer", idA.String(), "--output", acceptPath, "--json"}); err != nil {
+		t.Fatalf("connect Invite with explicit same-command identity confirmation: %v", err)
+	}
+	acceptURI, err := readAutomationInput(acceptPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept, err := invite.ParseInteractiveAcceptV4URI(acceptURI)
+	if err != nil || accept.Initiator != idA.String() || accept.Responder != idB.String() {
+		t.Fatalf("same connect command did not return the signed v4 Accept: err=%v", err)
+	}
+	expectIdentityPrompt("v4-cli-a", acceptURI, idB.String())
+	if a.Connected(idB) {
+		if sessions := a.Snapshot().InteractiveSessions; len(sessions) > 0 && sessions[len(sessions)-1].Attempts != 0 {
+			t.Fatalf("identity prompt consumed dial budget before explicit confirmation: %+v", sessions[len(sessions)-1])
+		}
+	}
+	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-a", "connect", acceptURI, "--confirm-peer", idB.String(), "--json"}); err != nil {
+		t.Fatalf("connect Accept with explicit same-command identity confirmation: %v", err)
+	}
+	if err := waitForCLISession(ctx, a, accept.SessionID, "session authenticated"); err != nil {
+		t.Fatalf("Automation CLI/IPC v4 proof did not finish: %v", err)
+	}
+	if !a.Connected(idB) || !b.Connected(idA) {
+		t.Fatal("v4 CLI workflow did not establish an authenticated connection at both nodes")
+	}
+}
+
+func waitForCLISession(ctx context.Context, core *node.Node, sessionID, state string) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		for _, session := range core.Snapshot().InteractiveSessions {
+			if session.ID == sessionID && session.State == state {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 

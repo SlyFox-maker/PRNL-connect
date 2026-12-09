@@ -125,6 +125,11 @@ type interactiveInviteV3Core interface {
 	SendInteractiveCandidateUpdateV3(context.Context, string) (invite.InteractiveSession, error)
 	ApproveInteractiveCandidateUpdateV3(context.Context, string) (invite.InteractiveSession, error)
 }
+type interactiveInviteV4Core interface {
+	CreateInteractiveInviteV4(context.Context) (string, invite.InteractiveSession, error)
+	AcceptInteractiveInviteV4(context.Context, string, peer.ID) (string, invite.InteractiveSession, error)
+	ConnectInteractiveInviteV4(context.Context, string, peer.ID) (invite.InteractiveSession, error)
+}
 type interactiveAcceptV2Importer interface {
 	ImportInteractiveAcceptV2(context.Context, string) (string, invite.InteractiveSession, error)
 }
@@ -238,10 +243,13 @@ func commandHelp(topic string) []string {
 		}
 	case "invite":
 		return []string{
+			"invite v4 — create a real unpinned Interactive Invite v4 with available permitted coordinator entries.",
+			"The recipient uses `connect <URL>`, reviews the full signer Peer ID, and confirms. The signed Accept is returned for delivery.",
+			"The Invite creator uses the same `connect <URL>` command with that Accept, reviews the responder Peer ID, and confirms. Candidate selection, coordination, fallback, and proof run in Core.",
 			"invite v3 — create a one-way signed invitation using the existing Advanced Invite v2 format.",
 			"It remains timestamp-bound and does not have Interactive Invite v3's timestamp-free session guarantees.",
 			"The recipient runs `connect <URI>`, reviews the signer Peer ID, then presses Y/Enter to dial. Candidate hints are not reachability proof.",
-			"For an explicit two-party exchange, use `invite interactive-v3 [expected-peer-id]`.",
+			"For legacy explicit two-party sessions, use `invite interactive-v3 [expected-peer-id]`.",
 			"Send the Invite to the other participant. They run `connect <Invite-URI>` and confirm the displayed Peer ID.",
 			"The generated Accept is copied/exported. The initiator runs `connect <Accept-URI>`; an unpinned responder requires exact Peer ID confirmation.",
 			"Use `invite show latest`, then Y for Copy/Export/View; or `invite export latest <new-path>`.",
@@ -251,7 +259,8 @@ func commandHelp(topic string) []string {
 	case "connect":
 		return []string{
 			"Usage: `connect <multiaddress-or-invitation-URI>`",
-			"Supported: libp2p multiaddress, Connect Link v1, signed Advanced Invite v2, Interactive Invite v1/v2/v3, Accept, legacy Confirm, and v3 Candidate Update.",
+			"Supported: libp2p multiaddress, Connect Link v1, signed Advanced Invite v2, Interactive Invite v1/v2/v3/v4, Accept, legacy Confirm, and v3 Candidate Update.",
+			"For v4, `connect <URL>` detects Invite or Accept. It shows the full participant Peer ID and waits for explicit confirmation before any acceptance or dial.",
 			"Signed Interactive Invites and Advanced Invite v2 show the full signer Peer ID before consent. Candidate Updates need approval; the Core verifies signature/transcript/freshness before dialing.",
 			"For an unpinned Interactive Invite v3 Accept, verify the full responder Peer ID and press Y/Enter. Press Esc to decline.",
 			"Line-wrapped recognized URI payloads may be pasted or read from a file. PRNL removes only ASCII formatting whitespace in the encoded URI component, then runs the existing parser and signature checks.",
@@ -701,6 +710,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addOutput("No additional exchange is required. Check progress with `session status`.")
 			return m, nil
 		}
+		if msg.operation == "interactive-v4-created" || msg.operation == "interactive-v4-accepted" {
+			label := strings.TrimPrefix(msg.operation, "interactive-v4-")
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v4 %s · %d candidate(s) · session expires in %s", label, msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt))))
+			if msg.operation == "interactive-v4-created" {
+				m.addOutput("Share this unpinned Invite. The recipient uses `connect <URL>` and confirms the full signer Peer ID before acceptance.")
+				m.addOutput(warningStyle.Render("Coordinator entries are bounded, signed for this session, and do not establish a connection or grant access by themselves."))
+			} else {
+				m.addOutput("Share this signed Accept with the Invite creator. They use the same `connect <URL>` command and confirm the full responder Peer ID.")
+			}
+			m.lastInvitationToken = msg.token
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+		}
 		if msg.operation == "interactive-v3-created" || msg.operation == "interactive-v3-accepted" || msg.operation == "interactive-v3-update-created" {
 			m.displayInteractiveV3Session(msg.session)
 			if msg.operation == "interactive-v3-created" {
@@ -981,7 +1002,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					canceller.CancelInteractiveSession(action.session.ID)
 				}
 				m.addOutput("Interactive Invite action declined; no new connection was authorized.")
-			} else if action.kind == "legacy-v1-invite" || action.kind == "legacy-v2-invite" {
+			} else if action.kind == "legacy-v1-invite" || action.kind == "legacy-v2-invite" || action.kind == "v4-invite" || action.kind == "v4-accept" {
 				m.addOutput("Interactive Invite declined; no signed Accept was created.")
 			} else if action.kind == "legacy-v2-candidate-update" {
 				m.addOutput("Candidate Update left pending; no new candidates were applied or dialed.")
@@ -996,6 +1017,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			switch action.kind {
 			case "invite":
 				return *m, m.interactiveV3AcceptCommand(action.session.ID)
+			case "v4-invite":
+				return *m, m.interactiveV4AcceptCommand(action.raw, action.session.PeerID)
+			case "v4-accept":
+				return *m, m.interactiveV4ConnectCommand(action.raw, action.session.PeerID)
 			case "legacy-v1-invite", "legacy-v2-invite":
 				m.input.Set("accept " + action.raw)
 				return *m, m.submit()
@@ -2056,6 +2081,39 @@ func (m *model) submit() tea.Cmd {
 			}
 			address = normalized
 		}
+		if kind := invite.InteractiveInviteV4URIType(address); kind != "" {
+			switch kind {
+			case "invite":
+				value, parseErr := invite.ParseInteractiveInviteV4URI(address)
+				if parseErr != nil {
+					m.addOutput(errorStyle.Render("Interactive Invite v4 rejected: " + parseErr.Error()))
+					return nil
+				}
+				m.pendingInvitationReview = &invitationReview{kind: "v4-invite", raw: address, session: invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV4Schema, PeerID: value.Initiator, Direction: "responder", State: "awaiting explicit consent", CandidateCount: len(value.State.Candidates)}}
+				m.addOutput("Review the full v4 Invite signer Peer ID. Press Y to accept and start the bounded lifecycle, or Esc to decline.")
+				return nil
+			case "accept":
+				value, parseErr := invite.ParseInteractiveAcceptV4URI(address)
+				if parseErr != nil {
+					m.addOutput(errorStyle.Render("Interactive Accept v4 rejected: " + parseErr.Error()))
+					return nil
+				}
+				m.pendingInvitationReview = &invitationReview{kind: "v4-accept", raw: address, session: invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV4Schema, PeerID: value.Responder, Direction: "initiator", State: "awaiting responder identity confirmation", CandidateCount: len(value.State.Candidates), ExpiresAt: time.Now().Add(invite.InteractiveSessionV4MaxLifetime)}}
+				m.addOutput("Review the full responder Peer ID in this signed v4 Accept. Press Y to confirm and connect, or Esc to decline.")
+				return nil
+			}
+		}
+		if kind := invite.InteractiveInviteV3URIType(address); kind != "" {
+			if kind == "invite" {
+				return m.interactiveV3ImportInviteForConnect(address)
+			}
+			if kind == "accept" {
+				return m.interactiveV3ImportAcceptForConnect(address)
+			}
+			if kind == "candidate-update" {
+				return m.interactiveV3ImportUpdateForConnect(address)
+			}
+		}
 		if strings.HasPrefix(address, config.ConnectURIScheme+"://session/") {
 			command, err := invitationCommandForToken(address)
 			if err != nil {
@@ -2185,6 +2243,24 @@ func (m *model) submit() tea.Cmd {
 				return nil
 			}
 			return m.createAdvancedInviteCommand("ordinary-v3")
+		}
+		if len(args) >= 1 && strings.EqualFold(args[0], "v4") {
+			if len(args) != 1 {
+				m.addOutput(errorStyle.Render("Usage: invite v4"))
+				return nil
+			}
+			api, ok := m.core.(interactiveInviteV4Core)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v4."))
+				return nil
+			}
+			m.addOutput("Preparing a real unpinned Interactive Invite v4 with current candidates and any eligible coordinator entries…")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(m.ctx, 45*time.Second)
+				defer cancel()
+				token, session, err := api.CreateInteractiveInviteV4(ctx)
+				return inviteCreateResultMsg{operation: "interactive-v4-created", token: token, session: session, err: err}
+			}
 		}
 		if len(args) >= 1 && strings.EqualFold(args[0], "interactive-v3") {
 			if len(args) > 2 {
@@ -2358,7 +2434,7 @@ func (m *model) submit() tea.Cmd {
 			return copyInvitationClipboardCmd(m.ctx, m.clipboard, link)
 		}
 		if len(args) != 3 {
-			m.addOutput(errorStyle.Render("Unknown or incomplete Invite command. Type `help` for Invite v1/v2/v3 commands and import syntax."))
+			m.addOutput(errorStyle.Render("Unknown or incomplete Invite command. Type `help` for Invite v1/v2/v3/v4 commands and import syntax."))
 			return nil
 		}
 		if net.ParseIP(args[0]) == nil {
@@ -2559,6 +2635,46 @@ func (m *model) interactiveV3CreateInviteCommand(expectedPeerID string) tea.Cmd 
 		defer cancel()
 		token, session, err := api.CreateInteractiveInviteV3(ctx, expectedPeerID)
 		return inviteCreateResultMsg{operation: "interactive-v3-created", token: token, session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV4AcceptCommand(raw, signerText string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV4Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v4."))
+		return nil
+	}
+	signer, err := peer.Decode(signerText)
+	if err != nil {
+		m.addOutput(errorStyle.Render("Invalid confirmed Invite signer Peer ID: " + err.Error()))
+		return nil
+	}
+	m.addOutput("Accepting the signed v4 Invite after explicit identity confirmation; bounded checks start in the Core.")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV4ActionLimit)
+		defer cancel()
+		token, session, err := api.AcceptInteractiveInviteV4(ctx, raw, signer)
+		return inviteCreateResultMsg{operation: "interactive-v4-accepted", token: token, session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV4ConnectCommand(raw, responderText string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV4Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v4."))
+		return nil
+	}
+	responder, err := peer.Decode(responderText)
+	if err != nil {
+		m.addOutput(errorStyle.Render("Invalid confirmed responder Peer ID: " + err.Error()))
+		return nil
+	}
+	m.addOutput("Confirming the exact v4 responder identity and starting bounded connectivity checks.")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV4ActionLimit)
+		defer cancel()
+		session, err := api.ConnectInteractiveInviteV4(ctx, raw, responder)
+		return interactiveSessionResultMsg{operation: "interactive-v4-connect", session: session, err: err}
 	}
 }
 
@@ -3000,6 +3116,12 @@ func (m *model) renderInteractiveV3PendingReview(width int) []string {
 	session := action.session
 	title, description := "INTERACTIVE INVITE REVIEW", "This signed Invite names the participant whose Peer ID is shown below."
 	switch action.kind {
+	case "v4-invite":
+		title = "INTERACTIVE INVITE V4 REVIEW"
+		description = "This signed unpinned Invite names the initiator whose full Peer ID is shown below. Acceptance signs your identity; coordinator attempts remain session-bound and limited."
+	case "v4-accept":
+		title = "INTERACTIVE ACCEPT V4 REVIEW"
+		description = "This signed Accept names the responder whose full Peer ID is shown below. Confirm that identity before the Core begins bounded connectivity checks."
 	case "legacy-v1-invite":
 		title = "INTERACTIVE INVITE V1 REVIEW"
 		description = "This signed v1 Invite names the initiator whose Peer ID is shown below. Accepting creates the next legacy exchange message."
@@ -3018,6 +3140,10 @@ func (m *model) renderInteractiveV3PendingReview(width int) []string {
 	}
 	lines := []string{headingStyle.Render(title), "Peer ID  " + session.PeerID, "Session  " + session.ID, "State    " + session.State, fmt.Sprintf("Candidates %d · expires %s", session.CandidateCount, remainingDuration(session.ExpiresAt)), warningStyle.Render(description)}
 	switch action.kind {
+	case "v4-invite":
+		lines = append(lines, "Y/Enter accepts this unpinned Invite and copies the signed Accept. Esc declines without creating a response.")
+	case "v4-accept":
+		lines = append(lines, "Y/Enter confirms this exact responder and starts the bounded v4 lifecycle. Esc declines without dialing.")
 	case "invite":
 		lines = append(lines, "Y/Enter creates and copies the signed Accept, then starts the existing bounded checks.")
 	case "legacy-v1-invite", "legacy-v2-invite":
@@ -4241,7 +4367,7 @@ func clockJumpLabel(at time.Time, delta time.Duration) string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Invite       invite v3 creates one-way Advanced Invite v2; invite interactive-v3 starts Interactive v3", "Connect      connect <URI> handles supported invitation types and shows required consent panels", "Sessions     help session · status v3 · update review", "Help         help invite · help connect · help session", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Invite       invite v4 creates an unpinned Interactive v4 Invite; invite v3 stays one-way Advanced v2; invite interactive-v3 remains supported", "Connect      connect <URL> (legacy form: connect <URI>) detects Invite/Accept formats and shows required consent panels", "Sessions     help session · status v3 · update review", "Help         help invite · help connect · help session", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	lines = append(lines, "D           Toggle technical Settings details")
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")

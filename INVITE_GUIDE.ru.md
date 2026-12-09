@@ -20,7 +20,17 @@ connect <URI>
 
 Проверьте полный подписанный Peer ID отправителя и нажмите **Y/Enter**, чтобы разрешить ограниченную попытку подключения, либо **Esc**, чтобы отказаться. Этот простой сценарий использует существующий формат подписанного Advanced Invite v2. Требуется одна передача токена; Accept и Session ID не нужны. Подпись подтверждает автора данных, но не доступность адресов. При живом соединении libp2p отдельно проверяет identity удалённого узла.
 
-Для двустороннего подписанного обмена с Accept и возможной проверкой identity используйте Interactive Invite v3 ниже.
+Для текущего этапа NAT.3 используйте общий неподвязанный к заранее известному Peer ID сценарий Interactive Invite v4:
+
+```text
+invite v4
+```
+
+PRNL автоматически собирает актуальные локальные candidates и доступные записи явно согласившихся координаторов. Вы не выбираете Peer ID, координатор, endpoint или транспорт. Передайте полный Invite URI участнику B. Он вводит тот же `connect <URL>`, проверяет полный Peer ID отправителя и нажимает **Y/Enter** для согласия либо **Esc** для отказа. После согласия PRNL создаёт и копирует подписанный Accept. Участник A вводит `connect <URL>` с этим Accept, проверяет полный Peer ID responder и подтверждает его. Поиск координаторов, grants, выбор candidates, Direct/Relay fallback, аутентификация и session proof выполняются автоматически в Core. Подключение к координатору само по себе не завершает Invite. Текущий статус реализации и проверок описан в [плане NAT.3](docs/nat-3-distributed-coordination-plan.md).
+
+В headless Automation CLI команда `invite v4 --output FILE --json` создаёт тот же формат. Первый вызов `connect <URL>` возвращает `identity_confirmation_required` и полный подписанный Peer ID, не выполняя Accept или dial. Повторите ту же команду с `--confirm-peer <FULL_PEER_ID>`; Accept можно записать через `--output FILE`. Отдельная техническая команда для координации или Accept не требуется.
+
+Для совместимости с предыдущей сессией без временных меток и возможностью pin используйте Interactive Invite v3 ниже.
 
 ## 2. Как выбрать способ подключения
 
@@ -32,6 +42,7 @@ connect <URI>
 | Interactive Invite v1 | Нужен старый трёхэтапный обмен | 3 передачи | Получатель проверяет Invite и Confirm |
 | Interactive Invite v2 | Нужен существующий подписанный обмен из двух сообщений | 2 передачи | Получатель принимает Invite; инициатор импортирует Accept |
 | Interactive Invite v3 | Нужна сессия без временных меток с явным Accept и возможной привязкой responder | 2 передачи, пока candidates свежие | Получатель принимает Invite; при отсутствии pin инициатор сверяет identity |
+| Interactive Invite v4 (feature-ветка NAT.3) | Нужен автоматический Genesis через разрешённых координаторов без заранее известного Peer ID получателя | 2 передачи токена | Явное принятие Invite и проверка полного Peer ID с обеих сторон |
 
 Если candidates сессии устарели, может потребоваться ещё одна передача подписанного Candidate Update. Он не продлевает старые candidates и не меняет исходный transcript.
 
@@ -59,7 +70,9 @@ Connect Link можно создать для выбранного участн�
 
 URI подписан и имеет конечный срок действия. Candidates являются подсказками: они могут устареть или оказаться недоступными. Получатель явно разрешает подключение, а живое соединение должно подтвердить Peer ID. Accept и Session ID не нужны. Поскольку используется существующий формат Advanced Invite v2, приглашение зависит от timestamp и **не получает гарантий независимости от часов**, предусмотренных сессией Interactive Invite v3.
 
-Automation CLI имеет отдельные многошаговые команды и работает через IPC к уже запущенному профилю. Пример Interactive v3:
+Automation CLI работает через IPC к уже запущенному профилю и не показывает TUI review-панель. Для v4 он использует тот же `connect <URL>` и тот же процесс согласия: первый вызов возвращает `identity_confirmation_required` с полным Peer ID, после чего пользователь повторяет эту команду с `--confirm-peer <FULL_PEER_ID>`. Существующие команды v1–v3 сохраняют прежнюю семантику. В CLI `invite create v3` создаёт Interactive Invite v3; короткая TUI-команда `invite v3` создаёт односторонний Advanced Invite v2.
+
+Пример существующего Interactive v3 CLI workflow:
 
 ```sh
 ./pornaul --profile alice invite create v3 'FULL_PEER_ID_FROM_B_STATUS' --output invite.txt --json
@@ -68,7 +81,7 @@ Automation CLI имеет отдельные многошаговые коман
 ./pornaul --profile alice invite import-accept v3 --input accept.txt --json
 ```
 
-Automation CLI не отображает интерактивную review-панель. Команды `invite accept v3` и `invite confirm-responder v3` являются явным согласием пользователя/автоматизации. Универсальная TUI-команда `connect <URI>` в CLI отсутствует. В CLI `invite create v3` сохраняет прежнее значение — создание Interactive Invite v3; короткая TUI-команда `invite v3` создаёт одностороннее приглашение Advanced Invite v2.
+Команды `invite accept v3` и `invite confirm-responder v3` остаются явным согласием пользователя/автоматизации для старого v3 workflow.
 
 ## 5. Interactive Invite v1
 

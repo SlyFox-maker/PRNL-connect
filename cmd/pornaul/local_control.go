@@ -32,13 +32,14 @@ func (e *automationExitError) Error() string { return e.err.Error() }
 func (e *automationExitError) Unwrap() error { return e.err }
 
 type automationOptions struct {
-	profile    string
-	input      string
-	output     string
-	message    string
-	messageSet bool
-	json       bool
-	timeout    time.Duration
+	profile     string
+	confirmPeer string
+	input       string
+	output      string
+	message     string
+	messageSet  bool
+	json        bool
+	timeout     time.Duration
 }
 
 func isAutomationCommand(value string) bool {
@@ -176,6 +177,15 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 				return failure("invite_create_failed", err)
 			}
 			return ok(map[string]any{"token": token, "session": session})
+		case "invite.v4.create":
+			if len(args) != 0 {
+				return failure("usage", errors.New("invite v4 does not accept arguments"))
+			}
+			token, session, err := core.CreateInteractiveInviteV4(ctx)
+			if err != nil {
+				return failure("invite_v4_create_failed", err)
+			}
+			return ok(interactiveV4Result(session, map[string]any{"token": token}))
 		case "invite.v3.create":
 			if len(args) > 1 {
 				return failure("usage", errors.New("invite create v3 accepts at most one expected responder Peer ID"))
@@ -312,6 +322,100 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 		case "invite.connect":
 			if request.Input == "" {
 				return failure("usage", errors.New("invite connect requires an Accept or Confirm token"))
+			}
+			if kind := invite.InteractiveInviteV4URIType(request.Input); kind != "" {
+				switch kind {
+				case "invite":
+					value, err := invite.ParseInteractiveInviteV4URI(request.Input)
+					if err != nil {
+						return failure("invite_v4_invalid", err)
+					}
+					confirmed, err := confirmedPeerArgument(args)
+					if err != nil {
+						response := failure("identity_confirmation_required", err)
+						response.Data = map[string]any{"protocol_version": invite.InteractiveSessionV4Schema, "peer_id": value.Initiator, "identity_confirmation_required": true}
+						return response
+					}
+					if confirmed.String() != value.Initiator {
+						return failure("identity_confirmation_mismatch", errors.New("confirmed Peer ID does not match the signed v4 Invite initiator"))
+					}
+					token, session, err := core.AcceptInteractiveInviteV4(ctx, request.Input, confirmed)
+					if err != nil {
+						response := failure("invite_v4_accept_failed", err)
+						if token != "" {
+							response.Data = interactiveV4Result(session, map[string]any{"token": token})
+						}
+						return response
+					}
+					return ok(interactiveV4Result(session, map[string]any{"token": token}))
+				case "accept":
+					value, err := invite.ParseInteractiveAcceptV4URI(request.Input)
+					if err != nil {
+						return failure("invite_v4_invalid", err)
+					}
+					confirmed, err := confirmedPeerArgument(args)
+					if err != nil {
+						response := failure("identity_confirmation_required", err)
+						response.Data = map[string]any{"protocol_version": invite.InteractiveSessionV4Schema, "peer_id": value.Responder, "identity_confirmation_required": true}
+						return response
+					}
+					if confirmed.String() != value.Responder {
+						return failure("identity_confirmation_mismatch", errors.New("confirmed Peer ID does not match the signed v4 Accept responder"))
+					}
+					session, err := core.ConnectInteractiveInviteV4(ctx, request.Input, confirmed)
+					if err != nil {
+						return transportFailure("invite_v4_connect_failed", err)
+					}
+					return ok(interactiveV4Result(session, nil))
+				}
+			}
+			if invite.InteractiveInviteV3URIType(request.Input) == "invite" {
+				value, err := invite.ParseInteractiveInviteV3URI(request.Input)
+				if err != nil {
+					return failure("invite_v3_invalid", err)
+				}
+				confirmed, err := confirmedPeerArgument(args)
+				if err != nil {
+					response := failure("identity_confirmation_required", err)
+					response.Data = map[string]any{"protocol_version": invite.InteractiveSessionV3Schema, "peer_id": value.Initiator, "identity_confirmation_required": true}
+					return response
+				}
+				if confirmed.String() != value.Initiator {
+					return failure("identity_confirmation_mismatch", errors.New("confirmed Peer ID does not match the signed v3 Invite initiator"))
+				}
+				session, err := core.ImportInteractiveInviteV3(request.Input)
+				if err != nil {
+					return failure("invite_v3_import_failed", err)
+				}
+				token, session, err := core.AcceptInteractiveInviteV3(ctx, session.ID)
+				if err != nil {
+					return failure("invite_v3_accept_failed", err)
+				}
+				return ok(interactiveV3Result(session, map[string]any{"token": token}))
+			}
+			if invite.InteractiveInviteV3URIType(request.Input) == "accept" {
+				value, err := invite.ParseInteractiveAcceptV3URI(request.Input)
+				if err != nil {
+					return failure("invite_v3_invalid", err)
+				}
+				confirmed, err := confirmedPeerArgument(args)
+				if err != nil {
+					response := failure("identity_confirmation_required", err)
+					response.Data = map[string]any{"protocol_version": invite.InteractiveSessionV3Schema, "peer_id": value.Responder, "identity_confirmation_required": true}
+					return response
+				}
+				if confirmed.String() != value.Responder {
+					return failure("identity_confirmation_mismatch", errors.New("confirmed Peer ID does not match the signed v3 Accept responder"))
+				}
+				session, err := core.ImportInteractiveAcceptV3(ctx, request.Input)
+				if err != nil {
+					return failure("invite_v3_import_accept_failed", err)
+				}
+				session, err = core.ConfirmInteractiveInviteV3Responder(ctx, session.ID, confirmed)
+				if err != nil {
+					return failure("invite_v3_identity_confirmation_failed", err)
+				}
+				return ok(interactiveV3Result(session, nil))
 			}
 			switch invite.InteractiveV2MessageType(request.Input) {
 			case "accept":
@@ -577,6 +681,48 @@ func interactiveV3Result(session invite.InteractiveSession, extra map[string]any
 	return result
 }
 
+func interactiveV4Result(session invite.InteractiveSession, extra map[string]any) map[string]any {
+	remaining := time.Duration(0)
+	transport := session.Transport
+	if transport == "" {
+		transport = "unknown"
+	}
+	if !session.ExpiresAt.IsZero() {
+		remaining = max(0, time.Until(session.ExpiresAt))
+	}
+	proof := "pending"
+	if session.State == "session authenticated" {
+		proof = "completed"
+	} else if session.State == "proof failed" || session.State == "unreachable" {
+		proof = "failed"
+	}
+	result := map[string]any{
+		"protocol_version":             invite.InteractiveSessionV4Schema,
+		"session":                      session,
+		"session_state":                session.State,
+		"peer_id":                      session.PeerID,
+		"transport":                    transport,
+		"transport_authenticated":      session.Transport != "",
+		"proof_state":                  proof,
+		"local_time_remaining_seconds": int64(remaining / time.Second),
+	}
+	for key, value := range extra {
+		result[key] = value
+	}
+	return result
+}
+
+func confirmedPeerArgument(args []string) (peer.ID, error) {
+	if len(args) != 1 {
+		return "", errors.New("review the full participant Peer ID, then repeat the same connect command with --confirm-peer <full-peer-id>")
+	}
+	id, err := peer.Decode(args[0])
+	if err != nil {
+		return "", fmt.Errorf("invalid confirmed Peer ID: %w", err)
+	}
+	return id, nil
+}
+
 type candidateDiagnostic struct {
 	PeerID            string    `json:"peer_id"`
 	Address           string    `json:"multiaddress"`
@@ -676,6 +822,14 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 	if options.messageSet && requestCommand != "chat.send" {
 		return &automationExitError{code: 2, err: errors.New("--message is only valid for chat send")}
 	}
+	if options.confirmPeer != "" && requestCommand != "invite.connect" {
+		return &automationExitError{code: 2, err: errors.New("--confirm-peer is only valid when connecting with an invitation URL")}
+	}
+	if options.confirmPeer != "" {
+		if _, decodeErr := peer.Decode(options.confirmPeer); decodeErr != nil {
+			return &automationExitError{code: 2, err: fmt.Errorf("invalid --confirm-peer Peer ID: %w", decodeErr)}
+		}
+	}
 	if options.input != "" && requestCommand != "chat.send" && !strings.HasPrefix(requestCommand, "invite.") {
 		return &automationExitError{code: 2, err: errors.New("--input is only valid for chat send and invitation commands")}
 	}
@@ -700,6 +854,9 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 			return &automationExitError{code: 2, err: err}
 		}
 		request.Args = nil
+	}
+	if options.confirmPeer != "" {
+		request.Args = []string{options.confirmPeer}
 	}
 	if requestCommand == "wait.peer-connected" {
 		request.Args = positional
@@ -751,7 +908,7 @@ func prepareAutomationToken(response *localapi.Response, options automationOptio
 		return nil
 	}
 	if options.output == "" {
-		if data, ok := response.Data.(map[string]any); ok && data["protocol_version"] == invite.InteractiveSessionV3Schema {
+		if data, ok := response.Data.(map[string]any); ok && (data["protocol_version"] == invite.InteractiveSessionV3Schema || data["protocol_version"] == invite.InteractiveSessionV4Schema) {
 			hasToken := token != ""
 			safe := redactAutomationToken(data)
 			if hasToken {
@@ -837,7 +994,7 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 			options.json = true
 		case value == "--human":
 			options.json = false
-		case value == "--profile" || value == "--input" || value == "--output" || value == "--timeout" || value == "--message":
+		case value == "--profile" || value == "--input" || value == "--output" || value == "--timeout" || value == "--message" || value == "--confirm-peer":
 			if index+1 >= len(values) {
 				return options, nil, fmt.Errorf("%s requires a value", value)
 			}
@@ -845,6 +1002,8 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 			switch value {
 			case "--profile":
 				options.profile = values[index]
+			case "--confirm-peer":
+				options.confirmPeer = values[index]
 			case "--input":
 				options.input = values[index]
 			case "--output":
@@ -871,15 +1030,23 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 func mapAutomationCommand(command string, args []string) (string, []string, error) {
 	if command == "invite" {
 		if len(args) == 0 {
-			return "", nil, errors.New("usage: invite create|import|accept|import-accept|confirm-responder|decline|connect|update")
+			return "", nil, errors.New("usage: invite v4|create|import|accept|import-accept|confirm-responder|decline|connect|update")
 		}
 		verb, rest := args[0], args[1:]
 		switch verb {
 		case "create":
+			if len(rest) == 1 && strings.EqualFold(rest[0], "v4") {
+				return "invite.v4.create", nil, nil
+			}
 			if len(rest) > 0 && strings.EqualFold(rest[0], "v3") {
 				return "invite.v3.create", rest[1:], nil
 			}
 			return "invite.create", rest, nil
+		case "v4":
+			if len(rest) != 0 {
+				return "", nil, errors.New("usage: invite v4")
+			}
+			return "invite.v4.create", nil, nil
 		case "import":
 			if len(rest) == 1 && strings.EqualFold(rest[0], "v3") {
 				return "invite.v3.import-invite", nil, nil
@@ -1004,6 +1171,9 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	case "peers", "connections", "diagnostics", "nat-profile", "events":
 		return command, args, nil
 	case "connect", "disconnect", "ping":
+		if command == "connect" && len(args) == 1 && strings.HasPrefix(strings.ToLower(args[0]), config.ConnectURIScheme+"://") {
+			return "invite.connect", args, nil
+		}
 		return command, args, nil
 	default:
 		return "", nil, fmt.Errorf("unknown automation command %q", command)
@@ -1023,7 +1193,7 @@ func automationCommandConsumesToken(command string) bool {
 func automationCommandReturnsToken(command string) bool {
 	switch command {
 	case "invite.create", "invite.accept", "invite.confirm", "invite.connect", "invite.update",
-		"invite.v3.create", "invite.v3.accept", "invite.v3.update-create":
+		"invite.v3.create", "invite.v3.accept", "invite.v3.update-create", "invite.v4.create":
 		return true
 	default:
 		return false

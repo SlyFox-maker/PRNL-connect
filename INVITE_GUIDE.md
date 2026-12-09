@@ -20,7 +20,23 @@ connect <URI>
 
 Review the full signed Peer ID and choose **Y/Enter** to authorize the bounded connection attempt, or **Esc** to cancel. This one-way UX uses the existing signed Advanced Invite v2 format. It needs one token handoff and no Accept or Session ID. The signature authenticates the issuer's claims, not endpoint reachability; the resulting libp2p connection still authenticates the actual peer identity.
 
-For a two-party signed exchange with explicit Accept and optional identity pinning, use Interactive Invite v3 below.
+For the NAT.3 unpinned distributed-coordination flow, create an actual v4 Invite with:
+
+```text
+invite v4
+```
+
+PRNL gathers current local candidates and any available entries from explicitly opted-in coordinators. You do not choose a Peer ID, coordinator, endpoint, or transport. Send the complete Invite URI to B. B uses the same command:
+
+```text
+connect <URL>
+```
+
+The TUI verifies the signed Invite, shows the full initiator Peer ID, and waits for **Y/Enter** or **Esc**. After acceptance, PRNL creates and copies a signed Accept for B to return to A. A enters `connect <URL>` with that Accept, reviews the full responder Peer ID, and confirms. Coordinator discovery, grants, candidate selection, Direct/Relay fallback, authentication, and session proof run automatically in Core. Coordinator connectivity alone never completes the Invite. This is an engineering-stage workflow; see the [NAT.3 plan](docs/nat-3-distributed-coordination-plan.md) for current implementation and validation status.
+
+For headless Automation CLI, `invite v4 --output FILE --json` creates the same v4 format. `connect <URL>` first returns `identity_confirmation_required` with the full signed participant Peer ID and performs no acceptance or dial; repeat that same command with `--confirm-peer <FULL_PEER_ID>`. The Accept may be written with `--output FILE`. This keeps confirmation in the existing `connect` command rather than adding a separate coordination or Accept command.
+
+For the legacy timestamp-free session format with optional identity pinning, use Interactive Invite v3 below.
 
 ## 2. Choosing a connection method
 
@@ -32,6 +48,7 @@ For a two-party signed exchange with explicit Accept and optional identity pinni
 | Interactive Invite v1 | You need the legacy three-message exchange | 3 token handoffs | Receiver reviews Invite and Confirm |
 | Interactive Invite v2 | You want the existing signed two-message exchange | 2 token handoffs | Receiver accepts Invite; initiator imports Accept |
 | Interactive Invite v3 | You want the timestamp-free session flow, explicit Accept, and optional responder pinning | 2 token handoffs while candidates stay fresh | Explicit Invite acceptance; unpinned responder identity confirmation |
+| Interactive Invite v4 (NAT.3 feature branch) | You want automatic coordinator-assisted Genesis with no pre-shared recipient ID | 2 token handoffs | Explicit Invite acceptance and full Peer ID confirmation on both sides |
 
 If a session's candidates become stale, a signed Candidate Update may require one additional out-of-band transfer. It does not extend the old candidates or change the original transcript.
 
@@ -68,7 +85,7 @@ For automation, the production CLI has explicit multi-step verbs and uses local 
 ./pornaul --profile alice invite import-accept v3 --input accept.txt --json
 ```
 
-The Automation CLI is not a TUI and does not display an interactive review panel. Its `invite accept v3` and `invite confirm-responder v3` actions are explicit user/automation consent. The TUI's generic `connect <URI>` is not a CLI command. CLI `invite create v3` retains its established meaning of creating Interactive Invite v3; the TUI's shorter `invite v3` creates the one-way Advanced Invite v2.
+The Automation CLI uses local IPC and does not display a TUI review panel. For v4, it uses the same `connect <URL>` parser and consent lifecycle: an initial request returns `identity_confirmation_required` with the full Peer ID, and the user repeats that command with `--confirm-peer <FULL_PEER_ID>`. Existing explicit v1–v3 commands retain their established meanings. CLI `invite create v3` creates Interactive Invite v3; the TUI's shorter `invite v3` creates the one-way Advanced Invite v2.
 
 ## 5. Interactive Invite v1
 

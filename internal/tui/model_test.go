@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -111,6 +112,29 @@ type interactiveInviteV3FakeCore struct {
 	sentUpdate     []string
 	approved       []string
 	cancelled      []string
+}
+
+type interactiveInviteV4FakeCore struct {
+	*fakeCore
+	createdToken     string
+	acceptToken      string
+	inviteSession    invite.InteractiveSession
+	acceptSession    invite.InteractiveSession
+	connectedSession invite.InteractiveSession
+	acceptedBy       []peer.ID
+	connectedTo      []peer.ID
+}
+
+func (f *interactiveInviteV4FakeCore) CreateInteractiveInviteV4(context.Context) (string, invite.InteractiveSession, error) {
+	return f.createdToken, f.inviteSession, nil
+}
+func (f *interactiveInviteV4FakeCore) AcceptInteractiveInviteV4(_ context.Context, _ string, id peer.ID) (string, invite.InteractiveSession, error) {
+	f.acceptedBy = append(f.acceptedBy, id)
+	return f.acceptToken, f.acceptSession, nil
+}
+func (f *interactiveInviteV4FakeCore) ConnectInteractiveInviteV4(_ context.Context, _ string, id peer.ID) (invite.InteractiveSession, error) {
+	f.connectedTo = append(f.connectedTo, id)
+	return f.connectedSession, nil
 }
 
 func (f *interactiveInviteV3FakeCore) CancelInteractiveSession(id string) bool {
@@ -1491,6 +1515,128 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 			t.Fatalf("help %s returned no guidance", topic)
 		}
 	}
+}
+
+func TestInteractiveInviteV4TUIUsesSimpleUnpinnedConnectFlow(t *testing.T) {
+	inviteURI, acceptURI, inviterID, responderID := makeInteractiveV4PairForTUI(t)
+	localID := testPeerID(t)
+	core := &interactiveInviteV4FakeCore{
+		fakeCore: testCore(localID), createdToken: inviteURI, acceptToken: acceptURI,
+		inviteSession:    invite.InteractiveSession{ID: "v4-session", ProtocolVersion: invite.InteractiveSessionV4Schema, Direction: "initiator", State: "awaiting v4 Accept", ExpiresAt: time.Now().Add(time.Hour)},
+		acceptSession:    invite.InteractiveSession{ID: "v4-session", ProtocolVersion: invite.InteractiveSessionV4Schema, PeerID: inviterID.String(), Direction: "responder", State: "waiting for v4 initiator", ExpiresAt: time.Now().Add(time.Hour)},
+		connectedSession: invite.InteractiveSession{ID: "v4-session", ProtocolVersion: invite.InteractiveSessionV4Schema, PeerID: responderID.String(), Direction: "initiator", State: "v4 bounded connectivity checks", ExpiresAt: time.Now().Add(time.Hour)},
+	}
+	clipboard := &fakeClipboard{}
+	m := newModel(context.Background(), core, "test")
+	m.clipboard = clipboard
+
+	create := issueCommandForTUI(t, &m, "invite v4")
+	if create == nil {
+		t.Fatal("invite v4 did not schedule creation")
+	}
+	created, ok := create().(inviteCreateResultMsg)
+	if !ok || created.err != nil || created.operation != "interactive-v4-created" || created.token != inviteURI {
+		t.Fatalf("invite v4 did not create a real v4 Invite through Core: %#v", created)
+	}
+	parsed, err := invite.ParseInteractiveInviteV4URI(created.token)
+	if err != nil || parsed.Initiator != inviterID.String() {
+		t.Fatalf("invite v4 returned a non-v4 or invalid unpinned Invite: %v", err)
+	}
+	updated, copyCmd := m.Update(created)
+	m = updated.(model)
+	if copyCmd == nil || m.lastInvitationToken != inviteURI {
+		t.Fatal("v4 Invite was not staged for the standard copy/export flow")
+	}
+	copyResult, ok := copyCmd().(clipboardCopyResultMsg)
+	if !ok || copyResult.err != nil || clipboard.value != inviteURI {
+		t.Fatal("v4 Invite was not sent to the standard protected clipboard flow")
+	}
+	if strings.Contains(strings.Join(m.output, "\n"), inviteURI) {
+		t.Fatal("v4 Invite token leaked into ordinary TUI output")
+	}
+
+	// A single connect command performs signed format detection and stops at the
+	// full-identity consent screen. The Core is called only after explicit Y.
+	receiver := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &receiver, "connect "+inviteURI); cmd != nil || receiver.pendingInvitationReview == nil || receiver.pendingInvitationReview.kind != "v4-invite" {
+		t.Fatal("connect <URL> did not open the v4 Invite consent review")
+	}
+	review := strings.Join(receiver.renderInteractiveV3PendingReview(180), "\n")
+	if !strings.Contains(review, inviterID.String()) || !strings.Contains(review, "unpinned") || len(core.acceptedBy) != 0 {
+		t.Fatalf("v4 Invite review omitted full signer or started acceptance early: %s", review)
+	}
+	acceptCmd := sendKey(&receiver, press('y', "y"))
+	if acceptCmd == nil {
+		t.Fatal("confirming the v4 Invite did not start acceptance")
+	}
+	accepted, ok := acceptCmd().(inviteCreateResultMsg)
+	if !ok || accepted.err != nil || accepted.operation != "interactive-v4-accepted" || !slices.Equal(core.acceptedBy, []peer.ID{inviterID}) {
+		t.Fatalf("v4 acceptance did not confirm the displayed signer: %#v accepted=%v", accepted, core.acceptedBy)
+	}
+	if accepted.token != acceptURI {
+		t.Fatal("v4 acceptance did not return the signed Accept for delivery")
+	}
+
+	initiator := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &initiator, "connect "+acceptURI); cmd != nil || initiator.pendingInvitationReview == nil || initiator.pendingInvitationReview.kind != "v4-accept" {
+		t.Fatal("connect <URL> did not automatically detect the v4 Accept")
+	}
+	review = strings.Join(initiator.renderInteractiveV3PendingReview(180), "\n")
+	if !strings.Contains(review, responderID.String()) || !strings.Contains(review, "responder") || len(core.connectedTo) != 0 {
+		t.Fatalf("v4 Accept review omitted full responder or started dialing early: %s", review)
+	}
+	connectCmd := sendKey(&initiator, press('y', "y"))
+	if connectCmd == nil {
+		t.Fatal("confirming the v4 Accept did not start the connection lifecycle")
+	}
+	connected, ok := connectCmd().(interactiveSessionResultMsg)
+	if !ok || connected.err != nil || connected.operation != "interactive-v4-connect" || !slices.Equal(core.connectedTo, []peer.ID{responderID}) {
+		t.Fatalf("v4 Accept did not pass the confirmed responder into Core: %#v peers=%v", connected, core.connectedTo)
+	}
+}
+
+func makeInteractiveV4PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {
+	t.Helper()
+	inviterKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviterID, err = peer.IDFromPrivateKey(inviterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderID, err = peer.IDFromPrivateKey(responderKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := func() invite.InteractiveCandidateStateV3 {
+		return invite.InteractiveCandidateStateV3{NetworkID: invite.InteractiveNetworkID, Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{}, ProxyProtocols: []string{}, Candidates: []invite.InteractiveCandidateV3{}}
+	}
+	inviteValue, err := invite.NewInteractiveInviteV4(inviterKey, sessionID, challenge, state(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err = invite.FormatInteractiveInviteV4URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptValue, err := invite.NewInteractiveAcceptV4(responderKey, inviteValue, state())
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, err = invite.FormatInteractiveAcceptV4URI(acceptValue, inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inviteURI, acceptURI, inviterID, responderID
 }
 
 func TestOrdinaryInviteV3CreatesAdvancedV2AndConnectRequiresConsent(t *testing.T) {
