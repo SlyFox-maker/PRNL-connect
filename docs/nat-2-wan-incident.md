@@ -69,9 +69,25 @@ Both Core processes were stopped through their profile-local CLI. The persistent
 
 ### Responder consent status mapping correction
 
-The final responder snapshot from the run above showed `session_state=waiting for initiator connection` but `acceptance_state=awaiting_local_accept`, even though the explicit Accept command had succeeded and emitted the Accept token. Source review confirmed that `interactiveV3Result` mapped known accepted states but sent this valid responder-wait state through a default that mislabeled consent as pending. The mapper now reports `acceptance_state=accepted` while retaining `session_outcome=pending`; this is a diagnostic mapping correction and does not change consent, Core state, candidate policy, or connectivity behavior. A targeted regression assertion and the bounded CLI/IPC v3 workflow pass. This mapping correction was made after the WAN run and was not separately exercised over WAN; no usable route was available for such a retest.
+The final responder snapshot from the run above showed `session_state=waiting for initiator connection` but `acceptance_state=awaiting_local_accept`, even though the explicit Accept command had succeeded and emitted the Accept token. Source review confirmed that `interactiveV3Result` mapped known accepted states but sent this valid responder-wait state through a default that mislabeled consent as pending. The mapper now reports `acceptance_state=accepted` while retaining `session_outcome=pending`; this is a diagnostic mapping correction and does not change consent, Core state, candidate policy, or connectivity behavior. A targeted regression assertion and the bounded CLI/IPC v3 workflow pass. A later direct CLI run on both authorized test devices exercised the corrected mapping, but no authenticated connection existed, so it is not a WAN proof or connectivity pass.
 
 The mapping correction is published in code checkpoint `14f0e553647d25630c26337f9e7afe07f5fdcf74`. Standard Linux binaries were rebuilt natively on both devices from that exact clean checkpoint: SHA-256 `f83d2b6ddb5a7f44eb97427f9b8c824be7b1e74856f2fa0d18849c684b3d555a` (Arch) and `3f3c498ecdf4bd3c886bbadd540764d5b737bbf214b0356d06745d042ffa2400` (Pornaul). Both embed the exact revision with `vcs.modified=false`; the standard laboratory build marker is absent. No connectivity policy or Core networking code changed after the WAN run.
+
+### Latest direct CLI status-mapping verification
+
+The final `14f0e553647d25630c26337f9e7afe07f5fdcf74` standard binaries were run on both devices with fresh task-owned profiles `c` and `d`, external STUN and Relay disabled, and no user profile or process access. Each Core reached active network-monitor readiness. An initial options-first `status` command exited with code 3 because the CLI process did not inherit the Core's task-specific `XDG_CONFIG_HOME`; it tried the default profile socket and returned `no such file or directory`. Passing the same task-owned `XDG_CONFIG_HOME` to the CLI resolved this setup mismatch. The CLI code was not changed for this issue.
+
+| Operation | Result | Evidence |
+|---|---|---|
+| Local and remote `status` over profile IPC | PASS after matching `XDG_CONFIG_HOME` | Network monitor active; no connected peers. |
+| Invite create → import → explicit Accept → import Accept | PASS as CLI/protocol operations | Signed values remained in private task-owned files and were transferred only between the approved devices. Both sides reported zero candidates. |
+| Responder `session status v3` | PASS for corrected status mapping | `waiting for initiator connection`, `acceptance_state=accepted`, `session_outcome=pending`, `proof_state=not_started`, `transport_authenticated=false`. |
+| Initiator `session status v3` | PASS for truthful no-route result | `unreachable`, consent still reported accepted, `session_outcome=failed`, `proof_state=not_completed`. |
+| `connections`, both Cores | PASS as a query; zero peers | No authenticated path was established. |
+| `daemon stop`, both task-owned Cores | PASS | Stopped through their own profile-local IPC. |
+| Authenticated proof, Ping, Chat, Recovery, version comparison | NOT RUN / SKIPPED | No current candidate or authenticated route existed; application tests were correctly skipped. |
+
+This run confirms the responder's accepted consent is represented accurately after its zero-candidate wait state. It does not validate proof over a WAN path. The task-owned Cores have been stopped; their isolated profiles and identities remain preserved. No external STUN, gateway check, port scan, or other probe was used.
 
 ## Validation evidence
 
