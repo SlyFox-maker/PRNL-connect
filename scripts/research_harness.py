@@ -1615,6 +1615,225 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
             raise HarnessError("one or more v3 harness-owned Core processes did not stop cleanly", "cleanup_failed")
 
 
+def v4_session(h: ResearchHarness, profile: str, session_id: str) -> dict[str, Any]:
+    response = h.cli(profile, ["session", "status"], timeout=8)
+    for item in field(response, "data", []) or []:
+        if field(item, "protocol_version", 0) == 4 and field(item, "id", "") == session_id:
+            return item
+    raise HarnessError("Interactive Invite v4 session is absent from structured IPC status", "v4_session_missing")
+
+
+def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
+                         session_profile: str, session_id: str, expected_peer: str,
+                         timeout: float = 45.0) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    deadline = time.monotonic() + timeout
+    terminal_failures = {"unreachable", "proof failed", "connectivity budget exhausted", "cancelled", "expired"}
+    while time.monotonic() < deadline:
+        sa = field(h.cli(a, ["status"], timeout=4), "data", {})
+        sb = field(h.cli(b, ["status"], timeout=4), "data", {})
+        session = v4_session(h, session_profile, session_id)
+        state = str(field(session, "state", "unknown"))
+        if state in terminal_failures:
+            raise HarnessError("Interactive Invite v4 ended before authenticated target proof",
+                               "v4_session_failed", {"session_state": state})
+        if (state == "session authenticated" and field(session, "peer_id", "") == expected_peer
+                and bool(field(session, "transport", ""))
+                and is_connected(sa, bid) and is_connected(sb, aid)
+                and has_control_record(sa, bid) and has_control_record(sb, aid)):
+            return sa, sb, session
+        time.sleep(V3_IPC_POLL_INTERVAL_SECONDS)
+    raise HarnessError("authenticated v4 target connection, Control, and proof did not complete within the bound",
+                       "v4_connectivity_timeout")
+
+
+def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
+                core_start_order: str = "a-first") -> dict[str, Any]:
+    """Run the existing CLI/IPC Invite v4 lifecycle over two isolated Cores."""
+    if direction not in {"a-to-b", "b-to-a"}:
+        raise HarnessError("v4 direction is outside the allowlist", "invalid_connection_direction")
+    if core_start_order not in {"a-first", "b-first"}:
+        raise HarnessError("Core startup order is outside the laboratory allowlist", "invalid_start_order")
+    suffix = direction
+    a, b = f"v4-{suffix}-a", f"v4-{suffix}-b"
+    started = time.monotonic()
+    try:
+        previous_a = profile_state_summary(h.config_root, a)
+        previous_b = profile_state_summary(h.config_root, b)
+        if any(state["profile_directory_present"] or state["identity_file_present"]
+               or state["registry_file_valid"] for state in (previous_a, previous_b)):
+            raise HarnessError("v4 cold Genesis requires fresh temporary profiles", "cold_genesis_state_not_clean")
+        initiator, responder = (a, b) if direction == "a-to-b" else (b, a)
+        start_order = (a, b) if core_start_order == "a-first" else (b, a)
+        for profile in start_order:
+            side = "a" if profile == a else "b"
+            h.start_core(profile, mode=h.core_mode, disable_hole_punch=True, relay_diagnostic=True,
+                         trace_profile=f"participant-{side}",
+                         trace_role="invite-initiator" if profile == initiator else "invite-responder")
+        sa, sb = h.wait_ready(a), h.wait_ready(b)
+        external_a = "manual" if h.lab_observer(a) is not None else "disabled"
+        external_b = "manual" if h.lab_observer(b) is not None else "disabled"
+        config_a = verify_startup_config(sa, external_a, relay_mode="disabled", hole_punch_enabled=False)
+        config_b = verify_startup_config(sb, external_b, relay_mode="disabled", hole_punch_enabled=False)
+        aid, bid = peer_id(sa), peer_id(sb)
+        if not aid or not bid or aid == bid:
+            raise HarnessError("temporary v4 profiles did not create independent identities", "identity_check_failed")
+        invite_creator_id, responder_id = (aid, bid) if direction == "a-to-b" else (bid, aid)
+        h.emit(f"{scenario}.v4.readiness", "PASS", started, profile_count=2,
+               max_parallel_cores=2, temporary_profiles=True, cold_genesis=True,
+               requested_invite_direction=direction.upper(),
+               core_start_order=core_start_order,
+               peer_id_order="A_LT_B" if aid < bid else "B_LT_A",
+               config_a=config_a, config_b=config_b, raw_peer_ids_and_addresses_redacted=True)
+        if h.core_mode == "lab":
+            for profile in (a, b):
+                if h.lab_observer(profile) is not None:
+                    observe_lab_stun(h, profile, started, f"{scenario}.v4.local_stun.{profile[-1]}")
+
+        invite_path = h.config_root / f"{suffix}.v4-invite"
+        accept_path = h.config_root / f"{suffix}.v4-accept"
+        created = h.cli(initiator, ["invite", "v4", "--output", str(invite_path)], timeout=20)
+        invite_meta = validate_token_file(invite_path, "prnlconnect://session/v4/invite/")
+        invite_candidates = token_candidate_summary(invite_path)
+        invite_session = field(field(created, "data", {}), "session", {}) or {}
+        session_id = str(field(invite_session, "id", ""))
+        if not session_id or field(invite_session, "peer_id", ""):
+            raise HarnessError("v4 Invite did not create an unpinned local session", "v4_invite_contract_invalid")
+        invite_uri = invite_path.read_text(encoding="ascii").rstrip("\n")
+        h.emit(f"{scenario}.v4.invite", "PASS", started, invite_bytes=invite_meta["bytes"],
+               invite_sha256=invite_meta["sha256"], candidate_count=invite_candidates["candidate_count"],
+               candidate_sources=invite_candidates["candidate_sources"],
+               candidate_transports=invite_candidates["candidate_transports"],
+               candidate_families=invite_candidates["candidate_families"],
+               recipient_preselected=False, invite_values_and_peer_ids_redacted=True)
+
+        accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
+                                    "--output", str(accept_path)], timeout=30)
+        accept_meta = validate_token_file(accept_path, "prnlconnect://session/v4/accept/")
+        responder_session = field(field(accepted, "data", {}), "session", {}) or {}
+        if (field(responder_session, "id", "") != session_id
+                or field(responder_session, "peer_id", "") != invite_creator_id):
+            raise HarnessError("v4 Accept did not preserve the confirmed identity and Invite session",
+                               "v4_accept_binding_invalid")
+        accept_uri = accept_path.read_text(encoding="ascii").rstrip("\n")
+        h.emit(f"{scenario}.v4.accept", "PASS", started, accept_bytes=accept_meta["bytes"],
+               accept_sha256=accept_meta["sha256"], explicit_identity_confirmation=True,
+               accept_values_and_peer_ids_redacted=True)
+
+        connectivity_started = time.monotonic()
+        connected = h.cli(initiator, ["connect", accept_uri, "--confirm-peer", responder_id], timeout=30)
+        initial = field(field(connected, "data", {}), "session", {}) or {}
+        if field(initial, "id", "") != session_id:
+            raise HarnessError("v4 connect did not remain bound to the local Invite", "v4_session_mismatch")
+        sa, sb, session = wait_v4_connectivity(h, a, b, aid, bid, initiator, session_id,
+                                               responder_id, timeout)
+        path_a, path_b = active_path(sa, bid), active_path(sb, aid)
+        actual_dialer = infer_connection_dialer(path_a, path_b)
+        valid_paths = {"direct", "relayed", "direct + relayed"}
+        if path_a["connection_type"].casefold() not in valid_paths or path_b["connection_type"].casefold() not in valid_paths:
+            raise HarnessError("v4 did not expose an authenticated Direct or Relay target path", "v4_path_not_confirmed")
+        if path_a["connection_type"].casefold() != "direct" or path_b["connection_type"].casefold() != "direct":
+            raise HarnessError("two-Core v4 baseline did not establish an authenticated Direct path",
+                               "v4_path_not_direct")
+        ping_a = h.cli(a, ["ping", bid], timeout=15)
+        ping_b = h.cli(b, ["ping", aid], timeout=15)
+        chat_a = run_chat_check(h, a, b, aid, bid, f"{scenario}-v4-chat-ab")
+        chat_b = run_chat_check(h, b, a, bid, aid, f"{scenario}-v4-chat-ba")
+        elapsed = max(0, round((time.monotonic() - connectivity_started) * 1000))
+        h.emit(f"{scenario}.v4.authentication", "PASS", started,
+               authenticated_expected_peer=True, transport_authenticated=True, proof_complete=True,
+               session_proof="PASS", initiator_session_state=str(field(session, "state", "unknown")),
+               responder_proof_response_state=str(field(v4_session(h, responder, session_id), "state", "unknown")),
+               path_a=path_a, path_b=path_b, actual_connection_dialer=actual_dialer,
+               requested_invite_direction=direction.upper(), peer_id_order="A_LT_B" if aid < bid else "B_LT_A",
+               control_synced_both_directions=True, ping_both_directions=True,
+               ping_rtt_ms=[field(field(ping_a, "data", {}), "rtt_ms", None),
+                            field(field(ping_b, "data", {}), "rtt_ms", None)],
+               chat_both_directions=True, connectivity_duration_ms=elapsed,
+               invite_candidate_count=invite_candidates["candidate_count"],
+               invite_exchange_count=2, relay="disabled", coordinator="none",
+               raw_peer_ids_and_addresses_redacted=True)
+        h.emit(f"{scenario}.v4.chat", "PASS", started, bidirectional=True, acknowledged=True,
+               payload_bytes_each_direction=[chat_a["payload_bytes"], chat_b["payload_bytes"]],
+               sha256_verified=True)
+        return {"status": "PASS", "direction": direction, "transport_a": path_a["transport"],
+                "transport_b": path_b["transport"], "actual_dialer": actual_dialer,
+                "proof_complete": True, "connectivity_duration_ms": elapsed}
+    finally:
+        clean_a = h.stop_core(a)
+        clean_b = h.stop_core(b)
+        h.emit(f"{scenario}.v4.cleanup.{direction}", "PASS" if clean_a and clean_b else "FAIL", started,
+               temporary_profiles_only=True, core_a_stopped=clean_a, core_b_stopped=clean_b)
+        if not (clean_a and clean_b):
+            raise HarnessError("one or more v4 harness-owned Core processes did not stop cleanly", "cleanup_failed")
+
+
+def local_v4_suite(args: argparse.Namespace) -> int:
+    owned_root = not args.work_dir
+    run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp("prnl-v4-")
+    run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config_root = run_root / "config"
+    binary = Path(args.binary).resolve()
+    if args.core_mode == "lab":
+        verify_lab_binary(binary)
+    h = ResearchHarness(binary, config_root, Path(args.results).resolve(),
+                        core_launcher=Path(args.core_launcher) if args.core_launcher else None,
+                        core_mode=args.core_mode, run_id=args.run_id)
+    started = time.monotonic()
+    h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
+           binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
+           config_isolated=True, max_parallel_cores=2, invite_protocol="v4-unpinned",
+           resources=local_resource_summary(binary.parent))
+    outcomes: list[dict[str, Any]] = []
+    failed = False
+    directions = (args.direction,) if args.direction else ("a-to-b", "b-to-a")
+    try:
+        for direction in directions:
+            try:
+                outcomes.append(run_v4_pair(h, "v4", direction, args.connect_timeout,
+                                            core_start_order=args.core_start_order))
+            except HarnessError as exc:
+                failed = True
+                status = ("TIMEOUT" if "timeout" in exc.code else
+                          "FAIL" if exc.code in {"v4_session_failed", "v4_path_not_direct",
+                                                 "cleanup_failed", "cli_output_file_rejected"} else
+                          "INCONCLUSIVE")
+                h.emit(f"v4.{direction}.connectivity", status, started,
+                       reason_code=exc.code, failure_facts=exc.diagnostic or safe_error(exc.code, str(exc)),
+                       application_status="SKIPPED")
+                outcomes.append({"status": status, "direction": direction, "reason_code": exc.code})
+    except Exception as exc:
+        failed = True
+        frames = traceback.extract_tb(exc.__traceback__)[-3:]
+        h.emit("local-v4.failure", "FAIL", started, error_type=type(exc).__name__,
+               exception_site=[{"file": Path(frame.filename).name, "function": frame.name,
+                                "line": frame.lineno} for frame in frames],
+               error=safe_error("harness_internal_error", str(exc)))
+    finally:
+        for log in h.logs:
+            log.close()
+    live = [name for name, process in h.processes.items() if process.poll() is None]
+    if failed or live:
+        final = "FAIL" if live or any(item.get("status") == "FAIL" for item in outcomes) else (
+            "TIMEOUT" if any(item.get("status") == "TIMEOUT" for item in outcomes) else "INCONCLUSIVE")
+    elif outcomes and all(item.get("status") == "PASS" for item in outcomes):
+        final = "PASS"
+    elif any(item.get("status") == "TIMEOUT" for item in outcomes):
+        final = "TIMEOUT"
+    elif outcomes and all(item.get("status") == "INCONCLUSIVE" for item in outcomes):
+        final = "INCONCLUSIVE"
+    else:
+        final = "FAIL"
+    removed = False
+    if not args.keep and owned_root and not live:
+        shutil.rmtree(run_root, ignore_errors=True)
+        removed = not run_root.exists()
+    h.emit("local-v4", final, started, protocol="unpinned-interactive-invite-v4",
+           scenarios=outcomes, config_root_removed_after_run=removed,
+           config_root_owned_by_caller=not owned_root, leftover_process_count=len(live),
+           bounded_scenarios=len(outcomes))
+    return 0 if final in {"PASS", "TIMEOUT", "INCONCLUSIVE"} and args.core_mode == "lab" else int(final != "PASS")
+
+
 def local_v3_suite(args: argparse.Namespace) -> int:
     owned_root = not args.work_dir
     run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp("prnl-v05177-v3-")
@@ -3739,6 +3958,21 @@ def main() -> int:
     local_v3.add_argument("--run-id", help="caller-supplied sanitized run identifier for reproducible result grouping")
     local_v3.add_argument("--keep", action="store_true")
     local_v3.set_defaults(func=local_v3_suite)
+    local_v4 = subs.add_parser("local-v4", help="run bounded unpinned Interactive Invite v4 CLI/IPC scenarios")
+    local_v4.add_argument("--binary", required=True)
+    local_v4.add_argument("--results", required=True)
+    local_v4.add_argument("--work-dir")
+    local_v4.add_argument("--commit", default="unknown")
+    local_v4.add_argument("--source-state", default="working-tree-with-local-changes")
+    local_v4.add_argument("--connect-timeout", type=float, default=45.0)
+    local_v4.add_argument("--direction", choices=("a-to-b", "b-to-a"),
+                          help="run one cold Invite initiator direction; default runs both independently")
+    local_v4.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first")
+    local_v4.add_argument("--core-mode", choices=("local", "lab"), default="local")
+    local_v4.add_argument("--core-launcher", help="argv-safe launcher used only for harness-owned Core processes")
+    local_v4.add_argument("--run-id", help="caller-supplied sanitized result grouping identifier")
+    local_v4.add_argument("--keep", action="store_true")
+    local_v4.set_defaults(func=local_v4_suite)
     existing = subs.add_parser("existing", help="test only an already running, explicitly named profile pair")
     existing.add_argument("--binary", required=True)
     existing.add_argument("--config-root", required=True)
@@ -3802,7 +4036,11 @@ def main() -> int:
         parser.error("runs must be 1..20 and connect-timeout must be 5..180 seconds")
     if args.mode == "local-v3" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
+    if args.mode == "local-v4" and (args.connect_timeout < 5 or args.connect_timeout > 90):
+        parser.error("connect-timeout must be 5..90 seconds")
     if args.mode == "local-v3" and args.core_mode == "lab" and not args.core_launcher:
+        parser.error("--core-mode lab requires --core-launcher")
+    if args.mode == "local-v4" and args.core_mode == "lab" and not args.core_launcher:
         parser.error("--core-mode lab requires --core-launcher")
     if args.mode == "local-v3" and args.warm_recovery and (
             args.core_mode != "lab" or args.three_core_relay or not args.direction):
@@ -3813,6 +4051,8 @@ def main() -> int:
             args.core_mode != "lab" or args.three_core_relay):
         parser.error("lab fixed QUIC listener requires a two-Core isolated lab run")
     if args.mode == "local-v3" and args.run_id and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", args.run_id):
+        parser.error("run-id must contain 8..64 ASCII letters, digits, '_' or '-'")
+    if args.mode == "local-v4" and args.run_id and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", args.run_id):
         parser.error("run-id must contain 8..64 ASCII letters, digits, '_' or '-'")
     if args.mode == "windows-gateway-profile" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")

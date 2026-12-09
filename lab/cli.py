@@ -84,16 +84,21 @@ def _safe_results_path(path: str) -> Path:
 
 
 def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True,
-                            coordinator_relay: bool = False) -> Path:
+                            coordinator_relay: bool = False, invite_protocol: str = "v3") -> Path:
     path = run_root / "core-namespaces.json"
     if coordinator_relay:
-        profiles = [("v3-relay-a", "peer-a"), ("v3-relay-b", "peer-b"),
-                    ("v3-relay-coordinator", "coordinator")]
+        prefix = "v4" if invite_protocol == "v4" else "v3"
+        profiles = [(f"{prefix}-relay-a", "peer-a"), (f"{prefix}-relay-b", "peer-b"),
+                    (f"{prefix}-relay-coordinator", "coordinator")]
         lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"})
     else:
         profiles = []
-        for scenario in ("pinned", "unpinned"):
-            profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
+        if invite_protocol == "v4":
+            for direction in ("a-to-b", "b-to-a"):
+                profiles.extend(((f"v4-{direction}-a", "peer-a"), (f"v4-{direction}-b", "peer-b")))
+        else:
+            for scenario in ("pinned", "unpinned"):
+                profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
         lab.namespace_map(path, profiles, enable_stun=enable_stun)
     return path
 
@@ -113,7 +118,8 @@ def _read_harness_result(path: Path) -> list[dict[str, Any]]:
 
 
 def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
-    final = next((item for item in reversed(records) if item.get("stage") == "local-v3"), None)
+    final = next((item for item in reversed(records)
+                  if item.get("stage") in {"local-v3", "local-v4"}), None)
     auth = [item for item in records if str(item.get("stage", "")).endswith(".authentication")]
     chats = [item for item in records if str(item.get("stage", "")).endswith(".chat")]
     failures = [item for item in records
@@ -196,9 +202,8 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
             peer_assisted_candidates += max(0, min(8, int(sources.get("peer-assisted", 0))))
         except (TypeError, ValueError):
             continue
-    return {
+    result = {
         "status": status,
-        "interactive_v3_scenarios": len(auth),
         "authenticated_peer_and_session_proof": status == "PASS" and all(item.get("proof_complete") is True for item in auth),
         "session_proof": "PASS" if status == "PASS" and all(item.get("proof_complete") is True for item in auth)
         else "FAIL" if auth or failures else "NOT_RUN",
@@ -234,6 +239,9 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "direct_upgrade_confirmed": any(value == "SUCCEEDED" for value in dcutr_results),
         "peer_assisted_candidates_in_invite": peer_assisted_candidates,
     }
+    result["interactive_v4_scenarios" if final and final.get("stage") == "local-v4"
+           else "interactive_v3_scenarios"] = len(auth)
+    return result
 
 
 def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
@@ -241,9 +249,16 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  direction: str = "", invite_pinning: str = "pinned",
                  core_start_order: str = "a-first",
                  fixed_quic_listener_side: str = "", warm_recovery: bool = False,
-                 warm_generation_change: bool = False) -> tuple[list[dict[str, Any]], int]:
+                 warm_generation_change: bool = False,
+                 invite_protocol: str = "v3") -> tuple[list[dict[str, Any]], int]:
+    if invite_protocol not in {"v3", "v4"}:
+        raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
+    if invite_protocol == "v4" and (coordinator_relay or warm_recovery or warm_generation_change
+                                     or fixed_quic_listener_side):
+        raise LabError("the initial v4 lab runner supports two-Core cold runs only",
+                       "unsupported_v4_lab_scenario")
     command = [
-        sys.executable, "-B", str(HARNESS), "local-v3",
+        sys.executable, "-B", str(HARNESS), f"local-{invite_protocol}",
         "--binary", str(binary), "--results", str(results),
         "--commit", commit, "--source-state", f"checkpoint:{commit}",
         "--connect-timeout", str(connect_timeout), "--core-mode", "lab",
@@ -254,8 +269,10 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     if coordinator_relay:
         command.append("--three-core-relay")
     if direction:
-        command.extend(["--direction", direction, "--invite-pinning", invite_pinning,
-                        "--core-start-order", core_start_order])
+        command.extend(["--direction", direction])
+        if invite_protocol == "v3":
+            command.extend(["--invite-pinning", invite_pinning])
+        command.extend(["--core-start-order", core_start_order])
     if fixed_quic_listener_side:
         command.extend(["--lab-fixed-quic-listener-side", fixed_quic_listener_side])
     if warm_recovery:
@@ -491,6 +508,19 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
 
 
 def _isolated_run(args: argparse.Namespace) -> int:
+    invite_pinning = args.invite_pinning or "pinned"
+    if args.invite_protocol == "v4" and args.coordinator_relay:
+        _print({"status": UNSUPPORTED,
+                "reason": "Interactive Invite v4 three-Core coordinator/Relay fixture is not implemented",
+                "coordinator": "NOT_RUN", "relay": "NOT_RUN",
+                "external_network_access": False, "host_network_namespace_modified": False})
+        return 0
+    if args.invite_protocol == "v4" and TOPOLOGIES[args.topology].static_port_forward_side:
+        _print({"status": UNSUPPORTED,
+                "reason": "Interactive Invite v4 static-forward fixture is not implemented",
+                "port_forward": "NOT_RUN", "external_network_access": False,
+                "host_network_namespace_modified": False})
+        return 0
     resources_ok, resource_reason, resources = _resources_allowed()
     if not resources_ok:
         _print({"status": UNSUPPORTED, "reason": resource_reason, "resources": resources,
@@ -532,9 +562,12 @@ def _isolated_run(args: argparse.Namespace) -> int:
         experiment_conditions = {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}
         if args.coordinator_relay:
             experiment_conditions["coordinator_relay"] = True
+        if args.invite_protocol == "v4":
+            experiment_conditions["invite_protocol"] = "v4-unpinned"
         if args.direction:
             experiment_conditions.update({"direction": args.direction,
-                                          "invite_pinning": args.invite_pinning,
+                                          "invite_pinning": "unpinned-only" if args.invite_protocol == "v4"
+                                          else invite_pinning,
                                           "core_start_order": args.core_start_order})
         if args.warm_recovery:
             experiment_conditions["warm_recovery"] = True
@@ -576,15 +609,17 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 topology_result["packet_capture"] = network.start_packet_captures(run_root)
             namespace_map = _write_profile_seed_map(network, run_root,
                                                     enable_stun=args.topology != "no-route",
-                                                    coordinator_relay=args.coordinator_relay)
+                                                    coordinator_relay=args.coordinator_relay,
+                                                    invite_protocol=args.invite_protocol)
             harness_work_dir = run_root / "harness"
             harness_work_dir.mkdir(mode=0o700)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
                                                   namespace_map, args.connect_timeout,
                                                   harness_work_dir,
+                                                  invite_protocol=args.invite_protocol,
                                                   coordinator_relay=args.coordinator_relay,
                                                   direction=args.direction or "",
-                                                  invite_pinning=args.invite_pinning,
+                                                  invite_pinning=invite_pinning,
                                                   core_start_order=args.core_start_order,
                                                   fixed_quic_listener_side=fixed_quic_listener_side,
                                                   warm_recovery=args.warm_recovery,
@@ -630,8 +665,12 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "commit": args.commit.lower(),
             "binary_sha256_prefix": hashlib.sha256(binary.read_bytes()).hexdigest()[:16],
             "topology_result": topology_result,
-            "direction": args.direction or "LEGACY_PAIRED_SUITE",
-            "invite_pinning": args.invite_pinning if args.direction else "LEGACY_PINNED_AND_UNPINNED",
+            "direction": args.direction or ("BOTH_A_TO_B_AND_B_TO_A" if args.invite_protocol == "v4"
+                                             else "LEGACY_PAIRED_SUITE"),
+            "invite_protocol": "Interactive v4 (unpinned)" if args.invite_protocol == "v4"
+            else "Interactive v3",
+            "invite_pinning": "UNPINNED_ONLY" if args.invite_protocol == "v4" else
+            invite_pinning if args.direction else "LEGACY_PINNED_AND_UNPINNED",
             "core_start_order": args.core_start_order,
             "core_connectivity_status": core_status,
             "result": summary,
@@ -827,21 +866,23 @@ def main() -> int:
     topology.add_argument("--delay-ms", type=int, default=0)
     topology.add_argument("--loss-percent", type=float, default=0.0)
     topology.add_argument("--seed", type=int, default=1)
-    run = sub.add_parser("run", help="run a bounded real-Core Interactive Invite v3 experiment")
+    run = sub.add_parser("run", help="run a bounded real-Core Interactive Invite experiment")
     run.add_argument("--topology", choices=tuple(TOPOLOGIES), required=True)
     run.add_argument("--binary", required=True)
     run.add_argument("--commit", required=True)
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--results", required=True)
     run.add_argument("--connect-timeout", type=int, default=20)
+    run.add_argument("--invite-protocol", choices=("v3", "v4"), default="v3",
+                     help="use the existing v3 flow or the unpinned Invite v4 connect URL flow")
     run.add_argument("--delay-ms", type=int, default=0)
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
                      help="run a three-Core NAT-NAT fixture with a local public coordinator/Relay")
     run.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                      help="run only the requested Interactive Invite initiator direction in a fresh topology")
-    run.add_argument("--invite-pinning", choices=("pinned", "unpinned"), default="pinned",
-                     help="identity policy for a direction-specific run (default: pinned)")
+    run.add_argument("--invite-pinning", choices=("pinned", "unpinned"), default=None,
+                     help="v3-only identity policy for a direction-specific run (default: pinned)")
     run.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first",
                      help="start order for direction-specific Core experiments")
     run.add_argument("--warm-recovery", action="store_true",
@@ -872,6 +913,11 @@ def main() -> int:
         parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")
     if args.command == "run" and args.warm_generation_change and not args.warm_recovery:
         parser.error("--warm-generation-change requires --warm-recovery")
+    if args.command == "run" and args.invite_protocol == "v4" and (
+            args.warm_recovery or args.warm_generation_change):
+        parser.error("the initial Invite v4 runner supports two-Core cold scenarios only")
+    if args.command == "run" and args.invite_protocol == "v4" and args.invite_pinning is not None:
+        parser.error("--invite-pinning applies to v3; Invite v4 is always unpinned")
     if args.command in {"run", "topology-check"}:
         if not os.environ.get("PRNL_LAB_INNER"):
             subcommand = [args.command, *sys.argv[2:]]

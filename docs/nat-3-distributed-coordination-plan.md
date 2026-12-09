@@ -128,6 +128,8 @@ Each case is labeled `PASS`, `FAIL`, `TIMEOUT`, `INCONCLUSIVE`, `UNSUPPORTED`, o
 
 Create one local implementation report and commit after each logically complete block: (1) v4 signed Invite/Accept types and parser; (2) v2 coordinator permit, authorization, and one-use grant service; (3) Node Genesis/Recovery integration and proof lifecycle; (4) `invite v4` plus universal `connect <URL>` behavior in TUI and Automation CLI/IPC; (5) supported lab scenarios A–L and major-checkpoint validation. Each report records exact changed behavior, targeted tests, relevant lab outcomes, limitations, and Graphify state. Do not create additional worktrees or expand the lab harness unless an observed blocker requires it.
 
+Blocks 1–4 now have local reports and checkpoints. Block 5 has begun with a bounded two-Core cold v4 runner in the existing lab and regression tests for its protocol selection, profile map, and result summary. The runner has not yet produced a Core experiment: no ignored lab binary was present and `preflight` measured 792,096,768 bytes of available RAM, below the 1 GiB floor. The runner currently excludes coordinator/Relay, warm Recovery, and static-forward cases; A–L evidence and major-checkpoint validation remain open.
+
 ## Approved constraints
 
 - Separate Interactive Invite v4/Accept v4 and Coordination v2; preserve Invite v1/v2/v3 and Coordination v1 without automatic downgrade.
