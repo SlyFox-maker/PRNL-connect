@@ -40,7 +40,7 @@ The first direct `invite create v3` attempt exposed a separate CLI dispatcher de
 
 The initial long profile roots exceeded the Linux local API socket path limit; direct status then correctly returned `daemon_unavailable`. Re-running with short task-owned XDG config roots allowed the remote Core to reach active network-monitor readiness, and the local Core is now ready as well. A conflicting SSH alias selected a different account; the documented restricted `prnl-research` account works when passed explicitly. These were setup issues, not connectivity outcomes.
 
-The remote build uses a persistent restricted-account research directory, exact ref/SHA verification, SHA-keyed build artifacts, existing persistent Go caches, and a fresh task-owned profile directory per run. CLI diagnosis records IPC readiness, command shape/deadline, input-file size/hash/framing, process exit status, and a coarse sanitized SSH stderr category; raw stderr, Invite URI, tokens, keys, and profile identities are not written into results.
+The remote build uses a persistent restricted-account research directory, exact ref/SHA verification, SHA-keyed build artifacts, existing persistent Go caches, and a task-owned profile root separate from user profiles. The same isolated test profiles were reused only after their prior Core processes had stopped. CLI diagnosis records IPC readiness, command shape/deadline, input-file size/hash/framing, process exit status, and a coarse sanitized SSH stderr category; raw stderr, Invite URI, tokens, keys, and profile identities are not written into results.
 
 ### Direct CLI run on the corrective checkpoint
 
@@ -67,24 +67,21 @@ An initial long profile root exceeded the local API socket path limit, and an SS
 
 Both Core processes were stopped through their profile-local CLI. The persistent task-owned research repository, SHA-keyed binaries, Go caches, and isolated test profiles remain available; user profiles and identities were untouched. NAT.2 WAN validation is still incomplete pending an explicitly permitted, current public UDP candidate or another approved route. No Chat/Recovery or version-pair matrix was attempted without that route.
 
-## Validation evidence available before the remote rebuild
+## Validation evidence
 
 - Focused Go tests for the responder proof path, existing v3 proof cases, and cancellation: PASS.
 - Targeted Race Detector for the new proof regression and cancellation lifecycle: PASS.
 - `go vet -p 1 ./internal/node`: PASS.
 - Local pinned and unpinned Interactive Invite v3 Automation CLI/IPC scenarios: PASS for proof, Control, bidirectional Ping/Chat, candidate update/cancellation, and cleanup. These are loopback results, not WAN evidence.
 - Python harness and lab tests: 75 passed, 1 skipped after the safe diagnostic and input-size changes.
-- Graphify scoped check/build/freshness: PASS, CURRENT (312 inputs, 4,684 nodes, 12,485 edges, 215 communities); generated HTML parsed by the builder. Graphify is local-only and was followed by source/test verification.
+- Graphify scoped check/build/freshness: PASS, CURRENT (312 inputs, 4,686 nodes, 12,490 edges, 216 communities); generated HTML parsed by the builder. Graphify is local-only and was followed by source/test verification.
 - `TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY` passed with the options-first invocation regression; `TestStandardBuildExposesNoLaboratoryRuntimeInterface` passed.
 - Native Linux standard binaries on both devices matched the exact corrective SHA, with `vcs.modified=false`; no lab-build marker was present.
-- The remote Invite import failure mode was isolated and the direct import now passes; the complete WAN v3 connection is still `NOT RUN` because both test Cores advertised zero global endpoints and produced zero usable candidates.
-- Physical Windows runtime and WAN testing are not implied by cross-compilation or loopback evidence.
+- The remote Invite import failure mode was isolated and the direct import now passes; authenticated WAN connectivity and proof remain `NOT RUN` because both test Cores advertised zero global endpoints and produced zero usable candidates.
+- Physical Windows runtime: `NOT RUN`. Cross-platform behavior is not established by Linux builds or loopback evidence.
 
 ## Remaining work
 
-1. Complete targeted harness tests, shell syntax validation, Graphify update, Linux/Windows cross-builds, and local regression checks.
-2. Commit the corrective work and publish only the explicitly authorized corrective feature branch; verify local/remote SHA equality.
-3. On Pornaul, fetch the permitted branch and build the exact checkpoint natively, or reuse a verified SHA-keyed binary.
-4. Run exactly one isolated remote `invite.import` diagnostic through the ordinary headless CLI. Diagnose any failed CLI operation from readiness, arguments, file framing/size, exit, and sanitized stderr-category evidence.
-5. Only after import passes, run the bounded full WAN v3 scenario and then the separately authorized version-compatibility cases as budget and readiness permit.
-6. Update this report and stop before NAT.3, merge, or release.
+1. Complete WAN validation only after an approved current UDP candidate or another approved route is available. No external STUN or router/gateway change was authorized in this run.
+2. With that route, repeat v3 and require authenticated expected Peer ID, session proof, actual connection path/transport, Control, and Ping before testing Chat; then exercise controlled Recovery and the version-pair matrix.
+3. Keep NAT.3, merge, and release out of scope until separately authorized.
