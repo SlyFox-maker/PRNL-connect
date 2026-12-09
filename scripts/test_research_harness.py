@@ -217,6 +217,234 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertIn("ConnectTimeout=20", remote._base)
         self.assertIn("ConnectTimeout=20", remote._scp_base)
 
+    def test_restricted_ssh_alias_arguments_are_applied_to_ssh_and_scp(self):
+        remote = harness.SSHProfileAgent(
+            "pornaulxtreme", "prnl-research", 3648, Path("/task/key"), "/var/tmp/prnl-test",
+            Path("/task/pornaul"), use_ssh_config_alias=True,
+        )
+        self.assertIn("-l", remote._base)
+        self.assertIn("prnl-research", remote._base)
+        self.assertIn("-i", remote._base)
+        self.assertIn("IdentitiesOnly=yes", remote._base)
+        self.assertIn("-p", remote._base)
+        self.assertIn("3648", remote._base)
+        self.assertIn("User=prnl-research", remote._scp_base)
+        self.assertIn("-P", remote._scp_base)
+        self.assertIn("3648", remote._scp_base)
+        self.assertIn("IdentitiesOnly=yes", remote._scp_base)
+
+    def test_ssh_alias_target_is_checked_without_network_or_sensitive_output(self):
+        remote = harness.SSHProfileAgent(
+            "pornaulxtreme", "prnl-research", 3648, Path("/task/key"), "/var/tmp/prnl-test",
+            Path("/task/pornaul"), use_ssh_config_alias=True,
+        )
+        resolved = b"hostname 203.0.113.44\nuser prnl-research\nport 3648\n"
+        with mock.patch.object(harness.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["ssh", "-G"], 0, stdout=resolved, stderr=b"")) as run:
+            remote.verify_alias_target("203.0.113.44", "prnl-research", 3648)
+        self.assertEqual(run.call_args.args[0][0:2], ["ssh", "-G"])
+        self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        with mock.patch.object(harness.subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["ssh", "-G"], 0, stdout=resolved, stderr=b"")):
+            with self.assertRaises(harness.HarnessError) as raised:
+                remote.verify_alias_target("203.0.113.45", "prnl-research", 3648)
+        self.assertEqual(raised.exception.code, "ssh_alias_target_mismatch")
+        self.assertNotIn("203.0.113.44", str(raised.exception))
+
+    def test_remote_listener_check_is_limited_to_one_explicit_udp_port(self):
+        remote = harness.SSHProfileAgent(
+            "pornaulxtreme", "prnl-research", 3648, Path("/task/key"), "/var/tmp/prnl-test",
+            Path("/task/pornaul"), use_ssh_config_alias=True,
+        )
+        with mock.patch.object(remote, "ssh", return_value=b"PRNL_UDP_PORT_AVAILABLE\n") as ssh:
+            remote.ensure_udp_port_available(49172)
+        command = ssh.call_args.args[0]
+        self.assertIn("ss -H -lun 'sport = :49172'", command)
+        self.assertNotIn("nmap", command)
+        with mock.patch.object(remote, "ssh", return_value=b"PRNL_SS_UNAVAILABLE\n"):
+            with self.assertRaises(harness.HarnessError) as raised:
+                remote.ensure_udp_port_available(49172)
+        self.assertEqual(raised.exception.code, "wan_listener_check_unavailable")
+
+    def test_remote_git_origin_rejects_embedded_credentials_and_unencrypted_schemes(self):
+        self.assertEqual(harness.validate_git_origin_url("https://github.example/team/project.git"),
+                         "https://github.example/team/project.git")
+        self.assertEqual(harness.validate_git_origin_url("git@github.example:team/project.git"),
+                         "git@github.example:team/project.git")
+        for origin in (
+                "https://" + "user:secret" + "@github.example/team/project.git",
+                "https://github.example/team/project.git?token=secret",
+                "http://github.example/team/project.git",
+                "file:///home/user/project.git",
+                "git@github.example:team/$(touch-owned-file).git"):
+            with self.assertRaises(harness.HarnessError) as raised:
+                harness.validate_git_origin_url(origin)
+            self.assertEqual(raised.exception.code, "git_origin_invalid")
+            self.assertNotIn("secret", str(raised.exception))
+
+    def test_remote_git_build_script_is_syntax_checked_and_scoped_to_exact_commit(self):
+        commit = "a" * 40
+        script = harness.remote_git_build_script(
+            "https://github.example/team/project.git", "refs/heads/fix/nat-2-wan", commit, "0123456789abcdef0123"
+        )
+        checked = subprocess.run(["sh", "-n"], input=script.encode("utf-8"),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=10)
+        self.assertEqual(checked.returncode, 0, checked.stderr.decode("utf-8", errors="replace"))
+        self.assertIn("GOFLAGS= GOTOOLCHAIN=local", script)
+        self.assertIn("go build -trimpath -p 1", script)
+        self.assertIn("cache_filesystem_ephemeral", script)
+        self.assertIn("build_cache_reused=false", script)
+        self.assertIn("module_cache_reused=false", script)
+        self.assertNotIn("GOPROXY=off", script)
+        self.assertIn("vcs.modified=", script)
+        self.assertIn("go-tmp", script)
+        self.assertIn("git -C", script)
+        self.assertIn("checkout --detach", script)
+        self.assertNotIn("sudo", script)
+        with self.assertRaises(harness.HarnessError):
+            harness.remote_git_build_script("https://github.example/team/project.git", "refs/heads/../bad",
+                                            commit, "0123456789abcdef0123")
+
+    def test_remote_git_builder_reuses_cached_commit_and_owns_only_run_directory(self):
+        commit = "b" * 40
+        root = "/home/prnl-research/" + harness.WAN_RESEARCH_ROOT_NAME
+        run_root = root + "/runs/0123456789abcdef0123"
+        binary = root + f"/builds/{commit}/pornaul"
+        output = (f"PRNL_RESEARCH_ROOT={root}\nPRNL_RUN_ROOT={run_root}\nPRNL_BINARY_PATH={binary}\n"
+                  f"PRNL_CHECKPOINT={commit}\nPRNL_VCS_MODIFIED=false\nPRNL_BINARY_SHA256={'c' * 64}\n"
+                  "PRNL_BUILD_ACTION=REUSED\nPRNL_GO_VERSION=go1.test\nPRNL_MEM_AVAILABLE_KIB=2097152\n"
+                  "PRNL_BUILD_CACHE_REUSED=true\nPRNL_MODULE_CACHE_REUSED=true\n").encode("ascii")
+        remote = harness.SSHProfileAgent("pornaulxtreme", "prnl-research", 3648, Path("/task/key"), "",
+                                         Path("/task/pornaul"), use_ssh_config_alias=True)
+        completed = subprocess.CompletedProcess(["ssh"], 0, stdout=output, stderr=b"")
+        with mock.patch.object(harness.subprocess, "run", return_value=completed) as run:
+            result = remote.build_from_git("https://github.example/team/project.git",
+                                           "refs/heads/fix/nat-2-wan", commit, "0123456789abcdef0123")
+        self.assertEqual(result["build_action"], "REUSED")
+        self.assertEqual(result["checkpoint"], commit)
+        self.assertTrue(result["build_cache_reused"])
+        self.assertTrue(result["module_cache_reused"])
+        self.assertEqual(remote.binary, binary)
+        self.assertEqual(remote.root, run_root)
+        self.assertTrue(remote.root_created)
+        self.assertIn("sh -s", run.call_args.args[0])
+        self.assertNotIn("https://github.example", " ".join(run.call_args.args[0]))
+
+    def test_remote_invite_cli_failure_reports_codes_and_sizes_without_stderr(self):
+        remote = harness.SSHProfileAgent(
+            "pornaulxtreme", "prnl-research", 3648, Path("/task/key"), "/var/tmp/prnl-test",
+            Path("/var/tmp/pornaul"), use_ssh_config_alias=True,
+        )
+        secret_stderr = b"Connection reset by peer for 203.0.113.42"
+        failed = subprocess.CompletedProcess(["ssh"], 255, stdout=b"", stderr=secret_stderr)
+        with mock.patch.object(harness.subprocess, "run", return_value=failed):
+            with self.assertRaises(harness.HarnessError) as raised:
+                remote.cli("task-profile", ["invite", "import", "v3", "--input", "private-token-file"], timeout=20)
+        self.assertEqual(raised.exception.code, "ssh_or_remote_command_failed")
+        self.assertEqual(raised.exception.operation, "invite.import")
+        self.assertEqual(raised.exception.diagnostic["ssh_client_exit_code"], 255)
+        self.assertEqual(raised.exception.diagnostic["remote_cli_exit_code"], "unknown")
+        self.assertEqual(raised.exception.diagnostic["stderr_bytes"], len(secret_stderr))
+        self.assertEqual(raised.exception.diagnostic["ssh_stderr_category"], "connection-reset")
+        self.assertEqual(raised.exception.diagnostic["cli_timeout_ms"], 20_000)
+        self.assertEqual(raised.exception.diagnostic["input_mode"], "file")
+        self.assertFalse(raised.exception.diagnostic["ipc_readiness_previously_confirmed"])
+        self.assertNotIn(secret_stderr.decode(), str(raised.exception))
+        self.assertNotIn("203.0.113.42", str(raised.exception.diagnostic))
+
+    def test_ssh_stderr_is_reduced_to_safe_reason_codes(self):
+        cases = {
+            b"Permission denied (publickey).": "authentication-rejected",
+            b"Connection timed out": "connection-timeout",
+            b"Connection refused": "connection-refused",
+            b"No route to host": "no-route",
+            b"Host key verification failed": "host-key-rejected",
+            b"unexpected private diagnostic": "unknown",
+        }
+        for stderr, expected in cases.items():
+            with self.subTest(expected=expected):
+                self.assertEqual(harness.classify_ssh_stderr(stderr), expected)
+
+    def test_remote_invite_cli_shell_quotes_input_file_and_keeps_token_out_of_command(self):
+        remote = harness.SSHProfileAgent(
+            "pornaulxtreme", "prnl-research", 3648, Path("/task/key"), "/var/tmp/prnl-test",
+            Path("/var/tmp/pornaul"), use_ssh_config_alias=True,
+        )
+        remote.ready_profiles.add("task-profile")
+        response = subprocess.CompletedProcess(["ssh"], 0, stdout=b'{"ok":true,"data":{}}', stderr=b"")
+        with mock.patch.object(harness.subprocess, "run", return_value=response) as run:
+            result = remote.cli("task-profile", ["invite", "import", "v3", "--input", "/var/tmp/task root/invite.v3"], timeout=20)
+        command = run.call_args.args[0][-1]
+        self.assertIn("'/var/tmp/task root/invite.v3'", command)
+        self.assertIn("--json", command)
+        self.assertIn("--timeout 20s", command)
+        self.assertNotIn("prnlconnect://", command)
+        self.assertTrue(result["ok"])
+
+    def test_startup_verification_can_require_only_the_transport_used_by_the_scenario(self):
+        snapshot = {
+            "portmapping": {"mode": "disabled"},
+            "relay": {"mode": "disabled"},
+            "stun": {"mode": "disabled"},
+            "holepunch": {"enabled": False},
+            "externalstun": {"policy": {"mode": "disabled", "denyrussian": False}},
+            "ListeningAddresses": ["/ip4/0.0.0.0/udp/49172/quic-v1"],
+        }
+        verified = harness.verify_startup_config(
+            snapshot, "disabled", relay_mode="disabled", hole_punch_enabled=False,
+            expected_quic_port=49172, required_transports=("quic",),
+        )
+        self.assertFalse(verified["tcp_listener_active"])
+        self.assertTrue(verified["quic_listener_active"])
+        self.assertTrue(verified["fixed_quic_listener_verified"])
+        with self.assertRaises(harness.HarnessError) as raised:
+            harness.verify_startup_config(snapshot, "disabled", relay_mode="disabled",
+                                           hole_punch_enabled=False, expected_quic_port=49172)
+        self.assertEqual(raised.exception.code, "transport_start_incomplete")
+
+    def test_startup_verification_rejects_unknown_transport_requirements(self):
+        snapshot = {
+            "portmapping": {"mode": "disabled"}, "relay": {"mode": "disabled"},
+            "stun": {"mode": "disabled"}, "holepunch": {"enabled": False},
+            "externalstun": {"policy": {"mode": "disabled", "denyrussian": False}},
+            "ListeningAddresses": ["/ip4/127.0.0.1/udp/0/quic-v1"],
+        }
+        with self.assertRaises(harness.HarnessError) as raised:
+            harness.verify_startup_config(snapshot, "disabled", relay_mode="disabled",
+                                           hole_punch_enabled=False, required_transports=("webrtc",))
+        self.assertEqual(raised.exception.code, "transport_requirement_invalid")
+
+    def test_wan_core_start_disables_external_stun_and_relay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "pornaul"
+            binary.write_bytes(b"test")
+            instance = harness.ResearchHarness(binary, root / "config", root / "results.jsonl")
+            with mock.patch.object(harness.subprocess, "Popen") as popen:
+                instance.start_core("wan-profile", mode="wan", relay_diagnostic=False)
+            command = popen.call_args.args[0]
+            self.assertIn("-external-stun-mode", command)
+            external_index = command.index("-external-stun-mode")
+            self.assertEqual(command[external_index + 1], "disabled")
+            self.assertIn("-relay-mode", command)
+            relay_index = command.index("-relay-mode")
+            self.assertEqual(command[relay_index + 1], "disabled")
+            self.assertNotIn("-external-stun-deny-russian", command)
+            for stream in instance.logs:
+                stream.close()
+
+    def test_wan_v3_parser_exposes_bounded_pair_mode(self):
+        completed = subprocess.run(["python3", "-B", str(MODULE_PATH), "wan-v3", "--help"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, check=False, timeout=10)
+        self.assertEqual(completed.returncode, 0, completed.stderr.decode("utf-8", errors="replace"))
+        self.assertIn(b"--remote-listener-port", completed.stdout)
+        self.assertIn(b"--direction", completed.stdout)
+        self.assertIn(b"--ssh-user", completed.stdout)
+        self.assertIn(b"--remote-checkpoint", completed.stdout)
+        self.assertIn(b"--remote-ref", completed.stdout)
+        self.assertIn(b"--diagnostic-stage", completed.stdout)
+
     def test_ssh_timeout_preserves_partial_stdout_and_uses_exact_budget(self):
         remote = harness.SSHProfileAgent(
             "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("pornaul")
@@ -487,6 +715,17 @@ class HarnessHelpersTest(unittest.TestCase):
                 with self.subTest(damaged=damaged[:8]):
                     with self.assertRaises(ValueError):
                         harness.validate_token_file(path, "prnlconnect://session/v2/invite/")
+
+    def test_token_file_limit_matches_production_raw_input_limit_including_lf(self):
+        prefix = b"prnlconnect://session/v3/invite/"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "token"
+            path.write_bytes(prefix + b"A" * (harness.MAX_INVITE_BYTES - len(prefix) - 1) + b"\n")
+            self.assertEqual(harness.validate_token_file(path, prefix.decode())["bytes"],
+                             harness.MAX_INVITE_BYTES - 1)
+            path.write_bytes(prefix + b"A" * (harness.MAX_INVITE_BYTES - len(prefix)) + b"\n")
+            with self.assertRaises(ValueError):
+                harness.validate_token_file(path, prefix.decode())
 
     def test_startup_config_requires_actual_safe_configuration_and_both_transports(self):
         snapshot = {

@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import traceback
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,9 @@ from lab.models import LAB_STATIC_QUIC_FORWARD_PORT
 
 MAX_INVITE_BYTES = 32 * 1024
 MAX_WAN_ATTEMPTS = 3
+MAX_WAN_V3_ATTEMPTS = 2
+WAN_V3_QUIC_PORT = 49172
+WAN_RESEARCH_ROOT_NAME = "prnl-connectivity-research"
 TASK_TEMP_ROOT = Path(tempfile.gettempdir()) if os.name == "nt" else Path("/var/tmp")
 SSH_CONNECT_TIMEOUT_SECONDS = 20
 # Read-only VM control round trips measured about 26 seconds on this Windows link.
@@ -102,6 +106,168 @@ def safe_cli_operation(args: list[str]) -> str:
     if args[0] in {"status", "connections", "ping"}:
         return args[0]
     return "other"
+
+
+def classify_ssh_stderr(stderr: bytes) -> str:
+    """Reduce OpenSSH stderr to a bounded reason code without retaining its text."""
+    text = stderr.decode("utf-8", errors="replace").casefold()
+    categories = (
+        ("host-key-rejected", ("host key verification failed", "remote host identification has changed")),
+        ("authentication-rejected", ("permission denied", "no supported authentication methods available")),
+        ("connection-timeout", ("connection timed out", "operation timed out")),
+        ("connection-refused", ("connection refused",)),
+        ("connection-reset", ("connection reset", "connection closed", "broken pipe", "lost connection")),
+        ("no-route", ("no route to host", "network is unreachable")),
+        ("name-resolution", ("could not resolve hostname", "name or service not known", "temporary failure in name resolution")),
+        ("remote-command-rejected", ("command not found", "exec request failed", "subsystem request failed")),
+    )
+    for code, needles in categories:
+        if any(needle in text for needle in needles):
+            return code
+    return "unknown"
+
+
+def validate_git_origin_url(value: str) -> str:
+    """Accept credential-free HTTPS or SSH origins suitable for the remote builder."""
+    if not value or any(ord(character) < 0x20 for character in value) or any(ch.isspace() for ch in value):
+        raise HarnessError("Git origin is empty or malformed", "git_origin_invalid")
+    if value.startswith(("https://", "http://", "ssh://")):
+        parsed = urlsplit(value)
+        if (parsed.scheme not in {"https", "ssh"} or not parsed.hostname or not parsed.path
+                or parsed.password is not None or parsed.query or parsed.fragment):
+            raise HarnessError("Git origin must use credential-free HTTPS or SSH", "git_origin_invalid")
+        return value
+    if "://" in value:
+        raise HarnessError("Git origin must use credential-free HTTPS or SSH", "git_origin_invalid")
+    if re.fullmatch(r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+", value):
+        return value
+    raise HarnessError("Git origin must use credential-free HTTPS or SSH", "git_origin_invalid")
+
+
+def local_git_origin(repository: Path) -> str:
+    result = subprocess.run(["git", "-C", str(repository), "remote", "get-url", "origin"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            timeout=10, check=False)
+    if result.returncode != 0:
+        raise HarnessError("local Git origin is unavailable", "git_origin_missing")
+    try:
+        origin = result.stdout.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise HarnessError("local Git origin is not valid UTF-8", "git_origin_invalid") from exc
+    return validate_git_origin_url(origin)
+
+
+def remote_git_build_script(origin: str, fetch_ref: str, checkpoint: str, run_id: str) -> str:
+    origin = validate_git_origin_url(origin)
+    if not re.fullmatch(r"refs/(?:heads|tags)/[A-Za-z0-9._/-]+", fetch_ref) or ".." in fetch_ref.split("/"):
+        raise HarnessError("remote build ref is outside the branch/tag allowlist", "remote_git_ref_invalid")
+    if not re.fullmatch(r"[0-9a-f]{40}", checkpoint):
+        raise HarnessError("remote build checkpoint must be a full Git commit SHA", "remote_git_sha_invalid")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{12,64}", run_id):
+        raise HarnessError("remote research run identifier is invalid", "remote_run_id_invalid")
+
+    return "\n".join((
+        "set -eu",
+        "umask 077",
+        "origin=" + shlex.quote(origin),
+        "fetch_ref=" + shlex.quote(fetch_ref),
+        "checkpoint=" + shlex.quote(checkpoint),
+        "run_id=" + shlex.quote(run_id),
+        "marker_value=prnl-connectivity-research-v1",
+        "fail() { printf 'PRNL_ERROR_CODE=%s\\n' \"$1\"; exit 70; }",
+        "remote_user=$(id -un)",
+        "[ \"$remote_user\" = prnl-research ] || fail remote_user_mismatch",
+        "command -v git >/dev/null 2>&1 || fail remote_git_unavailable",
+        "command -v go >/dev/null 2>&1 || fail remote_go_unavailable",
+        "home=$(getent passwd \"$remote_user\" | awk -F: 'NR == 1 {print $6}')",
+        "case \"$home\" in /home/*) ;; *) fail remote_home_invalid ;; esac",
+        "research_root=$home/" + WAN_RESEARCH_ROOT_NAME,
+        "repo=$research_root/repository",
+        "builds=$research_root/builds",
+        "runs=$research_root/runs",
+        "go_tmp=$research_root/go-tmp",
+        "run_root=$runs/$run_id",
+        "marker=$research_root/.prnl-research-root",
+        "if [ -e \"$research_root\" ]; then",
+        "  [ -f \"$marker\" ] && [ \"$(cat \"$marker\")\" = \"$marker_value\" ] || fail research_root_conflict",
+        "else",
+        "  mkdir -m 700 \"$research_root\" || fail research_root_create_failed",
+        "  printf '%s\\n' \"$marker_value\" > \"$marker\"",
+        "  chmod 600 \"$marker\"",
+        "fi",
+        "printf 'PRNL_RESEARCH_ROOT=%s\\n' \"$research_root\"",
+        "mkdir -m 700 \"$run_root\" || fail remote_run_conflict",
+        "mkdir -m 700 \"$run_root/config\"",
+        "printf 'PRNL_RUN_ROOT=%s\\n' \"$run_root\"",
+        "for directory in \"$repo\" \"$builds\" \"$go_tmp\"; do mkdir -p \"$directory\"; chmod 700 \"$directory\"; done",
+        "if [ ! -d \"$repo/.git\" ]; then",
+        "  if [ -n \"$(find \"$repo\" -mindepth 1 -maxdepth 1 -print -quit)\" ]; then fail remote_repo_conflict; fi",
+        "  git -C \"$repo\" init -q >\"$run_root/git-init.out\" 2>\"$run_root/git-init.err\" || fail remote_git_init_failed",
+        "fi",
+        "if git -C \"$repo\" remote get-url origin >\"$run_root/origin.out\" 2>\"$run_root/origin.err\"; then",
+        "  existing_origin=$(cat \"$run_root/origin.out\")",
+        "  [ \"$existing_origin\" = \"$origin\" ] || fail remote_git_origin_mismatch",
+        "else",
+        "  git -C \"$repo\" remote add origin \"$origin\" >\"$run_root/remote-add.out\" 2>\"$run_root/remote-add.err\" || fail remote_git_origin_add_failed",
+        "fi",
+        "go_version=$(go version | awk '{print $3}')",
+        "gocache=$(go env GOCACHE)",
+        "gomodcache=$(go env GOMODCACHE)",
+        "[ -n \"$gocache\" ] && [ -n \"$gomodcache\" ] || fail remote_go_cache_unavailable",
+        "mkdir -p \"$gocache\" \"$gomodcache\"",
+        "case \"$gocache\" in /tmp|/tmp/*|/run/user/*) fail remote_build_cache_ephemeral ;; esac",
+        "case \"$gomodcache\" in /tmp|/tmp/*|/run/user/*) fail remote_module_cache_ephemeral ;; esac",
+        "for cache_path in \"$gocache\" \"$gomodcache\"; do cache_type=$(stat -f -c %T \"$cache_path\" 2>/dev/null) || fail remote_cache_filesystem_unknown; [ \"$cache_type\" != tmpfs ] || fail remote_cache_filesystem_ephemeral; done",
+        "mem_kib=$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)",
+        "[ \"$mem_kib\" -ge 1048576 ] || fail remote_memory_low",
+        "check_disk() { free_kib=$(df -Pk \"$1\" | awk 'NR == 2 {print $4}'); [ \"$free_kib\" -ge 5242880 ]; }",
+        "check_disk \"$research_root\" || fail remote_disk_low",
+        "check_disk \"$gocache\" || fail remote_cache_disk_low",
+        "check_disk \"$gomodcache\" || fail remote_cache_disk_low",
+        "git -C \"$repo\" fetch --no-tags origin \"$fetch_ref\" >\"$run_root/fetch.out\" 2>\"$run_root/fetch.err\" || fail remote_git_fetch_failed",
+        "fetched_commit=$(git -C \"$repo\" rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null) || fail remote_git_ref_missing",
+        "git -C \"$repo\" cat-file -e \"$checkpoint^{commit}\" 2>/dev/null || fail remote_git_checkpoint_missing",
+        "git -C \"$repo\" merge-base --is-ancestor \"$checkpoint\" \"$fetched_commit\" || fail remote_git_checkpoint_not_in_ref",
+        "worktree_status=$(git -C \"$repo\" status --porcelain --untracked-files=all) || fail remote_git_status_failed",
+        "[ -z \"$worktree_status\" ] || fail remote_git_worktree_dirty",
+        "git -C \"$repo\" checkout --detach --quiet \"$checkpoint\" >\"$run_root/checkout.out\" 2>\"$run_root/checkout.err\" || fail remote_git_checkout_failed",
+        "head=$(git -C \"$repo\" rev-parse HEAD)",
+        "[ \"$head\" = \"$checkpoint\" ] || fail remote_git_checkout_mismatch",
+        "worktree_status=$(git -C \"$repo\" status --porcelain --untracked-files=all) || fail remote_git_status_failed",
+        "[ -z \"$worktree_status\" ] || fail remote_git_worktree_dirty",
+        "build_dir=$builds/$checkpoint",
+        "mkdir -p \"$build_dir\"; chmod 700 \"$build_dir\"",
+        "binary=$build_dir/pornaul",
+        "build_action=REUSED",
+        "build_cache_reused=false",
+        "module_cache_reused=false",
+        "if [ -n \"$(find \"$gocache\" -mindepth 1 -maxdepth 1 -print -quit)\" ]; then build_cache_reused=true; fi",
+        "if [ -n \"$(find \"$gomodcache\" -mindepth 1 -maxdepth 1 -print -quit)\" ]; then module_cache_reused=true; fi",
+        "if [ ! -f \"$binary\" ]; then",
+        "  [ ! -e \"$binary\" ] || fail remote_binary_path_conflict",
+        "  build_action=BUILT",
+        "  temp_binary=$build_dir/pornaul.partial.$$",
+        "  if ! env CGO_ENABLED=0 GOFLAGS= GOTOOLCHAIN=local GOMAXPROCS=1 GOMEMLIMIT=384MiB GOCACHE=\"$gocache\" GOMODCACHE=\"$gomodcache\" GOTMPDIR=\"$go_tmp\" go build -trimpath -p 1 -o \"$temp_binary\" ./cmd/pornaul >\"$run_root/build.out\" 2>\"$run_root/build.err\"; then fail remote_build_failed; fi",
+        "  [ -f \"$temp_binary\" ] || fail remote_build_output_missing",
+        "  mv \"$temp_binary\" \"$binary\"",
+        "  chmod 700 \"$binary\"",
+        "fi",
+        "build_info=$(go version -m \"$binary\" 2>/dev/null) || fail remote_build_info_unavailable",
+        "revision=$(printf '%s\\n' \"$build_info\" | sed -n 's/^[[:space:]]*build[[:space:]]vcs.revision=//p' | tail -n 1)",
+        "modified=$(printf '%s\\n' \"$build_info\" | sed -n 's/^[[:space:]]*build[[:space:]]vcs.modified=//p' | tail -n 1)",
+        "[ \"$revision\" = \"$checkpoint\" ] || fail remote_build_revision_mismatch",
+        "[ \"$modified\" = false ] || fail remote_build_modified",
+        "binary_sha=$(sha256sum \"$binary\" | awk '{print $1}')",
+        "printf 'PRNL_BUILD_ACTION=%s\\n' \"$build_action\"",
+        "printf 'PRNL_CHECKPOINT=%s\\n' \"$checkpoint\"",
+        "printf 'PRNL_VCS_MODIFIED=%s\\n' \"$modified\"",
+        "printf 'PRNL_BINARY_SHA256=%s\\n' \"$binary_sha\"",
+        "printf 'PRNL_GO_VERSION=%s\\n' \"$go_version\"",
+        "printf 'PRNL_MEM_AVAILABLE_KIB=%s\\n' \"$mem_kib\"",
+        "printf 'PRNL_BUILD_CACHE_REUSED=%s\\n' \"$build_cache_reused\"",
+        "printf 'PRNL_MODULE_CACHE_REUSED=%s\\n' \"$module_cache_reused\"",
+        "printf 'PRNL_BINARY_PATH=%s\\n' \"$binary\"",
+    ))
 
 
 def load_lab_namespace_map(env: dict[str, str]) -> dict[str, dict[str, Any]]:
@@ -207,7 +373,9 @@ def validate_lab_operation(core_mode: str, binary_name: str, args: list[str],
 
 def validate_token_file(path: Path, expected_prefix: str) -> dict[str, Any]:
     raw = path.read_bytes()
-    if not raw or len(raw) > MAX_INVITE_BYTES + 1:
+    # The production CLI applies InvitationTextMaxBytes before stripping the
+    # exported terminal LF, so the complete file (including that LF) must fit.
+    if not raw or len(raw) > MAX_INVITE_BYTES:
         raise ValueError("token length outside supported bounds")
     if not raw.endswith(b"\n") or raw.endswith(b"\n\n"):
         raise ValueError("token file must contain one terminal LF")
@@ -228,6 +396,24 @@ def validate_token_file(path: Path, expected_prefix: str) -> dict[str, Any]:
 def resolve_remote_binary(local_binary: Path, remote_binary: Path | None) -> Path:
     """Select the Linux WAN binary while preserving same-binary legacy runs."""
     return remote_binary.resolve() if remote_binary else local_binary.resolve()
+
+
+def verify_standard_binary_revision(binary: Path, expected_revision: str) -> dict[str, str]:
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+        raise HarnessError("expected binary revision must be a full Git SHA", "binary_revision_invalid")
+    result = subprocess.run(["go", "version", "-m", str(binary)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False)
+    if result.returncode != 0:
+        raise HarnessError("Go build metadata is unavailable for the WAN binary", "binary_metadata_unavailable")
+    metadata: dict[str, str] = {}
+    for line in result.stdout.decode("utf-8", errors="replace").splitlines():
+        match = re.match(r"\s*build\s+vcs\.(revision|modified)=(\S+)", line)
+        if match:
+            metadata[match.group(1)] = match.group(2)
+    if metadata.get("revision") != expected_revision or metadata.get("modified") != "false":
+        raise HarnessError("WAN binary is not a clean build of the requested checkpoint",
+                           "binary_checkpoint_mismatch")
+    return metadata
 
 
 def local_platform_label() -> str:
@@ -531,6 +717,10 @@ class ResearchHarness:
             listen = []
             options = ["-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", "disabled"]
+        elif mode == "wan":
+            listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
+            options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
+                       "-external-stun-mode", "disabled"]
         else:
             listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
@@ -694,7 +884,8 @@ def has_control_record(snapshot: dict[str, Any], remote: str) -> bool:
 def verify_startup_config(snapshot: dict[str, Any], external_mode: str,
                           port_mapping_mode: str = "disabled", relay_mode: str = "disabled",
                           hole_punch_enabled: bool = False,
-                          expected_quic_port: int | None = None) -> dict[str, Any]:
+                          expected_quic_port: int | None = None,
+                          required_transports: tuple[str, ...] = ("tcp", "quic")) -> dict[str, Any]:
     mapping = field(field(snapshot, "portmapping", {}), "mode", "unknown")
     relay = field(field(snapshot, "relay", {}), "mode", "unknown")
     stun = field(field(snapshot, "stun", {}), "mode", "unknown")
@@ -711,8 +902,11 @@ def verify_startup_config(snapshot: dict[str, Any], external_mode: str,
         raise HarnessError("Core did not apply the requested mapping/Relay/STUN/DCUtR profile", "startup_config_mismatch")
     if external != external_mode or (external_mode == "auto" and not deny_russian):
         raise HarnessError("Core External STUN policy differs from the bounded research configuration", "startup_config_mismatch")
-    if not (has_tcp and has_quic):
-        raise HarnessError("Core did not activate both requested TCP and QUIC listeners", "transport_start_incomplete")
+    if any(transport not in {"tcp", "quic"} for transport in required_transports):
+        raise HarnessError("Core transport readiness request is invalid", "transport_requirement_invalid")
+    if (("tcp" in required_transports and not has_tcp)
+            or ("quic" in required_transports and not has_quic)):
+        raise HarnessError("Core did not activate the requested listeners", "transport_start_incomplete")
     if expected_quic_port is not None and not fixed_quic:
         raise HarnessError("Core did not bind the task-local forwarded QUIC port", "fixed_quic_listener_missing")
     return {"port_mapping": mapping, "relay": relay, "distributed_stun": stun,
@@ -1891,14 +2085,26 @@ class SSHProfileAgent:
         self.local_binary = local_binary
         self.timeout = timeout
         self.pids: dict[str, str] = {}
+        self.ready_profiles: set[str] = set()
         self.test_worker = False
         self.root_created = False
         self.use_ssh_config_alias = use_ssh_config_alias
+        self.persistent_research_root = ""
         self.remote_target = host if use_ssh_config_alias else f"{user}@{host}"
         if use_ssh_config_alias:
             self._base = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}",
-                          self.remote_target]
+                          ]
             self._scp_base = ["scp", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}"]
+            if user:
+                self._base.extend(["-l", user])
+                self._scp_base.extend(["-o", f"User={user}"])
+            if key is not None:
+                self._base.extend(["-i", str(key), "-o", "IdentitiesOnly=yes"])
+                self._scp_base.extend(["-i", str(key), "-o", "IdentitiesOnly=yes"])
+            if port != 22:
+                self._base.extend(["-p", str(port)])
+                self._scp_base.extend(["-P", str(port)])
+            self._base.append(self.remote_target)
         else:
             if key is None:
                 raise ValueError("an explicit SSH identity file is required without a config alias")
@@ -1908,7 +2114,129 @@ class SSHProfileAgent:
             self._scp_base = ["scp", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                               "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}", "-i", str(key), "-P", str(port)]
 
-    def _ssh_result(self, command: str, timeout: float | None = None) -> tuple[bytes, int]:
+    def verify_alias_target(self, expected_host: str, expected_user: str, expected_port: int) -> None:
+        if not self.use_ssh_config_alias:
+            raise HarnessError("SSH config target verification requires an alias", "ssh_alias_required")
+        command = ["ssh", "-G"]
+        if self.user:
+            command.extend(["-l", self.user])
+        if self.key is not None:
+            command.extend(["-i", str(self.key), "-o", "IdentitiesOnly=yes"])
+        if self.port != 22:
+            command.extend(["-p", str(self.port)])
+        command.append(self.remote_target)
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=SSH_CONNECT_TIMEOUT_SECONDS, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise HarnessError("SSH alias configuration inspection timed out", "ssh_alias_check_timeout") from exc
+        if result.returncode != 0:
+            raise HarnessError("SSH alias configuration could not be inspected", "ssh_alias_check_failed")
+        values: dict[str, str] = {}
+        for line in result.stdout.decode("utf-8", errors="replace").splitlines():
+            key, _, value = line.partition(" ")
+            if key in {"hostname", "user", "port"}:
+                values[key] = value.strip()
+        try:
+            actual_port = int(values.get("port", "0"))
+        except ValueError:
+            actual_port = 0
+        if (values.get("hostname", "").casefold() != expected_host.casefold()
+                or values.get("user") != expected_user or actual_port != expected_port):
+            raise HarnessError("SSH alias did not resolve to the explicitly allowed host, user, and port",
+                               "ssh_alias_target_mismatch")
+
+    def ensure_udp_port_available(self, port: int) -> None:
+        """Read the one task-requested UDP port; never enumerate or probe other ports."""
+        if not 1024 <= port <= 65535:
+            raise HarnessError("WAN listener port is outside the non-privileged port range", "wan_port_invalid")
+        command = (
+            "if ! command -v ss >/dev/null 2>&1; then printf 'PRNL_SS_UNAVAILABLE\\n'; exit 0; fi; "
+            "if ss -H -lun 'sport = :" + str(port) + "' | grep -q .; "
+            "then printf 'PRNL_UDP_PORT_OCCUPIED\\n'; else printf 'PRNL_UDP_PORT_AVAILABLE\\n'; fi"
+        )
+        raw = self.ssh(command, timeout=8).decode("ascii", errors="strict").strip()
+        if raw == "PRNL_SS_UNAVAILABLE":
+            raise HarnessError("remote ss is unavailable; cannot safely verify the requested listener port",
+                               "wan_listener_check_unavailable")
+        if raw != "PRNL_UDP_PORT_AVAILABLE":
+            raise HarnessError("the single requested UDP listener port is occupied or could not be verified",
+                               "wan_listener_port_occupied")
+
+    def build_from_git(self, origin: str, fetch_ref: str, checkpoint: str, run_id: str) -> dict[str, Any]:
+        script = remote_git_build_script(origin, fetch_ref, checkpoint, run_id)
+        try:
+            result = subprocess.run([*self._base, "sh -s"], input=script.encode("utf-8"),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=300, check=False)
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout or b""
+            values = self._parse_remote_build_output(partial)
+            self._adopt_remote_run(values, checkpoint)
+            error = HarnessError("remote Git fetch/build exceeded its bounded deadline",
+                                 "remote_git_build_timeout",
+                                 {"remote_stdout_bytes": len(partial)})
+            raise error from exc
+        values = self._parse_remote_build_output(result.stdout)
+        self._adopt_remote_run(values, checkpoint)
+        if result.returncode != 0:
+            code = values.get("PRNL_ERROR_CODE", "remote_git_build_failed")
+            diagnostic = {"remote_exit_code": result.returncode,
+                          "remote_error_code": code,
+                          "remote_stdout_bytes": len(result.stdout),
+                          "remote_stderr_bytes": len(result.stderr)}
+            raise HarnessError("remote Git checkpoint build failed its bounded preflight",
+                               code, diagnostic)
+        expected_binary = self.root.rsplit("/runs/", 1)[0] + f"/builds/{checkpoint}/pornaul"
+        if (values.get("PRNL_CHECKPOINT") != checkpoint or values.get("PRNL_VCS_MODIFIED") != "false"
+                or values.get("PRNL_BINARY_PATH") != expected_binary
+                or not re.fullmatch(r"[0-9a-f]{64}", values.get("PRNL_BINARY_SHA256", ""))):
+            raise HarnessError("remote Git build metadata did not match the requested checkpoint",
+                               "remote_build_metadata_mismatch")
+        self.binary = expected_binary
+        return {
+            "build_action": values.get("PRNL_BUILD_ACTION", "unknown"),
+            "checkpoint": checkpoint,
+            "vcs_modified": False,
+            "binary_sha256": values["PRNL_BINARY_SHA256"],
+            "go_version": values.get("PRNL_GO_VERSION", "unknown"),
+            "memory_available_kib": int(values.get("PRNL_MEM_AVAILABLE_KIB", "0")),
+            "build_cache_reused": values.get("PRNL_BUILD_CACHE_REUSED") == "true",
+            "module_cache_reused": values.get("PRNL_MODULE_CACHE_REUSED") == "true",
+            "cache_reused": (values.get("PRNL_BUILD_CACHE_REUSED") == "true"
+                             and values.get("PRNL_MODULE_CACHE_REUSED") == "true"),
+            "persistent_research_directory": True,
+        }
+
+    @staticmethod
+    def _parse_remote_build_output(raw: bytes) -> dict[str, str]:
+        values: dict[str, str] = {}
+        try:
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+        except Exception:
+            return values
+        for line in lines:
+            key, sep, value = line.partition("=")
+            if sep and key.startswith("PRNL_") and key not in values:
+                values[key] = value.strip()
+        return values
+
+    def _adopt_remote_run(self, values: dict[str, str], checkpoint: str) -> None:
+        research_root = values.get("PRNL_RESEARCH_ROOT", "")
+        run_root = values.get("PRNL_RUN_ROOT", "")
+        run_prefix = research_root + "/runs/"
+        if (research_root.startswith("/home/") and research_root.endswith("/" + WAN_RESEARCH_ROOT_NAME)
+                and run_root.startswith(run_prefix)
+                and re.fullmatch(r"[A-Za-z0-9_-]{12,64}", run_root[len(run_prefix):])):
+            self.persistent_research_root = research_root
+            self.root = run_root
+            self.config = run_root + "/config"
+            self.root_created = True
+        binary = values.get("PRNL_BINARY_PATH", "")
+        if research_root and binary == research_root + f"/builds/{checkpoint}/pornaul":
+            self.binary = binary
+
+    def _ssh_result(self, command: str, timeout: float | None = None) -> tuple[bytes, int, bytes]:
         request_timeout = self.timeout if timeout is None else timeout
         if request_timeout <= 0:
             raise HarnessError("SSH control request exceeded its deadline", "ssh_timeout")
@@ -1921,12 +2249,14 @@ class SSHProfileAgent:
             partial = exc.stdout or b""
             error.partial_output = partial.encode("utf-8", errors="replace") if isinstance(partial, str) else partial
             raise error from exc
-        return result.stdout, result.returncode
+        return result.stdout, result.returncode, result.stderr
 
     def ssh(self, command: str, timeout: float | None = None) -> bytes:
-        output, returncode = self._ssh_result(command, timeout)
+        output, returncode, stderr = self._ssh_result(command, timeout)
         if returncode != 0:
-            raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed")
+            raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed",
+                               {"ssh_client_exit_code": returncode, "stdout_bytes": len(output),
+                                "stderr_bytes": len(stderr), "ssh_stderr_category": classify_ssh_stderr(stderr)})
         return output
 
     def preflight_and_install(self) -> dict[str, Any]:
@@ -1990,30 +2320,64 @@ class SSHProfileAgent:
                 "swap_free_kib": int(values["SWAP_FREE_KIB"]), "binary_sha256_match": True}
 
     def cli(self, profile: str, args: list[str], timeout: float = 30.0, allow_error: bool = False) -> dict[str, Any]:
+        operation = safe_cli_operation(args)
+        input_index = args.index("--input") if "--input" in args else -1
+        command_shape = {
+            "operation": operation,
+            "cli_timeout_ms": max(0, int(timeout * 1000)),
+            "ipc_readiness_previously_confirmed": profile in self.ready_profiles,
+            "input_mode": ("file" if input_index >= 0 and input_index + 1 < len(args)
+                           and args[input_index + 1] != "-" else
+                           "stdin" if input_index >= 0 else "none"),
+            "input_path_shell_quoted": input_index >= 0,
+        }
         argv = [self.binary, *args, "--profile", profile, "--json", "--timeout", f"{timeout:g}s"]
         command = "XDG_CONFIG_HOME=" + shlex.quote(self.config) + " " + " ".join(map(shlex.quote, argv))
         # PRNL's own CLI deadline remains unchanged; SSH gets enough room for
         # the measured Windows-to-VM control-channel setup and response.
-        raw, ssh_returncode = self._ssh_result(command, timeout=max(timeout + 3, self.timeout))
+        raw, ssh_returncode, stderr = self._ssh_result(command, timeout=max(timeout + 3, self.timeout))
+        stderr_diagnostic = {"stderr_bytes": len(stderr),
+                             "ssh_stderr_category": classify_ssh_stderr(stderr)}
         try:
             response = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             if ssh_returncode != 0:
-                raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed") from exc
-            raise HarnessError("remote Automation CLI did not return structured JSON", "invalid_json_response") from exc
+                raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed",
+                                   {**command_shape, "ssh_client_exit_code": ssh_returncode,
+                                    "remote_cli_exit_code": "unknown", "stdout_bytes": len(raw),
+                                    **stderr_diagnostic}, operation) from exc
+            raise HarnessError("remote Automation CLI did not return structured JSON", "invalid_json_response",
+                               {**command_shape, "stdout_bytes": len(raw), **stderr_diagnostic}, operation) from exc
         if not isinstance(response, dict):
             if ssh_returncode != 0:
-                raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed")
-            raise HarnessError("remote Automation CLI response was not an object", "invalid_json_response")
+                raise HarnessError("SSH control request failed", "ssh_or_remote_command_failed",
+                                   {**command_shape, "ssh_client_exit_code": ssh_returncode,
+                                    "remote_cli_exit_code": "unknown", "stdout_bytes": len(raw),
+                                    **stderr_diagnostic}, operation)
+            raise HarnessError("remote Automation CLI response was not an object", "invalid_json_response",
+                               {**command_shape, "stdout_bytes": len(raw), **stderr_diagnostic}, operation)
         if not field(response, "ok", False):
             code, message = str(field(response, "code", "unknown")), str(field(response, "error", ""))
             if allow_error:
                 response["_safe_error"] = safe_error(code, message)
                 return response
-            raise HarnessError("remote Automation CLI operation failed", code, safe_error(code, message))
+            diagnostic = safe_error(code, message)
+            diagnostic.update({**command_shape, "stdout_bytes": len(raw), **stderr_diagnostic,
+                               "ssh_client_exit_code": ssh_returncode if ssh_returncode == 255 else 0,
+                               "remote_cli_exit_code": "unknown" if ssh_returncode == 255 else ssh_returncode})
+            raise HarnessError("remote Automation CLI operation failed", code, diagnostic, operation)
+        if ssh_returncode == 255:
+            raise HarnessError("SSH connection did not complete the remote Automation CLI exchange",
+                               "ssh_or_remote_command_failed",
+                               {**command_shape, "ssh_client_exit_code": ssh_returncode,
+                                "remote_cli_exit_code": "unknown", "stdout_bytes": len(raw),
+                                **stderr_diagnostic}, operation)
         if ssh_returncode != 0:
             raise HarnessError("remote Automation CLI exited unsuccessfully", "remote_cli_exit_nonzero",
-                               safe_error("remote_cli_exit_nonzero", "remote Automation CLI exited unsuccessfully"))
+                               {**safe_error("remote_cli_exit_nonzero", "remote Automation CLI exited unsuccessfully"),
+                                **command_shape, "remote_cli_exit_code": ssh_returncode, "stdout_bytes": len(raw),
+                                **stderr_diagnostic},
+                               operation)
         return response
 
     def _parse_readiness_sample(self, raw: bytes, *, allow_partial: bool = False) -> tuple[bool, dict[str, Any], HarnessError | None]:
@@ -2074,10 +2438,13 @@ class SSHProfileAgent:
         raw = self.ssh(command, timeout=timeout)
         return self._parse_readiness_sample(raw)
 
-    def start_core(self, profile: str) -> None:
-        listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
+    def start_core(self, profile: str, *, quic_port: int | None = None) -> None:
+        if quic_port is not None and not 1024 <= quic_port <= 65535:
+            raise HarnessError("WAN listener port is outside the non-privileged port range", "wan_port_invalid")
+        listen = ([f"/ip4/0.0.0.0/udp/{quic_port}/quic-v1"] if quic_port is not None
+                  else ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"])
         options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
-                   "-external-stun-mode", "auto", "-external-stun-deny-russian", "-no-hole-punch"]
+                   "-external-stun-mode", "disabled", "-no-hole-punch"]
         argv = [self.binary, "daemon", "start", "-profile", profile, "-headless", *options]
         for address in listen:
             argv += ["-listen", address]
@@ -2193,6 +2560,7 @@ class SSHProfileAgent:
                         if isinstance(partial_snapshot, dict) and partial_snapshot:
                             last_snapshot = partial_snapshot
                             if partial_error is None and observe(partial_snapshot):
+                                self.ready_profiles.add(profile)
                                 return partial_snapshot
                             if partial_error is not None:
                                 stable_since = None
@@ -2233,6 +2601,7 @@ class SSHProfileAgent:
                         last_error_category = str(cli_error.diagnostic.get("category", "unknown"))
                 elif isinstance(snapshot, dict) and snapshot and time.monotonic() < deadline:
                     if observe(snapshot):
+                        self.ready_profiles.add(profile)
                         return snapshot
                 else:
                     stable_since = None
@@ -2298,7 +2667,17 @@ class SSHProfileAgent:
             for pid in self.pids.values():
                 if self._is_owned_running(pid):
                     return False
-            self.ssh("rm -rf -- " + shlex.quote(self.root), timeout=self.timeout)
+            if self.persistent_research_root:
+                run_prefix = self.persistent_research_root + "/runs/"
+                if (not self.root.startswith(run_prefix)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{12,64}", self.root[len(run_prefix):])):
+                    return False
+                marker = self.persistent_research_root + "/.prnl-research-root"
+                command = ("test -f " + shlex.quote(marker) + " && test ! -L " + shlex.quote(self.root)
+                           + " && rm -rf -- " + shlex.quote(self.root))
+            else:
+                command = "rm -rf -- " + shlex.quote(self.root)
+            self.ssh(command, timeout=self.timeout)
             self.root_created = False
             return True
         except HarnessError:
@@ -2503,7 +2882,7 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
     responder_profile = local_profile if initiator_remote else remote_profile
     started = time.monotonic()
     try:
-        local.start_core(local_profile, mode="wan")
+        local.start_core(local_profile, mode="wan", relay_diagnostic=False)
         remote.start_core(remote_profile)
         try:
             sa = local.wait_ready(local_profile)
@@ -2520,8 +2899,8 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
             diagnostic = dict(exc.diagnostic or {})
             diagnostic["failure_code"] = exc.code
             raise HarnessError("Pornaul VM Core readiness failed", "remote_readiness_failed", diagnostic) from exc
-        local_config = verify_startup_config(sa, "auto")
-        remote_config = verify_startup_config(sb, "auto")
+        local_config = verify_startup_config(sa, "disabled")
+        remote_config = verify_startup_config(sb, "disabled")
         local.emit(f"wan.attempt-{attempt}.startup", "PASS", started,
                    **{f"{local_label.casefold()}_config": local_config}, pornaul_vm_config=remote_config)
         local_id, remote_id = peer_id(sa), peer_id(sb)
@@ -2598,7 +2977,7 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
                        accept_sha256=accept_summary["sha256"], reason="authenticated peer connection not observed",
                        invitation_candidates=invite_candidates, accept_candidates=accept_candidates,
                        application_status="SKIPPED",
-                       external_stun_ru_denied=True)
+                       external_stun_disabled=True)
             return {"status": "INCONCLUSIVE", "application": "SKIPPED"}
         if not (control_local and control_remote):
             raise HarnessError("Control Protocol state synchronization was not confirmed", "control_sync_failed")
@@ -2647,7 +3026,7 @@ def wan_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHPro
                    accept_bytes=accept_summary["bytes"], accept_sha256=accept_summary["sha256"],
                    invitation_candidates=invite_candidates, accept_candidates=accept_candidates,
                    candidate_update_exchanged=update_exists,
-                   external_stun_ru_denied=True, external_stun_requests_at_connection=[ext_at_connected_local, ext_at_connected_remote],
+                   external_stun_disabled=True, external_stun_requests_at_connection=[ext_at_connected_local, ext_at_connected_remote],
                    external_stun_requests_after_application=[ext_after_local, ext_after_remote],
                    external_requests_stopped_after_connection=(ext_after_local["requests"] == ext_at_connected_local["requests"] and ext_after_remote["requests"] == ext_at_connected_remote["requests"]),
                    ping_rtt_ms=[field(ping_data_a, "rtt_ms", None), field(ping_data_b, "rtt_ms", None)],
@@ -2950,6 +3329,370 @@ def wan_mode(args: argparse.Namespace) -> int:
             shutil.rmtree(scratch, ignore_errors=True)
 
 
+class WANPairCLI:
+    """Dispatch supported CLI/IPC calls to the two harness-owned WAN profiles."""
+
+    def __init__(self, profiles: dict[str, tuple[Any, str]]) -> None:
+        self.profiles = profiles
+
+    def cli(self, profile: str, args: list[str], timeout: float = 30.0,
+            allow_error: bool = False) -> dict[str, Any]:
+        target = self.profiles.get(profile)
+        if target is None:
+            raise HarnessError("WAN CLI profile is outside the task-owned pair", "wan_profile_invalid")
+        agent, actual_profile = target
+        return agent.cli(actual_profile, args, timeout=timeout, allow_error=allow_error)
+
+
+def wan_v3_exchange_token(local: ResearchHarness, remote: SSHProfileAgent, *, source_remote: bool,
+                          destination_remote: bool, local_path: Path, remote_path: str,
+                          transfer_dir: Path, prefix: str) -> dict[str, Any]:
+    if source_remote == destination_remote:
+        raise HarnessError("WAN v3 token transfer must cross the two authorized endpoints",
+                           "wan_token_route_invalid")
+    if source_remote:
+        remote.copy_from(remote_path, local_path)
+    if not local_path.is_file():
+        raise HarnessError("WAN v3 token was not written to the task-owned transfer path",
+                           "wan_token_missing")
+    os.chmod(local_path, 0o600)
+    metadata = validate_token_file(local_path, prefix)
+    if destination_remote:
+        remote.copy_to(local_path, remote_path)
+        verified = transfer_dir / (local_path.name + ".verified")
+        remote.copy_from(remote_path, verified)
+        try:
+            if local_path.read_bytes() != verified.read_bytes():
+                raise HarnessError("WAN v3 token bytes changed during transfer", "invite_hash_mismatch")
+        finally:
+            verified.unlink(missing_ok=True)
+    return metadata
+
+
+def wan_v3_chat_one(pair: WANPairCLI, sender: str, receiver: str, sender_id: str,
+                    receiver_id: str, attempt: int, direction: str) -> dict[str, Any]:
+    marker = f"PRNL-WAN-v3-{attempt}-{direction}"
+    sent = pair.cli(sender, ["chat", "send", receiver_id, "--message", marker], timeout=20,
+                    allow_error=True)
+    if not field(sent, "ok", False) or field(field(sent, "data", {}), "delivery_ack", False) is not True:
+        diagnostic = field(sent, "_safe_error", {})
+        return {"status": "FAIL", "failure_category": str(field(diagnostic, "category", "unknown"))}
+    history = pair.cli(receiver, ["chat", "history", sender_id], timeout=10)
+    messages = field(history, "data", []) or []
+    received = [field(item, "payload", "") for item in messages if field(item, "direction", "") == "incoming"]
+    if marker not in received:
+        return {"status": "FAIL", "failure_category": "chat-payload-missing"}
+    return {"status": "PASS", "delivery_ack": True, "payload_bytes": len(marker.encode("ascii"))}
+
+
+def wan_v3_ping(pair: WANPairCLI, profile: str, target: str) -> dict[str, Any]:
+    response = pair.cli(profile, ["ping", target], timeout=20, allow_error=True)
+    if not field(response, "ok", False):
+        diagnostic = field(response, "_safe_error", {})
+        return {"status": "FAIL", "failure_category": str(field(diagnostic, "category", "unknown"))}
+    data = field(response, "data", {}) or {}
+    return {"status": "PASS", "rtt_ms": field(data, "rtt_ms", None)}
+
+
+def wan_v3_recovery(pair: WANPairCLI, local_profile: str, remote_profile: str,
+                    local_id: str, remote_id: str, timeout: float) -> dict[str, Any]:
+    started = time.monotonic()
+    pair.cli(local_profile, ["disconnect", remote_id], timeout=15)
+    deadline = time.monotonic() + timeout
+    local_status: dict[str, Any] = {}
+    remote_status: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        local_status = field(pair.cli(local_profile, ["status"], timeout=8), "data", {}) or {}
+        remote_status = field(pair.cli(remote_profile, ["status"], timeout=8), "data", {}) or {}
+        if is_connected(local_status, remote_id) and is_connected(remote_status, local_id):
+            path_a, path_b = active_path(local_status, remote_id), active_path(remote_status, local_id)
+            ping_a = wan_v3_ping(pair, local_profile, remote_id)
+            ping_b = wan_v3_ping(pair, remote_profile, local_id)
+            passed = (path_a["connection_type"].casefold() == "direct"
+                      and path_b["connection_type"].casefold() == "direct"
+                      and ping_a["status"] == "PASS" and ping_b["status"] == "PASS")
+            return {"status": "PASS" if passed else "FAIL",
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "path_a": path_a, "path_b": path_b, "ping_a": ping_a, "ping_b": ping_b,
+                    "profiles_reused": True}
+        time.sleep(0.5)
+    return {"status": "TIMEOUT", "elapsed_ms": round((time.monotonic() - started) * 1000),
+            "authenticated_connection_observed": False}
+
+
+def wan_v3_attempt(args: argparse.Namespace, local: ResearchHarness, remote: SSHProfileAgent,
+                   scratch: Path, attempt: int, inviter_remote: bool) -> dict[str, Any]:
+    local_profile = f"wan-v3-{attempt:02d}-arch"
+    remote_profile = f"wan-v3-{attempt:02d}-vm"
+    initiator_agent = remote if inviter_remote else local
+    responder_agent = local if inviter_remote else remote
+    initiator_profile = remote_profile if inviter_remote else local_profile
+    responder_profile = local_profile if inviter_remote else remote_profile
+    started = time.monotonic()
+    clean_local = clean_remote = True
+    try:
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="remote_core_start")
+        previous_local = profile_state_summary(local.config_root, local_profile)
+        if (previous_local["profile_directory_present"] or previous_local["identity_file_present"]
+                or previous_local["registry_file_valid"]):
+            raise HarnessError("WAN v3 Cold profile already contains identity or registry state",
+                               "cold_genesis_state_not_clean")
+        remote.ensure_udp_port_available(args.remote_listener_port)
+        remote.start_core(remote_profile, quic_port=args.remote_listener_port)
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="remote_core_readiness")
+        remote_status = remote.wait_ready(remote_profile, timeout=2 * remote.timeout + 2)
+        remote_config = verify_startup_config(
+            remote_status, "disabled", relay_mode="disabled", hole_punch_enabled=False,
+            expected_quic_port=args.remote_listener_port, required_transports=("quic",),
+        )
+        remote_id = peer_id(remote_status)
+        if not remote_id:
+            raise HarnessError("WAN v3 remote Core did not expose its temporary Peer ID", "identity_check_failed")
+
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="local_core_start")
+        local.start_core(local_profile, mode="wan", disable_hole_punch=True, relay_diagnostic=False,
+                         extra_options=[])
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="local_core_readiness")
+        local_status = local.wait_ready(local_profile, timeout=45)
+        local_config = verify_startup_config(local_status, "disabled", relay_mode="disabled",
+                                             hole_punch_enabled=False)
+        local_id = peer_id(local_status)
+        if not local_id or local_id == remote_id:
+            raise HarnessError("WAN v3 profiles did not create independent identities", "identity_check_failed")
+
+        local.emit(f"wan-v3.attempt-{attempt}.readiness", "PASS", started,
+                   local_config=local_config, remote_config=remote_config,
+                   temporary_profiles=True, invite_direction="vm-to-arch" if inviter_remote else "arch-to-vm",
+                   expected_remote_host_verified=True, remote_listener_transport="quic-v1",
+                   external_stun="disabled", port_mapping="disabled", relay="disabled",
+                   coordinator="none", full_peer_ids_redacted=True)
+        pair = WANPairCLI({local_profile: (local, local_profile), remote_profile: (remote, remote_profile)})
+
+        responder_id = local_id if inviter_remote else remote_id
+        invite_local = scratch / f"wan-v3-{attempt:02d}.invite"
+        accept_local = scratch / f"wan-v3-{attempt:02d}.accept"
+        invite_remote = remote.root + f"/wan-v3-{attempt:02d}.invite"
+        accept_remote = remote.root + f"/wan-v3-{attempt:02d}.accept"
+        invite_path = invite_remote if inviter_remote else str(invite_local)
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="invite_create")
+        created = initiator_agent.cli(initiator_profile,
+                                      ["invite", "create", "v3", responder_id, "--output", invite_path],
+                                      timeout=30)
+        invite_session = field(field(created, "data", {}), "session", {}) or {}
+        session_id = str(field(invite_session, "id", ""))
+        if not session_id:
+            raise HarnessError("WAN v3 Invite creation returned no session identifier", "v3_session_missing")
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="invite_transfer")
+        invite_meta = wan_v3_exchange_token(local, remote, source_remote=inviter_remote,
+                                            destination_remote=not inviter_remote, local_path=invite_local,
+                                            remote_path=invite_remote, transfer_dir=scratch,
+                                            prefix="prnlconnect://session/v3/invite/")
+        invite_candidates = token_candidate_summary(invite_local)
+        invite_input = str(invite_local) if not inviter_remote else invite_remote
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="invite_import",
+                   operation="invite.import", ipc_readiness_confirmed=responder_profile in responder_agent.ready_profiles,
+                   cli_timeout_ms=20_000, input_mode="file", input_path_shell_quoted=True,
+                   invite_bytes=invite_meta["bytes"], invite_size_limit_bytes=MAX_INVITE_BYTES,
+                   invite_size_within_limit=invite_meta["bytes"] <= MAX_INVITE_BYTES,
+                   invite_sha256=invite_meta["sha256"], invite_uri_and_content_redacted=True)
+        imported = responder_agent.cli(responder_profile, ["invite", "import", "v3", "--input", invite_input],
+                                       timeout=20)
+        responder_view = v3_session(pair, responder_profile, session_id)
+        if field(responder_view, "action_required", "") != "explicitly_accept_or_cancel":
+            raise HarnessError("WAN v3 Invite import did not require explicit responder consent",
+                               "v3_import_state_invalid")
+        if args.diagnostic_stage == "invite-import":
+            responder_session = field(responder_view, "session", {}) or {}
+            imported_session = field(field(imported, "data", {}), "session", {}) or {}
+            imported_id_matches = not field(imported_session, "id", "") or field(imported_session, "id", "") == session_id
+            if not imported_id_matches:
+                raise HarnessError("remote Invite import returned a different local session ID",
+                                   "v3_session_mismatch")
+            local.emit(f"wan-v3.attempt-{attempt}.invite-import-diagnostic", "PASS", started,
+                       operation="invite.import", structured_cli_response=True,
+                       imported_session_matches=True,
+                       explicit_responder_consent_required=True,
+                       responder_candidate_count=max(0, min(32, int(field(responder_session, "candidate_count", 0) or 0))),
+                       invite_bytes=invite_meta["bytes"], invite_sha256=invite_meta["sha256"],
+                       invite_candidate_count=invite_candidates["candidate_count"],
+                       external_stun="disabled", relay="disabled", coordinator="none",
+                       connection_created_by_diagnostic=False,
+                       invite_uri_and_peer_ids_redacted=True)
+            return {"status": "PASS", "application": "SKIPPED", "diagnostic_stage": "invite-import"}
+        accept_path = accept_remote if not inviter_remote else str(accept_local)
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="accept_create")
+        accepted = responder_agent.cli(responder_profile,
+                                       ["invite", "accept", "v3", session_id, "--output", accept_path],
+                                       timeout=30)
+        accepted_view = field(field(accepted, "data", {}), "session", {}) or {}
+        if field(accepted_view, "id", "") != session_id:
+            raise HarnessError("WAN v3 Accept was not bound to the accepted session", "v3_session_mismatch")
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="accept_transfer")
+        accept_meta = wan_v3_exchange_token(local, remote, source_remote=not inviter_remote,
+                                            destination_remote=inviter_remote, local_path=accept_local,
+                                            remote_path=accept_remote, transfer_dir=scratch,
+                                            prefix="prnlconnect://session/v3/accept/")
+        accept_input = str(accept_local) if inviter_remote else accept_remote
+        connectivity_started = time.monotonic()
+        local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="accept_import_and_connectivity")
+        initiator_agent.cli(initiator_profile, ["invite", "import-accept", "v3", "--input", accept_input],
+                            timeout=30)
+        session_profile = initiator_profile
+        local_status, remote_status, session = wait_v3_connectivity(
+            pair, local_profile, remote_profile, local_id, remote_id, session_profile, session_id,
+            timeout=args.connect_timeout)
+        responder_view = v3_session(pair, responder_profile, session_id)
+        path_a, path_b = active_path(local_status, remote_id), active_path(remote_status, local_id)
+        actual_dialer = infer_connection_dialer(path_a, path_b)
+        proof_complete = (field(session, "proof_state", "") == "completed"
+                          and field(session, "session_outcome", "") == "authenticated")
+        control_ok = (has_control_record(local_status, remote_id)
+                      and has_control_record(remote_status, local_id))
+        ping_a = wan_v3_ping(pair, local_profile, remote_id)
+        ping_b = wan_v3_ping(pair, remote_profile, local_id)
+        chat_a = wan_v3_chat_one(pair, local_profile, remote_profile, local_id, remote_id, attempt, "arch-to-vm")
+        chat_b = wan_v3_chat_one(pair, remote_profile, local_profile, remote_id, local_id, attempt, "vm-to-arch")
+        recovery = None
+        if args.recovery and attempt == 1:
+            local.emit(f"wan-v3.attempt-{attempt}.progress", "STARTED", time.monotonic(), phase="recovery")
+            recovery = wan_v3_recovery(pair, local_profile, remote_profile, local_id, remote_id,
+                                       min(args.connect_timeout, 75))
+
+        direct_both = (path_a["connection_type"].casefold() == "direct"
+                       and path_b["connection_type"].casefold() == "direct")
+        passed = (proof_complete and control_ok and direct_both
+                  and ping_a["status"] == "PASS" and ping_b["status"] == "PASS"
+                  and chat_a["status"] == "PASS" and chat_b["status"] == "PASS"
+                  and (recovery is None or recovery["status"] == "PASS"))
+        elapsed = round((time.monotonic() - connectivity_started) * 1000)
+        local.emit(f"wan-v3.attempt-{attempt}.result", "PASS" if passed else "FAIL", started,
+                   authenticated_expected_peers=True, full_peer_ids_compared=True,
+                   transport_authenticated=bool(field(session, "transport_authenticated", False)),
+                   proof_state=str(field(session, "proof_state", "unknown")),
+                   session_outcome=str(field(session, "session_outcome", "unknown")),
+                   responder_state=str(field(responder_view, "session_state", "unknown")),
+                   responder_proof_state=str(field(responder_view, "proof_state", "unknown")),
+                   responder_candidate_count=max(0, min(32, int(field(responder_view, "candidate_count", 0) or 0))),
+                   direct_path_a=path_a, direct_path_b=path_b,
+                   initial_network_dialer=actual_dialer, invite_initiator="vm" if inviter_remote else "arch",
+                   invite_candidate_count=invite_candidates["candidate_count"],
+                   invite_candidate_sources=invite_candidates["candidate_sources"],
+                   invite_candidate_transports=invite_candidates["candidate_transports"],
+                   invite_candidate_families=invite_candidates["candidate_families"],
+                   invite_bytes=invite_meta["bytes"], invite_sha256=invite_meta["sha256"],
+                   accept_bytes=accept_meta["bytes"], accept_sha256=accept_meta["sha256"],
+                   direct_both=direct_both, control_both_directions=control_ok, ping_a=ping_a, ping_b=ping_b,
+                   chat_a=chat_a, chat_b=chat_b, recovery=recovery,
+                   connectivity_duration_ms=elapsed, external_stun="disabled",
+                   coordinator="none", relay="disabled", host_address_redacted=True)
+        result = {"status": "PASS" if passed else "FAIL", "application": "PASS" if passed else "FAIL",
+                  "transport_a": path_a["transport"], "transport_b": path_b["transport"],
+                  "proof_complete": proof_complete, "actual_dialer": actual_dialer, "recovery": recovery}
+        return result
+    finally:
+        clean_local = local.stop_core(local_profile)
+        clean_remote = remote.stop_core(remote_profile)
+        local.emit(f"wan-v3.attempt-{attempt}.cleanup", "PASS" if clean_local and clean_remote else "FAIL",
+                   started, arch_core_stopped=clean_local, pornaul_vm_core_stopped=clean_remote,
+                   temporary_profiles_only=True)
+        if not (clean_local and clean_remote):
+            raise HarnessError("one or more WAN v3 test Cores did not stop cleanly", "cleanup_failed")
+
+
+def wan_v3_mode(args: argparse.Namespace) -> int:
+    if args.attempts < 1 or args.attempts > MAX_WAN_V3_ATTEMPTS:
+        raise HarnessError(f"WAN v3 attempts must be between 1 and {MAX_WAN_V3_ATTEMPTS}", "attempt_limit")
+    try:
+        remote_address = ipaddress.ip_address(args.remote_host)
+    except ValueError as exc:
+        raise HarnessError("WAN v3 remote host must be the explicitly authorized IPv4 address",
+                           "remote_host_invalid") from exc
+    if remote_address.version != 4 or not remote_address.is_global:
+        raise HarnessError("WAN v3 target must be a public IPv4 address supplied for the authorized VM",
+                           "remote_host_invalid")
+    if not 1024 <= args.remote_listener_port <= 65535:
+        raise HarnessError("WAN v3 QUIC listener port must be non-privileged", "wan_port_invalid")
+    if args.diagnostic_stage == "invite-import" and (args.attempts != 1 or args.direction != "arch-to-vm"):
+        raise HarnessError("isolated invite-import diagnostic requires one Arch-to-VM attempt",
+                           "diagnostic_run_shape_invalid")
+    local_binary = Path(args.binary).resolve()
+    if not local_binary.is_file():
+        raise HarnessError("local WAN v3 binary is unavailable", "binary_missing")
+    local_metadata = verify_standard_binary_revision(local_binary, args.commit)
+    origin = local_git_origin(REPOSITORY_ROOT)
+    scratch = create_task_temp("prnl-wan-v3-incident-")
+    local = ResearchHarness(local_binary, scratch / "config", Path(args.results).resolve())
+    run_id = secrets.token_hex(12)
+    remote = SSHProfileAgent(args.ssh_alias, args.ssh_user, args.ssh_port, Path(args.ssh_key), "",
+                             local_binary, use_ssh_config_alias=True)
+    outcomes: list[dict[str, Any]] = []
+    started = time.monotonic()
+    try:
+        remote.verify_alias_target(args.remote_host, "prnl-research", args.ssh_port)
+        preflight = remote.build_from_git(origin, args.remote_ref, args.remote_checkpoint, run_id)
+        local.emit("wan-v3.environment", "PASS", started,
+                   experiment_stage=args.diagnostic_stage,
+                   local_binary_sha256=hashlib.sha256(local_binary.read_bytes()).hexdigest(),
+                   local_revision=local_metadata["revision"], local_vcs_modified=False,
+                   remote_binary_sha256=preflight["binary_sha256"],
+                   remote_revision=preflight["checkpoint"], remote_vcs_modified=preflight["vcs_modified"],
+                   remote_build_action=preflight["build_action"], remote_go_version=preflight["go_version"],
+                   remote_cache_reused=preflight["cache_reused"],
+                   source_commit=args.commit, source_state=args.source_state,
+                   remote_ref_kind="branch-or-tag", remote_target_verified=True,
+                   remote_account_verified=True,
+                   external_stun="disabled", port_mapping="disabled", relay="disabled", coordinator="none",
+                   max_attempts=args.attempts, fixed_remote_listener_port=args.remote_listener_port,
+                   peer_ids_and_addresses_redacted=True, windows_runtime="NOT_RUN")
+        if args.direction == "both":
+            directions = [False, True]
+        else:
+            directions = [args.direction == "vm-to-arch"] * args.attempts
+        stop_after_setup_failure = False
+        setup_failure_codes = {"remote_user_mismatch", "remote_architecture", "remote_disk_low", "remote_memory_low",
+                               "binary_transfer_failed", "binary_hash_mismatch", "wan_listener_port_occupied",
+                               "peer_connectivity_timeout", "wan_v3_path_not_confirmed", "transport_start_incomplete",
+                               "ssh_or_remote_command_failed"}
+        for index in range(1, args.attempts + 1):
+            if stop_after_setup_failure:
+                local.emit(f"wan-v3.attempt-{index}.result", "NOT_RUN", time.monotonic(),
+                           reason="previous attempt failed before an authenticated peer path was established")
+                outcomes.append({"status": "NOT_RUN", "application": "SKIPPED"})
+                continue
+            try:
+                result = wan_v3_attempt(args, local, remote, scratch, index, directions[index - 1])
+                outcomes.append(result)
+            except HarnessError as exc:
+                status = "INCONCLUSIVE" if exc.code in setup_failure_codes else (
+                    "TIMEOUT" if "timeout" in exc.code else "FAIL")
+                local.emit(f"wan-v3.attempt-{index}.result", status, time.monotonic(),
+                           reason_code=exc.code, failure_facts=exc.diagnostic or safe_error(exc.code, str(exc)),
+                           failed_operation=exc.operation or "unknown",
+                           application_status="SKIPPED")
+                outcomes.append({"status": status, "application": "SKIPPED", "reason_code": exc.code})
+                stop_after_setup_failure = exc.code in setup_failure_codes
+        all_pass = bool(outcomes) and all(item.get("status") == "PASS" for item in outcomes)
+        summary_stage = "wan-v3-cli-import.summary" if args.diagnostic_stage == "invite-import" else "wan-v3.summary"
+        local.emit(summary_stage, "PASS" if all_pass else "INCONCLUSIVE", time.monotonic(),
+                   experiment_stage=args.diagnostic_stage,
+                   planned_attempts=args.attempts, executed_attempts=sum(item.get("status") != "NOT_RUN" for item in outcomes),
+                   passed=sum(item.get("status") == "PASS" for item in outcomes),
+                   failed=sum(item.get("status") == "FAIL" for item in outcomes),
+                   inconclusive=sum(item.get("status") == "INCONCLUSIVE" for item in outcomes),
+                   timed_out=sum(item.get("status") == "TIMEOUT" for item in outcomes),
+                   not_run=sum(item.get("status") == "NOT_RUN" for item in outcomes))
+        return 0 if all_pass else 1
+    finally:
+        clean_remote = remote.cleanup_root()
+        local.emit("wan-v3.cleanup", "PASS" if clean_remote else "FAIL", time.monotonic(),
+                   remote_temporary_run_directory_removed=clean_remote,
+                   persistent_remote_repository_preserved=True,
+                   persistent_remote_builds_and_caches_preserved=True,
+                   local_task_directory_owned=True)
+        if not getattr(args, "keep", False):
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="mode", required=True)
@@ -3021,6 +3764,26 @@ def main() -> int:
     wan.add_argument("--connect-timeout", type=float, default=90.0)
     wan.add_argument("--keep", action="store_true")
     wan.set_defaults(func=wan_mode)
+    wan_v3 = subs.add_parser("wan-v3", help="bounded authenticated Interactive Invite v3 incident validation")
+    wan_v3.add_argument("--binary", required=True, help="local Linux pornaul binary for the Arch test profile")
+    wan_v3.add_argument("--results", required=True)
+    wan_v3.add_argument("--commit", required=True)
+    wan_v3.add_argument("--source-state", default="working-tree-with-local-changes")
+    wan_v3.add_argument("--remote-checkpoint", required=True, help="full commit SHA to build natively on the VM")
+    wan_v3.add_argument("--remote-ref", required=True, help="origin branch or tag containing the checkpoint")
+    wan_v3.add_argument("--ssh-alias", required=True)
+    wan_v3.add_argument("--ssh-user", required=True)
+    wan_v3.add_argument("--ssh-port", required=True, type=int)
+    wan_v3.add_argument("--ssh-key", required=True, help="the explicitly authorized restricted-account key")
+    wan_v3.add_argument("--remote-host", required=True, help="the authorized VM address, checked against ssh -G")
+    wan_v3.add_argument("--remote-listener-port", type=int, default=WAN_V3_QUIC_PORT)
+    wan_v3.add_argument("--attempts", type=int, default=2)
+    wan_v3.add_argument("--direction", choices=("both", "arch-to-vm", "vm-to-arch"), default="both")
+    wan_v3.add_argument("--diagnostic-stage", choices=("full", "invite-import"), default="full")
+    wan_v3.add_argument("--connect-timeout", type=float, default=90.0)
+    wan_v3.add_argument("--recovery", action="store_true", help="run one bounded task-owned Recovery check")
+    wan_v3.add_argument("--keep", action="store_true")
+    wan_v3.set_defaults(func=wan_v3_mode)
     stream = subs.add_parser("wan-stream", help="one bounded WAN test-agent run for test-only bulk streaming")
     stream.add_argument("--test-binary", required=True, help="Linux test binary containing TestThroughputWANAgent")
     stream.add_argument("--results", required=True)
@@ -3052,6 +3815,8 @@ def main() -> int:
         parser.error("run-id must contain 8..64 ASCII letters, digits, '_' or '-'")
     if args.mode == "windows-gateway-profile" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
+    if args.mode == "wan-v3" and (args.connect_timeout < 10 or args.connect_timeout > 120):
+        parser.error("connect-timeout must be 10..120 seconds")
     try:
         return args.func(args)
     except HarnessError as exc:

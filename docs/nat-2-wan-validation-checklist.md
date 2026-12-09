@@ -1,6 +1,8 @@
-# NAT.2 Manual WAN Validation Checklist
+# NAT.2 WAN Validation Checklist
 
-Status: prepared only. No WAN, SSH, external probe, or physical Windows runtime was run by the development agent. Run this checklist manually only with the participants' explicit consent. It is not a release checklist.
+Status: originally prepared for manual use. A later bounded automated incident attempt is recorded in [`docs/nat-2-wan-incident.md`](nat-2-wan-incident.md). Use this checklist manually or through the approved harness only after explicit per-task authorization. It is not a release checklist.
+
+For authorized repeat tests on Pornaul Ubuntu, use Git to fetch and checkout each exact checkpoint in the restricted account's persistent research repository, then build there. Do not send binaries through SSH. A build cache entry is keyed by full commit SHA and is reused only after embedded revision, `vcs.modified=false`, and SHA-256 checks; each run still receives a fresh isolated profile directory. Operate the headless Cores with ordinary Automation CLI commands from the Arch shell and over SSH; do not hide a failing command behind another harness layer. Workflow details are in [`docs/automated-test-infrastructure-v0.5.16.1.md`](automated-test-infrastructure-v0.5.16.1.md#git-native-remote-linux-builds).
 
 ## Prepared binaries
 

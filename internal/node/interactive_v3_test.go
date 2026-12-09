@@ -359,6 +359,86 @@ func TestInteractiveV3ImportConsentConnectionAndOnlineProof(t *testing.T) {
 	}
 }
 
+func TestInteractiveV3ResponderAcceptsProofAfterNoCandidateChecks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+
+	stateA, _, err := a.localInteractiveCandidateStateV3(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateA.Candidates = []invite.InteractiveCandidateV3{}
+	inviteValue, err := invite.NewInteractiveInviteV3(keyA, idB.String(), stateA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err := invite.FormatInteractiveInviteV3URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := b.ImportInteractiveInviteV3(inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV3(ctx, imported.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptValue, err := invite.ParseInteractiveAcceptV3URI(acceptURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		b.interactiveMu.Lock()
+		defer b.interactiveMu.Unlock()
+		entry := b.interactiveSessions[imported.ID]
+		return entry != nil && entry.v3 != nil && !entry.v3.checksRunning
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.interactiveSession(imported.ID); got.State != "waiting for initiator connection" || got.Attempts != 0 {
+		t.Fatalf("responder did not preserve the accepted no-candidate session without dialing: %+v", got)
+	}
+
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: idB, Addrs: b.host.Addrs()}); err != nil {
+		t.Fatalf("establish authenticated Direct connection after the no-candidate result: %v", err)
+	}
+	request, err := invite.NewInteractiveSessionProofRequestV3(keyA, inviteValue, acceptValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := invite.MarshalInteractiveProofRequestV3(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := a.host.NewStream(ctx, idB, invite.InteractiveSessionV3ProtocolID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err := writeV3Frame(stream, frame, invite.InteractiveSessionV3ProofFrame); err != nil {
+		t.Fatal(err)
+	}
+	responseFrame, err := readV3Frame(stream, invite.InteractiveSessionV3ProofFrame)
+	if err != nil {
+		t.Fatalf("read proof response after authenticated connection: state=%+v err=%v", b.interactiveSession(imported.ID), err)
+	}
+	response, err := invite.ParseInteractiveProofResponseV3(responseFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := invite.VerifyInteractiveSessionProofResponseV3(response, request, idB); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.interactiveSession(imported.ID).State; got != "proof response sent · peer receipt unknown" {
+		t.Fatalf("responder did not retain the accepted v3 session for proof: state=%q", got)
+	}
+}
+
 func TestInteractiveV3CandidateUpdateSendWithoutExistingPathDoesNotDial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

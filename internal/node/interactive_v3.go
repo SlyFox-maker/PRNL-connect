@@ -982,7 +982,15 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 	}
 	direct, relayed := n.interactiveV3AddressesForSession(sessionID, remote, target)
 	if len(direct)+len(relayed) == 0 {
-		n.finishV3(sessionID, "unreachable", errors.New("the accepted v3 session contains no usable candidates"))
+		n.interactiveMu.Lock()
+		entry := n.interactiveSessions[sessionID]
+		waitForInitiator := entry != nil && entry.view.Direction == "responder"
+		n.interactiveMu.Unlock()
+		state := "unreachable"
+		if waitForInitiator {
+			state = "waiting for initiator connection"
+		}
+		n.finishV3(sessionID, state, errors.New("the accepted v3 session contains no usable candidates"))
 		return
 	}
 	var lastErr error

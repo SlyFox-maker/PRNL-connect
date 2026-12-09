@@ -1,8 +1,8 @@
 # Roadmap
 
-## Current step — NAT.2 manual WAN validation preparation
+## Current step — NAT.2 WAN incident investigation
 
-Preparation is complete from accepted NAT.2.5 `af998a3ae746a52455383b0145fa5f21176b4b2f`. Standard Linux/Windows binaries for this revision and Freeze R2 comparison builds are staged as ignored local artifacts and checksummed in the [manual WAN checklist](docs/nat-2-wan-validation-checklist.md). The lab binary remains separate. No WAN, SSH, or external probes were run; the user will conduct field tests manually. Backward Connectivity Compatibility is mandatory at future major connectivity checkpoints. NAT.3, merge, push, and release have not started.
+The review confirmed and minimally fixed a legacy Interactive Invite v3 responder-state defect: an accepted responder with no usable Invite candidates became terminal before a later authenticated initiator connection could deliver session proof. The same branch exists in Freeze R2 and pre-NAT.2, so this is not a demonstrated NAT.2 regression. Targeted Go, Race, vet, and local v3 checks passed. The first bounded WAN harness attempt reached remote `invite.import` but returned an SSH command failure without structured CLI output; no authenticated WAN result was obtained. The harness is being changed to native Git-based remote builds and safe CLI/SSH diagnostics; an isolated import check must pass before the full v3 rerun. Ping/Peer Registry observations remain unconfirmed without full incident Peer IDs. Evidence and limits are in [`docs/nat-2-wan-incident.md`](docs/nat-2-wan-incident.md). NAT.3, merge, and release have not started. Publication is authorized only for the corrective feature branch after its checkpoint is committed.
 
 ## Current local implementation checkpoint — NAT.2.5
 
@@ -10,7 +10,7 @@ NAT.2.5 integration validation is complete locally on `feature/nat-2-5-integrati
 
 ## Permanent Connectivity validation policy
 
-Connectivity Core, NAT traversal, transport-selection, Recovery, and Genesis changes follow the [Laboratory-First Connectivity Validation workflow](docs/laboratory-first-validation-workflow.md). Small implementation checkpoints receive focused tests and relevant isolated-lab coverage; major NAT checkpoints receive an expanded matrix and platform gates. Real-world field validation remains separately authorized. This policy records how approved work is validated and does not itself authorize a new implementation or experiment.
+Connectivity Core, NAT traversal, transport-selection, Recovery, and Genesis changes follow the [Laboratory-First Connectivity Validation workflow](docs/laboratory-first-validation-workflow.md). Small implementation checkpoints receive focused tests and relevant isolated-lab coverage; major NAT checkpoints receive an expanded matrix and platform gates. When a specific task authorizes WAN work and supplies restricted access instructions, Codex may run the approved harness scenarios autonomously after validating the exact target and account. This policy does not itself authorize a new experiment.
 
 ## Previous research checkpoint: Alternative Connectivity and Transport Research
 
