@@ -3,7 +3,7 @@
 **Context checkpoint date:** 2026-12-09 (America/Mexico_City)
 **Canonical branch:** `main`
 **Current production-code checkpoint:** `235e48ae091736a77d6748156c6f17803ef088c6`
-**State:** NAT.2 integrated; ready for a separately authorized NAT.3 stage. NAT.3 has not started. This engineering checkpoint is not a public production release.
+**State:** NAT.2 integrated; NAT.3 architecture audit and first plan checkpoint are complete on `feature/nat-3-distributed-coordination`, based on `0d21391ba2c00d25a50f4ba86e138ee39c2e2478`. Wire format and coordinator consent design await review. No NAT.3 production implementation has started. This engineering checkpoint is not a public production release.
 
 This file is the compact handoff for future work. Detailed evidence remains in the linked stage reports; where a short summary and a report differ in scope or certainty, the report's explicit evidence boundary governs.
 
@@ -119,9 +119,9 @@ The research ref `research/advanced-adaptive-nat-traversal` remains preserved at
 - Compare stable generations under identical topologies and label PASS/FAIL/TIMEOUT/INCONCLUSIVE/UNSUPPORTED/NOT_RUN correctly. Do not treat setup/resource failure as network failure or infer real-hardware NAT behavior from an approximate virtual model.
 - Preserve consent, auth, candidate validation, privacy, rate, deadline, and resource limits.
 
-### NAT.3 direction (not started)
+### NAT.3 — Distributed Coordination & Peer-Assisted Genesis
 
-Explore selecting among multiple explicitly permitted alternative peers as potential entry points/coordinators that can help connect to a target using one Invite. A concrete wire format, trust rules, consent UX, freshness model, replay handling, fan-out, limits, and compatibility contract have **not** been approved. Do not infer or implement these details from this context note.
+The first architecture checkpoint is complete; implementation is waiting for approval of the wire-format and authorization choices in [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md). The recommended direction is a separate v4 Invite/Accept and versioned coordination protocol, preserving v1/v3 unchanged, with explicitly opted-in coordinators, named-invitee scoped grants, bounded sequential failover, and reuse of current Host/Recovery/candidate/evidence owners. No protocol change or production implementation has been made. The NAT.2 mixed-version 3/4 result and legacy Freeze R2 responder race remain assigned to NAT.8.2.
 
 ### Later Connectivity and Lab work
 

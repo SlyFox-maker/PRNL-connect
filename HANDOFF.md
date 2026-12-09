@@ -27,7 +27,7 @@ The tests ran serially under the documented resource limits. The code checkpoint
 
 ## Next work
 
-NAT.3 is ready for a separately authorized stage but has **not** started. Its accepted research direction is to use multiple permitted alternative peers as potential entry points/coordinators to reach a target peer through one Invite; its wire format is undecided. Do not infer protocol details from this roadmap note.
+NAT.3's first architecture checkpoint is complete in the dedicated `feature/nat-3-distributed-coordination` worktree. No production implementation or wire-format change has started. The plan recommends a separate v4 Invite/Accept and coordination protocol with explicit coordinator opt-in and scoped grants; these choices await user review. See [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md). The next action is to review/approve the format and consent decisions before implementation.
 
 NAT.8.2 must include the transferred mixed-version failure and legacy Freeze R2 responder-state race, plus the accepted grand-challenge matrix. See [`docs/roadmap.md`](docs/roadmap.md) and [`docs/nat-2-wan-incident.md`](docs/nat-2-wan-incident.md).
 

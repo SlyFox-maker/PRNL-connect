@@ -65,4 +65,10 @@ This verifies the local coordination flow only. It does not demonstrate traversa
 
 ## Limitations
 
-The local three-node integration test validates message authentication, candidate exchange, scheduling, and direct QUIC connection on loopback. It does not prove operation through real NAT/CGNAT, restrictive filtering, endpoint-dependent mappings, or a WAN. Both endpoints still require a usable control path to a coordinator, and an endpoint must have a current usable candidate. If no connected peer reaches both endpoints, this protocol cannot bootstrap itself. External testing remains scheduled for v0.5.10.
+The local three-node integration test validates message authentication, candidate exchange, scheduling, and direct QUIC connection on loopback. It does not prove operation through real NAT/CGNAT, restrictive filtering, endpoint-dependent mappings, or a WAN. Both endpoints still require a usable control path to a coordinator, and an endpoint must have a current usable candidate. If no connected peer reaches both endpoints, this protocol cannot bootstrap itself.
+
+## NAT.3 architecture checkpoint
+
+The current v1 protocol remains unchanged. Its strict decoder and signed message contract are not extension points for adding Invite entry points. The NAT.3 audit found that v3 Invite checks do not invoke coordination, and Recovery can only coordinate through currently connected peers. The v1 coordinator also needs an authenticated path to the target before it can obtain the target's signed offer.
+
+The proposed design is a separate, explicitly selected v4 Invite and a separately versioned coordination protocol. It would reuse the existing Host, candidate manager, shared sockets, Recovery owner, admission, and evidence, while requiring coordinator opt-in and a scoped signed grant. No implementation or wire format has been approved. See [NAT.3 Distributed Coordination plan](nat-3-distributed-coordination-plan.md) for the audited gaps, compatibility analysis, state machine, limits, and A–L validation plan.
