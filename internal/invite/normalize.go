@@ -50,6 +50,8 @@ func NormalizeInvitationText(raw string) (string, error) {
 		normalized = normalizeSessionURI(raw, interactiveV2URIPath, "invite", "accept", "candidate-update")
 	case strings.HasPrefix(raw, InteractiveSessionV3URIPath):
 		normalized = normalizeSessionURI(raw, InteractiveSessionV3URIPath, "invite", "accept", "candidate-update")
+	case strings.HasPrefix(raw, InteractiveSessionV4URIPath):
+		normalized = normalizeSessionURI(raw, InteractiveSessionV4URIPath, "invite", "accept")
 	default:
 		return "", errors.New("input is not a supported PRNL invitation URI")
 	}
