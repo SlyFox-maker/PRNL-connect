@@ -18,6 +18,14 @@ The negative-control route lookup verified `NO_ROUTE`; the Core session itself t
 
 The full evidence and the standard-runtime incident disclosure are in [`docs/lab-3-2-core-integration.md`](../docs/lab-3-2-core-integration.md). The older LAB.3.1 report preserves its historical findings and six external-provider invocation disclosure.
 
+## Mandatory next research gate: asymmetric cold genesis (LAB.3.3)
+
+Before NAT.2 implementation or a Connectivity Core connectivity-policy change, the roadmap requires isolated, paired A→B and B→A cold-genesis experiments between independent NATs. The target is a genuine packet-path asymmetry: A→B fails to establish an authenticated connection while B→A establishes authenticated Direct. Do not use ConnectionGater or peer-specific dial denial to manufacture this result.
+
+Run cold pairs with task-owned NAT/conntrack state, temporary profiles and identities, peer history, and session state reset between directions. Keep warm-state pairs separate and intentionally preserve those states. Use multiple deterministic seeds, independent repetitions, packet-level evidence, and reduction to the smallest reproducing set of network conditions. Investigate mapping/filtering, stateful firewall rules, nested NAT and CGNAT, port allocation and mapping lifetime, IPv4/IPv6, TCP/UDP, shared sockets, QUIC handshake timing, interface changes, and Invite timing. Include the field-derived cases: reverse-direction success, repeat Invite, Recovery after participant restart, introduction through a third peer, delayed Direct path, network/endpoint change, and cold Genesis without coordinator or Relay.
+
+Compare Connectivity Core R2, NAT.1, and later separately authorized checkpoints on identical fixtures. Record Direct and Relay outcomes independently, authentication/session proof, connection direction, transport, DCUtR result, elapsed time, failure reason, NAT and packet evidence, and cleanup. If this backend cannot model a required behavior, document the exact capability needed before proposing a separate lab extension. Do not treat a virtual model as equivalent to unknown field equipment. LAB.3.3 is research only; it authorizes no production strategy, security-policy, or backend implementation. Any implementation requires separate stage approval.
+
 ## LAB.3.1 packet calibration
 
 `python3 -B -m lab.cli calibrate` runs nine independent IPv4 UDP packet-vector tests through a bounded lab-only user-space emulator. Verified vectors cover endpoint-independent, address-dependent and address-and-port-dependent mapping; the corresponding three filtering rules; preserved, sequential and seeded-random port selection; 120 ms mapping expiry/reallocation; hairpin delivery and drop; resource bounds; concurrent updates; and worker shutdown. This emulator is a UDP datagram fixture, not a transparent IP NAT, not a Core adapter, and not a production dependency.
