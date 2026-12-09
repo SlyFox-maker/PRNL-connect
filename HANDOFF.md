@@ -1,9 +1,19 @@
 # PRNL CONNECT Handoff
 
-## Current task — Permanent Laboratory-First Validation Workflow (2026-12-08)
+## Current task — NAT.2.1 Adaptive Candidate Evaluation & Ranking (2026-12-08)
+
+- Worktree: `../PRNL Connect-lab123`, branch `feature/nat-2-1-candidate-ranking`, based on `9016afbfabbd8921594d2f70cc9665f7c4d89851`. This checkpoint is local; no merge, push, or release is authorized.
+- Recovery reuses bounded NAT.1 per-peer connectivity evidence. Only a fresh authenticated Direct success matching the target peer, exact candidate endpoint, transport, address family, network generation and active socket generation can improve rank. Existing source priority, retry fairness, candidate retention, backoff, and Relay fallback remain in effect; no retry budget or connectivity policy was expanded.
+- Focused node tests, targeted Race Detector, stale/fresh and generation regressions, Interactive v3 Relay fallback/preservation regressions, and `go vet -p 1 ./internal/node` passed. The detailed test commands and cold-lab comparison are in [`docs/nat-2-1-adaptive-candidate-ranking.md`](docs/nat-2-1-adaptive-candidate-ranking.md).
+- The cold Core lab matrix passed Public↔Public, NAT↔Public, and both one-side-static-forward variants; NAT↔NAT and Single↔Double NAT timed out on baseline and after. The no-route topology had verified kernel `NO_ROUTE`, while Core returned TIMEOUT. One run per topology is not statistical evidence; these clean-profile Invite flows do not exercise Recovery's historical candidate ranking.
+- Warm-state Recovery with multiple candidates is **NOT RUN / unsupported by current lab scenarios**: the NAT runner creates and removes temporary topology/profile roots, `local-v3` stops the Cores, and `existing` mode is read-only and does not restart or induce Recovery. No supported mode emits Recovery dial order and selected-endpoint telemetry. This limitation is now a mandatory NAT.2.5 matrix item.
+- The three-Core coordinator/Relay fixture timed out with the same sanitized failure fingerprint on baseline and after, while LAB.3.2 previously passed. This is recorded as fixture instability with no established NAT.2.1 causality; separate Relay repair is out of scope. Targeted Relay fallback/preservation tests passed.
+- Linux amd64 and Windows amd64 `CGO_ENABLED=0` cross-builds passed; full Go suite and physical Windows runtime were **NOT RUN**. No external probes, WAN, SSH, external STUN, or field tests were run.
+
+## Previous task — Permanent Laboratory-First Validation Workflow (2026-12-08)
 
 - This documentation-only checkpoint defines risk-scaled lab-first validation for future Connectivity Core, NAT traversal, transport selection, Recovery, and Genesis work. Small changes use focused tests and relevant lab scenarios; major NAT checkpoints use an expanded matrix and cross-platform gates.
-- Field testing remains a separately approved gate, using standard `pornaul` / `pornaul.exe`. The workflow does not authorize NAT.2, LAB.4, implementation, WAN tests, merge, push, or release.
+- Field testing remains a separately approved gate, using standard `pornaul` / `pornaul.exe`. The workflow did not authorize stages beyond NAT.2.1, LAB.4, WAN tests, merge, push, or release.
 - Policy details are in [`docs/laboratory-first-validation-workflow.md`](docs/laboratory-first-validation-workflow.md), with concise rules in root [`AGENTS.md`](AGENTS.md), [`lab/AGENTS.md`](lab/AGENTS.md), and [`lab/README.md`](lab/README.md). Roadmap summaries are updated in [`ROADMAP.md`](ROADMAP.md) and [`docs/roadmap.md`](docs/roadmap.md).
 - Validation for this change: documentation checks and the required scoped Graphify workflow only; no Go tests, Core runs, lab experiments, or external network activity are required or started.
 

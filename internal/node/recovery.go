@@ -87,6 +87,8 @@ type recoveryCandidate struct {
 	id            peer.ID
 	info          peer.AddrInfo
 	priority      uint8
+	pathRank      uint8
+	pathRankAt    time.Time
 	lastAttempt   time.Time
 	lastSuccess   time.Time
 	observedAt    time.Time
@@ -94,6 +96,7 @@ type recoveryCandidate struct {
 	lastSeen      time.Time
 	source        string
 	confidence    string
+	directPath    bool
 	relayPath     bool
 }
 
@@ -339,6 +342,11 @@ func (n *Node) recoveryCandidates(now time.Time) []recoveryCandidate {
 		candidates = append(candidates, candidate)
 		candidateIndexes[id] = len(candidates) - 1
 	}
+	for index := range candidates {
+		candidates[index].directPath = hasDirectRecoveryPath(candidates[index].info.Addrs)
+		candidates[index].relayPath = hasRelayPath(candidates[index].info.Addrs)
+	}
+	n.rankRecoveryCandidatesByPeerPath(candidates, now)
 	sortRecoveryCandidates(candidates)
 	return candidates
 }
@@ -356,7 +364,7 @@ func makeRecoveryCandidate(record PeerRecord, id peer.ID, addresses []multiaddr.
 	candidate := recoveryCandidate{
 		id: id, info: peer.AddrInfo{ID: id, Addrs: addresses}, lastAttempt: retry.lastAttemptAt,
 		lastConnected: record.LastConnected, lastSeen: record.LastSeen, source: record.Source,
-		confidence: record.Confidence, relayPath: relayPath,
+		confidence: record.Confidence, directPath: hasDirectRecoveryPath(addresses), relayPath: relayPath,
 	}
 	for _, entry := range record.LastSuccessfulAddresses {
 		age := now.Sub(entry.LastSuccessful)
@@ -388,6 +396,90 @@ func makeRecoveryCandidate(record PeerRecord, id peer.ID, addresses []multiaddr.
 	return candidate
 }
 
+func hasDirectRecoveryPath(addresses []multiaddr.Multiaddr) bool {
+	for _, address := range addresses {
+		if transportFor(address) != "libp2p-relay-v2" && hasSupportedDialTransport(address) {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) rankRecoveryCandidatesByPeerPath(candidates []recoveryCandidate, now time.Time) {
+	if n == nil || n.natProfiler == nil || n.reachability == nil {
+		return
+	}
+	sockets := n.currentSocketGenerations()
+	generation := n.reachability.snapshot(now, sockets).NetworkGeneration
+	for index := range candidates {
+		evidence := n.natProfiler.peerConnectivityFor(candidates[index].id.String())
+		candidates[index].pathRank, candidates[index].pathRankAt = recoveryCandidatePathRank(
+			candidates[index], evidence, now, generation, sockets)
+	}
+}
+
+func recoveryCandidatePathRank(candidate recoveryCandidate, evidence []PeerConnectivityEvidence, now time.Time, networkGeneration uint64, activeSocketGenerations map[string]uint64) (uint8, time.Time) {
+	var bestRank uint8
+	var bestAt time.Time
+	for _, item := range evidence {
+		if item.PeerID != candidate.id.String() || item.EvidenceType != "connection-path" ||
+			!item.AuthenticatedConnection || item.Outcome != "authenticated-connection-success" ||
+			item.ConnectionType != "direct" || peerConnectivityFreshness(item, now, networkGeneration, activeSocketGenerations) != "fresh" {
+			continue
+		}
+		if !recoveryCandidateHasPath(candidate, item) {
+			continue
+		}
+		rank := uint8(1)
+		if item.Direction == "outbound" {
+			rank++
+		}
+		if item.SocketID != "" && item.SocketGeneration != 0 && item.SocketProvenance != "" {
+			rank += 2
+		}
+		if rank > bestRank || rank == bestRank && item.ObservedAt.After(bestAt) {
+			bestRank, bestAt = rank, item.ObservedAt
+		}
+	}
+	return bestRank, bestAt
+}
+
+func recoveryCandidateHasPath(candidate recoveryCandidate, evidence PeerConnectivityEvidence) bool {
+	if evidence.RemoteEndpoint == "" || evidence.AddressFamily == "" || evidence.Transport == "" {
+		return false
+	}
+	remote, err := multiaddr.NewMultiaddr(evidence.RemoteEndpoint)
+	if err != nil || transportFor(remote) == "libp2p-relay-v2" {
+		return false
+	}
+	remote = baseRecoveryAddress(remote)
+	if evidenceAddressFamily(remote) != evidence.AddressFamily || normalizedRecoveryTransport(transportFor(remote)) != normalizedRecoveryTransport(evidence.Transport) {
+		return false
+	}
+	for _, address := range candidate.info.Addrs {
+		if address == nil || transportFor(address) == "libp2p-relay-v2" ||
+			evidenceAddressFamily(address) != evidence.AddressFamily ||
+			normalizedRecoveryTransport(transportFor(address)) != normalizedRecoveryTransport(evidence.Transport) {
+			continue
+		}
+		if baseRecoveryAddress(address).Equal(remote) {
+			return true
+		}
+	}
+	return false
+}
+
+func baseRecoveryAddress(address multiaddr.Multiaddr) multiaddr.Multiaddr {
+	if base, _ := peer.SplitAddr(address); base != nil {
+		return base
+	}
+	return address
+}
+
+func normalizedRecoveryTransport(transport string) string {
+	return strings.TrimPrefix(transport, "libp2p-")
+}
+
 func freshRecoveryEvidence(at, now time.Time, lifetime time.Duration) bool {
 	if at.IsZero() || at.After(now) {
 		return false
@@ -395,10 +487,10 @@ func freshRecoveryEvidence(at, now time.Time, lifetime time.Duration) bool {
 	return now.Sub(at) <= lifetime
 }
 
-// sortRecoveryCandidates favors explicit entry points and fresh authenticated
-// evidence, while rotating peers within each evidence class by their oldest
-// attempt. The latter prevents one fast-failing historical peer from taking
-// every retry turn; old identities remain eligible and are not discarded.
+// sortRecoveryCandidates keeps source confidence and retry fairness ahead of
+// direct-path evidence. Within those boundaries it prefers a direct option and
+// a fresh authenticated path to the exact endpoint. Failed attempts continue
+// to use bounded backoff and rotation; they never remove a candidate.
 func sortRecoveryCandidates(candidates []recoveryCandidate) {
 	sort.Slice(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
@@ -413,6 +505,15 @@ func sortRecoveryCandidates(candidates []recoveryCandidate) {
 				return false
 			}
 			return a.lastAttempt.Before(b.lastAttempt)
+		}
+		if a.directPath != b.directPath {
+			return a.directPath
+		}
+		if a.pathRank != b.pathRank {
+			return a.pathRank > b.pathRank
+		}
+		if !a.pathRankAt.Equal(b.pathRankAt) {
+			return a.pathRankAt.After(b.pathRankAt)
 		}
 		if !a.lastSuccess.Equal(b.lastSuccess) {
 			return a.lastSuccess.After(b.lastSuccess)

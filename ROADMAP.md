@@ -1,16 +1,20 @@
 # Roadmap
 
+## Current local implementation checkpoint — NAT.2.1
+
+Adaptive Recovery candidate ranking is implemented and locally validated on branch `feature/nat-2-1-candidate-ranking`, based on `9016afbfabbd8921594d2f70cc9665f7c4d89851`. It reuses fresh, authenticated, peer-specific Direct-path evidence and preserves existing fairness, backoff, candidate retention and Relay fallback. The cold Core lab checks do not exercise warm Recovery. A mandatory NAT.2.5 matrix now requires baseline/after comparison of multi-candidate Recovery attempt order, selected endpoint, and recovery time. Details and the current Relay-fixture caveat are in [`docs/nat-2-1-adaptive-candidate-ranking.md`](docs/nat-2-1-adaptive-candidate-ranking.md). No later NAT stage is started by this checkpoint.
+
 ## Permanent Connectivity validation policy
 
 Connectivity Core, NAT traversal, transport-selection, Recovery, and Genesis changes follow the [Laboratory-First Connectivity Validation workflow](docs/laboratory-first-validation-workflow.md). Small implementation checkpoints receive focused tests and relevant isolated-lab coverage; major NAT checkpoints receive an expanded matrix and platform gates. Real-world field validation remains separately authorized. This policy records how approved work is validated and does not itself authorize a new implementation or experiment.
 
-## Current checkpoint: Alternative Connectivity and Transport Research
+## Previous research checkpoint: Alternative Connectivity and Transport Research
 
 The documentation-only study is recorded in [Alternative Connectivity and Transport Research](docs/alternative-connectivity-transport-research.md) on branch `research/advanced-adaptive-nat-traversal-r2`, based on Connectivity Core R2 `8780d59f8cd737da7152307c0e711894f0b6b827` and prior adaptive NAT research `14109fe4afa9d63b010c49689547f66dfa63157c`. It compares TCP simultaneous open, ICE/WebRTC, HTTP relays, PCP Proxy, MASQUE, TURN, alternative transports, IPv6, Tor onion services, and peer-assisted relaying.
 
 The report recommends bounded TCP/DCUtR validation first, local-only ICE and TCP-relay experiments, and a single Core-owned transport attempt arbiter. It rejects transport substitution as a NAT bypass and keeps relaying optional, authenticated, consented, and resource-bounded.
 
-No production code or dependencies changed. No WAN, SSH, external probe, port scan, system networking change, profile/identity change, Data Plane change, merge, push, or release was performed. The research checkpoint is documentation only and does not authorize implementation. Stop here pending separate review and scope approval.
+That research checkpoint changed no production code or dependencies and was documentation only. NAT.2.1 is a separately authorized implementation checkpoint on the feature branch named above.
 
 ## Previous checkpoint: Advanced Adaptive NAT Traversal Research
 

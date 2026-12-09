@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,6 +229,115 @@ func TestRecoveryCandidateRankingPrioritizesFreshEvidenceAndRotatesHistory(t *te
 	sortRecoveryCandidates(fair)
 	if fair[0].id.String() != unseenID || fair[1].id.String() != oldestID || fair[2].id.String() != recentID {
 		t.Fatalf("retry fairness order = [%s %s %s], want unattempted then oldest attempt", fair[0].id, fair[1].id, fair[2].id)
+	}
+}
+
+func TestRecoveryPathRankRequiresFreshPeerSpecificAuthenticatedEndpoint(t *testing.T) {
+	target, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	address := multiaddr.StringCast("/ip4/203.0.113.12/udp/51100/quic-v1")
+	candidate := recoveryCandidate{id: target, info: peer.AddrInfo{ID: target, Addrs: []multiaddr.Multiaddr{address}}}
+	evidence := PeerConnectivityEvidence{
+		PeerID: target.String(), EvidenceType: "connection-path", Transport: "quic-v1", AddressFamily: "ipv4",
+		RemoteEndpoint: address.String(), SocketID: "shared-udp-0", SocketGeneration: 4,
+		SocketProvenance: "shared-quic-udp-listener", NetworkGeneration: 7,
+		Source: "libp2p-connection-event", Direction: "outbound", ObservedAt: now.Add(-time.Second),
+		AuthenticatedConnection: true, ConnectionType: "direct", Outcome: "authenticated-connection-success",
+	}
+	sockets := map[string]uint64{"shared-udp-0": 4}
+	if rank, at := recoveryCandidatePathRank(candidate, []PeerConnectivityEvidence{evidence}, now, 7, sockets); rank != 4 || !at.Equal(evidence.ObservedAt) {
+		t.Fatalf("fresh matching outbound path rank = %d at %s, want rank 4 at %s", rank, at, evidence.ObservedAt)
+	}
+
+	cases := []struct {
+		name     string
+		mutate   func(*PeerConnectivityEvidence)
+		gen      uint64
+		sockets  map[string]uint64
+		wantRank uint8
+	}{
+		{name: "different peer", mutate: func(item *PeerConnectivityEvidence) { item.PeerID = other.String() }},
+		{name: "different endpoint", mutate: func(item *PeerConnectivityEvidence) { item.RemoteEndpoint = "/ip4/203.0.113.13/udp/51100/quic-v1" }},
+		{name: "different transport", mutate: func(item *PeerConnectivityEvidence) { item.Transport = "tcp" }},
+		{name: "different family", mutate: func(item *PeerConnectivityEvidence) { item.AddressFamily = "ipv6" }},
+		{name: "unauthenticated", mutate: func(item *PeerConnectivityEvidence) { item.AuthenticatedConnection = false }},
+		{name: "relay path", mutate: func(item *PeerConnectivityEvidence) { item.ConnectionType = "relay" }},
+		{name: "unattributed failed attempt", mutate: func(item *PeerConnectivityEvidence) {
+			item.EvidenceType, item.Outcome, item.RemoteEndpoint = "recovery-attempt", "attempt-failed", ""
+		}},
+		{name: "stale network generation", gen: 8},
+		{name: "stale socket generation", sockets: map[string]uint64{"shared-udp-0": 5}},
+		{name: "expired", mutate: func(item *PeerConnectivityEvidence) {
+			item.ObservedAt = now.Add(-peerConnectivityEvidenceTTL - time.Second)
+		}},
+		{name: "future timestamp", mutate: func(item *PeerConnectivityEvidence) { item.ObservedAt = now.Add(time.Second) }},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			item := evidence
+			if test.mutate != nil {
+				test.mutate(&item)
+			}
+			generation := test.gen
+			if generation == 0 {
+				generation = 7
+			}
+			activeSockets := test.sockets
+			if activeSockets == nil {
+				activeSockets = sockets
+			}
+			if rank, _ := recoveryCandidatePathRank(candidate, []PeerConnectivityEvidence{item}, now, generation, activeSockets); rank != test.wantRank {
+				t.Fatalf("path rank = %d, want %d", rank, test.wantRank)
+			}
+		})
+	}
+	if rank, _ := recoveryCandidatePathRank(candidate, []PeerConnectivityEvidence{{
+		PeerID: target.String(), EvidenceType: "connection-path", Transport: "quic-v1", AddressFamily: "ipv4",
+		RemoteEndpoint: address.String(), NetworkGeneration: 7, ObservedAt: now.Add(-time.Second),
+		AuthenticatedConnection: true, ConnectionType: "direct", Outcome: "authenticated-connection-success", Direction: "inbound",
+	}}, now, 7, sockets); rank != 1 {
+		t.Fatalf("current inbound path without socket provenance rank = %d, want 1", rank)
+	}
+}
+
+func TestRecoveryCandidateRankingUsesFreshPathWithoutBreakingFairnessOrRelayFallback(t *testing.T) {
+	first, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayOnly, err := peer.Decode(registryTestID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	candidates := []recoveryCandidate{
+		{id: second, priority: 2, directPath: true},
+		{id: relayOnly, priority: 2, relayPath: true},
+		{id: first, priority: 2, directPath: true, pathRank: 4, pathRankAt: now},
+	}
+	sortRecoveryCandidates(candidates)
+	if candidates[0].id != first || candidates[1].id != second || candidates[2].id != relayOnly {
+		t.Fatalf("adaptive candidate order = [%s %s %s], want fresh direct evidence, other direct candidate, relay-only fallback", candidates[0].id, candidates[1].id, candidates[2].id)
+	}
+
+	// An earlier attempt remains an input to the existing fair scheduler; a
+	// stronger path score cannot monopolize each retry turn or remove a peer.
+	candidates[0].lastAttempt = now.Add(-time.Minute)
+	candidates[1].lastAttempt = time.Time{}
+	sortRecoveryCandidates(candidates)
+	if len(candidates) != 3 || candidates[0].id != second || !slices.ContainsFunc(candidates, func(candidate recoveryCandidate) bool { return candidate.id == first }) {
+		t.Fatalf("retry fairness discarded or starved an eligible candidate: %+v", candidates)
 	}
 }
 

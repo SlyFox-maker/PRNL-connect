@@ -403,6 +403,21 @@ func (p *natBehaviorProfiler) recordPeerConnectivity(evidence PeerConnectivityEv
 	p.mu.Unlock()
 }
 
+func (p *natBehaviorProfiler) peerConnectivityFor(peerID string) []PeerConnectivityEvidence {
+	if p == nil || peerID == "" {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	result := make([]PeerConnectivityEvidence, 0, maxPeerConnectivityPerPeer)
+	for _, item := range p.peerConnectivity {
+		if item.PeerID == peerID {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
 func (p *natBehaviorProfiler) appendPeerConnectivityLocked(evidence PeerConnectivityEvidence) {
 	peerCount := 0
 	for _, previous := range p.peerConnectivity {
@@ -578,25 +593,9 @@ func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, 
 	}
 	connectivityHistory := make([]PeerConnectivityEvidence, 0, len(peerConnectivity))
 	for _, item := range peerConnectivity {
-		item.Fresh = false
-		item.Freshness = "fresh"
 		item.ExpiresAt = item.ObservedAt.Add(peerConnectivityEvidenceTTL)
-		switch {
-		case item.ObservedAt.IsZero() || item.ObservedAt.After(now):
-			item.Freshness = "invalid-future-timestamp"
-		case now.Sub(item.ObservedAt) > peerConnectivityEvidenceTTL:
-			item.Freshness = "expired"
-		case item.NetworkGeneration != networkGeneration:
-			item.Freshness = "network-generation-stale"
-		case item.SocketID != "" && item.SocketGeneration != 0 && activeSocketGenerations != nil:
-			currentGeneration, exists := activeSocketGenerations[item.SocketID]
-			if !exists || currentGeneration != item.SocketGeneration {
-				item.Freshness = "socket-generation-stale"
-			}
-		}
-		if item.Freshness == "fresh" {
-			item.Fresh = true
-		}
+		item.Freshness = peerConnectivityFreshness(item, now, networkGeneration, activeSocketGenerations)
+		item.Fresh = item.Freshness == "fresh"
 		connectivityHistory = append(connectivityHistory, item)
 		if !item.Fresh || item.EvidenceType != "connection-path" || !item.AuthenticatedConnection || item.Outcome != "authenticated-connection-success" || item.ConnectionType != "direct" {
 			continue
@@ -633,6 +632,23 @@ func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, 
 	}
 	result.CandidateFreshness = buildCandidateFreshness(now, networkGeneration, candidates, interactive, samples)
 	return result
+}
+
+func peerConnectivityFreshness(item PeerConnectivityEvidence, now time.Time, networkGeneration uint64, activeSocketGenerations map[string]uint64) string {
+	switch {
+	case item.ObservedAt.IsZero() || item.ObservedAt.After(now):
+		return "invalid-future-timestamp"
+	case now.Sub(item.ObservedAt) > peerConnectivityEvidenceTTL:
+		return "expired"
+	case item.NetworkGeneration != networkGeneration:
+		return "network-generation-stale"
+	case item.SocketID != "" && item.SocketGeneration != 0 && activeSocketGenerations != nil:
+		currentGeneration, exists := activeSocketGenerations[item.SocketID]
+		if !exists || currentGeneration != item.SocketGeneration {
+			return "socket-generation-stale"
+		}
+	}
+	return "fresh"
 }
 
 type natTransportAccumulator struct {
