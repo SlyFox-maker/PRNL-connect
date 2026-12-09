@@ -77,6 +77,35 @@ func TestExternalSTUNAutomaticFallbackExcludesOptionalAndCustomProviders(t *test
 	}
 }
 
+func TestExternalSTUNProviderOnlyRestrictsCatalogAndHonorsRussianDeny(t *testing.T) {
+	policy := ExternalSTUNPolicy{
+		Mode: "manual", AllowRussian: true,
+		CustomServers: []string{"stun.nextcloud.com:3478", "ru@custom.example:3478"},
+		ProviderOnly:  "stun.cloudflare.com:3478",
+	}
+	for name, providers := range map[string][]externalSTUNProvider{
+		"manual": externalSTUNProviders(policy),
+		"automatic": externalSTUNAutomaticProviders(ExternalSTUNPolicy{
+			Mode: "auto", AllowRussian: policy.AllowRussian, CustomServers: policy.CustomServers, ProviderOnly: policy.ProviderOnly,
+		}),
+	} {
+		if len(providers) != 1 || providers[0].address != "stun.cloudflare.com:3478" {
+			t.Errorf("%s provider-only selection = %+v, want Cloudflare only", name, providers)
+		}
+	}
+	policy.ProviderOnly = "stun.sipnet.net:3478"
+	policy.DenyRussian = true
+	if got := externalSTUNProviders(policy); len(got) != 0 {
+		t.Fatalf("provider-only selection bypassed Russian hard deny: %+v", got)
+	}
+	if got := externalSTUNAutomaticProviders(ExternalSTUNPolicy{Mode: "auto", ProviderOnly: "stun.cloudflare.com:3479"}); len(got) != 0 {
+		t.Fatalf("provider-only endpoint ignored its port: %+v", got)
+	}
+	if _, err := newExternalSTUNState(ExternalSTUNPolicy{Mode: "manual", ProviderOnly: "ru@stun.sipnet.net:3478"}); err == nil {
+		t.Fatal("provider-only endpoint accepted a classification prefix")
+	}
+}
+
 func TestExternalSTUNCatalogContainsReviewedGroupsAndXCALLYRegions(t *testing.T) {
 	catalog := ExternalSTUNProviderCatalog()
 	counts := map[ExternalSTUNProviderGroup]int{}

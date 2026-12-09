@@ -29,6 +29,7 @@ func TestLaboratoryCoreAllowsOnlyConfiguredManualObserver(t *testing.T) {
 		{"8.8.8.9:3479", policy},
 		{"8.8.8.9:3478", ExternalSTUNPolicy{Mode: "auto"}},
 		{"8.8.8.9:3478", ExternalSTUNPolicy{Mode: "manual", CustomServers: []string{"stun.example.net:3478"}}},
+		{"8.8.8.9:3478", ExternalSTUNPolicy{Mode: "manual", ProviderOnly: "stun.cloudflare.com:3478"}},
 	} {
 		if _, err := validateRuntimeSTUNConfig(invalid.provider, invalid.policy); err == nil {
 			t.Errorf("unsafe laboratory provider config accepted: %+v", invalid)

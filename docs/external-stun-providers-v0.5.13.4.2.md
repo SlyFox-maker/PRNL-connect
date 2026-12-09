@@ -8,6 +8,8 @@ PRNL's own listener, AutoNAT, port-mapping observations, Identify, peer-assisted
 
 Automatic fallback is sequential and limited to the `automatic` group. Endpoints whose operator terms are unclear or product-specific are available only on an explicit one-shot `stun external` request in Manual mode (or as user-supplied custom endpoints); they do not silently join Auto fallback. Russian endpoints are always last, disabled unless separately permitted, and blocked by the hard-deny setting regardless of other settings.
 
+The transient `-external-stun-only-provider host:port` startup option filters eligible requests to one catalogued or configured endpoint for that process. It does not persist in profile settings and does not change catalog defaults. Russian hard-deny and allow rules still apply before the filter; an empty option preserves the existing provider-selection behavior.
+
 The shared operation budget is at most eight actual STUN Binding probes, independent of catalog size. The operation has an eight-second overall timeout, a 900 ms per-provider resolution/probe timeout, and a 45-second automatic retry cooldown. Each provider endpoint has a two-minute failure cooldown; a recent success may reorder endpoints only inside its own policy group and only for 15 minutes. Requests are sequential, use the existing shared QUIC UDP socket and a minimal 20-byte Binding Request, and stop once each usable local socket family has a fresh valid observation. No Peer ID, PRNL metadata, credentials, or optional identifying attributes are sent. Observations remain local, short-lived, and `observed-unverified`.
 
 ## Complete reviewed catalog

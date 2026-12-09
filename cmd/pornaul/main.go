@@ -135,6 +135,7 @@ Node options (use -name value or -name=value):
   -stun-mode auto|enabled|disabled   distributed STUN policy
   -external-stun-mode disabled|auto|manual
   -external-stun-provider <host:port> add a provider; repeat as needed
+  -external-stun-only-provider <host:port> restrict eligible provider requests to this endpoint for the run
   -external-stun-allow-russian       explicitly allow Russian STUN providers
   -external-stun-deny-russian        prohibit Russian STUN providers
   -lan-discovery                     opt in to private-subnet mDNS discovery
@@ -428,7 +429,7 @@ func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 			EntryPoints:         cfg.EntryPoints,
 			Version:             version,
 			STUNMode:            cfg.STUNMode,
-			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders},
+			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders, ProviderOnly: cfg.ExternalSTUNOnlyProvider},
 			LabSTUNProvider:     cfg.LabSTUNProvider,
 			EnableLANDiscovery:  cfg.EnableLANDiscovery,
 			STUNDiagnostic:      cfg.STUNDiagnostic,

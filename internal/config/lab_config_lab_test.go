@@ -18,6 +18,7 @@ func TestLaboratorySTUNRequiresManualIsolatedObserver(t *testing.T) {
 		{"-external-stun-mode", "manual", "-lab-local-stun-provider", "stun.example.net:3478"},
 		{"-external-stun-mode", "manual", "-lab-local-stun-provider", "8.8.8.9:3479"},
 		{"-external-stun-mode", "manual", "-lab-local-stun-provider", "8.8.8.9:3478", "-external-stun-provider", "stun.example.net:3478"},
+		{"-external-stun-mode", "manual", "-lab-local-stun-provider", "8.8.8.9:3478", "-external-stun-only-provider", "stun.cloudflare.com:3478"},
 		{"-external-stun-mode", "auto", "-lab-local-stun-provider", "8.8.8.9:3478"},
 		{"-external-stun-mode", "manual"},
 	} {

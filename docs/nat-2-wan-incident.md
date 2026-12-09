@@ -104,8 +104,17 @@ This run confirms the responder's accepted consent is represented accurately aft
 - The remote Invite import failure mode was isolated and the direct import now passes; authenticated WAN connectivity and proof remain `NOT RUN` because both test Cores advertised zero global endpoints and produced zero usable candidates.
 - Physical Windows runtime: `NOT RUN`. Cross-platform behavior is not established by Linux builds or loopback evidence.
 
+### Cloudflare-only provider scoping
+
+Before using the newly authorized Cloudflare STUN provider, source review found that the existing standard CLI could not guarantee a Cloudflare-only request. The automatic catalog group contains Cloudflare plus Google, STUNProtocol, and three XCALLY endpoints; explicit Manual requests can also include optional catalog entries. `-external-stun-provider` adds an endpoint and does not restrict that catalog. Sending a request with the existing flags could therefore contact providers outside this task's approval.
+
+The corrective code adds transient `-external-stun-only-provider host:port`. It filters the already policy-eligible provider set by normalized exact host and port. An empty value preserves the existing catalog behavior, so production defaults are unchanged. The option is not saved to profile settings, and `DenyRussian` still excludes Russian endpoints before filtering. The standard laboratory build rejects the option and continues to permit only its isolated observer.
+
+Targeted configuration, CLI, and External STUN tests pass. The External STUN tests also pass under the Race Detector; `pornaul-lab` isolation regressions and targeted `go vet` pass. No external STUN request has been made with this new option yet; the next run uses only `stun.cloudflare.com:3478`.
+
 ## Remaining work
 
-1. Complete WAN validation only after an approved current UDP candidate or another approved route is available. No external STUN or router/gateway change was authorized in this run.
-2. With that route, repeat v3 and require authenticated expected Peer ID, session proof, actual connection path/transport, Control, and Ping before testing Chat; then exercise controlled Recovery and the version-pair matrix.
-3. Keep NAT.3, merge, and release out of scope until separately authorized.
+1. Build the corrective source checkpoint natively on both approved devices and run the one-shot Cloudflare-only STUN request on fresh task-owned profiles; keep Russian and all other provider requests excluded.
+2. If current candidates permit a route, complete v3 in both directions and require authenticated expected Peer ID, session proof, actual path/transport, Control and bidirectional Ping before Chat; then run controlled Recovery.
+3. Compare with the exact Freeze R2 binary where the provider-scope constraints permit, clearly separating direct compatibility evidence from any unavailable direction.
+4. Keep NAT.3, merge and release out of scope until the requested WAN matrix and integration gates are complete and separately accepted.

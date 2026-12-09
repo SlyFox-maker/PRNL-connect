@@ -1,5 +1,10 @@
 # Changelog
 
+## NAT.2 WAN corrective validation — local checkpoint
+
+- Add the transient `-external-stun-only-provider` option so an explicitly authorized STUN run can be restricted to one exact catalogued or configured endpoint. An empty value preserves the existing provider catalog and production defaults; Russian-provider hard-deny and `pornaul-lab` isolation still apply.
+- This option is not persisted in profile settings. It is used to scope the current Cloudflare-only WAN validation; no public release is implied.
+
 ## Connectivity Core remediations — local checkpoint
 
 - Resolve KI-19's process-local Interactive Invite v3 observation-ID capacity failure by deriving IDs from a fixed-size, process-keyed HMAC over a canonical candidate fingerprint. The v3 wire format and receiver-side session TTL/replay checks remain unchanged; see [KI-19 remediation](docs/audit/remediation-ki-19-observation-identity.md).

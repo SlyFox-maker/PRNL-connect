@@ -35,6 +35,7 @@ type ExternalSTUNPolicy struct {
 	AllowRussian  bool
 	DenyRussian   bool
 	CustomServers []string // host:port, or ru@host:port for explicitly classified Russian services
+	ProviderOnly  string   // optional per-run host:port allowlist; empty preserves catalog behavior
 }
 
 type ExternalSTUNObservation struct {
@@ -154,6 +155,16 @@ func validateExternalSTUNPolicy(policy ExternalSTUNPolicy) error {
 			return fmt.Errorf("invalid external STUN provider %q: expected host:port", raw)
 		}
 	}
+	if policy.ProviderOnly != "" {
+		if strings.Contains(policy.ProviderOnly, "@") {
+			return errors.New("external STUN provider-only value must be host:port")
+		}
+		host, portText, err := net.SplitHostPort(policy.ProviderOnly)
+		port, portErr := strconv.Atoi(portText)
+		if err != nil || host == "" || strings.ContainsAny(host, "/\\ \t\r\n") || portErr != nil || port < 1 || port > 65535 {
+			return errors.New("external STUN provider-only value must be a valid host:port")
+		}
+	}
 	return nil
 }
 
@@ -163,7 +174,7 @@ func (s *externalSTUNState) setPolicy(policy ExternalSTUNPolicy) error {
 	}
 	policy.CustomServers = slices.Clone(policy.CustomServers)
 	s.mu.Lock()
-	changed := s.policy.Mode != policy.Mode || s.policy.AllowRussian != policy.AllowRussian || s.policy.DenyRussian != policy.DenyRussian || !slices.Equal(s.policy.CustomServers, policy.CustomServers)
+	changed := s.policy.Mode != policy.Mode || s.policy.AllowRussian != policy.AllowRussian || s.policy.DenyRussian != policy.DenyRussian || s.policy.ProviderOnly != policy.ProviderOnly || !slices.Equal(s.policy.CustomServers, policy.CustomServers)
 	s.policy = policy
 	if changed && s.cancel != nil {
 		s.cancel()
@@ -176,7 +187,7 @@ func (s *externalSTUNState) snapshot(now time.Time, generation uint64) ExternalS
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	result := ExternalSTUNSnapshot{
-		Policy:     ExternalSTUNPolicy{Mode: s.policy.Mode, AllowRussian: s.policy.AllowRussian, DenyRussian: s.policy.DenyRussian, CustomServers: slices.Clone(s.policy.CustomServers)},
+		Policy:     ExternalSTUNPolicy{Mode: s.policy.Mode, AllowRussian: s.policy.AllowRussian, DenyRussian: s.policy.DenyRussian, CustomServers: slices.Clone(s.policy.CustomServers), ProviderOnly: s.policy.ProviderOnly},
 		LastResult: s.lastResult, LastError: s.lastError, LastAt: s.lastAt, Requests: s.requests,
 		FallbackCause: s.fallbackCause, InFlight: s.inFlight != nil,
 	}
@@ -556,6 +567,16 @@ func externalSTUNProviderList(policy ExternalSTUNPolicy, includeOptional bool) [
 	if policy.AllowRussian && !policy.DenyRussian {
 		providers = append(providers, russian...)
 	}
+	if policy.ProviderOnly != "" {
+		selected := providers[:0]
+		providerKey := externalSTUNEndpointKey(policy.ProviderOnly)
+		for _, provider := range providers {
+			if externalSTUNEndpointKey(provider.address) == providerKey {
+				selected = append(selected, provider)
+			}
+		}
+		providers = selected
+	}
 	return providers
 }
 
@@ -594,6 +615,19 @@ func externalSTUNProviderKey(endpoint string) string {
 		return "operator:yandex"
 	}
 	return net.JoinHostPort(host, port)
+}
+
+func externalSTUNEndpointKey(endpoint string) string {
+	host, portText, err := net.SplitHostPort(strings.TrimPrefix(endpoint, "ru@"))
+	if err != nil {
+		return strings.ToLower(endpoint)
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return net.JoinHostPort(host, portText)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func (s *externalSTUNState) preferRecentSuccess(providers []externalSTUNProvider, now time.Time) []externalSTUNProvider {

@@ -21,7 +21,7 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.PortMappingMode != "enabled" {
 		t.Fatalf("research default port mapping mode = %q, want enabled", cfg.PortMappingMode)
 	}
-	if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian {
+	if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian || cfg.ExternalSTUNOnlyProvider != "" {
 		t.Fatalf("external STUN must be disabled by default: %+v", cfg)
 	}
 	if cfg.EnableLANDiscovery {
@@ -40,11 +40,11 @@ func TestParseLANDiscoveryIsExplicitlyEnabled(t *testing.T) {
 }
 
 func TestParseExternalSTUNPolicyAndProviders(t *testing.T) {
-	cfg, err := Parse([]string{"-external-stun-mode", "auto", "-external-stun-provider", "stun.example.net:3478", "-external-stun-provider", "ru@stun.example.ru:3478", "-external-stun-allow-russian"})
+	cfg, err := Parse([]string{"-external-stun-mode", "auto", "-external-stun-provider", "stun.example.net:3478", "-external-stun-provider", "ru@stun.example.ru:3478", "-external-stun-only-provider", "stun.cloudflare.com:3478", "-external-stun-allow-russian"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ExternalSTUNMode != "auto" || !cfg.ExternalSTUNAllowRussian || len(cfg.ExternalSTUNProviders) != 2 {
+	if cfg.ExternalSTUNMode != "auto" || !cfg.ExternalSTUNAllowRussian || len(cfg.ExternalSTUNProviders) != 2 || cfg.ExternalSTUNOnlyProvider != "stun.cloudflare.com:3478" {
 		t.Fatalf("external STUN flags not applied: %+v", cfg)
 	}
 	if _, err := Parse([]string{"-external-stun-mode", "always"}); err == nil {
@@ -55,6 +55,11 @@ func TestParseExternalSTUNPolicyAndProviders(t *testing.T) {
 	}
 	if _, err := Parse([]string{"-external-stun-provider", "stun.example.net:3478x"}); err == nil {
 		t.Fatal("nonnumeric STUN port accepted")
+	}
+	for _, value := range []string{"bad@stun.cloudflare.com:3478", "stun.cloudflare.com", "stun.cloudflare.com:0"} {
+		if _, err := Parse([]string{"-external-stun-only-provider", value}); err == nil {
+			t.Errorf("invalid provider-only endpoint %q accepted", value)
+		}
 	}
 }
 

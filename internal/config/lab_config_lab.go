@@ -18,7 +18,7 @@ func registerLabConfigFlags(flags *flag.FlagSet, values *labConfigFlags) {
 
 func applyLabConfigFlags(cfg *Config, values labConfigFlags) error {
 	if values.localSTUNProvider == "" {
-		if cfg.ExternalSTUNMode != "disabled" || len(cfg.ExternalSTUNProviders) != 0 {
+		if cfg.ExternalSTUNMode != "disabled" || len(cfg.ExternalSTUNProviders) != 0 || cfg.ExternalSTUNOnlyProvider != "" {
 			return errors.New("pornaul-lab blocks external STUN; configure an isolated local observer")
 		}
 		return nil
@@ -26,7 +26,7 @@ func applyLabConfigFlags(cfg *Config, values labConfigFlags) error {
 	if cfg.ExternalSTUNMode != "manual" {
 		return errors.New("laboratory STUN requires -external-stun-mode manual")
 	}
-	if len(cfg.ExternalSTUNProviders) != 0 || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian {
+	if len(cfg.ExternalSTUNProviders) != 0 || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian || cfg.ExternalSTUNOnlyProvider != "" {
 		return errors.New("pornaul-lab accepts only its isolated local STUN observer")
 	}
 	host, portText, err := net.SplitHostPort(values.localSTUNProvider)

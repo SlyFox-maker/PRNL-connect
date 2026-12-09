@@ -11,12 +11,12 @@ import (
 
 func validateRuntimeSTUNConfig(provider string, policy ExternalSTUNPolicy) (string, error) {
 	if provider == "" {
-		if policy.Mode != "disabled" || len(policy.CustomServers) != 0 || policy.AllowRussian || policy.DenyRussian {
+		if policy.Mode != "disabled" || len(policy.CustomServers) != 0 || policy.AllowRussian || policy.DenyRussian || policy.ProviderOnly != "" {
 			return "", errors.New("pornaul-lab blocks catalog and custom External STUN providers")
 		}
 		return "", nil
 	}
-	if policy.Mode != "manual" || len(policy.CustomServers) != 0 || policy.AllowRussian || policy.DenyRussian {
+	if policy.Mode != "manual" || len(policy.CustomServers) != 0 || policy.AllowRussian || policy.DenyRussian || policy.ProviderOnly != "" {
 		return "", errors.New("pornaul-lab permits only an explicit manual request to its isolated observer")
 	}
 	host, portText, err := net.SplitHostPort(provider)
@@ -29,7 +29,7 @@ func validateRuntimeSTUNConfig(provider string, policy ExternalSTUNPolicy) (stri
 }
 
 func runtimeExternalSTUNProviders(provider string, policy ExternalSTUNPolicy, manual bool) []externalSTUNProvider {
-	if provider == "" || policy.Mode != "manual" || !manual {
+	if provider == "" || policy.Mode != "manual" || !manual || policy.ProviderOnly != "" {
 		return nil
 	}
 	return []externalSTUNProvider{{address: provider, group: ExternalSTUNGroupOptional}}

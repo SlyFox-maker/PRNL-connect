@@ -39,9 +39,9 @@ Modes:
 - `auto`: explicitly opted-in fallback when invite collection has no eligible internal candidates.
 - `manual`: no automatic fallback; a user can request one bounded probe with `stun external`.
 
-Cloudflare is the only built-in automatic provider. Cloudflare documents `stun.cloudflare.com:3478/udp`; its Realtime FAQ describes STUN as free and unlimited, but PRNL still rate-limits requests and makes no availability/SLA assumption. See [Cloudflare Realtime TURN/STUN documentation](https://developers.cloudflare.com/realtime/turn/) and its [FAQ](https://developers.cloudflare.com/realtime/turn/faq/).
+Cloudflare is one of the reviewed automatic providers; the current catalog also has Google, STUNProtocol, and three XCALLY regional endpoints. A request normally follows the configured catalog policy. For a task that authorizes only one provider, `-external-stun-only-provider host:port` restricts eligible requests to that catalogued or configured endpoint for the current run; the empty default preserves catalog behavior and the restriction is not persisted. Cloudflare documents `stun.cloudflare.com:3478/udp`; its Realtime FAQ describes STUN as free and unlimited, but PRNL still rate-limits requests and makes no availability/SLA assumption. See [Cloudflare Realtime TURN/STUN documentation](https://developers.cloudflare.com/realtime/turn/) and its [FAQ](https://developers.cloudflare.com/realtime/turn/faq/).
 
-Google's WebRTC getting-started guide shows `stun.l.google.com:19302` as an example ICE server, but that source does not establish a general-purpose service commitment or SLA. Google endpoints are therefore not contacted automatically; add one explicitly as a custom provider if appropriate. See [WebRTC: Getting started with peer connections](https://webrtc.org/getting-started/peer-connections).
+Google's WebRTC getting-started guide shows `stun.l.google.com:19302` as an example ICE server, but that source does not establish a general-purpose service commitment or SLA. It remains part of the reviewed automatic catalog; use `-external-stun-only-provider` when a task must limit requests to one approved endpoint. See [WebRTC: Getting started with peer connections](https://webrtc.org/getting-started/peer-connections).
 
 Yandex's official Yandex 360 network page lists `stun.rtc.yandex.net` but identifies that host with HTTPS 443 in its per-host table; its generic UDP 3478 list does not establish that this specific STUN host accepts UDP Binding on 3478. A prior single minimal UDP probe from the Arch research host timed out. It is not a built-in provider. Russian custom endpoints require the separate `Allow Russian` permission and a `ru@host:port` tag, run after permitted international providers. `Deny Russian` is a hard override. See [Yandex 360 network settings](https://yandex.ru/support/yandex-360/business/admin/en/network-settings).
 
@@ -54,6 +54,7 @@ CLI options:
 ```text
 -external-stun-mode disabled|auto|manual
 -external-stun-provider host:port       # repeatable, maximum 8
+-external-stun-only-provider host:port  # optional per-run restriction to one endpoint
 -external-stun-provider ru@host:port     # classified Russian provider; separately gated
 -external-stun-allow-russian
 -external-stun-deny-russian             # always wins over allow
