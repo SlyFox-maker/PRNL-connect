@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
+from types import SimpleNamespace
 
 MODULE_PATH = Path(__file__).with_name("research_harness.py")
 SPEC = importlib.util.spec_from_file_location("prnl_research_harness", MODULE_PATH)
@@ -225,6 +226,42 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertEqual(kinds, {"interactive-v4-coordinator-grant-received"})
         self.assertNotIn("private-peer-id", repr(kinds))
         self.assertNotIn(secret_uri, repr(kinds))
+
+    def test_v4_three_core_suite_explicitly_opts_in_coordinator_and_passes_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "pornaul-lab"
+            binary.write_bytes(b"task-owned test marker")
+            results = root / "results.jsonl"
+            harness_instance = mock.Mock()
+            harness_instance.processes = {}
+            harness_instance.logs = []
+            harness_instance.wait_ready.return_value = {"PeerID": "temporary-coordinator"}
+            harness_instance.stop_core.return_value = True
+            args = SimpleNamespace(
+                work_dir=str(root / "run"), binary=str(binary), results=str(results),
+                core_mode="lab", core_launcher=None, run_id="test-run", commit="0" * 40,
+                source_state="test", direction="a-to-b", connect_timeout=3.0,
+                core_start_order="a-first", keep=True, three_core_relay=True,
+            )
+            with mock.patch.object(harness, "verify_lab_binary"), \
+                 mock.patch.object(harness, "ResearchHarness", return_value=harness_instance), \
+                 mock.patch.object(harness, "profile_state_summary", return_value={
+                     "profile_directory_present": False, "identity_file_present": False,
+                     "registry_file_valid": False,
+                 }), \
+                 mock.patch.object(harness, "verify_startup_config"), \
+                 mock.patch.object(harness, "bootstrap_quic_address", return_value="isolated-entry"), \
+                 mock.patch.object(harness, "run_v4_pair", return_value={"status": "PASS"}) as run_pair:
+                result = harness.local_v4_suite(args)
+            self.assertEqual(result, 0)
+            coordinator_call = next(call for call in harness_instance.start_core.call_args_list
+                                    if call.args[0] == "v4-relay-coordinator")
+            options = coordinator_call.kwargs["extra_options"]
+            self.assertIn("-coordination-service", options)
+            self.assertEqual(run_pair.call_args.args[1:3], ("v4", "a-to-b"))
+            self.assertEqual(run_pair.call_args.kwargs["coordinator_peer"], "temporary-coordinator")
+            self.assertEqual(run_pair.call_args.kwargs["bootstrap_address"], "isolated-entry")
 
     def test_dcutr_evidence_summary_uses_only_allowlisted_failure_category(self):
         class Stub:

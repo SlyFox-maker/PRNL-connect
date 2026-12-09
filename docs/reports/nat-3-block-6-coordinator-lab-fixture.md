@@ -16,7 +16,7 @@ Extend the existing isolated lab runner so Interactive Invite v4 can be exercise
 
 ## Validation
 
-- `python3 -B -m unittest lab.test_lab scripts.test_research_harness` — PASS, 84 tests, 1 existing skip.
+- `python3 -B -m unittest lab.test_lab scripts.test_research_harness` — PASS, 85 tests, 1 existing skip.
 - `python3 -B scripts/research_harness.py local-v4 --help` — PASS.
 - `python3 -B -m lab.cli run --help` — PASS.
 - `git diff --check` — PASS.
