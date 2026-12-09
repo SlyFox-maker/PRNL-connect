@@ -20,6 +20,18 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_active_paths_preserves_all_current_transports(self):
+        snapshot = {"knownpeers": [{
+            "peerid": "expected-peer", "activeconnections": [
+                {"connectiontype": "Direct", "transport": "QUIC", "direction": "outbound"},
+                {"connectiontype": "Direct", "transport": "TCP", "direction": "inbound"},
+            ],
+        }]}
+        paths = harness.active_paths(snapshot, "expected-peer")
+        self.assertEqual([item["transport"] for item in paths], ["QUIC", "TCP"])
+        self.assertEqual(harness.active_path(snapshot, "expected-peer"), paths[0])
+        self.assertEqual(harness.active_paths(snapshot, "other-peer"), [])
+
     def test_research_harness_file_entrypoint_imports_lab_models(self):
         completed = subprocess.run(["python3", "-B", str(MODULE_PATH), "local-v3", "--help"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -96,6 +108,37 @@ class HarnessHelpersTest(unittest.TestCase):
             path.write_text(json.dumps(value), encoding="ascii")
             with self.assertRaises(harness.HarnessError):
                 harness.load_lab_namespace_map({"PRNL_LAB_NAMESPACE_MAP": str(path)})
+
+    def test_nft_udp_drop_counter_accepts_rendered_counters_and_rejects_other_rules(self):
+        self.assertEqual(
+            harness.nft_udp_drop_counter(
+                b"meta l4proto udp counter packets 7 bytes 560 drop\n"
+            ),
+            (7, 560),
+        )
+        self.assertEqual(
+            harness.nft_udp_drop_counter(
+                b"meta l4proto udp counter packets 0 bytes 0 drop\n"
+            ),
+            (0, 0),
+        )
+        self.assertIsNone(harness.nft_udp_drop_counter(b"meta l4proto tcp counter packets 1 bytes 60 drop"))
+        self.assertIsNone(harness.nft_udp_drop_counter(b"meta l4proto udp accept"))
+
+    def test_peer_evidence_summary_is_target_scoped_and_redacts_endpoints(self):
+        profile = {"peer_connectivity": [
+            {"peer_id": "target", "authenticated_connection": True, "connection_type": "direct",
+             "outcome": "authenticated-connection-success", "freshness": "network-generation-stale",
+             "remote_endpoint": "/ip4/203.0.113.9/tcp/5432"},
+            {"peer_id": "other", "authenticated_connection": True, "connection_type": "direct",
+             "outcome": "authenticated-connection-success", "freshness": "fresh"},
+        ]}
+        summary = harness.peer_evidence_summary(profile, "target")
+        self.assertEqual(summary["profile_evidence_count"], 2)
+        self.assertEqual(summary["target_evidence_count"], 1)
+        self.assertEqual(summary["authenticated_direct_freshness"], {"network-generation-stale": 1})
+        self.assertNotIn("203.0.113.9", repr(summary))
+        self.assertNotIn("'target'", repr(summary))
 
     def test_connection_direction_is_cross_checked_without_peer_or_address_output(self):
         snapshot = {"knownpeers": [{"peerid": "private-id", "activeconnections": [{
@@ -402,6 +445,11 @@ class HarnessHelpersTest(unittest.TestCase):
         for category, message in cases.items():
             with self.subTest(category=category):
                 self.assertEqual(harness.classify_error("invite_rejected", message), category)
+        self.assertEqual(
+            harness.classify_error("invite_v3_update_approval_failed",
+                                   "the session-wide connectivity check budget is exhausted"),
+            "resource-limit",
+        )
 
     def test_unknown_error_is_not_guessed(self):
         self.assertEqual(harness.classify_error("remote_failure", "opaque upstream rejection 0x73"), "unknown")

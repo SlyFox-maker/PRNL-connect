@@ -145,6 +145,7 @@ func (n *Node) pollNetworkChange() {
 		clockBefore = n.clock.SnapshotForGeneration(previousGeneration)
 	}
 	n.reachability.setNetworkGeneration(change.status.Generation)
+	n.labTrace.networkGeneration(change.status.Generation, n.currentSocketGenerations(), change.status.ChangeReason)
 	if n.clock != nil {
 		n.emitClockPeerStateChange(clockBefore, n.clock.SnapshotForGeneration(change.status.Generation))
 	}

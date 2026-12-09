@@ -8,6 +8,24 @@ The controller reuses `scripts/research_harness.py` for Core startup and support
 
 The lab is the primary experimental validation tool for approved Connectivity Core, NAT traversal, transport selection, Recovery, and Genesis changes. Run only the scenarios relevant to each small checkpoint and its regressions; reserve the expanded matrix for major NAT checkpoints. Compare stable checkpoints under matching conditions when applicable. Documentation-only and non-network-behavior changes do not require Core experiments. Field runs require separate approval and standard user binaries. See the [permanent validation workflow](../docs/laboratory-first-validation-workflow.md) and [`lab/AGENTS.md`](AGENTS.md) for the full policy, evidence requirements, compile-time separation, and resource gates.
 
+## NAT.2.5 integrated validation
+
+The lab build emits a bounded per-Core JSONL trace only when the isolated harness supplies a private trace path. Records use peer and endpoint aliases; raw Peer IDs, multiaddrs, free-form errors, tokens, and user traffic are omitted. The trace distinguishes PRNL candidate evaluation and Host.Connect input requests from the authenticated endpoint actually observed. The pinned libp2p metrics hook provides completed address-dial failures and aggregate dial-worker completion, but no per-address start callback, no exact address execution order, and no Peer ID on a failed-address callback. Do not interpret the request's input list as actual dial order.
+
+An explicit warm Recovery run can retain both Core processes and temporary identities after a Direct Interactive v3 session, verify the earlier authenticated Direct evidence, block UDP only in the participant's task namespace, and request a controlled disconnect. The harness records the subsequent Recovery Host.Connect and authenticated Direct/TCP restoration, plus Control, Ping, Chat, proof, elapsed time, and task-namespace drop counters. Optional `--warm-generation-change` adds a task-owned dummy interface before the trigger; it changes network generation but does not recreate sockets. This fixture is not a NAT mapping model and does not itself exercise Relay fallback.
+
+Example, using a freshly built `pornaul-lab` and a private task-owned results path:
+
+```sh
+python3 -B -m lab.cli run \
+  --topology public-public --direction a-to-b --warm-recovery \
+  --binary lab/artifacts/pornaul-lab \
+  --commit <source-checkpoint> --seed 20261208 \
+  --results /var/tmp/prnl-nat25/public-warm.jsonl
+```
+
+The matched baseline/after warm run and the final matched three-Core Relay run are documented in [`docs/nat-2-5-integration-validation.md`](../docs/nat-2-5-integration-validation.md). A first final-tree warm replay was inconclusive because the harness selected only the first reported connection; a regression now verifies that all active paths are considered, and the corrected rerun passed. Separate final attempts below the 1 GiB RAM gate were refused before setup and remain `UNSUPPORTED`. Kernel nftables/conntrack NAT remains **APPROXIMATED**. Exact per-address dial order, independent directional loss/latency, delayed reverse Core dialing, IPv6-only/dual-stack, shared CGNAT, and exact mapping/filtering profiles remain unsupported or not run.
+
 ## LAB.3.2 findings
 
 The lab-only Core integration uses the existing External STUN CLI action and existing shared QUIC UDP socket. A genuine local RFC 5389 Binding exchange returns the source endpoint observed at an IX observer. Core records its existing `observed-unverified` provenance, socket identity/generation, and network generation; the harness checks the mapped endpoint against its fixture without treating it as reachable proof. The build-tagged provider selector accepts only the injected isolated observer on `8.8.8.0/24:3478`, and the harness rejects provider override, automatic STUN, a non-lab binary, or an observer call without an isolated profile map. No unrestricted IPC command or production provider-catalog edit was added.
@@ -30,7 +48,7 @@ The lab backend was extended with a static UDP/QUIC port-forward fixture on one 
 
 The experiment altered neither production Core nor automatic port-mapping policy. Exact mapping/filtering profiles, independent mapping lifetimes, CGNAT, TCP-only fallback, IPv6, warm-state runs, and field-derived recovery scenarios remain unsupported or not run. Kernel mapping/filtering stays **APPROXIMATED**. See [`docs/lab-3-3-asymmetric-cold-genesis.md`](../docs/lab-3-3-asymmetric-cold-genesis.md) for per-seed evidence, packet summaries, harness fixes, resource-gate details, and backend requirements. LAB.3.3 did not authorize NAT.2 or LAB.4.
 
-NAT.2.1's cold Interactive Invite matrix does not exercise ranking from prior authenticated Direct history. The current runner has no supported warm-state Recovery trace for ordered attempts, selected endpoint, and recovery duration. This is a mandatory NAT.2.5 validation scenario; see [`docs/nat-2-1-adaptive-candidate-ranking.md`](../docs/nat-2-1-adaptive-candidate-ranking.md). Do not infer Recovery ranking effectiveness from clean-profile Cold Genesis or from the `existing` mode, which is read-only and does not trigger Recovery.
+NAT.2.5 added the warm-state Recovery fixture and lab-only trace summaries. In the matched one-seed Public↔Public pair, both builds recovered over Direct TCP after task-namespace UDP drops. The NAT.2.5 trace showed a fresh authenticated path rank and the same selected TCP endpoint as baseline; the input candidate list alone does not show native address execution order. The 34 ms/29 ms one-run timing difference is not a measured improvement. The final-tree warm rerun was not started because available RAM fell below the 1 GiB gate. See [`docs/nat-2-5-integration-validation.md`](../docs/nat-2-5-integration-validation.md) for the exact run IDs, caveats, and further validation gaps.
 
 ## LAB.3.1 packet calibration
 
@@ -132,4 +150,4 @@ The backend requires Linux, Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, a
 
 ## Boundaries
 
-The intended experiments used no WAN, SSH, external STUN, gateway probe, scan, or host-facing path. The six exploratory R2 External STUN attempts from LAB.3.1 remain disclosed in [that report](../docs/lab-3-1-advanced-nat-lab.md). During LAB.3.2, a regression command accidentally launched the standard binary briefly outside the isolated namespace. It did not issue `stun external`; it was stopped, but generic Core network activity cannot be ruled out. That invocation created repository-local default identity/lock/registry files, which were preserved and not read or removed. Full details are in the [LAB.3.2 report](../docs/lab-3-2-core-integration.md). No standard runtime policy, dependency, or candidate schema changed; lab hooks are compile-tagged. No Data Plane work or NAT.2 starts here. LAB.4–LAB.7 remain future stages and are not authorized by this checkpoint.
+The intended experiments used no WAN, SSH, external STUN, gateway probe, scan, or host-facing path. The six exploratory R2 External STUN attempts from LAB.3.1 remain disclosed in [that report](../docs/lab-3-1-advanced-nat-lab.md). During LAB.3.2, a regression command accidentally launched the standard binary briefly outside the isolated namespace. It did not issue `stun external`; it was stopped, but generic Core network activity cannot be ruled out. That invocation created repository-local default identity/lock/registry files, which were preserved and not read or removed. Full details are in the [LAB.3.2 report](../docs/lab-3-2-core-integration.md). NAT.2.5 added only bounded lab tracing and an Interactive direct-dial cancellation correction; lab interfaces remain compile-tagged. No Data Plane work, NAT.3, or LAB.4–LAB.7 implementation is authorized by this checkpoint.

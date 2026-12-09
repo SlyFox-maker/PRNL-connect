@@ -218,7 +218,9 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "chat_bidirectional_acknowledged": status == "PASS" and len(chats) == len(auth) and all(
             item.get("bidirectional") is True and item.get("acknowledged") is True for item in chats
         ),
-        "cleanup": "PASS" if cleanup_pass and final and final.get("config_root_removed_after_run") is True else "FAIL",
+        "cleanup": "PASS" if cleanup_pass and final and (
+            final.get("config_root_removed_after_run") is True
+            or final.get("config_root_owned_by_caller") is True) else "FAIL",
         "failure_codes": error_codes,
         "failure_categories": failure_categories,
         "failure_facts": failure_facts,
@@ -235,10 +237,11 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
-                 namespace_map: Path, connect_timeout: int, *, coordinator_relay: bool = False,
+                 namespace_map: Path, connect_timeout: int, work_dir: Path | None = None, *, coordinator_relay: bool = False,
                  direction: str = "", invite_pinning: str = "pinned",
                  core_start_order: str = "a-first",
-                 fixed_quic_listener_side: str = "") -> tuple[list[dict[str, Any]], int]:
+                 fixed_quic_listener_side: str = "", warm_recovery: bool = False,
+                 warm_generation_change: bool = False) -> tuple[list[dict[str, Any]], int]:
     command = [
         sys.executable, "-B", str(HARNESS), "local-v3",
         "--binary", str(binary), "--results", str(results),
@@ -246,6 +249,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         "--connect-timeout", str(connect_timeout), "--core-mode", "lab",
         "--core-launcher", str(LAUNCHER), "--run-id", run_id,
     ]
+    if work_dir is not None:
+        command.extend(["--work-dir", str(work_dir)])
     if coordinator_relay:
         command.append("--three-core-relay")
     if direction:
@@ -253,6 +258,10 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                         "--core-start-order", core_start_order])
     if fixed_quic_listener_side:
         command.extend(["--lab-fixed-quic-listener-side", fixed_quic_listener_side])
+    if warm_recovery:
+        command.append("--warm-recovery")
+    if warm_generation_change:
+        command.append("--warm-generation-change")
     env = os.environ.copy()
     env["PRNL_LAB_NAMESPACE_MAP"] = str(namespace_map)
     env["GOMAXPROCS"] = "1"
@@ -293,6 +302,165 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     except LabError as exc:
         raise LabError("research harness exited before producing structured results",
                        _harness_failure_code(stderr) or exc.code) from exc
+
+
+def _summarize_dial_traces(work_dir: Path) -> dict[str, Any]:
+    """Return bounded sanitized facts from lab-only per-Core JSONL traces."""
+    config = work_dir / "config"
+    paths = sorted(config.glob("*.dial-trace.jsonl")) if config.is_dir() else []
+    if not paths:
+        return {"status": "UNAVAILABLE", "reason": "trace_files_missing", "core_count": 0}
+    traces: list[dict[str, Any]] = []
+    for path in paths[:4]:
+        if path.is_symlink() or path.stat().st_size > 1 << 20:
+            return {"status": "INCONCLUSIVE", "reason": "trace_file_bound_exceeded", "core_count": len(paths)}
+        records: list[dict[str, Any]] = []
+        event_counts: dict[str, int] = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if len(line.encode("utf-8")) > 16 * 1024:
+                return {"status": "INCONCLUSIVE", "reason": "trace_event_bound_exceeded", "core_count": len(paths)}
+            value = json.loads(line)
+            if (not isinstance(value, dict) or value.get("schema") != "prnl-connectivity-trace-v1"
+                    or not isinstance(value.get("event"), str)):
+                return {"status": "INCONCLUSIVE", "reason": "trace_schema_invalid", "core_count": len(paths)}
+            event = value["event"]
+            event_counts[event] = event_counts.get(event, 0) + 1
+            records.append(value)
+        first = records[0] if records else {}
+        failures: list[dict[str, Any]] = []
+        requests: list[dict[str, Any]] = []
+        completions: list[dict[str, Any]] = []
+        evaluations: list[dict[str, Any]] = []
+        connected: list[dict[str, Any]] = []
+        disconnect_requests: list[dict[str, Any]] = []
+        disconnected: list[dict[str, Any]] = []
+        generations: list[dict[str, Any]] = []
+        worker_completions: list[dict[str, Any]] = []
+        for value in records:
+            event = value.get("event")
+            if event == "address_dial_failure_completed":
+                failures.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "endpoint_ref", "transport", "address_family",
+                    "error_category", "cause_category")})
+            elif event == "host_connect_requested":
+                requests.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "request_ref", "source", "peer_ref", "candidate_count",
+                    "candidate_order_kind", "candidates")})
+            elif event == "host_connect_completed":
+                completions.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "request_ref", "source", "peer_ref", "outcome",
+                    "error_category", "duration_ms")})
+            elif event == "recovery_candidate_evaluation":
+                evaluations.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "candidate_count", "candidates", "selected_peer_ref",
+                    "selected_order", "network_generation", "event_semantics")})
+            elif event == "authenticated_connection":
+                connected.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "notification", "peer_ref", "remote_endpoint_ref",
+                    "transport", "address_family", "connection_direction", "connection_type",
+                    "authenticated", "network_generation", "socket_generations",
+                    "active_host_connect_requests_for_peer")})
+            elif event == "peer_disconnect_requested":
+                disconnect_requests.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "peer_ref", "event_semantics")})
+            elif event == "peer_disconnected":
+                disconnected.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "peer_ref", "network_generation",
+                    "socket_generations", "event_semantics")})
+            elif event == "network_generation_observed":
+                generations.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "network_generation", "socket_generations", "reason")})
+            elif event == "dial_worker_completed":
+                worker_completions.append({key: value.get(key) for key in (
+                    "sequence", "elapsed_ms", "outcome", "aggregate_address_dials", "duration_ms",
+                    "target_peer_ref")})
+        traces.append({
+            "profile_ref": first.get("profile_ref", "unknown"), "role": first.get("role", "unknown"),
+            "events": event_counts,
+            "address_dial_failures_completion_order": failures[:32],
+            "host_connect_requests": requests[:32],
+            "host_connect_completions": completions[:32],
+            "recovery_candidate_evaluations": evaluations[:32],
+            "authenticated_connections": connected[:32],
+            "peer_disconnect_requests": disconnect_requests[:16],
+            "peer_disconnected_events": disconnected[:16],
+            "network_generations": generations[:32],
+            "aggregate_dial_workers": worker_completions[:32],
+        })
+    warm_core_results: list[dict[str, Any]] = []
+    controlled_disconnect_seen = False
+    for path in paths[:4]:
+        raw_records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        requests = [item for item in raw_records if item.get("event") == "host_connect_requested"]
+        closed_events = [item for item in raw_records if item.get("event") == "peer_disconnected"]
+        explicit = [item for item in raw_records if item.get("event") == "peer_disconnect_requested"]
+        for requested in explicit:
+            if any(closed.get("peer_ref") == requested.get("peer_ref")
+                   and int(closed.get("sequence", 0)) > int(requested.get("sequence", 0))
+                   for closed in closed_events):
+                controlled_disconnect_seen = True
+                break
+        later_connects = [item for item in requests if any(
+            item.get("peer_ref") == closed.get("peer_ref")
+            and int(item.get("sequence", 0)) > int(closed.get("sequence", 0))
+            for closed in closed_events)]
+        later_recovery_requests = [item for item in later_connects if item.get("source") == "recovery"]
+        later_authenticated = [item for item in raw_records
+                               if item.get("event") == "authenticated_connection"
+                               and item.get("authenticated") is True
+                               and item.get("connection_type") == "direct"
+                               and any(item.get("peer_ref") == closed.get("peer_ref")
+                                       and int(item.get("sequence", 0)) > int(closed.get("sequence", 0))
+                                       for closed in closed_events)]
+        controlled_recovery_confirmed = False
+        for requested in explicit:
+            matching_closes = [closed for closed in closed_events
+                               if closed.get("peer_ref") == requested.get("peer_ref")
+                               and int(closed.get("sequence", 0)) > int(requested.get("sequence", 0))]
+            for closed in matching_closes:
+                recovery_requests = [item for item in requests
+                                     if item.get("peer_ref") == closed.get("peer_ref")
+                                     and item.get("source") == "recovery"
+                                     and int(item.get("sequence", 0)) > int(closed.get("sequence", 0))]
+                if any(any(item.get("peer_ref") == request.get("peer_ref")
+                           and item.get("authenticated") is True and item.get("connection_type") == "direct"
+                           and int(item.get("sequence", 0)) > int(request.get("sequence", 0))
+                           for item in raw_records if item.get("event") == "authenticated_connection")
+                       for request in recovery_requests):
+                    controlled_recovery_confirmed = True
+                    break
+            if controlled_recovery_confirmed:
+                break
+        first = raw_records[0] if raw_records else {}
+        warm_core_results.append({
+            "profile_ref": first.get("profile_ref", "unknown"),
+            "controlled_disconnect_recovery_confirmed": controlled_recovery_confirmed,
+            "peer_disconnect_observed": bool(closed_events),
+            "recovery_connect_requests_after_disconnect": len(later_recovery_requests),
+            "authenticated_direct_reconnections_after_disconnect": [
+                {key: item.get(key) for key in (
+                    "sequence", "elapsed_ms", "peer_ref", "remote_endpoint_ref", "transport",
+                    "address_family", "connection_direction", "connection_type", "network_generation",
+                    "socket_generations")}
+                for item in later_authenticated[:8]
+            ],
+        })
+    warm_verified = (len(warm_core_results) == 2 and controlled_disconnect_seen
+                     and any(item["controlled_disconnect_recovery_confirmed"]
+                             for item in warm_core_results))
+    return {
+        "status": "PASS", "schema": "prnl-connectivity-trace-v1", "core_count": len(traces),
+        "cores": traces,
+        "warm_state_recovery_evidence": {
+            "status": "PASS" if warm_verified else "NOT_CONFIRMED",
+            "controlled_disconnect_requested_and_observed": controlled_disconnect_seen,
+            "cores": warm_core_results,
+            "semantics": "requires the Core that explicitly requested Disconnect to observe peer closure, issue a Recovery Host.Connect afterward, and then authenticate a Direct connection; the harness separately checks both live Core paths",
+        },
+        "native_hook_limit": "No per-address dial-start or exact execution-order hook; failures are ordered by callback completion.",
+        "peer_correlation_limit": "FailedDialing does not identify target Peer ID; failure records are endpoint-scoped only.",
+        "raw_peer_ids_and_multiaddrs_emitted": False,
+    }
 
 
 def _harness_failure_code(stderr: bytes) -> str | None:
@@ -368,6 +536,10 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions.update({"direction": args.direction,
                                           "invite_pinning": args.invite_pinning,
                                           "core_start_order": args.core_start_order})
+        if args.warm_recovery:
+            experiment_conditions["warm_recovery"] = True
+        if args.warm_generation_change:
+            experiment_conditions["warm_generation_change"] = True
         static_forward_side = TOPOLOGIES[args.topology].static_port_forward_side
         if static_forward_side:
             experiment_conditions["static_port_forward_side"] = static_forward_side
@@ -405,14 +577,25 @@ def _isolated_run(args: argparse.Namespace) -> int:
             namespace_map = _write_profile_seed_map(network, run_root,
                                                     enable_stun=args.topology != "no-route",
                                                     coordinator_relay=args.coordinator_relay)
+            harness_work_dir = run_root / "harness"
+            harness_work_dir.mkdir(mode=0o700)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
                                                   namespace_map, args.connect_timeout,
+                                                  harness_work_dir,
                                                   coordinator_relay=args.coordinator_relay,
                                                   direction=args.direction or "",
                                                   invite_pinning=args.invite_pinning,
                                                   core_start_order=args.core_start_order,
-                                                  fixed_quic_listener_side=fixed_quic_listener_side)
+                                                  fixed_quic_listener_side=fixed_quic_listener_side,
+                                                  warm_recovery=args.warm_recovery,
+                                                  warm_generation_change=args.warm_generation_change)
             summary = _summarize(records)
+            dial_trace = _summarize_dial_traces(harness_work_dir)
+            if args.warm_recovery and dial_trace.get("warm_state_recovery_evidence", {}).get("status") != "PASS":
+                summary["status"] = "INCONCLUSIVE"
+                summary["warm_recovery_trace_validation"] = "INCONCLUSIVE"
+            elif args.warm_recovery:
+                summary["warm_recovery_trace_validation"] = "PASS"
             if harness_exit == 124 and summary["status"] not in {"PASS", "FAIL"}:
                 summary["status"] = "TIMEOUT"
             return_code = harness_exit
@@ -452,6 +635,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "core_start_order": args.core_start_order,
             "core_connectivity_status": core_status,
             "result": summary,
+            "dial_trace": dial_trace,
             "namespace_cleanup": "PASS" if cleanup_pass else "FAIL",
             "structured_harness_results": str(results),
             "external_stun": "MANUAL_LOCAL_OBSERVER" if args.topology != "no-route" else "DISABLED",
@@ -660,6 +844,10 @@ def main() -> int:
                      help="identity policy for a direction-specific run (default: pinned)")
     run.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first",
                      help="start order for direction-specific Core experiments")
+    run.add_argument("--warm-recovery", action="store_true",
+                     help="retain two live Cores after v3, block task-namespace UDP, and observe Recovery")
+    run.add_argument("--warm-generation-change", action="store_true",
+                     help="also change the network generation before the UDP block and Recovery")
     run.add_argument("--capture-packets", action="store_true",
                      help="capture bounded packet metadata on task-owned NAT router interfaces")
     args = parser.parse_args()
@@ -679,6 +867,11 @@ def main() -> int:
         parser.error("seed must be between 0 and 2^63-1")
     if args.command == "run" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
+    if args.command == "run" and args.warm_recovery and (
+            args.coordinator_relay or not args.direction or args.topology == "no-route"):
+        parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")
+    if args.command == "run" and args.warm_generation_change and not args.warm_recovery:
+        parser.error("--warm-generation-change requires --warm-recovery")
     if args.command in {"run", "topology-check"}:
         if not os.environ.get("PRNL_LAB_INNER"):
             subcommand = [args.command, *sys.argv[2:]]

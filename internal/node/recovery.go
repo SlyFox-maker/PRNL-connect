@@ -828,6 +828,20 @@ func (n *Node) recoveryUnavailableReason(now time.Time) (string, string) {
 	return "no usable endpoint", "Known Peer IDs have no usable endpoint or connected DHT route; add a new entry point."
 }
 
+func labTraceCandidates(candidates []recoveryCandidate) []labTraceRecoveryCandidate {
+	result := make([]labTraceRecoveryCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		result = append(result, labTraceRecoveryCandidate{
+			id: candidate.id, addresses: candidate.info.Addrs, priority: candidate.priority,
+			pathRank: candidate.pathRank, pathRankAvailable: true,
+			source: candidate.source, confidence: candidate.confidence,
+			directPath: candidate.directPath, relayPath: candidate.relayPath, lastSuccess: candidate.lastSuccess,
+			observedAt: candidate.observedAt,
+		})
+	}
+	return result
+}
+
 func (n *Node) runRecovery() {
 	defer n.workers.Done()
 	for n.ctx.Err() == nil {
@@ -900,6 +914,8 @@ func (n *Node) runRecovery() {
 		n.recoveryMu.Unlock()
 
 		if chosen != nil && connected < recoveryMaxConnections {
+			n.labTrace.recoveryPlan(labTraceCandidates(candidates), chosen.id,
+				n.currentNetworkGeneration(now), n.currentSocketGenerations())
 			n.recoveryMu.Lock()
 			state := n.retries[chosen.id]
 			state.currentStrategy = "direct"

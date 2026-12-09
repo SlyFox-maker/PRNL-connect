@@ -61,7 +61,8 @@ def classify_error(code: str, message: str) -> str:
     categories: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("context-cancellation", ("context canceled", "context cancelled", "operation canceled", "request canceled")),
         ("connection-timeout", ("wait_timeout", "deadline exceeded", "timed out", "connection timeout")),
-        ("resource-limit", ("resource limit", "too many streams", "capacity limit", "limit reached")),
+        ("resource-limit", ("resource limit", "too many streams", "capacity limit", "limit reached",
+                            "budget is exhausted", "budget exhausted")),
         ("input-framing", ("single line", "one complete token", "trailing whitespace", "input framing", "utf-8 bom")),
         ("unsupported-version", ("unsupported interactive session schema", "unsupported version", "unsupported schema")),
         ("invalid-encoding", ("base64", "illegal base64", "payload is malformed or oversized")),
@@ -142,6 +143,38 @@ def load_lab_namespace_map(env: dict[str, str]) -> dict[str, dict[str, Any]]:
             raise HarnessError("local observer mapping facts are incomplete", "lab_namespace_map_invalid")
         result[profile] = normalized
     return result
+
+
+def nft_udp_drop_counter(output: bytes) -> tuple[int, int] | None:
+    """Parse the exact task-owned UDP counter/drop rule rendered by nft."""
+    match = re.search(
+        rb"meta\s+l4proto\s+udp\s+counter\s+packets\s+([0-9]+)\s+bytes\s+([0-9]+)\s+drop",
+        output,
+    )
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def peer_evidence_summary(profile: dict[str, Any], target_peer: str) -> dict[str, Any]:
+    """Summarize local evidence for one target without exposing identity or endpoints."""
+    entries = field(profile, "peer_connectivity", [])
+    entries = entries if isinstance(entries, list) else []
+    target = [item for item in entries if field(item, "peer_id", "") == target_peer]
+    authenticated_direct = [item for item in target
+                            if field(item, "authenticated_connection", False) is True
+                            and field(item, "connection_type", "") == "direct"
+                            and field(item, "outcome", "") == "authenticated-connection-success"]
+    freshness: dict[str, int] = {}
+    for item in authenticated_direct:
+        label = str(field(item, "freshness", "unknown"))
+        freshness[label] = freshness.get(label, 0) + 1
+    return {
+        "profile_evidence_count": len(entries),
+        "target_evidence_count": len(target),
+        "authenticated_direct_count": len(authenticated_direct),
+        "authenticated_direct_freshness": freshness,
+    }
 
 
 def verify_lab_binary(binary: Path) -> None:
@@ -341,6 +374,98 @@ class ResearchHarness:
         item = self.lab_namespace_map.get(profile)
         return item if item and item.get("observer_ip") else None
 
+    def lab_namespace_action(self, profile: str, action: str) -> dict[str, Any]:
+        """Apply one fixed warm-Recovery control inside a mapped task namespace."""
+        if self.core_mode != "lab" or action not in {
+                "block-udp", "udp-drop-counters", "add-network-generation"}:
+            raise HarnessError("laboratory namespace action is outside the fixed allowlist",
+                               "lab_namespace_action_rejected")
+        item = self.lab_namespace_map.get(profile)
+        if not isinstance(item, dict) or not isinstance(item.get("pid"), int):
+            raise HarnessError("laboratory profile has no task-owned namespace mapping",
+                               "lab_namespace_map_invalid")
+        namespace_pid = int(item["pid"])
+        if namespace_pid < 2 or not Path(f"/proc/{namespace_pid}/ns/net").exists():
+            raise HarnessError("task-owned network namespace is no longer available",
+                               "lab_namespace_unavailable")
+        prefix = ["nsenter", f"--net=/proc/{namespace_pid}/ns/net", "--"]
+        if action == "block-udp":
+            script = (
+                "add table inet prnl_warm_recovery\n"
+                "add chain inet prnl_warm_recovery output { type filter hook output priority -300; policy accept; }\n"
+                "add rule inet prnl_warm_recovery output meta l4proto udp counter drop\n"
+            )
+            try:
+                completed = subprocess.run([*prefix, "nft", "-f", "-"], input=script.encode("ascii"),
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           timeout=4, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise HarnessError("task-namespace UDP policy setup was unavailable",
+                                   "lab_namespace_policy_unavailable") from exc
+            if completed.returncode != 0:
+                raise HarnessError("task-namespace UDP policy setup was unavailable",
+                                   "lab_namespace_policy_unavailable")
+            verify = subprocess.run([*prefix, "nft", "list", "table", "inet", "prnl_warm_recovery"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=4, check=False)
+            if verify.returncode != 0 or nft_udp_drop_counter(verify.stdout) is None:
+                raise HarnessError("task-namespace UDP policy could not be independently verified",
+                                   "lab_namespace_policy_unverified")
+            return {"status": "PASS", "control": "outbound_udp_blocked_in_task_namespace",
+                    "tcp_policy": "not_blocked_by_rule"}
+
+        if action == "udp-drop-counters":
+            counters = subprocess.run([*prefix, "nft", "list", "chain", "inet",
+                                       "prnl_warm_recovery", "output"],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, timeout=4, check=False)
+            if counters.returncode != 0:
+                raise HarnessError("task-namespace UDP drop counter could not be read",
+                                   "lab_namespace_policy_unverified")
+            parsed = nft_udp_drop_counter(counters.stdout)
+            if parsed is None:
+                raise HarnessError("task-namespace UDP drop counter was absent",
+                                   "lab_namespace_policy_unverified")
+            return {"status": "PASS", "udp_drop_packets": parsed[0],
+                    "udp_drop_bytes": parsed[1]}
+
+        address_rows = subprocess.run([*prefix, "ip", "-j", "-4", "addr", "show"],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, timeout=4, check=False)
+        if address_rows.returncode != 0:
+            raise HarnessError("task-namespace interface inspection failed", "lab_namespace_interface_unavailable")
+        try:
+            interfaces = json.loads(address_rows.stdout.decode("ascii"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HarnessError("task-namespace interface inspection was invalid",
+                               "lab_namespace_interface_unavailable") from exc
+        listen_ip = str(item.get("listen_ip", ""))
+        device = ""
+        for interface in interfaces if isinstance(interfaces, list) else []:
+            for info in field(interface, "addr_info", []) or []:
+                if str(field(info, "local", "")) == listen_ip:
+                    device = str(field(interface, "ifname", ""))
+                    break
+            if device:
+                break
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", device):
+            raise HarnessError("Core listener interface could not be identified in its task namespace",
+                               "lab_namespace_interface_unavailable")
+        commands = (
+            ["ip", "link", "add", "prnl-lab0", "type", "dummy"],
+            ["ip", "addr", "add", "198.18.0.77/32", "dev", "prnl-lab0"],
+            ["ip", "link", "set", "prnl-lab0", "up"],
+        )
+        for command in commands:
+            completed = subprocess.run([*prefix, *command], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       timeout=4, check=False)
+            if completed.returncode != 0:
+                raise HarnessError("task-namespace generation fixture setup failed",
+                                   "lab_namespace_generation_fixture_unavailable")
+        return {"status": "PASS", "control": "task_owned_secondary_interface_added",
+                "interface_class": "isolated_dummy", "address_family": "ipv4"}
+
     def emit(self, stage: str, status: str, started: float, **details: Any) -> None:
         record = {
             "at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -383,7 +508,8 @@ class ResearchHarness:
 
     def start_core(self, profile: str, mode: str = "local", *, cwd: Path | None = None,
                    extra_options: list[str] | None = None, disable_hole_punch: bool = True,
-                   relay_diagnostic: bool = True, fixed_quic_listener: bool = False) -> None:
+                   relay_diagnostic: bool = True, fixed_quic_listener: bool = False,
+                   trace_profile: str = "", trace_role: str = "") -> None:
         log_path = self.config_root / f"{profile}.core.log"
         log = log_path.open("wb")
         self.logs.append(log)
@@ -422,6 +548,19 @@ class ResearchHarness:
             process_env = self.env.copy()
             process_env["PRNL_HARNESS_CORE_PROFILE"] = profile
             command = [sys.executable, "-B", str(self.core_launcher), *command]
+            if mode == "lab":
+                if not trace_profile:
+                    trace_profile = "participant-a" if profile.endswith("-a") else (
+                        "participant-b" if profile.endswith("-b") else "coordinator")
+                if not trace_role:
+                    trace_role = "coordinator" if trace_profile == "coordinator" else "invite-responder"
+                if not re.fullmatch(r"participant-[ab]|coordinator", trace_profile):
+                    raise HarnessError("laboratory trace profile label is invalid", "lab_trace_label_invalid")
+                if trace_role not in {"invite-initiator", "invite-responder", "coordinator"}:
+                    raise HarnessError("laboratory trace role label is invalid", "lab_trace_label_invalid")
+                process_env["PRNL_LAB_DIAL_TRACE_PATH"] = str(self.config_root / f"{profile}.dial-trace.jsonl")
+                process_env["PRNL_LAB_TRACE_PROFILE"] = trace_profile
+                process_env["PRNL_LAB_TRACE_ROLE"] = trace_role
         for address in listen:
             command.extend(["-listen", address])
         process_options: dict[str, Any] = {
@@ -511,21 +650,29 @@ def is_connected(snapshot: dict[str, Any], remote: str) -> bool:
 
 
 def active_path(snapshot: dict[str, Any], remote: str) -> dict[str, str]:
+    paths = active_paths(snapshot, remote)
+    if paths:
+        return paths[0]
+    return {"connection_type": "unknown", "transport": "unknown", "security_protocol": "unknown",
+            "connection_direction": "unknown"}
+
+
+def active_paths(snapshot: dict[str, Any], remote: str) -> list[dict[str, str]]:
     peers = field(snapshot, "knownpeers", []) or []
     for item in peers:
         if field(item, "peerid", "") != remote:
             continue
         conns = field(item, "activeconnections", []) or []
-        if conns:
-            conn = conns[0]
-            return {
+        return [
+            {
                 "connection_type": str(field(conn, "connectiontype", "unknown")),
                 "transport": str(field(conn, "transport", "unknown")),
                 "security_protocol": str(field(conn, "securityprotocol", "unknown")),
                 "connection_direction": str(field(conn, "direction", "unknown")).casefold(),
             }
-    return {"connection_type": "unknown", "transport": "unknown", "security_protocol": "unknown",
-            "connection_direction": "unknown"}
+            for conn in conns
+        ]
+    return []
 
 
 def infer_connection_dialer(path_a: dict[str, str], path_b: dict[str, str]) -> str:
@@ -835,10 +982,149 @@ def expected_v3_outcome_count(*, three_core_relay: bool, requested_direction: st
     return 1 if three_core_relay or requested_direction else 2
 
 
+def run_warm_state_recovery(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
+                            session: dict[str, Any], timeout: float = 45.0, *,
+                            change_generation: bool = False) -> dict[str, Any]:
+    """Disconnect a live pair under task-namespace UDP loss and observe Core Recovery."""
+    started = time.monotonic()
+    sa = field(h.cli(a, ["status"], timeout=4), "data", {})
+    sb = field(h.cli(b, ["status"], timeout=4), "data", {})
+    if not is_connected(sa, bid) or not is_connected(sb, aid):
+        raise HarnessError("warm Recovery requires an already authenticated live path",
+                           "warm_recovery_initial_path_missing")
+    before_a = field(h.cli(a, ["nat-profile"], timeout=8), "data", {}) or {}
+    before_b = field(h.cli(b, ["nat-profile"], timeout=8), "data", {}) or {}
+    before_evidence_a = peer_evidence_summary(before_a, bid)
+    before_evidence_b = peer_evidence_summary(before_b, aid)
+    def has_authenticated_direct(profile: dict[str, Any], target: str) -> bool:
+        return any(field(item, "peer_id", "") == target
+                   and field(item, "authenticated_connection", False) is True
+                   and field(item, "connection_type", "") == "direct"
+                   and field(item, "outcome", "") == "authenticated-connection-success"
+                   for item in field(profile, "peer_connectivity", []) or [])
+    if not has_authenticated_direct(before_a, bid) or not has_authenticated_direct(before_b, aid):
+        raise HarnessError("warm Recovery has no prior authenticated Direct evidence on both Cores",
+                           "warm_recovery_evidence_missing")
+    network_before_a = field(field(sa, "network", {}) or {}, "generation", 0)
+    network_before_b = field(field(sb, "network", {}) or {}, "generation", 0)
+    if not isinstance(network_before_a, int) or not isinstance(network_before_b, int):
+        raise HarnessError("warm Recovery could not read network generation", "warm_recovery_generation_missing")
+
+    generation_after_a = network_before_a
+    generation_fixture: dict[str, Any] = {"status": "NOT_REQUESTED"}
+    after_generation_profile = before_a
+    if change_generation:
+        generation_fixture = h.lab_namespace_action(a, "add-network-generation")
+        generation_deadline = time.monotonic() + 28
+        while time.monotonic() < generation_deadline:
+            current = field(h.cli(a, ["status"], timeout=4), "data", {})
+            generation_after_a = int(field(field(current, "network", {}) or {}, "generation", 0) or 0)
+            if generation_after_a > network_before_a:
+                break
+            time.sleep(0.4)
+        if generation_after_a <= network_before_a:
+            raise HarnessError("task-owned interface change did not advance Core network generation",
+                               "warm_recovery_generation_not_observed")
+        current_a = field(h.cli(a, ["status"], timeout=4), "data", {})
+        current_b = field(h.cli(b, ["status"], timeout=4), "data", {})
+        if not is_connected(current_a, bid) or not is_connected(current_b, aid):
+            raise HarnessError("network-generation fixture did not preserve the authenticated path before recovery trigger",
+                               "warm_recovery_path_lost_before_trigger")
+        after_generation_profile = field(h.cli(a, ["nat-profile"], timeout=8), "data", {}) or {}
+    after_generation_evidence = peer_evidence_summary(after_generation_profile, bid)
+    peer_evidence = [item for item in field(after_generation_profile, "peer_connectivity", []) or []
+                     if field(item, "peer_id", "") == bid
+                     and field(item, "authenticated_connection", False) is True
+                     and field(item, "connection_type", "") == "direct"]
+    freshness_counts: dict[str, int] = {}
+    for item in peer_evidence:
+        freshness = str(field(item, "freshness", "unknown"))
+        freshness_counts[freshness] = freshness_counts.get(freshness, 0) + 1
+    prior_stale_count = sum(1 for item in peer_evidence if field(item, "fresh", True) is False)
+    policy_a = h.lab_namespace_action(a, "block-udp")
+    policy_b = h.lab_namespace_action(b, "block-udp")
+    h.emit("warm-recovery.pre-trigger", "PASS", started,
+           udp_policy_a=policy_a["status"], udp_policy_b=policy_b["status"],
+           tcp_policy="allowed_by_fixture_policy", generation_fixture=generation_fixture["status"],
+           network_generation_change_requested=change_generation,
+           network_generation_a_before=network_before_a, network_generation_a_after=generation_after_a,
+           network_generation_b_before=network_before_b, prior_authenticated_direct_evidence_stale=prior_stale_count > 0,
+           prior_stale_evidence_count=prior_stale_count, evidence_freshness_counts=freshness_counts,
+           matching_authenticated_evidence_count=len(peer_evidence),
+           evidence_summary_a_before=before_evidence_a, evidence_summary_b_before=before_evidence_b,
+           evidence_summary_a_after_generation=after_generation_evidence,
+           socket_recreation="NOT_REQUESTED")
+
+    recovery_started = time.monotonic()
+    h.cli(a, ["disconnect", bid], timeout=10)
+    deadline = time.monotonic() + timeout
+    recovered_a: dict[str, Any] = {}
+    recovered_b: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        recovered_a = field(h.cli(a, ["status"], timeout=4), "data", {})
+        recovered_b = field(h.cli(b, ["status"], timeout=4), "data", {})
+        process_a = h.processes.get(a)
+        process_b = h.processes.get(b)
+        if (process_a is None or process_a.poll() is not None
+                or process_b is None or process_b.poll() is not None):
+            raise HarnessError("Core exited during warm Recovery", "warm_recovery_core_exit")
+        if is_connected(recovered_a, bid) and is_connected(recovered_b, aid):
+            break
+        time.sleep(0.25)
+    recovery_ms = max(0, round((time.monotonic() - recovery_started) * 1000))
+    if not is_connected(recovered_a, bid) or not is_connected(recovered_b, aid):
+        raise HarnessError("warm Recovery did not restore both authenticated Core paths before deadline",
+                           "warm_recovery_timeout")
+    paths_a, paths_b = active_paths(recovered_a, bid), active_paths(recovered_b, aid)
+    path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"
+                   and path["transport"].casefold() == "tcp"), None)
+    path_b = next((path for path in paths_b if path["connection_type"].casefold() == "direct"
+                   and path["transport"].casefold() == "tcp"), None)
+    if path_a is None or path_b is None:
+        raise HarnessError("warm Recovery did not expose authenticated Direct TCP on both Cores under UDP block",
+                           "warm_recovery_unexpected_path",
+                           {"paths_a": paths_a, "paths_b": paths_b})
+    dialer = infer_connection_dialer(path_a, path_b)
+    h.cli(a, ["ping", bid], timeout=12)
+    h.cli(b, ["ping", aid], timeout=12)
+    udp_drops_a = h.lab_namespace_action(a, "udp-drop-counters")
+    udp_drops_b = h.lab_namespace_action(b, "udp-drop-counters")
+    control_ready = bool(field(recovered_a, "controlready", False) and field(recovered_b, "controlready", False))
+    chat = run_chat_check(h, a, b, aid, bid, "warm-recovery-chat")
+    after_a = field(h.cli(a, ["nat-profile"], timeout=8), "data", {}) or {}
+    after_b = field(h.cli(b, ["nat-profile"], timeout=8), "data", {}) or {}
+    recovered_evidence = (has_authenticated_direct(after_a, bid) and has_authenticated_direct(after_b, aid))
+    proof_complete = field(session, "proof_state", "") == "completed"
+    status = "PASS" if control_ready and recovered_evidence and proof_complete else "INCONCLUSIVE"
+    h.emit("warm-recovery.result", status, started,
+           initial_authenticated_direct=True, previous_session_proof_completed=proof_complete,
+           udp_block_verified=True, recovery_direct=True, recovery_transport="tcp",
+           actual_transport_dialer=dialer, network_generation_changed=generation_after_a > network_before_a,
+           authenticated_direct_tcp_paths_both_cores=True,
+           additional_active_paths={"a": len(paths_a) - 1, "b": len(paths_b) - 1},
+           prior_authenticated_direct_evidence_stale=prior_stale_count > 0,
+           recovered_authenticated_direct_evidence=recovered_evidence,
+           task_namespace_udp_drop_packets_a=udp_drops_a["udp_drop_packets"],
+           task_namespace_udp_drop_packets_b=udp_drops_b["udp_drop_packets"],
+           control_ready_both_directions=control_ready, ping_both_directions=True,
+           chat_acknowledged=chat["delivery_ack"], recovery_elapsed_ms=recovery_ms,
+           relayed_fallback="NOT_EXERCISED_IN_TWO_CORE_FIXTURE")
+    if status != "PASS":
+        raise HarnessError("warm Recovery postconditions were incomplete", "warm_recovery_inconclusive")
+    return {"status": status, "transport": "tcp", "connection_type": "direct",
+            "actual_transport_dialer": dialer, "recovery_elapsed_ms": recovery_ms,
+            "network_generation_changed": generation_after_a > network_before_a,
+            "stale_prior_path_evidence_count": prior_stale_count,
+            "udp_drop_packets_a": udp_drops_a["udp_drop_packets"],
+            "udp_drop_packets_b": udp_drops_b["udp_drop_packets"],
+            "session_proof_preserved": proof_complete}
+
+
 def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
                 coordinator_peer: str = "", bootstrap_address: str = "",
                 requested_direction: str = "", core_start_order: str = "a-first",
-                fixed_quic_listener_side: str = "") -> dict[str, Any]:
+                fixed_quic_listener_side: str = "", warm_recovery: bool = False,
+                warm_generation_change: bool = False) -> dict[str, Any]:
     """Exercise the production CLI/IPC v3 workflow over two isolated Cores."""
     relay_fixture = bool(coordinator_peer and bootstrap_address)
     prefix = "relay" if relay_fixture else scenario
@@ -857,6 +1143,13 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         if requested_direction not in {"", "a-to-b", "b-to-a"}:
             raise HarnessError("requested connection direction is outside the laboratory allowlist",
                                "invalid_connection_direction")
+        if warm_recovery and (h.core_mode != "lab" or relay_fixture):
+            raise HarnessError("warm Recovery currently requires a two-Core isolated lab run",
+                               "warm_recovery_unsupported")
+        default_initiator_side = "a" if scenario == "pinned" else "b"
+        initiator_side = ({"a-to-b": "a", "b-to-a": "b"}.get(requested_direction)
+                          or default_initiator_side)
+        invite_is_pinned = scenario == "pinned"
         if fixed_quic_listener_side not in {"", "a", "b"} or (fixed_quic_listener_side and
                                                                    (h.core_mode != "lab" or relay_fixture)):
             raise HarnessError("static lab UDP forwarding requires one isolated NAT participant",
@@ -865,9 +1158,13 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         for profile in start_order:
             fixed_listener = ((fixed_quic_listener_side == "a" and profile == a)
                               or (fixed_quic_listener_side == "b" and profile == b))
+            participant = "participant-a" if profile == a else "participant-b"
+            profile_side = "a" if profile == a else "b"
             h.start_core(profile, mode=h.core_mode, extra_options=bootstrap_options,
                          disable_hole_punch=not relay_fixture, relay_diagnostic=not relay_fixture,
-                         fixed_quic_listener=fixed_listener)
+                         fixed_quic_listener=fixed_listener,
+                         trace_profile=participant,
+                         trace_role="invite-initiator" if profile_side == initiator_side else "invite-responder")
         sa, sb = h.wait_ready(a), h.wait_ready(b)
         external_a = "manual" if h.lab_observer(a) is not None else "disabled"
         external_b = "manual" if h.lab_observer(b) is not None else "disabled"
@@ -880,10 +1177,6 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         aid, bid = peer_id(sa), peer_id(sb)
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary v3 profiles did not create independent identities", "identity_check_failed")
-        default_initiator_side = "a" if scenario == "pinned" else "b"
-        initiator_side = ({"a-to-b": "a", "b-to-a": "b"}.get(requested_direction)
-                          or default_initiator_side)
-        invite_is_pinned = scenario == "pinned"
         h.emit(f"{scenario}.readiness", "PASS", started,
                profile_count=3 if relay_fixture else 2,
                max_parallel_cores=3 if relay_fixture else 2,
@@ -899,12 +1192,18 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         if relay_fixture:
             h.cli(a, ["wait", "peer-connected", coordinator_peer], timeout=35)
             h.cli(b, ["wait", "peer-connected", coordinator_peer], timeout=35)
+            h.emit(f"{scenario}.coordinator-links", "PASS", started,
+                   authenticated_participant_links=2, coordinator_and_peer_ids_redacted=True)
             reserved_a = wait_relay_reservation(h, a)
             reserved_b = wait_relay_reservation(h, b)
             relay_before = {a: relay_reservation_count(reserved_a), b: relay_reservation_count(reserved_b)}
             if not all(relay_before.values()):
                 raise HarnessError("both NAT participants must have an active Relay v2 reservation before Invite",
                                    "relay_reservation_missing")
+            h.emit(f"{scenario}.relay-reservations", "PASS", started,
+                   participant_a_reservation_count=relay_before[a],
+                   participant_b_reservation_count=relay_before[b],
+                   reservation_candidates_redacted=True)
             h.emit(f"{scenario}.coordinator", "PASS", started,
                    authenticated_bootstrap_connections=2,
                    relay_reservations={"participant_a": relay_before[a] > 0,
@@ -924,6 +1223,12 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         created = h.cli(initiator, create_args, timeout=20)
         invite_meta = validate_token_file(invite_path, "prnlconnect://session/v3/invite/")
         invite_candidates = token_candidate_summary(invite_path)
+        h.emit(f"{scenario}.invite-candidates", "PASS" if invite_candidates["candidate_count"] else "INCONCLUSIVE",
+               started, candidate_count=invite_candidates["candidate_count"],
+               candidate_sources=invite_candidates["candidate_sources"],
+               candidate_transports=invite_candidates["candidate_transports"],
+               candidate_families=invite_candidates["candidate_families"],
+               candidate_values_redacted=True)
         invite_session = field(field(created, "data", {}), "session", {}) or {}
         session_id = str(field(invite_session, "id", ""))
         if not session_id:
@@ -965,6 +1270,14 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
             raise HarnessError("pinned responder was not accepted by the expected Peer ID", "v3_pinned_identity_invalid")
 
         sa, sb, session = wait_v3_connectivity(h, a, b, aid, bid, initiator, session_id, timeout)
+        core_session = field(session, "session", {}) or {}
+        h.emit(f"{scenario}.session-proof", "PASS", started,
+               expected_peer_authenticated=True,
+               candidate_count=max(0, min(32, int(field(core_session, "candidate_count", 0) or 0))),
+               attempt_count=max(0, min(32, int(field(core_session, "attempts", 0) or 0))),
+               proof_state=str(field(session, "proof_state", "unknown")),
+               session_outcome=str(field(session, "session_outcome", "unknown")),
+               raw_session_and_identity_values_redacted=True)
         connectivity_duration_ms = max(0, round((time.monotonic() - connectivity_started) * 1000))
         if relay_fixture:
             sa, sb = wait_hole_punch_result(h, a, b)
@@ -1073,13 +1386,33 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         h.emit(f"{scenario}.expiry", "NOT_RUN", started,
                reason="real 90-minute expiry was not awaited; application expiry is covered by fake-clock regressions",
                system_clock_unchanged=True)
-        return {"scenario": scenario, "status": "PASS",
+        warm_result: dict[str, Any] | None = None
+        if warm_recovery:
+            try:
+                warm_result = run_warm_state_recovery(
+                    h, a, b, aid, bid, session, change_generation=warm_generation_change)
+            except HarnessError as exc:
+                unsupported_codes = {
+                    "warm_recovery_unsupported", "lab_namespace_action_rejected", "lab_namespace_map_invalid",
+                    "lab_namespace_unavailable", "lab_namespace_policy_unavailable",
+                    "lab_namespace_policy_unverified", "lab_namespace_interface_unavailable",
+                    "lab_namespace_generation_fixture_unavailable", "warm_recovery_generation_not_observed",
+                }
+                status = "UNSUPPORTED" if exc.code in unsupported_codes else (
+                    "TIMEOUT" if "timeout" in exc.code else "INCONCLUSIVE")
+                h.emit("warm-recovery.result", status, started,
+                       reason_code=exc.code, failure_facts=exc.diagnostic or safe_error(exc.code, str(exc)),
+                       prior_processes_kept_running=True, application_status="SKIPPED")
+                warm_result = {"status": status, "reason_code": exc.code}
+        pair_status = "PASS" if warm_result is None or warm_result.get("status") == "PASS" else warm_result["status"]
+        return {"scenario": scenario, "status": pair_status,
                 "transport_a": path_a["transport"], "transport_b": path_b["transport"],
                 "security_a": path_a["security_protocol"], "security_b": path_b["security_protocol"],
                 "dcutr_outcome": dcutr_outcome,
                 "dcutr_failure_categories": dcutr_failure_categories,
                 "peer_assisted_candidates": invite_candidates["candidate_sources"].get("peer-assisted", 0),
-                "relay_preserved": not relay_fixture or (final_relay_a > 0 and final_relay_b > 0)}
+                "relay_preserved": not relay_fixture or (final_relay_a > 0 and final_relay_b > 0),
+                "warm_recovery": warm_result}
     finally:
         clean_a = h.stop_core(a)
         clean_b = h.stop_core(b)
@@ -1110,7 +1443,7 @@ def local_v3_suite(args: argparse.Namespace) -> int:
         if args.three_core_relay:
             if args.core_mode != "lab":
                 raise HarnessError("three-Core Relay mode is available only in the isolated lab build", "lab_mode_required")
-            h.start_core(coordinator, mode="lab",
+            h.start_core(coordinator, mode="lab", trace_profile="coordinator", trace_role="coordinator",
                          extra_options=["-bootstrap", "-relay-mode", "enabled"],
                          disable_hole_punch=True, relay_diagnostic=False)
             coordinator_snapshot = h.wait_ready(coordinator)
@@ -1150,7 +1483,9 @@ def local_v3_suite(args: argparse.Namespace) -> int:
                     outcomes.append(run_v3_pair(h, scenario, args.connect_timeout,
                                                 requested_direction=requested_direction,
                                                 core_start_order=core_start_order,
-                                                fixed_quic_listener_side=args.lab_fixed_quic_listener_side))
+                                                fixed_quic_listener_side=args.lab_fixed_quic_listener_side,
+                                                warm_recovery=getattr(args, "warm_recovery", False),
+                                                warm_generation_change=getattr(args, "warm_generation_change", False)))
                 except HarnessError as exc:
                     if args.core_mode != "lab" or exc.code not in {
                             "v3_session_failed", "v3_connectivity_timeout", "v3_path_not_direct"}:
@@ -1195,7 +1530,8 @@ def local_v3_suite(args: argparse.Namespace) -> int:
         final = "PASS"
     elif any(item.get("status") == "TIMEOUT" for item in outcomes):
         final = "TIMEOUT"
-    elif outcomes and all(item.get("status") in {"NO_ROUTE", "INCONCLUSIVE"} for item in outcomes):
+    elif outcomes and all(item.get("status") in {"NO_ROUTE", "INCONCLUSIVE", "UNSUPPORTED", "NOT_RUN"}
+                          for item in outcomes):
         final = "INCONCLUSIVE"
     else:
         final = "FAIL"
@@ -1204,10 +1540,12 @@ def local_v3_suite(args: argparse.Namespace) -> int:
         shutil.rmtree(run_root, ignore_errors=True)
         removed = not run_root.exists()
     h.emit("local-v3", final, started, scenarios=outcomes, config_root_removed_after_run=removed,
+           config_root_owned_by_caller=not owned_root,
            leftover_process_count=len(live), bounded_scenarios=len(outcomes))
     if args.keep or not owned_root or live:
         print(f"Research data retained at {run_root}")
-    return 0 if final == "PASS" or (args.core_mode == "lab" and final in {"TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"}) else 1
+    return 0 if final == "PASS" or (args.core_mode == "lab" and final in {
+        "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE", "UNSUPPORTED"}) else 1
 
 
 def run_pair_cycle(h: ResearchHarness, index: int, timeout: float = 45.0, *,
@@ -2648,6 +2986,10 @@ def main() -> int:
                           help="test-only fixed QUIC listener used by the isolated static-forward fixture")
     local_v3.add_argument("--three-core-relay", action="store_true",
                           help="use two isolated NAT participants and one local public coordinator/Relay Core")
+    local_v3.add_argument("--warm-recovery", action="store_true",
+                          help="after v3 success, keep both Cores alive, block task-namespace UDP, and verify Recovery")
+    local_v3.add_argument("--warm-generation-change", action="store_true",
+                          help="also add a task-owned interface and wait for network-generation change before UDP block")
     local_v3.add_argument("--core-mode", choices=("local", "lab"), default="local")
     local_v3.add_argument("--core-launcher", help="optional argv-safe launcher used only for harness-owned Core processes")
     local_v3.add_argument("--run-id", help="caller-supplied sanitized run identifier for reproducible result grouping")
@@ -2698,6 +3040,11 @@ def main() -> int:
         parser.error("connect-timeout must be 5..90 seconds")
     if args.mode == "local-v3" and args.core_mode == "lab" and not args.core_launcher:
         parser.error("--core-mode lab requires --core-launcher")
+    if args.mode == "local-v3" and args.warm_recovery and (
+            args.core_mode != "lab" or args.three_core_relay or not args.direction):
+        parser.error("--warm-recovery requires a two-Core lab run with one explicit --direction")
+    if args.mode == "local-v3" and args.warm_generation_change and not args.warm_recovery:
+        parser.error("--warm-generation-change requires --warm-recovery")
     if args.mode == "local-v3" and args.lab_fixed_quic_listener_side and (
             args.core_mode != "lab" or args.three_core_relay):
         parser.error("lab fixed QUIC listener requires a two-Core isolated lab run")

@@ -1,8 +1,8 @@
 # Roadmap
 
-## Current local implementation checkpoint — NAT.2.4
+## Current local implementation checkpoint — NAT.2.5
 
-Adaptive network/transport selection work is complete locally on branch `feature/nat-2-4-adaptive-network-transport-selection`, based on NAT.2.3 `088723a3f56708a3aad3e4987ff3c8f1cebe56f9`. Code commit: `9d7f1be46703322b9563c7574149f773e2dfe091`. The change invalidates Recovery's cached OS interface prefixes as soon as the existing network monitor reports a new snapshot/generation, before Recovery is woken. This closes a brief stale-interface classification window without replacing libp2p's existing QUIC/TCP, IPv6/IPv4, Happy Eyeballs, or Relay scheduler, changing routes, or adding transport. Targeted tests, race checks, vet, standard/lab compile-isolation tests, and Linux/Windows amd64 cross-builds pass. Matched one-seed Public↔Public and both NAT↔Public lab pairs preserved Direct QUIC outcomes; the no-route control remained `NO_ROUTE` at topology level and Core `TIMEOUT`. These runs do not establish a selection-performance gain; NAT mappings are approximated and Peer ID ordering was not controlled. Details are in [`docs/nat-2-4-adaptive-network-transport-selection.md`](docs/nat-2-4-adaptive-network-transport-selection.md). NAT.2.5 warm Recovery, per-address dial tracing, IPv6/dual-stack and transport-availability fixtures, and coordinator/Relay fixture diagnosis remain open. NAT.2.5 and NAT.3 have not started.
+NAT.2.5 integration validation is complete locally on `feature/nat-2-5-integration`, based on NAT.2.4 `273f10cb57c7f50f87a0172a830444c26bc5db3c`. It adds bounded lab-only per-Core dial tracing, a controlled warm-Recovery fixture, and validation of accumulated NAT.2 behavior. Review reproduced a NAT.2.2 Relay regression caused by canceling `Host.Connect` on the first low-level connection notification, before Identify completed. The fix keeps early cancellation only for direct Interactive Invite attempts and leaves Recovery, Coordination, and Relay connections to libp2p's scheduler. Full Go tests, targeted Race tests, Python harness tests, and vet passed after the fix. The matched warm Public↔Public run selected the same fallback Direct TCP endpoint; NAT.2.5 recorded fresh peer-specific path rank, but one run per build does not establish faster recovery. Detailed evidence and outstanding lab limits are in [`docs/nat-2-5-integration-validation.md`](docs/nat-2-5-integration-validation.md). NAT.3, WAN/SSH, merge, push, and release have not started.
 
 ## Permanent Connectivity validation policy
 
@@ -14,7 +14,7 @@ The documentation-only study is recorded in [Alternative Connectivity and Transp
 
 The report recommends bounded TCP/DCUtR validation first, local-only ICE and TCP-relay experiments, and a single Core-owned transport attempt arbiter. It rejects transport substitution as a NAT bypass and keeps relaying optional, authenticated, consented, and resource-bounded.
 
-That research checkpoint changed no production code or dependencies and was documentation only. NAT.2.1 through NAT.2.4 are local implementation checkpoints on their feature branches; later work remains separately scoped and authorized.
+That research checkpoint changed no production code or dependencies and was documentation only. NAT.2.1 through NAT.2.5 are local implementation checkpoints on their feature branches; later work remains separately scoped and authorized.
 
 ## Previous checkpoint: Advanced Adaptive NAT Traversal Research
 

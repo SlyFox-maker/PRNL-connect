@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from lab import cli as lab_cli
-from lab.cli import _summarize, _topology_probe_target
+from lab.cli import _summarize, _summarize_dial_traces, _topology_probe_target
 from lab.core_launcher import namespace_command
 from lab.linux_backend import NamespaceLab, _summarize_conntrack, _summarize_pcap
 from lab.local_stun_observer import MAGIC_COOKIE, response_for
@@ -29,6 +29,96 @@ from lab.models import (
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_dial_trace_summary_keeps_plan_and_observation_distinct_and_omits_raw_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            config = work / "config"
+            config.mkdir(mode=0o700)
+            path = config / "participant.dial-trace.jsonl"
+            records = [
+                {"schema": "prnl-connectivity-trace-v1", "sequence": 1, "elapsed_ms": 0,
+                 "profile_ref": "participant-a", "role": "invite-initiator", "event": "trace_started"},
+                {"schema": "prnl-connectivity-trace-v1", "sequence": 2, "elapsed_ms": 4,
+                 "profile_ref": "participant-a", "role": "invite-initiator",
+                 "event": "host_connect_requested", "request_ref": "request-1", "source": "recovery",
+                 "peer_ref": "peer-1", "candidate_count": 1,
+                 "candidate_order_kind": "PRNL_input_order_only",
+                 "candidates": [{"candidate_index": 0, "endpoint_ref": "endpoint-1",
+                                 "transport": "quic", "address_family": "ipv4"}],
+                 "raw_peer_id": "12D3KooW-example", "raw_address": "/ip4/203.0.113.9/udp/40000/quic-v1"},
+                {"schema": "prnl-connectivity-trace-v1", "sequence": 3, "elapsed_ms": 10,
+                 "profile_ref": "participant-a", "role": "invite-initiator",
+                 "event": "address_dial_failure_completed", "endpoint_ref": "endpoint-1",
+                 "transport": "quic", "address_family": "ipv4", "error_category": "deadline",
+                 "event_semantics": "completed callback"},
+                {"schema": "prnl-connectivity-trace-v1", "sequence": 4, "elapsed_ms": 11,
+                 "profile_ref": "participant-a", "role": "invite-initiator",
+                 "event": "host_connect_completed", "request_ref": "request-1", "source": "recovery",
+                 "peer_ref": "peer-1", "outcome": "deadline", "error_category": "deadline",
+                 "duration_ms": 7, "raw_error": "private error"},
+            ]
+            path.write_text("".join(json.dumps(item) + "\n" for item in records), encoding="utf-8")
+            path.chmod(0o600)
+            summary = _summarize_dial_traces(work)
+        self.assertEqual(summary["status"], "PASS")
+        self.assertEqual(summary["cores"][0]["host_connect_requests"][0]["candidate_order_kind"],
+                         "PRNL_input_order_only")
+        self.assertEqual(summary["cores"][0]["address_dial_failures_completion_order"][0]["endpoint_ref"],
+                         "endpoint-1")
+        self.assertEqual(summary["cores"][0]["host_connect_completions"][0]["source"], "recovery")
+        self.assertEqual(summary["cores"][0]["host_connect_completions"][0]["outcome"], "deadline")
+        self.assertNotIn("private error", repr(summary))
+        self.assertNotIn("12D3KooW-example", repr(summary))
+        self.assertNotIn("203.0.113.9", repr(summary))
+        self.assertIn("callback completion", summary["native_hook_limit"])
+        self.assertEqual(summary["warm_state_recovery_evidence"]["status"], "NOT_CONFIRMED")
+
+    def test_warm_recovery_trace_requires_controlled_disconnect_and_post_close_direct_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            config = work / "config"
+            config.mkdir(mode=0o700)
+            traces = {
+                "a": [
+                    ("trace_started", {}),
+                    ("peer_disconnect_requested", {"sequence": 2, "peer_ref": "peer-1"}),
+                    ("peer_disconnected", {"sequence": 3, "peer_ref": "peer-1"}),
+                    ("host_connect_requested", {"sequence": 4, "source": "recovery", "peer_ref": "peer-1"}),
+                    ("authenticated_connection", {
+                        "sequence": 5, "peer_ref": "peer-1", "authenticated": True,
+                        "connection_type": "direct", "transport": "tcp", "remote_endpoint_ref": "endpoint-2",
+                    }),
+                ],
+                "b": [
+                    ("trace_started", {}),
+                    ("peer_disconnected", {"sequence": 2, "peer_ref": "peer-1"}),
+                    ("authenticated_connection", {
+                        "sequence": 3, "peer_ref": "peer-1", "authenticated": True,
+                        "connection_type": "direct", "transport": "tcp", "remote_endpoint_ref": "endpoint-1",
+                    }),
+                ],
+            }
+            for side, events in traces.items():
+                path = config / f"{side}.dial-trace.jsonl"
+                records = []
+                for sequence, (event, fields) in enumerate(events, start=1):
+                    records.append({
+                        "schema": "prnl-connectivity-trace-v1", "sequence": fields.pop("sequence", sequence),
+                        "elapsed_ms": sequence * 10, "profile_ref": f"participant-{side}",
+                        "role": "invite-initiator" if side == "a" else "invite-responder",
+                        "event": event, **fields,
+                    })
+                path.write_text("".join(json.dumps(item) + "\n" for item in records), encoding="utf-8")
+                path.chmod(0o600)
+            summary = _summarize_dial_traces(work)
+        evidence = summary["warm_state_recovery_evidence"]
+        self.assertEqual(evidence["status"], "PASS")
+        self.assertTrue(evidence["controlled_disconnect_requested_and_observed"])
+        self.assertEqual(len(evidence["cores"]), 2)
+        self.assertTrue(all(item["authenticated_direct_reconnections_after_disconnect"]
+                            for item in evidence["cores"]))
+        self.assertEqual(evidence["cores"][0]["recovery_connect_requests_after_disconnect"], 1)
+
     def test_packet_capture_summary_is_bounded_and_redacts_addresses(self):
         ethernet = (b"\x00" * 12) + b"\x08\x00"
         ip_header = bytearray(20)

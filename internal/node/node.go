@@ -336,6 +336,7 @@ type Node struct {
 	clockObservationQueue chan peer.ID
 	clockObservationMu    sync.Mutex
 	clockObservationState map[peer.ID]clockObservationAttempt
+	labTrace              *labTrace
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -504,6 +505,16 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	if err != nil {
 		return nil, err
 	}
+	dialTrace, err := newLabTrace()
+	if err != nil {
+		return nil, err
+	}
+	traceTransferred := false
+	defer func() {
+		if !traceTransferred && dialTrace != nil {
+			_ = dialTrace.Close()
+		}
+	}()
 	source := &relayCandidateSource{}
 	quicSockets := &sharedQUICManager{}
 	recoveryPolicy := &recoveryAddressPolicy{diagnostic: options.RelayDiagnostic || options.STUNDiagnostic}
@@ -516,7 +527,11 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}()
 	// Enable libp2p's bounded AutoNAT v1 dial-back service as well as the v2
 	// service. The default service rate limits remain in effect.
-	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.SwarmOpts(libp2pswarm.WithDialRanker(recoveryPolicy.rank)), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second)),
+	swarmOptions := []libp2pswarm.Option{libp2pswarm.WithDialRanker(recoveryPolicy.rank)}
+	if dialTrace != nil {
+		swarmOptions = append(swarmOptions, libp2pswarm.WithMetricsTracer(dialTrace))
+	}
+	hostOptions := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrs(addresses...), libp2p.Ping(true), libp2p.EnableAutoNATv2(), libp2p.EnableNATService(), libp2p.QUICReuse(quicSockets.constructor), libp2p.SwarmOpts(swarmOptions...), libp2p.EnableAutoRelayWithPeerSource(source.peers, autorelay.WithNumRelays(2), autorelay.WithMinCandidates(1), autorelay.WithMaxCandidates(8), autorelay.WithBootDelay(0), autorelay.WithBackoff(relayCandidateRetryDelay), autorelay.WithMinInterval(5*time.Second)),
 		// Security order applies to connections using libp2p's transport upgrader.
 		// QUIC performs its own TLS 1.3 handshake and is not changed by this order.
 		libp2p.Security(noise.ID, noise.New), libp2p.Security(libp2ptls.ID, libp2ptls.New)}
@@ -604,6 +619,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		clock:                 networkclock.NewMonitor(options.ClockSource),
 		clockObservationQueue: make(chan peer.ID, 32),
 		clockObservationState: make(map[peer.ID]clockObservationAttempt),
+		labTrace:              dialTrace,
 		networkReady:          make(chan struct{}),
 		dialSem:               make(chan struct{}, 2),
 		relayLimits:           limits,
@@ -795,6 +811,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	cleanupHost = false
 	contextTransferred = true
+	traceTransferred = true
 	if n.registryLoadErr != nil {
 		n.emit(Event{Kind: "registry-load-failed", Err: n.registryLoadErr})
 	}
@@ -1305,6 +1322,7 @@ func (n *Node) Disconnect(id peer.ID) error {
 	if !n.Connected(id) {
 		return nil
 	}
+	n.labTrace.disconnectRequested(id)
 	return n.host.Network().ClosePeer(id)
 }
 
@@ -1358,10 +1376,20 @@ func (n *Node) connectForRecovery(ctx context.Context, id peer.ID) error {
 	return n.connectWithAddressPolicy(ctx, id, false)
 }
 
-// connectHostUntilAuthenticated cancels an outstanding libp2p dial when an
-// authenticated connection for the same peer arrives through another path.
-// libp2p remains responsible for ranking and racing the supplied addresses.
-func (n *Node) connectHostUntilAuthenticated(ctx context.Context, info peer.AddrInfo) error {
+// connectHost records the PRNL-level request and leaves connection racing to
+// libp2p's native scheduler.
+func (n *Node) connectHost(ctx context.Context, info peer.AddrInfo, source string) error {
+	return n.connectHostMode(ctx, info, source, false)
+}
+
+// connectInteractiveDirectHost cancels a redundant direct candidate dial
+// when a connection to the expected authenticated peer arrives. Relay,
+// Recovery, and coordination dials use connectHost and libp2p's normal path.
+func (n *Node) connectInteractiveDirectHost(ctx context.Context, info peer.AddrInfo, source string) error {
+	return n.connectHostMode(ctx, info, source, true)
+}
+
+func (n *Node) connectHostMode(ctx context.Context, info peer.AddrInfo, source string, cancelAfterAuthenticatedConnection bool) error {
 	if n == nil || n.host == nil {
 		return errors.New("node is not running")
 	}
@@ -1374,22 +1402,25 @@ func (n *Node) connectHostUntilAuthenticated(ctx context.Context, info peer.Addr
 	if n.Connected(info.ID) {
 		return nil
 	}
-
-	dialCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	notifier := &network.NotifyBundle{ConnectedF: func(_ network.Network, conn network.Conn) {
-		if conn.RemotePeer() == info.ID {
-			cancel()
-		}
-	}}
-	n.host.Network().Notify(notifier)
-	defer n.host.Network().StopNotify(notifier)
-	if n.Connected(info.ID) {
-		return nil
+	request := n.labTrace.hostConnectStarted(info, source, n.currentNetworkGeneration(time.Now()), n.currentSocketGenerations())
+	dialCtx := ctx
+	if cancelAfterAuthenticatedConnection {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		var cancelOnce sync.Once
+		notifier := &network.NotifyBundle{ConnectedF: func(_ network.Network, conn network.Conn) {
+			if conn.RemotePeer() == info.ID {
+				cancelOnce.Do(cancel)
+			}
+		}}
+		n.host.Network().Notify(notifier)
+		defer n.host.Network().StopNotify(notifier)
 	}
-
 	err := n.host.Connect(dialCtx, info)
-	if n.Connected(info.ID) {
+	connected := n.Connected(info.ID)
+	n.labTrace.hostConnectFinished(request, info.ID, err, connected)
+	if connected {
 		return nil
 	}
 	return err
@@ -1456,7 +1487,11 @@ func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explici
 		release := n.recoveryPolicy.authorizeManualDial(id, info.Addrs)
 		defer release()
 	}
-	if err := n.connectHostUntilAuthenticated(connectCtx, info); err != nil {
+	source := "recovery"
+	if explicit {
+		source = "manual-connect"
+	}
+	if err := n.connectHost(connectCtx, info, source); err != nil {
 		return fmt.Errorf("connect to peer %s: %w", id, err)
 	}
 	return nil
@@ -1562,6 +1597,11 @@ func (n *Node) Close() error {
 		if err := n.host.Close(); err != nil {
 			n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close libp2p host: %w", err))
 		}
+		if n.labTrace != nil {
+			if err := n.labTrace.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close lab connectivity trace: %w", err))
+			}
+		}
 		if n.natProfiler != nil {
 			n.natProfiler.clear()
 		}
@@ -1573,8 +1613,10 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 	connectionDetail := ""
 	if kind == "disconnected" {
 		connectionDetail = connectionCloseDetail(connection, time.Now())
+		n.labTrace.peerDisconnected(id, n.currentNetworkGeneration(time.Now()), n.currentSocketGenerations())
 	}
 	if kind == "connected" {
+		n.labTrace.connection(kind, id, connection, n.currentNetworkGeneration(time.Now()), n.currentSocketGenerations())
 		if n.natProfiler != nil {
 			now := time.Now()
 			socketID, socketGeneration, socketProvenance := n.connectionSocketEvidence(connection.LocalMultiaddr())
