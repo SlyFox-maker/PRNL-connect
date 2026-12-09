@@ -13,8 +13,105 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/netpolicy"
 )
+
+// localCoordinationV4Candidates adapts the existing signed candidate collector
+// for a coordinator entry. It never invents reachability evidence and caps the
+// advertised set independently of the general Invite candidate limit.
+func (n *Node) localCoordinationV4Candidates(ctx context.Context) (uint64, []invite.InteractiveCandidateV3, error) {
+	if n == nil || n.ctx.Err() != nil {
+		return 0, nil, errors.New("node is not running")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	state, _, err := n.localInteractiveCandidateStateV3(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	candidates := make([]invite.InteractiveCandidateV3, 0, invite.InteractiveSessionV4MaxCoordCandidates)
+	for _, candidate := range state.Candidates {
+		if candidate.Transport != "quic-v1" && candidate.Transport != "relay-v2" {
+			continue
+		}
+		candidates = append(candidates, candidate)
+		if len(candidates) == invite.InteractiveSessionV4MaxCoordCandidates {
+			break
+		}
+	}
+	if len(candidates) == 0 || state.NetworkGeneration == 0 {
+		return 0, nil, errors.New("no current public QUIC or Relay coordinator candidate is available")
+	}
+	return state.NetworkGeneration, candidates, nil
+}
+
+// connectV4Coordinator uses only the coordinator addresses covered by its
+// signed v4 entry. A coordinator connection is an intermediate path and never
+// completes the target Invite session.
+func (n *Node) connectV4Coordinator(ctx context.Context, coordinator peer.ID, candidates []invite.InteractiveCandidateV3) error {
+	if n == nil || n.host == nil || coordinator == "" || coordinator == n.host.ID() || len(candidates) == 0 || len(candidates) > invite.InteractiveSessionV4MaxCoordCandidates {
+		return errors.New("coordination v2 coordinator candidate set is invalid")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	if n.Connected(coordinator) {
+		return nil
+	}
+	var failures []error
+	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if candidate.NetworkGeneration == 0 || candidate.Multiaddr == "" {
+			continue
+		}
+		address, err := ma.NewMultiaddr(candidate.Multiaddr)
+		if err != nil {
+			continue
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || info.ID != coordinator || len(info.Addrs) != 1 {
+			continue
+		}
+		base := info.Addrs[0]
+		if candidate.Transport == "quic-v1" {
+			if candidate.SocketGeneration == 0 {
+				continue
+			}
+			if _, err := base.ValueForProtocol(ma.P_QUIC_V1); err != nil || !netpolicy.IsPublicMultiaddr(base) {
+				continue
+			}
+		} else if candidate.Transport == "relay-v2" {
+			if _, err := base.ValueForProtocol(ma.P_CIRCUIT); err != nil || candidate.Source != "relay-reservation" {
+				continue
+			}
+		} else {
+			continue
+		}
+		select {
+		case n.dialSem <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		err = n.connectHost(ctx, *info, "interactive-v4-coordinator")
+		<-n.dialSem
+		if err == nil && n.Connected(coordinator) {
+			return nil
+		}
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if len(failures) == 0 {
+		return errors.New("coordination v2 has no policy-approved current coordinator address")
+	}
+	return fmt.Errorf("could not reach signed coordination v2 candidate: %w", errors.Join(failures...))
+}
 
 // CoordinatePeer manually prepares and attempts one bounded direct QUIC connection plan.
 // Automatic Recovery uses the same service after ordinary libp2p dialing fails.

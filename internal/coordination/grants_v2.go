@@ -301,6 +301,35 @@ func (s *GrantService) Authorize(remote peer.ID, authorization ParticipantAuthor
 	return grant, nil
 }
 
+// ValidateAuthorizationEnvelope verifies the inviter's signed confirmation
+// and live permit before the caller accepts the larger Invite/Accept proof
+// message that may contain candidate addresses.
+func (s *GrantService) ValidateAuthorizationEnvelope(remote peer.ID, authorization ParticipantAuthorizationV2, now time.Time) error {
+	if !s.Enabled() {
+		return ErrCoordinatorOptInRequired
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if remote == "" || authorization.Protocol != string(ProtocolV2ID) || authorization.Coordinator != s.id.String() || authorization.Inviter != remote.String() || authorization.Inviter == authorization.Responder || !validHexTokenV2(authorization.SessionID, 16) || !validHexTokenV2(authorization.PermitID, 16) || !validHexTokenV2(authorization.InviteDigest, 32) || !validHexTokenV2(authorization.AcceptDigest, 32) {
+		return errors.New("coordination v2 participant authorization envelope is invalid")
+	}
+	if _, err := peer.Decode(authorization.Responder); err != nil {
+		return errors.New("coordination v2 authorized responder identity is invalid")
+	}
+	if err := verifySignedV2(authorization.PublicKey, authorization.Signature, remote, coordinationV2AuthorizationDomain, authorization.payload()); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(now)
+	permit, ok := s.permits[authorization.PermitID]
+	if !ok || permit.inviter != remote || permit.entry.SessionID != authorization.SessionID || !permit.expiresAt.After(now) || permit.grantID != "" {
+		return errors.New("coordination v2 authorization does not match an active permit")
+	}
+	return nil
+}
+
 // ConsumeGrant redeems a signed grant once, only on the authenticated
 // responder stream and while its permit's network generation is still current.
 func (s *GrantService) ConsumeGrant(remote peer.ID, grant GrantV2, currentGeneration uint64, now time.Time) error {
@@ -326,6 +355,27 @@ func (s *GrantService) ConsumeGrant(remote peer.ID, grant GrantV2, currentGenera
 	stored.consumed = true
 	s.grants[grant.GrantID] = stored
 	return nil
+}
+
+func (s *GrantService) pendingGrant(permitID string, responder peer.ID, now time.Time) (GrantV2, bool) {
+	if s == nil || !s.Enabled() {
+		return GrantV2{}, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return GrantV2{}, false
+	}
+	s.pruneLocked(now)
+	for _, grant := range s.grants {
+		if grant.value.PermitID == permitID && grant.responder == responder && !grant.consumed && grant.expiresAt.After(now) {
+			return grant.value, true
+		}
+	}
+	return GrantV2{}, false
 }
 
 func VerifyGrantV2(grant GrantV2, recipient, coordinator peer.ID) error {
@@ -496,6 +546,12 @@ func validHexTokenV2(value string, bytes int) bool {
 }
 
 func sameGrantV2(left, right GrantV2) bool {
+	a, errA := json.Marshal(left)
+	b, errB := json.Marshal(right)
+	return errA == nil && errB == nil && string(a) == string(b)
+}
+
+func sameAuthorizationV2(left, right ParticipantAuthorizationV2) bool {
 	a, errA := json.Marshal(left)
 	b, errB := json.Marshal(right)
 	return errA == nil && errB == nil && string(a) == string(b)

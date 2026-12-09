@@ -42,6 +42,35 @@ func TestParseLANDiscoveryIsExplicitlyEnabled(t *testing.T) {
 	}
 }
 
+func TestCoordinationServiceRequiresOptInAndPersistsPerProfile(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	t.Setenv("APPDATA", configRoot)
+	defaults, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaults.CoordinationService {
+		t.Fatal("Coordination v2 must be disabled by default")
+	}
+	enabled, err := Parse([]string{"-coordination-service"})
+	if err != nil || !enabled.CoordinationService {
+		t.Fatalf("explicit Coordination v2 opt-in = %+v, err=%v", enabled.CoordinationService, err)
+	}
+	saved := Config{Profile: "nat3-coordinator", IdentityPath: "/task-owned/identity.key", ListenAddresses: []string{"/ip4/0.0.0.0/udp/0/quic-v1"}, NetworkID: NetworkID, CoordinationService: true}
+	if err := SaveLastRun(saved); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Parse([]string{"-profile", "nat3-coordinator"})
+	if err != nil || !loaded.CoordinationService {
+		t.Fatalf("saved coordinator opt-in was not loaded: enabled=%t err=%v", loaded.CoordinationService, err)
+	}
+	disabled, err := Parse([]string{"-profile", "nat3-coordinator", "-coordination-service=false"})
+	if err != nil || disabled.CoordinationService {
+		t.Fatalf("explicit opt-out did not override the saved profile: enabled=%t err=%v", disabled.CoordinationService, err)
+	}
+}
+
 func TestParseExternalSTUNPolicyAndProviders(t *testing.T) {
 	cfg, err := Parse([]string{"-external-stun-mode", "auto", "-external-stun-provider", "stun.example.net:3478", "-external-stun-provider", "ru@stun.example.ru:3478", "-external-stun-only-provider", "stun.cloudflare.com:3478", "-external-stun-allow-russian"})
 	if err != nil {

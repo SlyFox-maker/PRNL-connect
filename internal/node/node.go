@@ -83,6 +83,7 @@ type Options struct {
 	ExternalSTUN        ExternalSTUNPolicy
 	LabSTUNProvider     string
 	EnableLANDiscovery  bool
+	CoordinationService bool
 	ClockSource         networkclock.Source
 	// testConnectionGater adds restrictions for package-local integration tests.
 	testConnectionGater connmgr.ConnectionGater
@@ -318,6 +319,7 @@ type Node struct {
 	stunProbeQueue        chan stunProbe
 	coordCandidates       *coordination.CandidateManager
 	coordination          *coordination.Service
+	coordinationV2        *coordination.V2Service
 	interactiveMu         sync.Mutex
 	interactiveSessions   map[string]*interactiveSessionEntry
 	interactiveStarted    map[string]time.Duration
@@ -720,11 +722,18 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	n.control = control.New(h, version, roles)
 	h.SetStreamHandler(invite.InteractiveSessionV3ProtocolID, n.handleInteractiveV3Proof)
+	h.SetStreamHandler(invite.InteractiveSessionV4ProtocolID, n.handleInteractiveV4Proof)
 	n.control.ConfigureClock(func() (networkclock.Point, uint64) {
 		point := n.clock.Point()
 		return point, n.reachability.snapshot(point.Wall).NetworkGeneration
 	})
-	n.control.AddSupport([]string{"connection-coordination-v1", "p2p-chat-v1", "peer-time-observation-v1"}, []string{string(coordination.ProtocolID), string(chat.ProtocolID)})
+	capabilities := []string{"connection-coordination-v1", "p2p-chat-v1", "peer-time-observation-v1"}
+	protocols := []string{string(coordination.ProtocolID), string(chat.ProtocolID)}
+	if options.CoordinationService {
+		capabilities = append(capabilities, "connection-coordination-v2")
+		protocols = append(protocols, string(coordination.ProtocolV2ID))
+	}
+	n.control.AddSupport(capabilities, protocols)
 	n.chat, err = chat.New(ctx, h, n.Connect)
 	if err != nil {
 		_ = pornaulDHT.Close()
@@ -775,6 +784,19 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		return nil, fmt.Errorf("start connection coordination: %w", coordErr)
 	}
 	n.coordination = coordService
+	coordinationV2, err := coordination.NewV2Service(ctx, h, key, coordination.V2ServiceOptions{
+		CoordinatorOptIn:   options.CoordinationService,
+		LocalCandidates:    n.localCoordinationV4Candidates,
+		NetworkGeneration:  func() uint64 { return n.currentNetworkGeneration(n.wallNow()) },
+		ConnectCoordinator: n.connectV4Coordinator,
+		ValidateGrant:      n.validateV4Grant,
+		HandleGrant:        n.receiveV4Grant,
+	})
+	if err != nil {
+		_ = pornaulDHT.Close()
+		return nil, fmt.Errorf("start connection coordination v2: %w", err)
+	}
+	n.coordinationV2 = coordinationV2
 	n.reachability.setListening(h.Addrs())
 	n.recoveryStatus.Candidates = len(n.recoveryCandidates(time.Now()))
 	if n.recoveryStatus.Candidates == 0 {
@@ -1569,6 +1591,11 @@ func (n *Node) Close() error {
 		if n.coordination != nil {
 			if err := n.coordination.Close(); err != nil {
 				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close connection coordination: %w", err))
+			}
+		}
+		if n.coordinationV2 != nil {
+			if err := n.coordinationV2.Close(); err != nil {
+				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close connection coordination v2: %w", err))
 			}
 		}
 		if n.stun != nil {

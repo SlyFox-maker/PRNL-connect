@@ -25,6 +25,7 @@ const (
 	InteractiveSessionV4ActionLimit        = 20 * time.Minute
 	InteractiveSessionV4CheckWindow        = 60 * time.Second
 	InteractiveSessionV4ProofLimit         = 10 * time.Second
+	InteractiveSessionV4ProofFrame         = 4 << 10
 	InteractiveSessionV4MaxCoordinators    = 3
 	InteractiveSessionV4MaxCoordCandidates = 12
 )
@@ -533,6 +534,72 @@ func VerifyInteractiveSessionProofResponseV4(value InteractiveSessionProofRespon
 		return errors.New("proof response v4 does not match the outstanding one-use request")
 	}
 	return verifyInteractiveV4(value.PublicKey, value.Signature, value.ResponderPeer, interactiveV4ProofResDomain, value.payload())
+}
+
+// MarshalInteractiveSessionProofRequestV4 encodes one bounded authenticated
+// stream frame. Transcript and connection identity are verified by the caller.
+func MarshalInteractiveSessionProofRequestV4(value InteractiveSessionProofRequestV4) ([]byte, error) {
+	if value.SchemaVersion != InteractiveSessionV4Schema || value.MessageType != "session-proof-request-v4" || value.Protocol != InteractiveSessionV4ProtocolID || !validHexSize(value.SessionID, 16) || !validHexSize(value.TranscriptHash, 32) || !validHexSize(value.InitiatorChallenge, 32) || !validHexSize(value.ResponderChallenge, 32) || !validHexSize(value.Nonce, 32) || value.Requester != value.Initiator || value.Recipient != value.Responder {
+		return nil, errors.New("session proof request v4 envelope is invalid")
+	}
+	if err := verifyInteractiveV4(value.PublicKey, value.Signature, value.Requester, interactiveV4ProofReqDomain, value.payload()); err != nil {
+		return nil, err
+	}
+	return marshalV4ProofFrame(value)
+}
+
+// ParseInteractiveSessionProofRequestV4 parses a strict bounded proof frame.
+func ParseInteractiveSessionProofRequestV4(data []byte) (InteractiveSessionProofRequestV4, error) {
+	var value InteractiveSessionProofRequestV4
+	if err := parseV4ProofFrame(data, &value); err != nil {
+		return value, err
+	}
+	if _, err := MarshalInteractiveSessionProofRequestV4(value); err != nil {
+		return value, err
+	}
+	return value, nil
+}
+
+// MarshalInteractiveSessionProofResponseV4 encodes one bounded authenticated
+// stream frame. The outstanding request is checked by the caller.
+func MarshalInteractiveSessionProofResponseV4(value InteractiveSessionProofResponseV4) ([]byte, error) {
+	if value.SchemaVersion != InteractiveSessionV4Schema || value.MessageType != "session-proof-response-v4" || value.Protocol != InteractiveSessionV4ProtocolID || !validHexSize(value.SessionID, 16) || !validHexSize(value.TranscriptHash, 32) || !validHexSize(value.InitiatorChallenge, 32) || !validHexSize(value.ResponderChallenge, 32) || !validHexSize(value.Nonce, 32) || value.Requester != value.Initiator || value.ResponderPeer != value.Responder {
+		return nil, errors.New("session proof response v4 envelope is invalid")
+	}
+	if err := verifyInteractiveV4(value.PublicKey, value.Signature, value.ResponderPeer, interactiveV4ProofResDomain, value.payload()); err != nil {
+		return nil, err
+	}
+	return marshalV4ProofFrame(value)
+}
+
+// ParseInteractiveSessionProofResponseV4 parses a strict bounded proof frame.
+func ParseInteractiveSessionProofResponseV4(data []byte) (InteractiveSessionProofResponseV4, error) {
+	var value InteractiveSessionProofResponseV4
+	if err := parseV4ProofFrame(data, &value); err != nil {
+		return value, err
+	}
+	if _, err := MarshalInteractiveSessionProofResponseV4(value); err != nil {
+		return value, err
+	}
+	return value, nil
+}
+
+func marshalV4ProofFrame(value any) ([]byte, error) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	if len(body) == 0 || len(body) > InteractiveSessionV4ProofFrame {
+		return nil, errors.New("interactive v4 proof frame is empty or oversized")
+	}
+	return body, nil
+}
+
+func parseV4ProofFrame(data []byte, target any) error {
+	if len(data) == 0 || len(data) > InteractiveSessionV4ProofFrame {
+		return errors.New("interactive v4 proof frame is empty or oversized")
+	}
+	return parseCanonical(data, InteractiveSessionV4ProofFrame, target)
 }
 
 func FormatInteractiveInviteV4URI(value InteractiveInviteV4) (string, error) {

@@ -35,6 +35,7 @@ type recentConfig struct {
 	ExternalSTUNDenyRussian     bool     `json:"external_stun_deny_russian,omitempty"`
 	ExternalSTUNProviders       []string `json:"external_stun_providers,omitempty"`
 	EnableLANDiscovery          bool     `json:"enable_lan_discovery,omitempty"`
+	CoordinationService         *bool    `json:"coordination_service,omitempty"`
 }
 
 type activeProfileConfig struct {
@@ -337,6 +338,9 @@ func loadRecentRun(path string) (*Config, error) {
 		ExternalSTUNProviders:       append([]string(nil), saved.ExternalSTUNProviders...),
 		EnableLANDiscovery:          saved.EnableLANDiscovery,
 	}
+	if saved.CoordinationService != nil {
+		cfg.CoordinationService = *saved.CoordinationService
+	}
 	if saved.RelayCircuitDuration != "" {
 		cfg.RelayCircuitDuration, err = time.ParseDuration(saved.RelayCircuitDuration)
 		if err != nil {
@@ -448,6 +452,7 @@ func ProfileDirectoryExists(profile string) (bool, error) {
 }
 
 func saveRecentRun(path string, cfg Config) error {
+	coordinationService := cfg.CoordinationService
 	data, err := json.MarshalIndent(recentConfig{
 		ListenAddresses:             cfg.ListenAddresses,
 		PreferredUDPListenAddresses: append([]string(nil), cfg.PreferredUDPListenAddresses...),
@@ -472,6 +477,7 @@ func saveRecentRun(path string, cfg Config) error {
 		ExternalSTUNDenyRussian:     cfg.ExternalSTUNDenyRussian,
 		ExternalSTUNProviders:       append([]string(nil), cfg.ExternalSTUNProviders...),
 		EnableLANDiscovery:          cfg.EnableLANDiscovery,
+		CoordinationService:         &coordinationService,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode recent settings: %w", err)

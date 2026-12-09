@@ -54,6 +54,7 @@ type Config struct {
 	ExternalSTUNOnlyProvider    string // transient provider restriction; intentionally not persisted
 	LabSTUNProvider             string
 	EnableLANDiscovery          bool
+	CoordinationService         bool
 }
 
 type labConfigFlags struct {
@@ -120,6 +121,7 @@ func Parse(args []string) (Config, error) {
 	externalSTUNMode := flags.String("external-stun-mode", "auto", "External STUN fallback: auto on demand (default), disabled, or manual")
 	externalSTUNOnlyProvider := flags.String("external-stun-only-provider", "", "restrict external STUN requests to exactly one host:port for this run")
 	lanDiscovery := flags.Bool("lan-discovery", false, "discover and connect to peers on matching private LAN subnets with mDNS")
+	coordinationService := flags.Bool("coordination-service", false, "opt in to providing bounded, session-scoped NAT.3 coordination to authenticated peers")
 	externalSTUNAllowRussian := flags.Bool("external-stun-allow-russian", false, "explicitly allow Russian external STUN providers (off by default)")
 	externalSTUNDenyRussian := flags.Bool("external-stun-deny-russian", false, "prohibit Russian external STUN providers regardless of other settings")
 	var externalSTUNProviders stringListFlag
@@ -135,12 +137,15 @@ func Parse(args []string) (Config, error) {
 	listenWasProvided := len(listen) > 0
 	portMappingWasProvided := false
 	lanDiscoveryWasProvided := false
+	coordinationServiceWasProvided := false
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "port-mapping":
 			portMappingWasProvided = true
 		case "lan-discovery":
 			lanDiscoveryWasProvided = true
+		case "coordination-service":
+			coordinationServiceWasProvided = true
 		}
 	})
 	addresses := []string(listen)
@@ -225,7 +230,7 @@ func Parse(args []string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid -external-stun-only-provider: %w", err)
 		}
 	}
-	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders), ExternalSTUNOnlyProvider: *externalSTUNOnlyProvider, EnableLANDiscovery: *lanDiscovery}
+	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders), ExternalSTUNOnlyProvider: *externalSTUNOnlyProvider, EnableLANDiscovery: *lanDiscovery, CoordinationService: *coordinationService}
 	if *profile != "" {
 		var explicitExternalMode, explicitRussianAllow, explicitRussianDeny, explicitExternalProviders bool
 		flags.Visit(func(f *flag.Flag) {
@@ -248,6 +253,9 @@ func Parse(args []string) (Config, error) {
 			}
 			if !lanDiscoveryWasProvided {
 				cfg.EnableLANDiscovery = saved.EnableLANDiscovery
+			}
+			if !coordinationServiceWasProvided {
+				cfg.CoordinationService = saved.CoordinationService
 			}
 			if !explicitExternalMode && saved.ExternalSTUNMode != "" {
 				cfg.ExternalSTUNMode = saved.ExternalSTUNMode

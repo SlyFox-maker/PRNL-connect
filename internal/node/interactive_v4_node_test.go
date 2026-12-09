@@ -1,0 +1,135 @@
+package node
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pornaul/pornaul/internal/invite"
+)
+
+func TestInteractiveV4UnpinnedConsentConnectAndProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+
+	inviteURI, inviterSession, err := a.CreateInteractiveInviteV4(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedInvite, err := invite.ParseInteractiveInviteV4URI(inviteURI)
+	if err != nil || parsedInvite.Initiator != idA.String() || len(parsedInvite.Coordinators) != 0 {
+		t.Fatalf("v4 creation did not produce a valid unpinned Invite: coordinators=%d err=%v", len(parsedInvite.Coordinators), err)
+	}
+	if inviterSession.ProtocolVersion != invite.InteractiveSessionV4Schema || inviterSession.PeerID != "" {
+		t.Fatalf("new Invite unexpectedly pinned a recipient: %+v", inviterSession)
+	}
+
+	if _, _, err := b.AcceptInteractiveInviteV4(ctx, inviteURI, idB); err == nil || !strings.Contains(err.Error(), "signer Peer ID") {
+		t.Fatalf("responder accepted without confirming the signed inviter identity: %v", err)
+	}
+	if b.Connected(idA) {
+		t.Fatal("wrong-identity rejection initiated a connection")
+	}
+	acceptURI, responderSession, err := b.AcceptInteractiveInviteV4(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedAccept, err := invite.ParseInteractiveAcceptV4URI(acceptURI)
+	if err != nil || parsedAccept.Responder != idB.String() || parsedAccept.Initiator != idA.String() {
+		t.Fatalf("Accept did not bind both confirmed identities: err=%v", err)
+	}
+	if responderSession.ID != inviterSession.ID || responderSession.Direction != "responder" {
+		t.Fatalf("responder session is not bound to the Invite: %+v", responderSession)
+	}
+	if _, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, idA); err == nil || !strings.Contains(err.Error(), "responder Peer ID") {
+		t.Fatalf("initiator connected without confirming the signed responder identity: %v", err)
+	}
+	if got := a.interactiveSession(inviterSession.ID); got.Attempts != 0 {
+		t.Fatalf("wrong responder confirmation consumed the initiator's dial budget: %+v", got)
+	}
+	if _, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, idB); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(12*time.Second, func() bool {
+		return a.interactiveSession(inviterSession.ID).State == "session authenticated" && a.Connected(idB)
+	}); err != nil {
+		t.Fatalf("v4 did not complete authenticated target proof: session=%+v connected=%t: %v", a.interactiveSession(inviterSession.ID), a.Connected(idB), err)
+	}
+	if got := a.interactiveSession(inviterSession.ID); got.PeerID != idB.String() || got.Transport == "" {
+		t.Fatalf("authenticated v4 session lost peer or transport: %+v", got)
+	}
+	if got := b.interactiveSession(responderSession.ID); got.PeerID != idA.String() || !strings.Contains(got.State, "proof response sent") {
+		t.Fatalf("responder did not retain the authenticated Invite proof result: %+v", got)
+	}
+	attempts := a.interactiveSession(inviterSession.ID).Attempts
+	if _, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, idB); err != nil {
+		t.Fatalf("repeated connect for the authenticated Accept should be idempotent: %v", err)
+	}
+	if got := a.interactiveSession(inviterSession.ID); got.Attempts != attempts || got.State != "session authenticated" {
+		t.Fatalf("repeated connect restarted an authenticated v4 session: before=%d after=%+v", attempts, got)
+	}
+}
+
+func TestInteractiveV4CancellationStopsBoundedWorker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, _ := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+
+	uri, session, err := a.CreateInteractiveInviteV4(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.AcceptInteractiveInviteV4(ctx, uri, idA); err != nil {
+		t.Fatal(err)
+	}
+	if !b.CancelInteractiveSession(session.ID) {
+		t.Fatal("active v4 connectivity worker could not be cancelled")
+	}
+	if err := waitFor(3*time.Second, func() bool {
+		b.interactiveMu.Lock()
+		defer b.interactiveMu.Unlock()
+		entry := b.interactiveSessions[session.ID]
+		return entry != nil && entry.view.State == "cancelled" && entry.v4 != nil && !entry.v4.checksRunning
+	}); err != nil {
+		t.Fatalf("cancelled v4 worker did not clean up: session=%+v: %v", b.interactiveSession(session.ID), err)
+	}
+}
+
+func TestInteractiveV4WrongConfirmedPeerIDsDoNotCreateSessionOrDial(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, _ := newInteractiveNodeKey(t)
+	_, wrongID := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+
+	uri, session, err := a.CreateInteractiveInviteV4(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.AcceptInteractiveInviteV4(ctx, uri, wrongID); err == nil {
+		t.Fatal("Invite acceptance accepted an unrelated confirmed Peer ID")
+	}
+	if got := b.interactiveSession(session.ID); got.ID != "" {
+		t.Fatalf("wrong Invite confirmation created session state: %+v", got)
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV4(ctx, uri, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, wrongID); err == nil {
+		t.Fatal("Accept connection accepted an unrelated confirmed Peer ID")
+	}
+	if got := a.interactiveSession(session.ID); got.Attempts != 0 {
+		t.Fatalf("wrong Accept confirmation consumed the initiator's dial budget: %+v", got)
+	}
+}

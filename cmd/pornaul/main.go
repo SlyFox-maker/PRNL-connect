@@ -169,12 +169,15 @@ Options:
   --input FILE|-        read one complete invitation value from file or stdin
   --message TEXT        provide chat message text directly
   --output FILE         write token output without replacing an existing file
+  --confirm-peer <id>   confirm the full signed participant ID for connect <URL>
 
 Commands:
   status, peers, connections, diagnostics, nat-profile, events
   connect <peer-id>, disconnect <peer-id>, ping <peer-id>
   wait peer-connected <peer-id>
   invite create|accept|confirm|connect|update
+  invite v4             create a real unpinned Interactive Invite v4
+  connect <URL>         detect Invite or Accept; repeat with --confirm-peer after reviewing the full ID
   invite create v3 [expected-peer-id]
   invite import v3 --input FILE|-
   invite accept v3 <session-id> | import-accept v3 --input FILE|-
@@ -191,9 +194,11 @@ Commands:
 Node commands use the named profile through local IPC. Daemon start restores an existing profile.
 Invitation input must contain one complete value on one line. Use --output FILE
 to create a token file without replacing an existing file, or --output - for
-explicit raw output. Interactive Invite v3 JSON responses redact token values
-unless an output destination is selected. Unknown v3 responder identities need
-the explicit confirm-responder command before candidate checks begin.
+explicit raw output. Interactive Invite v3 and v4 JSON responses redact token
+values unless an output destination is selected. For v4, a connect request
+without --confirm-peer returns the full signed participant ID and performs no
+acceptance or dial; repeat the same connect command with that exact ID. Legacy v3
+responder identities retain their existing explicit confirmation flow.
 Chat is one-to-one, in-memory for the current Core process, and Delivered means a
 remote Chat Protocol acknowledgement. Use chat history only when message contents
 are explicitly requested.
@@ -432,6 +437,7 @@ func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders, ProviderOnly: cfg.ExternalSTUNOnlyProvider},
 			LabSTUNProvider:     cfg.LabSTUNProvider,
 			EnableLANDiscovery:  cfg.EnableLANDiscovery,
+			CoordinationService: cfg.CoordinationService,
 			STUNDiagnostic:      cfg.STUNDiagnostic,
 			RegistryPath:        registryPath,
 			Relay:               cfg.Relay,

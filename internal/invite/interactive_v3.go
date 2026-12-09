@@ -573,6 +573,25 @@ func FormatInteractiveInviteV3URI(v InteractiveInviteV3) (string, error) {
 	}
 	return formatV3URI("invite", v)
 }
+
+// InteractiveInviteV3URIType identifies the existing v3 token kind without
+// accepting its contents. Call the corresponding strict parser before use.
+func InteractiveInviteV3URIType(raw string) string {
+	if !strings.HasPrefix(raw, InteractiveSessionV3URIPath) {
+		return ""
+	}
+	path := strings.TrimPrefix(raw, InteractiveSessionV3URIPath)
+	kind, _, ok := strings.Cut(path, "/")
+	if !ok {
+		return ""
+	}
+	switch kind {
+	case "invite", "accept", "candidate-update":
+		return kind
+	default:
+		return ""
+	}
+}
 func FormatInteractiveAcceptV3URI(v InteractiveAcceptV3, original InteractiveInviteV3) (string, error) {
 	if err := VerifyInteractiveAcceptV3(v, original); err != nil {
 		return "", err

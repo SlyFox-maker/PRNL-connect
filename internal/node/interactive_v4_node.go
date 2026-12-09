@@ -1,0 +1,978 @@
+package node
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
+	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/invite"
+)
+
+const (
+	interactiveV4ProofsPerSession       = 4
+	interactiveV4MaxCoordinatorAttempts = 3
+)
+
+// CreateInteractiveInviteV4 creates an unpinned Invite and automatically asks
+// up to three currently connected, explicitly opted-in peers for signed
+// coordinator entries. No recipient identity is needed or disclosed here.
+func (n *Node) CreateInteractiveInviteV4(ctx context.Context) (string, invite.InteractiveSession, error) {
+	if n == nil || n.ctx == nil || n.ctx.Err() != nil || n.coordinationV2 == nil {
+		return "", invite.InteractiveSession{}, errors.New("Interactive Invite v4 is unavailable")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	state, localDeadlines, err := n.localInteractiveCandidateStateV3(ctx)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	entries := n.requestV4CoordinatorEntries(ctx, sessionID, challenge)
+	key := n.host.Peerstore().PrivKey(n.host.ID())
+	value, err := invite.NewInteractiveInviteV4(key, sessionID, challenge, state, entries)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	uri, err := invite.FormatInteractiveInviteV4URI(value)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	now := n.wallNow()
+	view := invite.InteractiveSession{ID: sessionID, ProtocolVersion: invite.InteractiveSessionV4Schema, Direction: "initiator", State: "awaiting v4 Accept", CandidateCount: len(state.Candidates), IssuedAt: now, ExpiresAt: now.Add(invite.InteractiveSessionV4MaxLifetime), UpdatedAt: now}
+	entry := &interactiveSessionEntry{view: view, v4: &interactiveV4Session{invite: &value, proofRequests: make(map[string]interactiveV4ProofReplay), grantWake: make(chan struct{}, 1), coordinatorDeadlines: make(map[string]time.Duration)}}
+	n.interactiveMu.Lock()
+	n.pruneInteractiveLocked(now)
+	if n.interactiveClosing || n.ctx.Err() != nil {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, errors.New("node is shutting down")
+	}
+	if err := n.checkInteractiveCapacityLocked("", now); err != nil {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, err
+	}
+	if n.interactiveSessions[sessionID] != nil || n.interactiveStarted[sessionID] > n.monotonicElapsed() {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, errors.New("interactive v4 Session ID collision")
+	}
+	n.initializeInteractiveV4EntryLocked(entry, state, localDeadlines, nil)
+	for _, coordinatorEntry := range value.Coordinators {
+		entry.v4.coordinatorDeadlines[coordinatorEntry.Coordinator] = n.monotonicElapsed() + time.Duration(coordinatorEntry.TTLMillis)*time.Millisecond
+	}
+	n.interactiveSessions[sessionID] = entry
+	n.interactiveStarted[sessionID] = entry.localExpiryElapsed
+	view = n.sessionViewLocked(entry, now)
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-v4-invite-created", view, nil)
+	return uri, view, nil
+}
+
+func (n *Node) requestV4CoordinatorEntries(ctx context.Context, sessionID, challenge string) []invite.InteractiveCoordinatorEntryV4 {
+	if n.coordinationV2 == nil || ctx.Err() != nil {
+		return nil
+	}
+	peers := append([]peer.ID(nil), n.host.Network().Peers()...)
+	sort.Slice(peers, func(i, j int) bool { return peers[i].String() < peers[j].String() })
+	entries := make([]invite.InteractiveCoordinatorEntryV4, 0, interactiveV4MaxCoordinatorAttempts)
+	attempts := 0
+	for _, id := range peers {
+		if id == n.host.ID() || attempts >= interactiveV4MaxCoordinatorAttempts || len(entries) >= invite.InteractiveSessionV4MaxCoordinators || ctx.Err() != nil {
+			break
+		}
+		state, ok := n.control.RemoteState(id)
+		if !ok || !controlSupportsV4Coordination(state) {
+			continue
+		}
+		attempts++
+		attemptCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+		entry, err := n.coordinationV2.RequestEntry(attemptCtx, id, sessionID, challenge)
+		cancel()
+		if err == nil {
+			entries = append(entries, entry)
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Coordinator < entries[j].Coordinator })
+	return entries
+}
+
+func controlSupportsV4Coordination(state control.State) bool {
+	for _, capability := range state.Capabilities {
+		if capability == "connection-coordination-v2" {
+			for _, protocolID := range state.ControlProtocols {
+				if protocolID == "/pornaul/connection-coordination/2.0.0" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// AcceptInteractiveInviteV4 is the consent action for an unpinned Invite. It
+// signs the recipient identity and automatically arms the bounded reverse
+// path and coordinator wait lifecycle.
+func (n *Node) AcceptInteractiveInviteV4(ctx context.Context, raw string, confirmedInitiator peer.ID) (string, invite.InteractiveSession, error) {
+	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
+		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	value, err := invite.ParseInteractiveInviteV4URI(raw)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	if value.Initiator == n.host.ID().String() {
+		return "", invite.InteractiveSession{}, errors.New("cannot accept an Invite created by this node")
+	}
+	if confirmedInitiator == "" || confirmedInitiator.String() != value.Initiator {
+		return "", invite.InteractiveSession{}, errors.New("the full v4 Invite signer Peer ID must be explicitly confirmed")
+	}
+	if value.State.Diagnostic && !n.relayDiagnostic {
+		return "", invite.InteractiveSession{}, errors.New("loopback diagnostic candidates require the explicit local diagnostic option")
+	}
+	n.interactiveMu.Lock()
+	n.pruneInteractiveLocked(n.wallNow())
+	if existing := n.interactiveSessions[value.SessionID]; existing != nil {
+		if existing.v4 == nil || existing.v4.invite == nil || !sameInteractiveInviteV4(*existing.v4.invite, value) {
+			n.interactiveMu.Unlock()
+			return "", invite.InteractiveSession{}, fmt.Errorf("%w: Session ID is already bound to another v4 message", invite.ErrReplayDetected)
+		}
+		if existing.v4.accept != nil {
+			token, view := existing.acceptURI, n.sessionViewLocked(existing, n.wallNow())
+			n.interactiveMu.Unlock()
+			_ = n.startInteractiveV4Checks(value.SessionID)
+			return token, view, nil
+		}
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, errors.New("this v4 Invite is already being accepted")
+	}
+	if n.interactiveStarted[value.SessionID] > n.monotonicElapsed() {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, fmt.Errorf("%w: this v4 Session ID was already used in this process", invite.ErrReplayDetected)
+	}
+	if err := n.checkInteractiveCapacityLocked(value.Initiator, n.wallNow()); err != nil {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, err
+	}
+	n.interactiveMu.Unlock()
+
+	state, localDeadlines, err := n.localInteractiveCandidateStateV3(ctx)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	if value.State.Diagnostic && !state.Diagnostic {
+		return "", invite.InteractiveSession{}, errors.New("diagnostic Invite state is not supported by this local profile")
+	}
+	answer, err := invite.NewInteractiveAcceptV4(n.host.Peerstore().PrivKey(n.host.ID()), value, state)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	uri, err := invite.FormatInteractiveAcceptV4URI(answer, value)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	now := n.wallNow()
+	view := invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV4Schema, PeerID: value.Initiator, Direction: "responder", State: "waiting for v4 initiator", CandidateCount: len(value.State.Candidates) + len(state.Candidates), IssuedAt: now, ExpiresAt: now.Add(invite.InteractiveSessionV4MaxLifetime), UpdatedAt: now}
+	entry := &interactiveSessionEntry{view: view, acceptURI: uri, v4: &interactiveV4Session{invite: &value, accept: &answer, responderConfirmed: true, proofRequests: make(map[string]interactiveV4ProofReplay), grantWake: make(chan struct{}, 1), coordinatorDeadlines: make(map[string]time.Duration)}}
+	n.interactiveMu.Lock()
+	if n.interactiveClosing || n.ctx.Err() != nil {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, errors.New("node is shutting down")
+	}
+	if existing := n.interactiveSessions[value.SessionID]; existing != nil {
+		n.interactiveMu.Unlock()
+		return n.AcceptInteractiveInviteV4(ctx, raw, confirmedInitiator)
+	}
+	if err := n.checkInteractiveCapacityLocked(value.Initiator, now); err != nil {
+		n.interactiveMu.Unlock()
+		return "", invite.InteractiveSession{}, err
+	}
+	n.initializeInteractiveV4EntryLocked(entry, state, localDeadlines, &value.State)
+	n.interactiveSessions[value.SessionID] = entry
+	n.interactiveStarted[value.SessionID] = entry.localExpiryElapsed
+	view = n.sessionViewLocked(entry, now)
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-v4-invite-accepted", view, nil)
+	if err := n.startInteractiveV4Checks(value.SessionID); err != nil {
+		n.finishInteractiveV4(value.SessionID, "waiting for v4 initiator", err)
+	}
+	return uri, n.interactiveSession(value.SessionID), nil
+}
+
+// ConnectInteractiveInviteV4 accepts a signed Accept only after the exact
+// responder Peer ID has been shown to and confirmed by the local user.
+func (n *Node) ConnectInteractiveInviteV4(ctx context.Context, raw string, confirmedResponder peer.ID) (invite.InteractiveSession, error) {
+	if n == nil || n.ctx == nil || n.ctx.Err() != nil || ctx == nil {
+		return invite.InteractiveSession{}, errors.New("node and bounded connection context are required")
+	}
+	acceptValue, err := invite.ParseInteractiveAcceptV4URI(raw)
+	if err != nil {
+		return invite.InteractiveSession{}, err
+	}
+	if confirmedResponder == "" || confirmedResponder.String() != acceptValue.Responder {
+		return invite.InteractiveSession{}, errors.New("the full v4 responder Peer ID must be explicitly confirmed")
+	}
+	n.interactiveMu.Lock()
+	n.pruneInteractiveLocked(n.wallNow())
+	entry := n.interactiveSessions[acceptValue.SessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.view.Direction != "initiator" || entry.v4.invite.Initiator != n.host.ID().String() {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveSession{}, errors.New("no active local v4 Invite matches this Accept")
+	}
+	original := *entry.v4.invite
+	if entry.v4.accept != nil {
+		if entry.v4.accept.Responder != acceptValue.Responder || !sameInteractiveAcceptV4(*entry.v4.accept, acceptValue) {
+			n.interactiveMu.Unlock()
+			return invite.InteractiveSession{}, fmt.Errorf("%w: this v4 session already accepted a different responder", invite.ErrReplayDetected)
+		}
+		view := n.sessionViewLocked(entry, n.wallNow())
+		n.interactiveMu.Unlock()
+		if view.State == "session authenticated" {
+			return view, nil
+		}
+		if err := n.startInteractiveV4Checks(acceptValue.SessionID); err != nil {
+			return view, err
+		}
+		return n.interactiveSession(acceptValue.SessionID), nil
+	}
+	n.interactiveMu.Unlock()
+	if err := invite.VerifyInteractiveAcceptV4(acceptValue, original); err != nil {
+		return invite.InteractiveSession{}, err
+	}
+	if acceptValue.Initiator != n.host.ID().String() {
+		return invite.InteractiveSession{}, errors.New("v4 Accept names another Invite initiator")
+	}
+	n.interactiveMu.Lock()
+	entry = n.interactiveSessions[acceptValue.SessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.accept != nil || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveSession{}, errors.New("v4 Invite expired or changed while confirming its Accept")
+	}
+	entry.v4.accept = &acceptValue
+	entry.v4.responderConfirmed = true
+	entry.view.PeerID = acceptValue.Responder
+	entry.view.State = "v4 identity confirmed · connectivity checks pending"
+	entry.view.CandidateCount = len(original.State.Candidates) + len(acceptValue.State.Candidates)
+	entry.view.UpdatedAt = n.wallNow()
+	n.anchorInteractiveV4CandidatesLocked(entry, acceptValue.State, nil, true)
+	view := n.sessionViewLocked(entry, n.wallNow())
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-v4-responder-confirmed", view, nil)
+	if err := n.startInteractiveV4Checks(acceptValue.SessionID); err != nil {
+		return view, err
+	}
+	return n.interactiveSession(acceptValue.SessionID), nil
+}
+
+func (n *Node) initializeInteractiveV4EntryLocked(entry *interactiveSessionEntry, local invite.InteractiveCandidateStateV3, deadlines map[string]time.Duration, remote *invite.InteractiveCandidateStateV3) {
+	nowElapsed := n.monotonicElapsed()
+	entry.localExpiryElapsed = nowElapsed + invite.InteractiveSessionV4MaxLifetime
+	entry.localExpirySet = true
+	entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	entry.v4.manualDeadlineElapsed = nowElapsed + invite.InteractiveSessionV4ActionLimit
+	entry.v4.coordinatorDeadlines = make(map[string]time.Duration)
+	if entry.v4.invite != nil {
+		for _, coordinatorEntry := range entry.v4.invite.Coordinators {
+			entry.v4.coordinatorDeadlines[coordinatorEntry.Coordinator] = nowElapsed + time.Duration(coordinatorEntry.TTLMillis)*time.Millisecond
+		}
+	}
+	entry.v4.grantWake = make(chan struct{}, 1)
+	if entry.v4.proofRequests == nil {
+		entry.v4.proofRequests = make(map[string]interactiveV4ProofReplay)
+	}
+	n.anchorInteractiveV4CandidatesLocked(entry, local, deadlines, false)
+	if remote != nil {
+		n.anchorInteractiveV4CandidatesLocked(entry, *remote, nil, true)
+	}
+}
+
+func (n *Node) anchorInteractiveV4CandidatesLocked(entry *interactiveSessionEntry, state invite.InteractiveCandidateStateV3, localDeadlines map[string]time.Duration, remote bool) {
+	if entry == nil || entry.v4 == nil {
+		return
+	}
+	nowElapsed := n.monotonicElapsed()
+	for _, candidate := range state.Candidates {
+		key := interactiveV4CandidateDeadlineKey(state.PeerID, candidate.ObservationID)
+		if _, exists := entry.candidateExpiryElapsed[key]; exists {
+			continue
+		}
+		deadline := nowElapsed + interactiveCandidateTTL
+		if !remote && localDeadlines != nil {
+			deadline = localDeadlines[candidate.ObservationID]
+		}
+		if deadline > nowElapsed {
+			entry.candidateExpiryElapsed[key] = deadline
+		}
+	}
+}
+
+func interactiveV4CandidateDeadlineKey(peerID, observationID string) string {
+	return "v4:" + peerID + ":" + observationID
+}
+
+func sameInteractiveInviteV4(a, b invite.InteractiveInviteV4) bool {
+	left, errA := invite.CanonicalInteractiveInviteV4(a)
+	right, errB := invite.CanonicalInteractiveInviteV4(b)
+	return errA == nil && errB == nil && string(left) == string(right)
+}
+
+func sameInteractiveAcceptV4(a, b invite.InteractiveAcceptV4) bool {
+	left, errA := invite.CanonicalInteractiveAcceptV4(a)
+	right, errB := invite.CanonicalInteractiveAcceptV4(b)
+	return errA == nil && errB == nil && string(left) == string(right)
+}
+
+func (n *Node) startInteractiveV4Checks(sessionID string) error {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if n.interactiveClosing || n.ctx.Err() != nil || entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil || !entry.v4.responderConfirmed || interactiveV4SessionTerminal(entry.view.State) || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return errors.New("interactive v4 session is not active and identity-confirmed")
+	}
+	if entry.v4.checksRunning {
+		n.interactiveMu.Unlock()
+		return nil
+	}
+	elapsed := n.monotonicElapsed()
+	if entry.v4.checkDeadlineSet && elapsed >= entry.v4.checkDeadlineElapsed {
+		n.interactiveMu.Unlock()
+		return errors.New("the v4 connectivity check window has expired")
+	}
+	if !entry.v4.checkDeadlineSet {
+		entry.v4.checkDeadlineElapsed = elapsed + invite.InteractiveSessionV4CheckWindow
+		entry.v4.checkDeadlineSet = true
+	}
+	remaining := entry.v4.checkDeadlineElapsed - elapsed
+	if remaining <= 0 {
+		n.interactiveMu.Unlock()
+		return errors.New("the v4 connectivity check window has expired")
+	}
+	if entry.v4.dialAttempts >= interactiveDialRounds {
+		n.interactiveMu.Unlock()
+		return errors.New("the shared v4 dial budget is exhausted")
+	}
+	checkCtx, cancel := context.WithTimeout(n.ctx, remaining)
+	stopCancel := context.AfterFunc(n.ctx, cancel)
+	entry.cancel = cancel
+	entry.v4.checkRunID++
+	runID := entry.v4.checkRunID
+	entry.v4.checksRunning = true
+	entry.view.State = "v4 bounded connectivity checks"
+	entry.view.LastError = ""
+	entry.view.UpdatedAt = n.wallNow()
+	initiator := entry.view.Direction == "initiator"
+	targetString := entry.v4.invite.Initiator
+	if initiator {
+		targetString = entry.v4.accept.Responder
+	}
+	target, err := peer.Decode(targetString)
+	if err != nil || target == n.host.ID() {
+		entry.cancel = nil
+		entry.v4.checksRunning = false
+		cancel()
+		n.interactiveMu.Unlock()
+		return errors.New("v4 session participant Peer ID is invalid")
+	}
+	n.workers.Add(1)
+	view := entry.view
+	n.interactiveMu.Unlock()
+	n.cancelRecoveryForInteractivePeer(target)
+	n.emitInteractive("interactive-v4-checks-started", view, nil)
+	go n.runInteractiveV4Checks(sessionID, target, initiator, checkCtx, cancel, stopCancel, runID)
+	return nil
+}
+
+func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiator bool, ctx context.Context, cancel context.CancelFunc, stopCancel func() bool, runID uint64) {
+	defer n.workers.Done()
+	defer func() {
+		stopCancel()
+		cancel()
+		n.interactiveMu.Lock()
+		if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.checkRunID == runID {
+			entry.v4.checksRunning = false
+			entry.cancel = nil
+		}
+		n.interactiveMu.Unlock()
+		n.wakeRecovery()
+	}()
+	if n.Connected(target) {
+		if initiator {
+			if err := n.runInteractiveV4Proof(sessionID, target, ctx); err != nil {
+				n.finishInteractiveV4(sessionID, "proof failed", err)
+			}
+		}
+		if !initiator {
+			n.waitInteractiveV4Responder(ctx, sessionID, target)
+			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+		}
+		return
+	}
+	if !n.v4LocalGenerationCurrent(sessionID) {
+		n.finishInteractiveV4(sessionID, "waiting for fresh candidates", errors.New("the local network generation changed after v4 candidates were collected"))
+		return
+	}
+	if !initiator {
+		n.runInteractiveV4CoordinatorWaits(ctx, sessionID)
+		if ctx.Err() != nil {
+			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+			return
+		}
+	}
+	if n.Connected(target) {
+		if initiator {
+			if err := n.runInteractiveV4Proof(sessionID, target, ctx); err != nil {
+				n.finishInteractiveV4(sessionID, "proof failed", err)
+			}
+		} else {
+			n.waitInteractiveV4Responder(ctx, sessionID, target)
+			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+		}
+		return
+	}
+	if err := n.dialInteractiveV4State(ctx, sessionID, target, !initiator, false); err == nil && n.Connected(target) {
+		if initiator {
+			if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
+				n.finishInteractiveV4(sessionID, "proof failed", proofErr)
+			}
+		} else {
+			n.waitInteractiveV4Responder(ctx, sessionID, target)
+			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+		}
+		return
+	}
+	if !initiator {
+		n.waitInteractiveV4Responder(ctx, sessionID, target)
+		n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+		return
+	}
+	for _, coordinatorEntry := range n.interactiveV4CoordinatorEntries(sessionID) {
+		if ctx.Err() != nil || n.Connected(target) {
+			break
+		}
+		if !n.v4CoordinatorCurrent(sessionID, coordinatorEntry.Coordinator) {
+			continue
+		}
+		coordinator, err := peer.Decode(coordinatorEntry.Coordinator)
+		if err != nil {
+			continue
+		}
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, operationTimeout)
+		_ = n.connectV4Coordinator(attemptCtx, coordinator, coordinatorEntry.Candidates)
+		if attemptCtx.Err() == nil {
+			inviteValue, acceptValue := n.interactiveV4Invite(sessionID), n.interactiveV4Accept(sessionID)
+			if inviteValue == nil || acceptValue == nil {
+				err = errors.New("v4 session transcript disappeared before coordinator authorization")
+			} else {
+				err = n.coordinationV2.Authorize(attemptCtx, coordinator, target, *inviteValue, *acceptValue)
+			}
+		} else {
+			err = attemptCtx.Err()
+		}
+		attemptCancel()
+		if err != nil {
+			n.emitInteractive("interactive-v4-coordinator-attempt-failed", n.interactiveSession(sessionID), err)
+		}
+		n.incrementInteractiveV4CoordinatorAttempt(sessionID)
+		if n.Connected(target) {
+			break
+		}
+		_, _ = n.waitInteractiveForPeerOrDelay(ctx, target, boundedWait(ctx, 2*time.Second))
+	}
+	if ctx.Err() == nil && !n.Connected(target) {
+		if err := n.dialInteractiveV4State(ctx, sessionID, target, false, true); err == nil && n.Connected(target) {
+			if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
+				n.finishInteractiveV4(sessionID, "proof failed", proofErr)
+			}
+			return
+		}
+	}
+	for ctx.Err() == nil && !n.Connected(target) {
+		_, _ = n.waitInteractiveForPeerOrDelay(ctx, target, boundedWait(ctx, time.Second))
+	}
+	if ctx.Err() == nil && n.Connected(target) {
+		if err := n.runInteractiveV4Proof(sessionID, target, ctx); err != nil {
+			n.finishInteractiveV4(sessionID, "proof failed", err)
+		}
+		return
+	}
+	state := "unreachable"
+	if !initiator {
+		state = "waiting for v4 initiator"
+	}
+	n.finishInteractiveV4(sessionID, state, ctx.Err())
+}
+
+func (n *Node) runInteractiveV4CoordinatorWaits(ctx context.Context, sessionID string) {
+	if n.coordinationV2 == nil {
+		return
+	}
+	inviteValue, acceptValue := n.interactiveV4Invite(sessionID), n.interactiveV4Accept(sessionID)
+	if inviteValue == nil || acceptValue == nil {
+		return
+	}
+	for _, entry := range inviteValue.Coordinators {
+		if ctx.Err() != nil || n.interactiveV4CoordinatorAttempts(sessionID) >= interactiveV4MaxCoordinatorAttempts {
+			return
+		}
+		if !n.v4CoordinatorCurrent(sessionID, entry.Coordinator) {
+			continue
+		}
+		attempts := n.interactiveV4CoordinatorAttempts(sessionID)
+		if attempts >= interactiveV4MaxCoordinatorAttempts {
+			return
+		}
+		coordinator, err := peer.Decode(entry.Coordinator)
+		if err != nil {
+			continue
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+		_, err = n.coordinationV2.AwaitGrant(attemptCtx, entry, *inviteValue, *acceptValue)
+		cancel()
+		n.incrementInteractiveV4CoordinatorAttempt(sessionID)
+		if err != nil {
+			n.emitInteractive("interactive-v4-coordinator-wait-failed", n.interactiveSession(sessionID), err)
+		}
+		_ = coordinator // entry verification and the service bind the authenticated coordinator identity.
+	}
+}
+
+func (n *Node) dialInteractiveV4State(ctx context.Context, sessionID string, target peer.ID, remoteInvite, relayOnly bool) error {
+	state := n.interactiveV4RemoteState(sessionID, remoteInvite)
+	if state == nil {
+		return errors.New("no v4 candidate state is available for the requested direction")
+	}
+	direct, relay := interactiveV3Addresses(*state, target)
+	addresses := direct
+	if relayOnly {
+		addresses = relay
+	}
+	if len(addresses) == 0 {
+		return errors.New("v4 session has no fresh approved candidate for this path")
+	}
+	if err := n.incrementInteractiveV4DialAttempt(sessionID); err != nil {
+		return err
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, interactiveDialTimeout)
+	defer cancel()
+	return n.dialInteractiveAddressesMode(dialCtx, target, addresses, !relayOnly, !relayOnly)
+}
+
+func (n *Node) waitInteractiveV4Responder(ctx context.Context, sessionID string, target peer.ID) {
+	for ctx.Err() == nil {
+		if n.interactiveSession(sessionID).State == "session authenticated" {
+			return
+		}
+		wake := n.interactiveV4GrantWake(sessionID)
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+			if err := n.dialInteractiveV4State(ctx, sessionID, target, true, false); err != nil && ctx.Err() == nil {
+				n.emitInteractive("interactive-v4-reverse-attempt-failed", n.interactiveSession(sessionID), err)
+			}
+		case <-time.After(100 * time.Millisecond):
+			if n.Connected(target) && n.interactiveSession(sessionID).State == "proof response sent · peer receipt unknown" {
+				return
+			}
+		}
+	}
+}
+
+func boundedWait(ctx context.Context, maximum time.Duration) time.Duration {
+	if ctx == nil {
+		return maximum
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		return max(0, min(maximum, time.Until(deadline)))
+	}
+	return maximum
+}
+
+func (n *Node) runInteractiveV4Proof(sessionID string, target peer.ID, ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(n.host.Network().ConnsToPeer(target)) == 0 {
+		return errors.New("v4 session proof requires an already-authenticated connection")
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil || entry.view.Direction != "initiator" || !entry.v4.responderConfirmed || interactiveV4SessionTerminal(entry.view.State) || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return errors.New("no active, identity-confirmed v4 transcript is available for proof")
+	}
+	if entry.view.PeerID != target.String() || entry.v4.invite.Initiator != n.host.ID().String() || entry.v4.accept.Responder != target.String() || entry.v4.proofRequests == nil {
+		n.interactiveMu.Unlock()
+		return errors.New("v4 session proof target does not match its transcript")
+	}
+	if entry.v4.dialAttempts >= interactiveDialRounds || entry.v4.manualDeadlineElapsed <= n.monotonicElapsed() {
+		n.interactiveMu.Unlock()
+		return errors.New("v4 session proof is outside its bounded session budget")
+	}
+	original, answer := *entry.v4.invite, *entry.v4.accept
+	entry.v4.dialAttempts++ // one bounded proof stream per authenticated attempt
+	n.interactiveMu.Unlock()
+	request, err := invite.NewInteractiveSessionProofRequestV4(n.host.Peerstore().PrivKey(n.host.ID()), original, answer)
+	if err != nil {
+		return err
+	}
+	frame, err := invite.MarshalInteractiveSessionProofRequestV4(request)
+	if err != nil {
+		return err
+	}
+	proofCtx, cancel := context.WithTimeout(ctx, invite.InteractiveSessionV4ProofLimit)
+	defer cancel()
+	proofCtx = network.WithNoDial(proofCtx, "interactive v4 proof requires an existing authenticated connection")
+	proofCtx = network.WithAllowLimitedConn(proofCtx, "interactive v4 proof may use an authenticated relay circuit")
+	stream, err := n.host.NewStream(proofCtx, target, invite.InteractiveSessionV4ProtocolID)
+	if err != nil {
+		return fmt.Errorf("open v4 proof stream over authenticated connection: %w", err)
+	}
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(invite.InteractiveSessionV4ProofLimit))
+	if err := writeV3Frame(stream, frame, invite.InteractiveSessionV4ProofFrame); err != nil {
+		return err
+	}
+	responseFrame, err := readV3Frame(stream, invite.InteractiveSessionV4ProofFrame)
+	if err != nil {
+		return err
+	}
+	response, err := invite.ParseInteractiveSessionProofResponseV4(responseFrame)
+	if err != nil {
+		return err
+	}
+	if err := invite.VerifyInteractiveSessionProofResponseV4(response, request, target); err != nil {
+		return err
+	}
+	n.interactiveMu.Lock()
+	entry = n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil || !entry.v4.responderConfirmed || interactiveV4SessionTerminal(entry.view.State) || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return errors.New("v4 session ended before proof completion")
+	}
+	entry.view.State = "session authenticated"
+	entry.view.LastError = ""
+	entry.view.Transport = interactiveConnectedTransport(n, target.String())
+	entry.view.UpdatedAt = n.wallNow()
+	view := entry.view
+	n.interactiveMu.Unlock()
+	n.emitInteractive("interactive-v4-session-authenticated", view, nil)
+	return nil
+}
+
+func (n *Node) handleInteractiveV4Proof(stream network.Stream) {
+	defer stream.Close()
+	n.interactiveMu.Lock()
+	handlerSem := n.interactiveV3RuntimeLocked().handlerSem
+	n.interactiveMu.Unlock()
+	select {
+	case handlerSem <- struct{}{}:
+		defer func() { <-handlerSem }()
+	default:
+		_ = stream.Reset()
+		return
+	}
+	_ = stream.SetDeadline(time.Now().Add(invite.InteractiveSessionV4ProofLimit))
+	frame, err := readV3Frame(stream, invite.InteractiveSessionV4ProofFrame)
+	if err != nil {
+		_ = stream.Reset()
+		return
+	}
+	request, err := invite.ParseInteractiveSessionProofRequestV4(frame)
+	if err != nil {
+		_ = stream.Reset()
+		return
+	}
+	response, err := n.acceptInteractiveV4Proof(request, frame, stream.Conn().RemotePeer())
+	if err != nil {
+		n.emit(Event{Kind: "interactive-v4-proof-rejected", PeerID: stream.Conn().RemotePeer(), Connections: n.ConnectionCount(), Err: err})
+		_ = stream.Reset()
+		return
+	}
+	encoded, err := invite.MarshalInteractiveSessionProofResponseV4(response)
+	if err != nil || writeV3Frame(stream, encoded, invite.InteractiveSessionV4ProofFrame) != nil {
+		_ = stream.Reset()
+	}
+}
+
+func (n *Node) acceptInteractiveV4Proof(request invite.InteractiveSessionProofRequestV4, raw []byte, remote peer.ID) (invite.InteractiveSessionProofResponseV4, error) {
+	if n.ctx.Err() != nil {
+		return invite.InteractiveSessionProofResponseV4{}, errors.New("node is shutting down")
+	}
+	digest := sha256.Sum256(raw)
+	requestDigest := hex.EncodeToString(digest[:])
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[request.SessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil || !entry.v4.responderConfirmed || entry.view.Direction != "responder" || interactiveV4SessionTerminal(entry.view.State) || n.sessionExpiredLocked(entry, n.wallNow()) {
+		return invite.InteractiveSessionProofResponseV4{}, errors.New("no active accepted v4 session state for proof")
+	}
+	if entry.view.PeerID != remote.String() || entry.v4.invite.Initiator != remote.String() || entry.v4.accept.Responder != n.host.ID().String() {
+		return invite.InteractiveSessionProofResponseV4{}, errors.New("v4 proof stream identity does not match the accepted session")
+	}
+	if cached, ok := entry.v4.proofRequests[request.Nonce]; ok {
+		if cached.requestDigest != requestDigest {
+			return invite.InteractiveSessionProofResponseV4{}, errors.New("v4 proof nonce was replayed with different signed bytes")
+		}
+		return cached.response, nil
+	}
+	if len(entry.v4.proofRequests) >= interactiveV4ProofsPerSession {
+		return invite.InteractiveSessionProofResponseV4{}, errors.New("per-session v4 proof request limit reached")
+	}
+	runtime := n.interactiveV3RuntimeLocked()
+	elapsed := n.monotonicElapsed()
+	for id, seenAt := range runtime.proofLast {
+		if elapsed-seenAt > time.Minute {
+			delete(runtime.proofLast, id)
+		}
+	}
+	last, exists := runtime.proofLast[remote]
+	if exists && elapsed-last < interactiveV3ProofPeerInterval {
+		return invite.InteractiveSessionProofResponseV4{}, errors.New("proof request rate limit reached")
+	}
+	if !exists && len(runtime.proofLast) >= interactiveV3ProofPeers {
+		return invite.InteractiveSessionProofResponseV4{}, errors.New("global proof request peer limit reached")
+	}
+	if err := invite.VerifyInteractiveSessionProofRequestV4(request, *entry.v4.invite, *entry.v4.accept, remote); err != nil {
+		return invite.InteractiveSessionProofResponseV4{}, err
+	}
+	response, err := invite.NewInteractiveSessionProofResponseV4(n.host.Peerstore().PrivKey(n.host.ID()), request, *entry.v4.invite, *entry.v4.accept)
+	if err != nil {
+		return invite.InteractiveSessionProofResponseV4{}, err
+	}
+	entry.v4.proofRequests[request.Nonce] = interactiveV4ProofReplay{requestDigest: requestDigest, response: response}
+	runtime.proofLast[remote] = elapsed
+	entry.view.State = "proof response sent · peer receipt unknown"
+	entry.view.Transport = interactiveConnectedTransport(n, remote.String())
+	entry.view.UpdatedAt = n.wallNow()
+	return response, nil
+}
+
+func (n *Node) validateV4Grant(_ context.Context, coordinator peer.ID, grant coordination.GrantV2) error {
+	if n == nil || n.coordinationV2 == nil || coordinator == "" {
+		return errors.New("no active v4 session can receive a coordinator grant")
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[grant.SessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil || entry.view.Direction != "responder" || entry.v4.accept.Responder != n.host.ID().String() || entry.v4.invite.Initiator != grant.Inviter || entry.v4.accept.Responder != grant.Responder || interactiveV4SessionTerminal(entry.view.State) || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return errors.New("coordinator grant has no matching live accepted v4 session")
+	}
+	original, answer := *entry.v4.invite, *entry.v4.accept
+	n.interactiveMu.Unlock()
+	if grant.Coordinator != coordinator.String() {
+		return errors.New("v4 coordinator grant sender does not match the authenticated peer")
+	}
+	if !v4HasCoordinator(original, coordinator) {
+		return errors.New("v4 coordinator grant is not named in the accepted Invite")
+	}
+	return coordination.VerifyGrantForSessionV2(grant, original, answer)
+}
+
+func (n *Node) receiveV4Grant(ctx context.Context, coordinator peer.ID, grant coordination.GrantV2) error {
+	if err := n.validateV4Grant(ctx, coordinator, grant); err != nil {
+		return err
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[grant.SessionID]
+	if entry == nil || entry.v4 == nil || interactiveV4SessionTerminal(entry.view.State) || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return errors.New("v4 session ended before coordinator grant delivery")
+	}
+	wake := entry.v4.grantWake
+	running := entry.v4.checksRunning
+	n.interactiveMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	if !running {
+		return n.startInteractiveV4Checks(grant.SessionID)
+	}
+	return nil
+}
+
+func v4HasCoordinator(value invite.InteractiveInviteV4, id peer.ID) bool {
+	for _, entry := range value.Coordinators {
+		if entry.Coordinator == id.String() {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) v4LocalGenerationCurrent(sessionID string) bool {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil {
+		return false
+	}
+	var state invite.InteractiveCandidateStateV3
+	if entry.view.Direction == "initiator" && entry.v4.invite != nil {
+		state = entry.v4.invite.State
+	} else if entry.v4.accept != nil {
+		state = entry.v4.accept.State
+	}
+	return state.NetworkGeneration == 0 || state.NetworkGeneration == n.currentNetworkGeneration(n.wallNow())
+}
+
+func (n *Node) interactiveV4RemoteState(sessionID string, remoteInvite bool) *invite.InteractiveCandidateStateV3 {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil {
+		return nil
+	}
+	state := entry.v4.accept.State
+	if remoteInvite {
+		state = entry.v4.invite.State
+	}
+	filtered := state
+	filtered.Candidates = make([]invite.InteractiveCandidateV3, 0, len(state.Candidates))
+	elapsed := n.monotonicElapsed()
+	for _, candidate := range state.Candidates {
+		if entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(state.PeerID, candidate.ObservationID)] > elapsed {
+			filtered.Candidates = append(filtered.Candidates, candidate)
+		}
+	}
+	return &filtered
+}
+
+func (n *Node) interactiveV4Invite(sessionID string) *invite.InteractiveInviteV4 {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.invite != nil {
+		copyValue := *entry.v4.invite
+		return &copyValue
+	}
+	return nil
+}
+
+func (n *Node) interactiveV4Accept(sessionID string) *invite.InteractiveAcceptV4 {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.accept != nil {
+		copyValue := *entry.v4.accept
+		return &copyValue
+	}
+	return nil
+}
+
+func (n *Node) interactiveV4CoordinatorEntries(sessionID string) []invite.InteractiveCoordinatorEntryV4 {
+	value := n.interactiveV4Invite(sessionID)
+	if value == nil {
+		return nil
+	}
+	return append([]invite.InteractiveCoordinatorEntryV4(nil), value.Coordinators...)
+}
+
+func (n *Node) v4CoordinatorCurrent(sessionID, coordinator string) bool {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	return entry != nil && entry.v4 != nil && entry.v4.coordinatorDeadlines[coordinator] > n.monotonicElapsed()
+}
+
+func (n *Node) interactiveV4CoordinatorAttempts(sessionID string) int {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil {
+		return entry.v4.coordinatorAttempts
+	}
+	return interactiveV4MaxCoordinatorAttempts
+}
+
+func (n *Node) incrementInteractiveV4CoordinatorAttempt(sessionID string) {
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.coordinatorAttempts < interactiveV4MaxCoordinatorAttempts {
+		entry.v4.coordinatorAttempts++
+	}
+	n.interactiveMu.Unlock()
+}
+
+func (n *Node) incrementInteractiveV4DialAttempt(sessionID string) error {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || n.sessionExpiredLocked(entry, n.wallNow()) || !entry.v4.checkDeadlineSet || n.monotonicElapsed() >= entry.v4.checkDeadlineElapsed {
+		return errors.New("v4 session check deadline has expired")
+	}
+	if entry.v4.dialAttempts >= interactiveDialRounds {
+		return errors.New("v4 session-wide dial budget exhausted")
+	}
+	entry.v4.dialAttempts++
+	entry.view.Attempts = entry.v4.dialAttempts
+	entry.view.UpdatedAt = n.wallNow()
+	return nil
+}
+
+func (n *Node) interactiveV4GrantWake(sessionID string) <-chan struct{} {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.grantWake != nil {
+		return entry.v4.grantWake
+	}
+	return nil
+}
+
+func (n *Node) finishInteractiveV4(sessionID, state string, cause error) {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || interactiveV4SessionTerminal(entry.view.State) || entry.view.State == "waiting for fresh candidates" {
+		n.interactiveMu.Unlock()
+		return
+	}
+	entry.view.State = state
+	entry.view.UpdatedAt = n.wallNow()
+	if cause != nil {
+		entry.view.LastError = cause.Error()
+	}
+	if entry.cancel != nil {
+		entry.cancel()
+		entry.cancel = nil
+	}
+	view := entry.view
+	n.interactiveMu.Unlock()
+	if cause != nil {
+		n.emitInteractive("interactive-v4-connectivity-ended", view, cause)
+	} else {
+		n.emitInteractive("interactive-v4-state-changed", view, nil)
+	}
+}
+
+func (n *Node) finishInteractiveV4Wait(sessionID string, initiator bool, ctx context.Context) {
+	if ctx == nil || ctx.Err() == nil {
+		return
+	}
+	view := n.interactiveSession(sessionID)
+	if view.State == "proof response sent · peer receipt unknown" {
+		return
+	}
+	state := "unreachable"
+	if !initiator {
+		state = "waiting for v4 initiator"
+	}
+	n.finishInteractiveV4(sessionID, state, ctx.Err())
+}
+
+func interactiveV4SessionTerminal(state string) bool {
+	return interactiveTerminal(state) || state == "session authenticated"
+}
+
+// Keep the imported scheduler error referenced in this file's diagnostics;
+// v4 stops retrying once libp2p reports its native per-peer dial backoff.
+var _ = libp2pswarm.ErrDialBackoff

@@ -246,7 +246,7 @@ func (n *Node) sessionExpiredLocked(entry *interactiveSessionEntry, now time.Tim
 
 func (n *Node) sessionViewLocked(entry *interactiveSessionEntry, now time.Time) invite.InteractiveSession {
 	view := entry.view
-	view.ChecksRunning = entry.v3 != nil && entry.v3.checksRunning
+	view.ChecksRunning = entry.v3 != nil && entry.v3.checksRunning || entry.v4 != nil && entry.v4.checksRunning
 	elapsed := n.monotonicElapsed()
 	if entry.localExpirySet {
 		remaining := entry.localExpiryElapsed - elapsed

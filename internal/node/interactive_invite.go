@@ -37,6 +37,7 @@ type interactiveSessionEntry struct {
 	inviteV2                   *invite.InteractiveInviteV2
 	acceptV2                   *invite.InteractiveAcceptV2
 	v3                         *interactiveV3Session
+	v4                         *interactiveV4Session
 	localV2State               *invite.InteractiveCandidateState
 	remoteV2State              *invite.InteractiveCandidateState
 	localV2Sequence            uint64
@@ -76,6 +77,29 @@ type interactiveV3Session struct {
 	updateCreating        bool
 	checkRunID            uint64
 	identityConfirmUntil  time.Duration
+}
+
+// interactiveV4Session stores only volatile signed-transcript state and the
+// bounded worker bookkeeping shared by the ordinary v4 Invite UX.
+type interactiveV4Session struct {
+	invite                *invite.InteractiveInviteV4
+	accept                *invite.InteractiveAcceptV4
+	responderConfirmed    bool
+	proofRequests         map[string]interactiveV4ProofReplay
+	grantWake             chan struct{}
+	checksRunning         bool
+	checkRunID            uint64
+	dialAttempts          int
+	coordinatorAttempts   int
+	checkDeadlineElapsed  time.Duration
+	checkDeadlineSet      bool
+	manualDeadlineElapsed time.Duration
+	coordinatorDeadlines  map[string]time.Duration
+}
+
+type interactiveV4ProofReplay struct {
+	requestDigest string
+	response      invite.InteractiveSessionProofResponseV4
 }
 
 // interactiveV3Runtime contains bounded process-wide v3 bookkeeping. It is
@@ -772,6 +796,28 @@ func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
 			invalidated = append(invalidated, entry.view)
 			continue
 		}
+		if entry.v4 != nil {
+			var local invite.InteractiveCandidateStateV3
+			if entry.view.Direction == "initiator" && entry.v4.invite != nil {
+				local = entry.v4.invite.State
+			} else if entry.view.Direction == "responder" && entry.v4.accept != nil {
+				local = entry.v4.accept.State
+			} else {
+				continue
+			}
+			if local.NetworkGeneration == 0 || local.NetworkGeneration == networkGeneration {
+				continue
+			}
+			if entry.cancel != nil {
+				entry.cancel()
+				entry.cancel = nil
+			}
+			entry.view.State = "waiting for fresh candidates"
+			entry.view.UpdatedAt = now
+			entry.view.LastError = "local network generation changed; create a fresh v4 Invite"
+			invalidated = append(invalidated, entry.view)
+			continue
+		}
 		localState := entry.invite.State
 		if localState.PeerID != n.host.ID().String() {
 			if entry.accept == nil {
@@ -838,6 +884,9 @@ func (n *Node) interactivePeerChecking(id peer.ID) bool {
 	for _, entry := range n.interactiveSessions {
 		// v3 owns its dial worker independently of the displayed session text.
 		if entry.view.PeerID == id.String() && entry.v3 != nil && entry.v3.checksRunning {
+			return true
+		}
+		if entry.view.PeerID == id.String() && entry.v4 != nil && entry.v4.checksRunning {
 			return true
 		}
 		if entry.view.PeerID == id.String() && entry.view.State == "checking direct candidates" {
@@ -1150,7 +1199,7 @@ func waitInteractive(ctx context.Context, duration time.Duration) error {
 func (n *Node) CancelInteractiveSession(id string) bool {
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[id]
-	if entry == nil || interactiveTerminal(entry.view.State) {
+	if entry == nil || interactiveTerminal(entry.view.State) || (entry.v4 != nil && interactiveV4SessionTerminal(entry.view.State)) {
 		n.interactiveMu.Unlock()
 		return false
 	}
