@@ -42,7 +42,30 @@ The initial long profile roots exceeded the Linux local API socket path limit; d
 
 The remote build uses a persistent restricted-account research directory, exact ref/SHA verification, SHA-keyed build artifacts, existing persistent Go caches, and a fresh task-owned profile directory per run. CLI diagnosis records IPC readiness, command shape/deadline, input-file size/hash/framing, process exit status, and a coarse sanitized SSH stderr category; raw stderr, Invite URI, tokens, keys, and profile identities are not written into results.
 
-The CLI dispatcher correction must first be committed, published on the authorized corrective branch, and built by Git at the exact SHA on both devices. Then repeat IPC readiness and isolate `invite import v3 --input FILE` before the full v3 WAN run. Until the isolated import and later authorized v3 scenario complete, authenticated WAN connectivity, proof, Ping, Chat, and Recovery remain `NOT RUN` for the corrected final checkpoint. The currently ready instances are task-owned and will be restarted from the final SHA before testing.
+### Direct CLI run on the corrective checkpoint
+
+The Automation CLI dispatch correction is committed and published as `fd0560530ec5cad554f30fa346954e6ded0fd167` on `fix/nat-2-wan-connectivity-incident`; local and remote branch SHAs matched after the ordinary fast-forward push. Standard Linux binaries were built natively from this exact clean SHA on Arch and Pornaul. Embedded revision matched and `vcs.modified=false` on both; SHA-256 values were `f05a62601e7858a2b3cdbf5f9e45a18e4e8d26ab092d40c9c8978f2db74f573d` (Arch) and `3d0c34f0a29fe6b94733e6a64284d5143f604be58c49297cdf1b044d07b0d405` (Pornaul). The standard-build laboratory marker was absent, and the existing standard-build rejection test for the lab-only provider passed.
+
+The following operations used the standard CLI directly with short, task-owned profiles, no TUI, no external STUN, no Relay, and no coordinator. Invite and Accept values were written to private task-owned files and moved by SCP; none was placed in a shell argument or printed.
+
+| Operation | Result | Evidence |
+|---|---|---|
+| IPC readiness, both Cores | PASS | Control API ready; network monitor active at stable generation 1. |
+| Invite creation, Arch → Ubuntu | PASS | Expected exact test Peer ID; signed one-line value; Core reported zero usable candidates. |
+| Ubuntu `invite import v3` | PASS | Explicit consent required; imported session had zero candidates. |
+| Ubuntu `invite accept v3` | PASS | Accept generated; after bounded checks the responder remained `waiting for initiator connection`, with zero candidates. |
+| Arch `invite import-accept v3` | PASS as a CLI/protocol operation; no route | Session completed checks as `unreachable`, with zero candidates; `proof_state=not_completed`. |
+| `connections`, both Cores | PASS as a query; zero peers | No authenticated connection existed. |
+| Ping, both directions | FAIL / no approved route | Both returned `cannot ping disconnected peer: no usable policy-approved addresses … waiting for a DHT peer-routing result or add a current entry point`. The structured transport category remained `unknown`; it was not reclassified. |
+| Session proof | NOT RUN | No authenticated connection existed to carry proof. The responder's post-Accept waiting state is evidence for the corrected state transition, not proof completion. |
+| Chat | SKIPPED | Connectivity and Ping prerequisites were not met. |
+| Recovery | NOT RUN | There was no established connection to recover. |
+
+Status snapshots on both hosts had zero advertised global addresses and zero fresh external observations. STUN and External STUN were disabled, Relay was disabled, and neither Core had a configured bootstrap or routing peer. Thus the signed exchange had no usable public dial candidate. This is an experiment setup limitation, not evidence that the NAT.2 algorithm failed or that Direct connectivity is impossible. The public TCP endpoint used for SSH was not assumed to provide a UDP mapping, and no external STUN, gateway, or other probe was attempted. No WAN Direct or Relay connection was established.
+
+An initial long profile root exceeded the local API socket path limit, and an SSH alias selected a different account. Short task-owned XDG roots and explicit use of the authorized `prnl-research` account resolved those setup issues. The initial direct CLI attempt also reproduced the options-first dispatcher mismatch: the documented `--profile … --json command` form fell through to node configuration parsing. The regression now passes through the real CLI entry point, and options-first `status`, Invite creation/import, Accept, and Accept import all worked on the final binaries. The previous harness's original raw stderr was unavailable, so the dispatcher defect is a confirmed matching failure mode but cannot be proved as the sole cause of that earlier SSH result.
+
+Both Core processes were stopped through their profile-local CLI. The persistent task-owned research repository, SHA-keyed binaries, Go caches, and isolated test profiles remain available; user profiles and identities were untouched. NAT.2 WAN validation is still incomplete pending an explicitly permitted, current public UDP candidate or another approved route. No Chat/Recovery or version-pair matrix was attempted without that route.
 
 ## Validation evidence available before the remote rebuild
 
@@ -52,8 +75,9 @@ The CLI dispatcher correction must first be committed, published on the authoriz
 - Local pinned and unpinned Interactive Invite v3 Automation CLI/IPC scenarios: PASS for proof, Control, bidirectional Ping/Chat, candidate update/cancellation, and cleanup. These are loopback results, not WAN evidence.
 - Python harness and lab tests: 75 passed, 1 skipped after the safe diagnostic and input-size changes.
 - Graphify scoped check/build/freshness: PASS, CURRENT (312 inputs, 4,684 nodes, 12,485 edges, 215 communities); generated HTML parsed by the builder. Graphify is local-only and was followed by source/test verification.
-- The first remote Invite import failure remains `INCONCLUSIVE`; the new diagnostic and Git-native build must replace it with concrete CLI/SSH evidence before connectivity is assessed.
-- The options-first CLI dispatcher regression test passed through the actual `run()` entry point in `TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY`; this only validates local command routing, not the WAN Invite operation.
+- `TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY` passed with the options-first invocation regression; `TestStandardBuildExposesNoLaboratoryRuntimeInterface` passed.
+- Native Linux standard binaries on both devices matched the exact corrective SHA, with `vcs.modified=false`; no lab-build marker was present.
+- The remote Invite import failure mode was isolated and the direct import now passes; the complete WAN v3 connection is still `NOT RUN` because both test Cores advertised zero global endpoints and produced zero usable candidates.
 - Physical Windows runtime and WAN testing are not implied by cross-compilation or loopback evidence.
 
 ## Remaining work
