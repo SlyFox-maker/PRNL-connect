@@ -1,8 +1,8 @@
 # Roadmap
 
-## Current local implementation checkpoint — NAT.2.2
+## Current local implementation checkpoint — NAT.2.3
 
-Adaptive connection scheduling is being implemented on branch `feature/nat-2-2-adaptive-connection-scheduling`, based on NAT.2.1 checkpoint `5a7b9c12e7b7decc753920e3ed123267cca8425d`. The focused changes cancel redundant in-flight connects after the same peer becomes authenticated and stop v3 direct retries after native libp2p dial backoff, while retaining libp2p address ranking, existing budgets, deadlines, Relay reservation, and cancellation. The detailed implementation and baseline/after lab evidence are in [`docs/nat-2-2-adaptive-connection-scheduling.md`](docs/nat-2-2-adaptive-connection-scheduling.md). NAT.2.5 still requires warm-state Recovery instrumentation and comparison; no NAT.2.3 or later stage is started.
+Adaptive connection timing is implemented locally on branch `feature/nat-2-3-adaptive-connection-timing`, based on NAT.2.2 `c5d82088a57ec6cb32c21400ace2e8720addc486`. Interactive Invite v3 now bounds its check window by the existing monotonic session expiry, shortens retry waits only from available slack while preserving a full timeout for remaining direct attempts and a Relay reserve, and wakes early for an authenticated connection to the target Peer ID. No path-bound authenticated RTT is available for disconnected candidates, so the existing retry-delay default remains. The detailed source audit, tests, and matched lab evidence are in [`docs/nat-2-3-adaptive-connection-timing.md`](docs/nat-2-3-adaptive-connection-timing.md). Warm-state Recovery and per-address dial tracing remain required NAT.2.5 items. NAT.2.4 and NAT.2.5 have not started.
 
 ## Permanent Connectivity validation policy
 
@@ -14,7 +14,7 @@ The documentation-only study is recorded in [Alternative Connectivity and Transp
 
 The report recommends bounded TCP/DCUtR validation first, local-only ICE and TCP-relay experiments, and a single Core-owned transport attempt arbiter. It rejects transport substitution as a NAT bypass and keeps relaying optional, authenticated, consented, and resource-bounded.
 
-That research checkpoint changed no production code or dependencies and was documentation only. NAT.2.1 and NAT.2.2 are separately authorized implementation checkpoints on their feature branches.
+That research checkpoint changed no production code or dependencies and was documentation only. NAT.2.1 through NAT.2.3 are local implementation checkpoints on their feature branches; later work remains separately scoped and authorized.
 
 ## Previous checkpoint: Advanced Adaptive NAT Traversal Research
 
