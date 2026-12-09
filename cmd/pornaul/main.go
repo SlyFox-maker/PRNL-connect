@@ -60,7 +60,7 @@ func run(args []string) error {
 		}
 		return startConfigured(ctx, cfg)
 	}
-	if len(args) > 0 && isAutomationCommand(args[0]) {
+	if isAutomationInvocation(args) {
 		return runAutomationCLI(ctx, args)
 	}
 	if len(args) == 0 {

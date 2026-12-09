@@ -50,6 +50,17 @@ func isAutomationCommand(value string) bool {
 	}
 }
 
+func isAutomationInvocation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if isAutomationCommand(args[0]) {
+		return true
+	}
+	_, positional, err := parseAutomationOptions(args)
+	return err == nil && len(positional) > 0 && isAutomationCommand(positional[0])
+}
+
 func automationHandler(core *node.Node, stop func()) localapi.Handler {
 	return func(ctx context.Context, request localapi.Request) localapi.Response {
 		failure := func(code string, err error) localapi.Response {

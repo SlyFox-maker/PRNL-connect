@@ -792,6 +792,9 @@ func TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY(t *testing.T) {
 	if err := run([]string{"status", "--profile", "ipc-lifecycle", "--json"}); err != nil {
 		t.Fatalf("status automation command failed: %v", err)
 	}
+	if err := run([]string{"--profile", "ipc-lifecycle", "--json", "status"}); err != nil {
+		t.Fatalf("documented options-before-command automation invocation failed: %v", err)
+	}
 	if err := identity.ErrProfileInUse; err == nil {
 		t.Fatal("identity lock sentinel should be non-nil")
 	}
