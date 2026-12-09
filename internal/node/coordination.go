@@ -383,7 +383,7 @@ func (n *Node) dialCoordinationCandidate(ctx context.Context, target peer.ID, ca
 	} else {
 		firstCtx, firstCancel = context.WithTimeout(ctx, interactiveDialTimeout/2)
 	}
-	err := n.host.Connect(firstCtx, peer.AddrInfo{ID: target, Addrs: addresses})
+	err := n.connectHostUntilAuthenticated(firstCtx, peer.AddrInfo{ID: target, Addrs: addresses})
 	firstCancel()
 	if err == nil || n.Connected(target) {
 		return nil
@@ -393,7 +393,7 @@ func (n *Node) dialCoordinationCandidate(ctx context.Context, target peer.ID, ca
 	}
 	client := n.host.ID().String() < target.String()
 	ctx = network.WithSimultaneousConnect(ctx, client, "pornaul connection coordination")
-	if err := n.host.Connect(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
+	if err := n.connectHostUntilAuthenticated(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
 		// A local denial can complete before the scheduled remote outbound
 		// attempt. Retain the same slot and deadline while allowing that
 		// authenticated reverse connection to satisfy this plan.

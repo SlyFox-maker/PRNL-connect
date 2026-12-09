@@ -169,7 +169,7 @@ func (n *Node) runForcedRelay(info peer.AddrInfo, base multiaddr.Multiaddr) {
 		n.forcedRelay.mu.Unlock()
 		n.emit(Event{Kind: "relay-reservation-attempt", PeerID: info.ID, Connections: n.ConnectionCount()})
 		ctx, cancel := context.WithTimeout(n.ctx, operationTimeout)
-		err := n.host.Connect(ctx, info)
+		err := n.connectHostUntilAuthenticated(ctx, info)
 		var reservation *client.Reservation
 		if err == nil {
 			reservation, err = client.Reserve(ctx, n.host, info)

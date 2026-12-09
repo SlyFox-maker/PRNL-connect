@@ -1079,7 +1079,7 @@ func (n *Node) dialInteractiveAddressesMode(ctx context.Context, target peer.ID,
 		n.testGate.setCoordination(target, true)
 		defer n.testGate.setCoordination(target, false)
 	}
-	if err := n.host.Connect(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
+	if err := n.connectHostUntilAuthenticated(ctx, peer.AddrInfo{ID: target, Addrs: addresses}); err != nil {
 		return fmt.Errorf("libp2p direct candidate dial: %w", err)
 	}
 	return nil

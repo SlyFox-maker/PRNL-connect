@@ -1,14 +1,20 @@
 # PRNL CONNECT Handoff
 
-## Current task — NAT.2.1 Adaptive Candidate Evaluation & Ranking (2026-12-08)
+## Current task — NAT.2.2 Adaptive Connection Scheduling (2026-12-08)
 
-- Worktree: `../PRNL Connect-lab123`, branch `feature/nat-2-1-candidate-ranking`, based on `9016afbfabbd8921594d2f70cc9665f7c4d89851`. This checkpoint is local; no merge, push, or release is authorized.
-- Recovery reuses bounded NAT.1 per-peer connectivity evidence. Only a fresh authenticated Direct success matching the target peer, exact candidate endpoint, transport, address family, network generation and active socket generation can improve rank. Existing source priority, retry fairness, candidate retention, backoff, and Relay fallback remain in effect; no retry budget or connectivity policy was expanded.
-- Focused node tests, targeted Race Detector, stale/fresh and generation regressions, Interactive v3 Relay fallback/preservation regressions, and `go vet -p 1 ./internal/node` passed. The detailed test commands and cold-lab comparison are in [`docs/nat-2-1-adaptive-candidate-ranking.md`](docs/nat-2-1-adaptive-candidate-ranking.md).
-- The cold Core lab matrix passed Public↔Public, NAT↔Public, and both one-side-static-forward variants; NAT↔NAT and Single↔Double NAT timed out on baseline and after. The no-route topology had verified kernel `NO_ROUTE`, while Core returned TIMEOUT. One run per topology is not statistical evidence; these clean-profile Invite flows do not exercise Recovery's historical candidate ranking.
-- Warm-state Recovery with multiple candidates is **NOT RUN / unsupported by current lab scenarios**: the NAT runner creates and removes temporary topology/profile roots, `local-v3` stops the Cores, and `existing` mode is read-only and does not restart or induce Recovery. No supported mode emits Recovery dial order and selected-endpoint telemetry. This limitation is now a mandatory NAT.2.5 matrix item.
-- The three-Core coordinator/Relay fixture timed out with the same sanitized failure fingerprint on baseline and after, while LAB.3.2 previously passed. This is recorded as fixture instability with no established NAT.2.1 causality; separate Relay repair is out of scope. Targeted Relay fallback/preservation tests passed.
-- Linux amd64 and Windows amd64 `CGO_ENABLED=0` cross-builds passed; full Go suite and physical Windows runtime were **NOT RUN**. No external probes, WAN, SSH, external STUN, or field tests were run.
+- Worktree: `../PRNL Connect-nat22`, branch `feature/nat-2-2-adaptive-connection-scheduling`, based on NAT.2.1 `5a7b9c12e7b7decc753920e3ed123267cca8425d`. This checkpoint is local; no merge, push, or release is authorized.
+- Changes: an in-flight `Host.Connect` is cancelled after an authenticated connection to the same peer appears via another path; Interactive Invite v3 stops repeated direct plans on native libp2p dial backoff. libp2p remains the address/transport scheduler; attempt limits, deadlines, concurrency, and reserved Relay fallback remain unchanged.
+- Focused node tests, targeted Race Detector, `go vet -p 1 ./internal/node`, and Linux/Windows amd64 `CGO_ENABLED=0` cross-builds passed. Exact commands/results are in [`docs/nat-2-2-adaptive-connection-scheduling.md`](docs/nat-2-2-adaptive-connection-scheduling.md).
+- Paired lab runs used one seed and approximate nftables/conntrack NAT. Public↔Public, NAT↔Public both placements, and one-side static mapping both placements passed Direct QUIC with proof/Control/Ping/Chat and cleanup on both binaries. NAT↔NAT and Single↔Double depth variants timed out on both. The coordinator/Relay fixture also timed out on both; LAB.3.2 had previously passed, so fixture instability remains unresolved and is not attributed to NAT.2.2. The no-route control verified kernel `NO_ROUTE`, while Core surfaced `TIMEOUT` on both.
+- Baseline/after outcome categories matched, and successful scenarios retained the same final dialer. Single-run timings varied both ways and do not establish scheduler improvement. Internal per-address attempt order and selected endpoint are not exposed; this remains an explicit NAT.2.5 instrumentation item. Resource gate rejected some pre-start attempts below 1 GiB; the selected paired matrix completed after RAM recovered.
+- The mandatory warm-state Recovery matrix with multiple candidates, attempt order, selected endpoint, authenticated restoration path and monotonic recovery time remains **NOT RUN / unsupported by current lab scenarios** and is required in NAT.2.5.
+- Physical Windows runtime, full Go suite, WAN, SSH, external probes, and field testing have not been performed. No later NAT stage, Data Plane, merge, push, or release was started.
+
+## Previous task — NAT.2.1 Adaptive Candidate Evaluation & Ranking (2026-12-08)
+
+- Worktree: `../PRNL Connect-lab123`, branch `feature/nat-2-1-candidate-ranking`, based on `9016afbfabbd8921594d2f70cc9665f7c4d89851`. This checkpoint is local; no merge, push, or release was authorized.
+- Recovery reused bounded NAT.1 per-peer evidence and prioritized only fresh authenticated Direct path matches. It preserved source priority, retry fairness, candidate eligibility, consent, freshness, and resource bounds. Warm-state Recovery was not tested; the required NAT.2.5 matrix is preserved above.
+- Historical detail is in [`docs/nat-2-1-adaptive-candidate-ranking.md`](docs/nat-2-1-adaptive-candidate-ranking.md).
 
 ## Previous task — Permanent Laboratory-First Validation Workflow (2026-12-08)
 

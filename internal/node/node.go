@@ -1358,6 +1358,43 @@ func (n *Node) connectForRecovery(ctx context.Context, id peer.ID) error {
 	return n.connectWithAddressPolicy(ctx, id, false)
 }
 
+// connectHostUntilAuthenticated cancels an outstanding libp2p dial when an
+// authenticated connection for the same peer arrives through another path.
+// libp2p remains responsible for ranking and racing the supplied addresses.
+func (n *Node) connectHostUntilAuthenticated(ctx context.Context, info peer.AddrInfo) error {
+	if n == nil || n.host == nil {
+		return errors.New("node is not running")
+	}
+	if ctx == nil {
+		return errors.New("connect context is required")
+	}
+	if info.ID == "" || info.ID == n.host.ID() {
+		return errors.New("a remote peer ID is required")
+	}
+	if n.Connected(info.ID) {
+		return nil
+	}
+
+	dialCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	notifier := &network.NotifyBundle{ConnectedF: func(_ network.Network, conn network.Conn) {
+		if conn.RemotePeer() == info.ID {
+			cancel()
+		}
+	}}
+	n.host.Network().Notify(notifier)
+	defer n.host.Network().StopNotify(notifier)
+	if n.Connected(info.ID) {
+		return nil
+	}
+
+	err := n.host.Connect(dialCtx, info)
+	if n.Connected(info.ID) {
+		return nil
+	}
+	return err
+}
+
 func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explicit bool) error {
 	if ctx == nil {
 		return fmt.Errorf("connect context is required")
@@ -1419,7 +1456,7 @@ func (n *Node) connectWithAddressPolicy(ctx context.Context, id peer.ID, explici
 		release := n.recoveryPolicy.authorizeManualDial(id, info.Addrs)
 		defer release()
 	}
-	if err := n.host.Connect(connectCtx, info); err != nil {
+	if err := n.connectHostUntilAuthenticated(connectCtx, info); err != nil {
 		return fmt.Errorf("connect to peer %s: %w", id, err)
 	}
 	return nil

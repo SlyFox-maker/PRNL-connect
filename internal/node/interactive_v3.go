@@ -16,6 +16,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 )
@@ -1044,7 +1045,10 @@ func (n *Node) runInteractiveV3Checks(sessionID string, target peer.ID, remote i
 		if ctx.Err() == nil {
 			n.recordConnectivityAttemptFailure(target, "interactive-v3-direct-attempt", "interactive-invite-v3", "", lastErr)
 		}
-		if !v3DirectDialAvailable(attempt, len(relayed) > 0) {
+		if errors.Is(lastErr, libp2pswarm.ErrDialBackoff) {
+			n.emitInteractive("interactive-v3-direct-dial-backoff", n.interactiveSession(sessionID), nil)
+		}
+		if !v3DirectDialRetryAllowed(lastErr, attempt, len(relayed) > 0) {
 			break
 		}
 		if err := waitInteractive(directCtx, time.Second+time.Duration(attempt)*time.Second+time.Duration(attempt%3)*150*time.Millisecond); err != nil {
@@ -1126,6 +1130,10 @@ func v3DirectDialAvailable(attempts int, hasRelay bool) bool {
 		limit--
 	}
 	return attempts < limit
+}
+
+func v3DirectDialRetryAllowed(err error, attempts int, hasRelay bool) bool {
+	return !errors.Is(err, libp2pswarm.ErrDialBackoff) && v3DirectDialAvailable(attempts, hasRelay)
 }
 
 func (n *Node) completeInteractiveV3Checks(sessionID string, runID uint64, cancel context.CancelFunc, stopCancel func() bool) {

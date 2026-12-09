@@ -2,12 +2,14 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 )
@@ -157,6 +159,18 @@ func TestInteractiveV3RelayBudgetReservation(t *testing.T) {
 		if got := v3DirectDialAvailable(attempts, false); got != (attempts < interactiveV3MaxSessionDialCalls) {
 			t.Fatalf("direct-only budget changed at attempt %d", attempts)
 		}
+	}
+}
+
+func TestInteractiveV3DirectRetryStopsOnLibp2pBackoff(t *testing.T) {
+	if v3DirectDialRetryAllowed(fmt.Errorf("wrapped: %w", libp2pswarm.ErrDialBackoff), 1, true) {
+		t.Fatal("native libp2p dial backoff should stop a repeated direct plan")
+	}
+	if !v3DirectDialRetryAllowed(errors.New("temporary transport failure"), 1, true) {
+		t.Fatal("a normal candidate failure should leave the remaining direct budget available")
+	}
+	if v3DirectDialRetryAllowed(errors.New("temporary transport failure"), interactiveV3MaxSessionDialCalls-1, true) {
+		t.Fatal("the reserved Relay call must not be consumed by another direct plan")
 	}
 }
 

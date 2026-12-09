@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 )
 
@@ -389,6 +391,72 @@ func TestInteractiveSessionCancellationIsBounded(t *testing.T) {
 	}
 	if got := a.interactiveSnapshot()[0].State; got != "cancelled" {
 		t.Fatalf("cancelled state was overwritten: %q", got)
+	}
+}
+
+func TestInteractiveDialCancelsAfterAuthenticatedInboundConnection(t *testing.T) {
+	setTestConfigRootForGenesis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	keyA, _ := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
+	b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+
+	stub, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stub.Close() })
+	accepted := make(chan net.Conn, 1)
+	acceptErr := make(chan error, 1)
+	go func() {
+		conn, err := stub.Accept()
+		if err != nil {
+			acceptErr <- err
+			return
+		}
+		accepted <- conn
+	}()
+	port := stub.Addr().(*net.TCPAddr).Port
+	address, err := ma.NewMultiaddr(fmt.Sprintf("/ip4/127.0.0.1/tcp/%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialDone := make(chan error, 1)
+	go func() {
+		dialDone <- a.dialInteractiveAddressesMode(ctx, idB, []ma.Multiaddr{address}, true, false)
+	}()
+
+	var stubConn net.Conn
+	select {
+	case stubConn = <-accepted:
+		t.Cleanup(func() { _ = stubConn.Close() })
+	case err := <-acceptErr:
+		t.Fatalf("local handshake stub did not accept the bounded dial: %v", err)
+	case err := <-dialDone:
+		t.Fatalf("candidate dial ended before another authenticated path existed: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("candidate dial did not reach the local handshake stub")
+	}
+
+	connectedAt := time.Now()
+	if err := b.host.Connect(ctx, peer.AddrInfo{ID: a.host.ID(), Addrs: a.host.Addrs()}); err != nil {
+		t.Fatalf("establish the authenticated reverse connection: %v", err)
+	}
+	if !a.Connected(idB) {
+		t.Fatal("the reverse path did not become authenticated and visible to the node")
+	}
+	select {
+	case err := <-dialDone:
+		if err != nil {
+			t.Fatalf("the redundant in-flight dial was not satisfied by the authenticated peer connection: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the in-flight candidate dial was not cancelled after the authenticated connection arrived")
+	}
+	if elapsed := time.Since(connectedAt); elapsed > 3*time.Second {
+		t.Fatalf("in-flight dial cancellation took %s after authenticated connectivity", elapsed)
 	}
 }
 
