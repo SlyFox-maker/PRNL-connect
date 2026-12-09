@@ -1729,6 +1729,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                config_a=config_a, config_b=config_b,
                coordinator="opted-in-local-relay" if relay_fixture else "none",
                raw_peer_ids_and_addresses_redacted=True)
+        relay_before = {a: 0, b: 0}
         if relay_fixture:
             for profile in (a, b):
                 h.cli(profile, ["wait", "peer-connected", coordinator_peer], timeout=35)
@@ -1738,6 +1739,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 if relay_reservation_count(reservations) < 1:
                     raise HarnessError("participant did not reserve the local coordinator Relay",
                                        "relay_reservation_missing")
+                relay_before[profile] = relay_reservation_count(reservations)
                 if not is_connected(snapshot, coordinator_peer):
                     raise HarnessError("participant lost its coordinator connection before Invite",
                                        "coordinator_connection_missing")
@@ -1792,6 +1794,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                                                responder_id, timeout)
         path_a, path_b = active_path(sa, bid), active_path(sb, aid)
         actual_dialer = infer_connection_dialer(path_a, path_b)
+        relay_preserved = (relay_fixture and relay_reservation_count(sa) > 0
+                           and relay_reservation_count(sb) > 0)
         valid_paths = {"direct", "relayed", "direct + relayed"}
         if path_a["connection_type"].casefold() not in valid_paths or path_b["connection_type"].casefold() not in valid_paths:
             raise HarnessError("v4 did not expose an authenticated Direct or Relay target path", "v4_path_not_confirmed")
@@ -1833,6 +1837,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                relay="available-on-local-coordinator" if relay_fixture else "disabled",
                coordinator="opted-in-entry-present" if relay_fixture else "none",
                coordinator_grant_flow=coordinator_grant_flow,
+               relay_reservations_before=relay_before,
+               relay_preserved_after_connect=relay_preserved if relay_fixture else None,
                raw_peer_ids_and_addresses_redacted=True)
         h.emit(f"{scenario}.v4.chat", "PASS", started, bidirectional=True, acknowledged=True,
                payload_bytes_each_direction=[chat_a["payload_bytes"], chat_b["payload_bytes"]],
@@ -1840,7 +1846,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         return {"status": "PASS", "direction": direction, "transport_a": path_a["transport"],
                 "transport_b": path_b["transport"], "actual_dialer": actual_dialer,
                 "proof_complete": True, "connectivity_duration_ms": elapsed,
-                "coordinator_grant_flow": coordinator_grant_flow}
+                "coordinator_grant_flow": coordinator_grant_flow,
+                "relay_preserved_after_connect": relay_preserved if relay_fixture else None}
     finally:
         clean_a = h.stop_core(a)
         clean_b = h.stop_core(b)

@@ -337,6 +337,30 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["interactive_v4_scenarios"], 1)
         self.assertNotIn("interactive_v3_scenarios", result)
 
+    def test_v4_summary_separates_coordinator_entry_from_grant_execution(self):
+        records = [
+            {"stage": "coordinator.v4.readiness", "status": "PASS"},
+            {"stage": "a-to-b.v4.coordinator-links", "status": "PASS"},
+            {"stage": "a-to-b.v4.invite", "status": "PASS", "coordinator_count": 1},
+            {"stage": "a-to-b.v4.coordinator-grant", "status": "NOT_RUN",
+             "inviter_authorization_accepted": False, "responder_grant_received": False},
+            {"stage": "a-to-b.v4.authentication", "status": "PASS", "proof_complete": True,
+             "control_synced_both_directions": True, "ping_both_directions": True,
+             "relay_preserved_after_connect": True,
+             "path_a": {"connection_type": "Direct", "transport": "QUIC"}},
+            {"stage": "a-to-b.v4.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "cleanup.v4-a-to-b", "status": "PASS"},
+            {"stage": "coordinator.v4.cleanup", "status": "PASS"},
+            {"stage": "local-v4", "status": "PASS", "config_root_owned_by_caller": True},
+        ]
+        result = _summarize(records)
+        self.assertEqual(result["coordinator_enabled_scenario"], "PASS")
+        self.assertEqual(result["coordinator_grant_flow"], "NOT_RUN")
+        self.assertEqual(result["relay_enabled_scenario"], "PASS")
+        records[3]["status"] = "PASS"
+        result = _summarize(records)
+        self.assertEqual(result["coordinator_grant_flow"], "PASS")
+
     def test_v4_static_forward_fixture_remains_unsupported_before_setup(self):
         args = SimpleNamespace(invite_pinning=None, invite_protocol="v4", coordinator_relay=False,
                                topology="nat-nat-single-double-portmap-a")

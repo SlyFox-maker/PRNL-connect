@@ -11,12 +11,13 @@ Extend the existing isolated lab runner so Interactive Invite v4 can be exercise
 - Both participant profiles connect to the coordinator through the signed bootstrap entry. The harness verifies each authenticated coordinator connection, the advertised `connection-coordination-v2` Control capability, and an available Relay reservation before creating the Invite.
 - A v4 Invite must actually contain an entry for the opted-in coordinator. `invite v4`, both `connect <URL>` phases, identity confirmation, target proof, Control, Ping and Chat remain the production Core operations.
 - The harness reads only event-kind strings when checking coordinator traversal. Grant traversal is `PASS` only when the inviter's authorization-accepted event and the responder's post-validation grant-received event are both present. If target Direct succeeds before coordination is needed, the grant step is `NOT_RUN` rather than inferred from entry presence.
+- The laboratory summary keeps coordinator availability, actual grant execution, and Relay reservation preservation as separate result fields; an advertised entry or enabled fixture cannot by itself produce grant-flow `PASS`.
 - A→B and B→A use separate temporary profile names and identities. The bounded namespace map remains capped at six entries, while no more than three Core processes are started at once.
 - The v4 lab candidate summary now reports a count of coordinator entries without exposing coordinator IDs, candidates, endpoints or Invite values.
 
 ## Validation
 
-- `python3 -B -m unittest lab.test_lab scripts.test_research_harness` — PASS, 85 tests, 1 existing skip.
+- `python3 -B -m unittest lab.test_lab scripts.test_research_harness` — PASS, 86 tests, 1 existing skip.
 - `python3 -B scripts/research_harness.py local-v4 --help` — PASS.
 - `python3 -B -m lab.cli run --help` — PASS.
 - `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node ./internal/coordination -run '^(TestInteractiveV4|TestCoordinationV2)' -count=1` — PASS.

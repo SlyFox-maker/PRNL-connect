@@ -198,6 +198,19 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         if value in {"direct_dial_failed", "dcutr_failed", "candidate_unavailable", "setup_failed"}
     })
     relay_preserved = bool(auth) and all(item.get("relay_preserved_after_connect") is True for item in auth)
+    v4_fixture = bool(final and final.get("stage") == "local-v4")
+    v4_coordinator_links = any(
+        str(item.get("stage", "")).endswith(".v4.coordinator-links") and item.get("status") == "PASS"
+        for item in records
+    )
+    v4_coordinator_entry = any(
+        str(item.get("stage", "")).endswith(".v4.invite")
+        and isinstance(item.get("coordinator_count"), int)
+        and item.get("coordinator_count", 0) > 0
+        for item in records
+    )
+    v4_grant_record = next((item for item in reversed(records)
+                            if str(item.get("stage", "")).endswith(".v4.coordinator-grant")), None)
     peer_assisted_candidates = 0
     readiness = next((item for item in records if str(item.get("stage", "")).endswith(".readiness")), {})
     for item in records:
@@ -236,9 +249,17 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "failure_codes": error_codes,
         "failure_categories": failure_categories,
         "failure_facts": failure_facts,
-        "coordinator_enabled_scenario": "PASS" if final_status == "PASS" and any(
-            item.get("stage", "").endswith(".coordinator") and item.get("status") == "PASS" for item in records
-        ) else "NOT_RUN_OR_INCOMPLETE",
+        "coordinator_enabled_scenario": (
+            "PASS" if final_status == "PASS" and v4_coordinator_links and v4_coordinator_entry else
+            "NOT_RUN_OR_INCOMPLETE" if v4_fixture else
+            "PASS" if final_status == "PASS" and any(
+                item.get("stage", "").endswith(".coordinator") and item.get("status") == "PASS"
+                for item in records
+            ) else "NOT_RUN_OR_INCOMPLETE"
+        ),
+        "coordinator_grant_flow": (str(v4_grant_record.get("status", "NOT_RUN"))
+                                   if v4_grant_record else "NOT_APPLICABLE" if not v4_fixture
+                                   else "NOT_RUN"),
         "relay_enabled_scenario": "PASS" if final_status == "PASS" and relay_preserved else "NOT_RUN_OR_INCOMPLETE",
         "relay_preserved_after_connect": relay_preserved if auth else None,
         "dcutr_outcomes": dcutr_results,
