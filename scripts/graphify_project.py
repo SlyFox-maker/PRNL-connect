@@ -28,6 +28,7 @@ ROOT_DOCS = {
     "CHANGELOG.md",
     "GLOSSARY.md",
     "HANDOFF.md",
+    "PROJECT_CONTEXT.md",
     "README.md",
     "ROADMAP.md",
     "THIRD_PARTY_NOTICES.md",

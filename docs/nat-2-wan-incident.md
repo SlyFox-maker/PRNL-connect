@@ -185,3 +185,16 @@ The first two results below are the earlier `2fb542b3d37f04b223b7f24ec77ad5227a2
 - Earlier targeted regression evidence for the accepted v3 responder proof fix, CLI status mapping, candidate policy, and lab isolation remains applicable because the corresponding source is unchanged.
 
 The mixed-version gate remains open because one Direct-only Invite direction did not establish a path and the Relay Auto fallback was not part of this matrix. The verified R2 provider flags resolved the earlier configuration blocker; R2 was not changed. This branch has not been merged. `main`, Freeze tags, force-push, release, and NAT.3 remain untouched.
+
+## Final NAT.2 integration disposition — 2026-12-09
+
+The user accepted the mixed-version findings and explicitly transferred the remaining Backward Connectivity Compatibility gate to NAT.8.2 Grand Challenge. The recorded matrix remains **3/4**, not PASS: the NAT.2 Ubuntu inviter → Freeze R2 Arch responder Direct-only path did not authenticate, and the separate late-retry responder-state overwrite remains a legacy Freeze R2 observation. Both items are required NAT.8.2 coverage. No additional WAN test, Relay validation, or NAT research was performed for this integration. Freeze R2 source, binaries, and tags were not modified; the unrelated R2 process on Pornaul was not touched.
+
+The NAT.2 code checkpoint `235e48ae091736a77d6748156c6f17803ef088c6` passed the final full local validations before integration:
+
+```text
+GOMAXPROCS=1 GOMEMLIMIT=450MiB TMPDIR=/var/tmp go test -p 1 ./... -count=1  PASS
+GOMAXPROCS=1 GOMEMLIMIT=450MiB TMPDIR=/var/tmp go vet -p 1 ./...       PASS
+```
+
+The branch was integrated into `main` by fast-forward after the full suite and vet passed. Documentation-only integration updates do not alter the tested Go source. Physical Windows runtime remains `NOT RUN`; this is not a public production release. NAT.3 has not started. See [`PROJECT_CONTEXT.md`](../PROJECT_CONTEXT.md) for the integrated architecture history, refs, and remaining gates.

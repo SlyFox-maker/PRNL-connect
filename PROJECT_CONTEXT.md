@@ -1,0 +1,144 @@
+# PRNL Connect — Project Context
+
+**Context checkpoint date:** 2026-12-09 (America/Mexico_City)
+**Canonical branch:** `main`
+**Current production-code checkpoint:** `235e48ae091736a77d6748156c6f17803ef088c6`
+**State:** NAT.2 integrated; ready for a separately authorized NAT.3 stage. NAT.3 has not started. This engineering checkpoint is not a public production release.
+
+This file is the compact handoff for future work. Detailed evidence remains in the linked stage reports; where a short summary and a report differ in scope or certainty, the report's explicit evidence boundary governs.
+
+## 1. Product and architecture
+
+PRNL Connect is a cross-platform peer connectivity application built around a single libp2p Host and persistent identity per profile. `internal/node` owns network lifecycle and policy; CLI/Automation, profile-local IPC, and TUI share that Core. Linux and Windows are equal targets. The Connectivity Core currently supplies authenticated peer connectivity, Control, Ping, Chat, discovery, candidate coordination, Recovery, Circuit Relay v2, DCUtR, and signed Interactive Invite flows. It does not include an integrated user Data Plane.
+
+Keep these state domains distinct:
+
+- Persistent Peer Registry hints and history.
+- Current authenticated libp2p connections / live Neighbor state.
+- Unverified route and endpoint candidates.
+- Local reachability, mapping, and external STUN observations.
+- Future resource reachability and service authorization.
+
+An observation, route claim, Invite candidate, role, or advertised capability does not prove reachability, authenticate a peer, grant consent, or authorize transit. A successful authenticated connection to the expected full Peer ID establishes a live path. Preserve bounded TTLs, provenance, freshness, cancellation, network/socket generations, monotonic deadlines, authentication, explicit consent, and resource admission.
+
+Reuse the existing Host, DHT, Recovery worker, Control protocol, libp2p address/transport scheduler, Coordination, Relay, and DCUtR tracer. Do not create a parallel Host or worker. Preserve existing Direct, Relay, Recovery, and entry-point paths when adding behavior. Lab-only APIs remain compile-time isolated in `pornaul-lab`; standard `pornaul` must not activate them through flags, environment, or configuration.
+
+## 2. Key decision history
+
+### Connectivity Core Freeze R2
+
+- Connectivity Core R2 code checkpoint: `13b8e23e1f84d23ce5007c780c58ea2ab6654fb4`; integrated baseline recorded in `main` as `8780d59f8cd737da7152307c0e711894f0b6b827`.
+- Genesis and Endpoint Reuse fixes: asymmetric Genesis checkpoint `dd60308f0035a68c5185ffcb468b6b026e66a644`; peer-assisted Genesis / Endpoint Reuse checkpoint `85877904a878b437c2fe49211125e32981b7c21`.
+- `connectivity-core-freeze-r2` identifies the accepted code checkpoint. The earlier `connectivity-core-freeze` tag is historical. Both tag refs must remain unchanged unless separately authorized.
+- Freeze R2 is a stable comparison target, not a public release. Physical Windows validation and broad WAN/NAT generality remain separate questions.
+
+### Adaptive NAT research
+
+- Advanced Adaptive NAT Traversal research: `14109fe4afa9d63b010c49689547f66dfa63157c`.
+- Alternative Connectivity and Transport research: `832bcc6` (full revision remains available on its preserved research ref).
+- These were research checkpoints, not production implementation authorization. Their reports compare candidate mechanisms and preserve existing Core ownership/security boundaries.
+
+### NAT.1 — Connectivity Evidence & Peer Intelligence
+
+- Checkpoint `c05db9ef01b61d85aad0687b2f5cc3bf8e66a279` introduced bounded peer-specific path evidence by target Peer ID, transport/family, endpoint provenance, network/socket generation, authenticated success/failure, and freshness.
+- Existing Registry, Recovery, and candidate state were reused. Third-party observations remain different from target-observed facts and authenticated connections. No global NAT class is inferred from one result.
+- TCP/WebSocket adapters are only architectural extension points; these transports were not added by NAT.1.
+
+### LAB.1–LAB.3.3
+
+- LAB.1–LAB.3 base checkpoint `a7f495c430cf66602fa6f1975564bfbe3d652532`; LAB.3.1 `da3de67b57dc86025495cb2ac6c3e7462cb62659`; LAB.3.2 `238c880bce3b58ba4b2a579754141090f7dea567`; LAB.3.3 `c3c5b68d335b49dd0d72475b28366f6ac948bc03`.
+- The lab uses isolated namespaces and a compile-isolated `pornaul-lab`; packet emulator checks are not automatically Core connectivity evidence. Exact/verified/approximate/unsupported model labels must be retained.
+- LAB.3.3 searched heterogeneous NAT depth and one-sided static forwarding for a natural A→B failure / authenticated Direct B→A success. It did not reproduce the target asymmetry. The virtual results do not identify the NAT behavior of real users' devices.
+- LAB.3.2 coordinator/Relay fixture was previously successful but later fixture behavior was variable. Do not label unrelated fixture variation as a NAT regression without evidence.
+
+### NAT.2.1–NAT.2.5
+
+- NAT.2.1 candidate ranking: `5a7b9c12e7b7decc753920e3ed123267cca8425d`. It reuses fresh authenticated peer-specific history; cold-state tests alone do not prove warm Recovery ranking.
+- NAT.2.2 scheduling: `c5d82088a57ec6cb32c21400ace2e8720addc486`. It avoids redundant work while preserving native libp2p scheduling and bounded attempts. A later integration review found cancellation could happen on a low-level connection notification before Identify; the fix restricts early cancellation to direct Interactive Invite attempts and preserves Relay/Recovery scheduling.
+- NAT.2.3 timing: `088723a3f56708a3aad3e4987ff3c8f1cebe56f9`. Waits are monotonic and bounded by remaining session time; no general timing gain was established.
+- NAT.2.4 path selection: `273f10cb57c7f50f87a0172a830444c26bc5db3c`. It invalidates stale interface-prefix state at network-generation changes and retains libp2p transport ranking. No new transports or per-interface source binding were added.
+- NAT.2.5 integration: `af998a3ae746a52455383b0145fa5f21176b4b2f`; WAN preparation child `ea903f5c788b52912702a579841cb510c3ba1bca`. It added compile-isolated lab tracing and validated warm Recovery/Relay preservation within the available fixtures. A one-run timing difference is not a performance result; unsupported topologies remain so.
+- Corrective code `235e48ae091736a77d6748156c6f17803ef088c6` includes minimal fixes for accepted v3 responder proof lifecycle, accepted-state reporting, and CLI options-first dispatch. Regression tests cover reproduced defects. No authentication, consent, candidate-validation, freshness, or resource limit was relaxed.
+- External STUN policy: internal PRNL STUN stays Auto; standard user builds enable bounded, demand-triggered External STUN Auto fallback. Probing stops when sufficient internal observations exist. Users can disable it. Russian providers require explicit opt-in. External STUN exposes the requesting public IP/UDP endpoint and timing to the provider; Binding requests do not contain Peer ID or PRNL payload. A mapped address remains an unverified observation.
+
+## 3. NAT.2 WAN evidence and compatibility disposition
+
+The WAN matrix used authorized Arch Mexico and Pornaul Ubuntu test instances and matched Direct-only conditions. The result is **3/4**, not a full PASS:
+
+| Software placement / Invite direction | Outcome |
+|---|---|
+| NAT.2 Arch → Freeze R2 Ubuntu | Authenticated Direct QUIC, proof, bidirectional Ping and acknowledged Chat passed. A late Freeze R2 retry overwrote the responder status after valid proof. |
+| Freeze R2 Ubuntu → NAT.2 Arch | Authenticated Direct QUIC, proof, bidirectional Ping and acknowledged Chat passed. |
+| Freeze R2 Arch → NAT.2 Ubuntu | Authenticated Direct QUIC, proof, bidirectional Ping and acknowledged Chat passed; a repeat also passed. |
+| NAT.2 Ubuntu → Freeze R2 Arch | Direct attempts ended without authenticated connection or proof; Ubuntu reported unavailable IPv6 route and R2 timed out. Ping/Chat were skipped. |
+
+Relay was disabled in this matched comparison. Therefore the fourth row does not prove wire-protocol incompatibility and the matrix does not prove all-path backward compatibility. The user explicitly accepts deferring this open gate to NAT.8.2 Grand Challenge. NAT.8.2 must also include the observed legacy Freeze R2 responder-state overwrite after late retry. Freeze R2 source/binary/tag were not modified, and the unrelated remote R2 process was not touched. No additional WAN, Relay, or NAT work was run during final integration.
+
+Other incident findings:
+
+- An accepted v3 responder whose Invite had no usable candidates was prematurely set terminal and could reject later signed proof on an authenticated connection. The same legacy behavior was present before NAT.2 and in Freeze R2. The corrective Core now waits on the responder path without relaxing proof validation.
+- The responder consent status mapper mislabeled an accepted responder waiting for the initiator; CLI output was corrected without changing consent state.
+- The Automation CLI failed to dispatch supported global options placed before the command; options-first dispatch is fixed and regression-tested.
+- The original Ping/Registry discrepancy was not confirmed: full Peer IDs and the complete event timeline were unavailable. Do not infer a duplicate full-ID record from abbreviated UI suffixes.
+- Terminal v3 sessions use bounded retention; the original session disappearance could not be attributed without timestamps.
+
+Full evidence, exact hashes, limitations, and historic test runs are in [`docs/nat-2-wan-incident.md`](docs/nat-2-wan-incident.md). The separate final code validation is recorded below.
+
+## 4. Final local validation and platform limits
+
+On exact production source checkpoint `235e48ae091736a77d6748156c6f17803ef088c6`:
+
+```text
+GOMAXPROCS=1 GOMEMLIMIT=450MiB TMPDIR=/var/tmp go test -p 1 ./... -count=1  PASS
+GOMAXPROCS=1 GOMEMLIMIT=450MiB TMPDIR=/var/tmp go vet -p 1 ./...       PASS
+```
+
+Both commands completed under the repository resource policy using existing persistent Go caches. Windows amd64 cross-build was previously verified for the same code checkpoint; cross-compilation is not physical Windows runtime evidence. Physical Windows runtime: `NOT RUN`. This final integration did not repeat WAN or laboratory runs because the tested Go tree was unchanged; the integration validation scope is documented in the incident and handoff.
+
+## 5. Integrated and preserved refs
+
+The corrective branch was integrated into `main` by fast-forward from `8780d59f8cd737da7152307c0e711894f0b6b827`. Its ancestry includes the checkpoints above, including research refs `14109fe` and `832bcc6`. The exact final `main` tip is the documentation checkpoint containing this file; query it with `git rev-parse main` rather than duplicating a self-referential SHA here. The ordinary push and remote equality are recorded in the completion report.
+
+Data Plane branches remain separate, unrebased, and unintegrated:
+
+| Checkpoint | Preserved branch | SHA |
+|---|---|---|
+| v0.6.1 | `data-plane-v0.6.1-research` | `5b0a219971d4719c217e8dcc8800c9dac8b7a875` |
+| v0.6.2 | `feature/v0.6.2-modular-dataplane-xray-poc` | `d0fc766a04cdf4eb2ba347dbc1d3d9dc06719d6a` |
+| v0.6.3 | `feature/v0.6.3-symmetric-xray-runtime` | `79c2159ce614a531a67c606a310d3f7f9db41082` |
+
+The research ref `research/advanced-adaptive-nat-traversal` remains preserved at its existing checkpoint and is not a Data Plane integration. NAT stage branches/commits remain in local history even if their redundant clean worktrees are removed.
+
+## 6. Open questions and next gates
+
+### Mandatory NAT.8.2 Grand Challenge
+
+- Repeat the NAT.2 Ubuntu Invite → Freeze R2 Arch case under the accepted matched conditions, preserving the observed Direct-only result category and separately testing any approved alternative path.
+- Reproduce and explain the late-retry legacy Freeze R2 responder-state overwrite. Keep Freeze R2 immutable; compare evidence and current Core behavior without patching the old tag.
+- Record exact full Peer IDs, connection direction, transport, proof state, Ping/Chat, attempt reasons, candidate freshness, and endpoint/path evidence with secrets and identifiers sanitized in exported artifacts.
+- Compare stable generations under identical topologies and label PASS/FAIL/TIMEOUT/INCONCLUSIVE/UNSUPPORTED/NOT_RUN correctly. Do not treat setup/resource failure as network failure or infer real-hardware NAT behavior from an approximate virtual model.
+- Preserve consent, auth, candidate validation, privacy, rate, deadline, and resource limits.
+
+### NAT.3 direction (not started)
+
+Explore selecting among multiple explicitly permitted alternative peers as potential entry points/coordinators that can help connect to a target using one Invite. A concrete wire format, trust rules, consent UX, freshness model, replay handling, fan-out, limits, and compatibility contract have **not** been approved. Do not infer or implement these details from this context note.
+
+### Later Connectivity and Lab work
+
+- NAT.4–NAT.7 remain planned research/implementation stages as scoped in [`docs/roadmap.md`](docs/roadmap.md), not started.
+- NAT.8.1 diagnostics export and NAT.8.3 limited fixes/WAN validation are separately gated; NAT.8.4 Freeze R3 follows only after required gates close.
+- LAB.4–LAB.7 remain future research; unsupported packet/NAT models require independent backend verification.
+- Backward Connectivity Compatibility remains a standing requirement. NAT.2's accepted 3/4 result is an explicitly tracked exception whose closure belongs to NAT.8.2.
+
+### Product roadmap through v1.0
+
+The planned sequence is v0.6 Multi-Transport/Xray, v0.7 voluntary Multi-Hop/Exit, v0.7.1 traffic aggregation research, v0.8 resource accessibility cache, v0.9 distributed load balancing, v0.10 system VPN, v0.11 desktop GUI, v0.12 Android, and v1.0 production release. The v0.6.1–v0.6.3 Data Plane checkpoints are preserved but not integrated. Each stage requires its own design/authorization; v1.0 has no date and requires security, compatibility, platform, operational, and approved field gates.
+
+## 7. Documentation map
+
+- Current instructions and invariants: [`AGENTS.md`](AGENTS.md).
+- Concise current checkpoint: [`HANDOFF.md`](HANDOFF.md), [`ROADMAP.md`](ROADMAP.md), and [`docs/roadmap.md`](docs/roadmap.md).
+- Core architecture: [`docs/architecture/connectivity-core.md`](docs/architecture/connectivity-core.md).
+- NAT.1/NAT.2 and WAN evidence: stage reports in `docs/nat-*.md`, [`docs/nat-2-wan-incident.md`](docs/nat-2-wan-incident.md).
+- Lab setup/evidence: [`lab/README.md`](lab/README.md), `docs/lab-*.md`, and [`docs/roadmap.md`](docs/roadmap.md).
+- Validation contract: [`docs/laboratory-first-validation-workflow.md`](docs/laboratory-first-validation-workflow.md).
