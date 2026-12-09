@@ -29,6 +29,46 @@ from lab.models import (
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_resource_budget_allows_sub_gib_memory_with_swap_and_low_pressure(self):
+        allowed, reason = lab_cli.resource_budget_allowed({
+            "task_temp_free_bytes": 8 * 1024**3,
+            "memory_available_bytes": 768 * 1024**2,
+            "swap_free_bytes": 4 * 1024**3,
+            "memory_pressure": {"some_avg10": 0.2, "full_avg10": 0.1},
+        })
+        self.assertTrue(allowed)
+        self.assertIsNone(reason)
+
+    def test_resource_budget_stops_critical_memory_and_swap_pressure(self):
+        allowed, reason = lab_cli.resource_budget_allowed({
+            "task_temp_free_bytes": 8 * 1024**3,
+            "memory_available_bytes": 240 * 1024**2,
+            "swap_free_bytes": 256 * 1024**2,
+            "memory_pressure": {"some_avg10": 4.0, "full_avg10": 4.0},
+        })
+        self.assertFalse(allowed)
+        self.assertEqual(reason, "critically low available memory")
+
+    def test_resource_budget_uses_swap_when_available_memory_is_low(self):
+        allowed, reason = lab_cli.resource_budget_allowed({
+            "task_temp_free_bytes": 8 * 1024**3,
+            "memory_available_bytes": 400 * 1024**2,
+            "swap_free_bytes": 768 * 1024**2,
+            "memory_pressure": {"some_avg10": 0.2, "full_avg10": 0.1},
+        })
+        self.assertFalse(allowed)
+        self.assertEqual(reason, "low available memory with less than 1 GiB swap free")
+
+    def test_resource_budget_stops_sustained_full_memory_pressure(self):
+        allowed, reason = lab_cli.resource_budget_allowed({
+            "task_temp_free_bytes": 8 * 1024**3,
+            "memory_available_bytes": 2 * 1024**3,
+            "swap_free_bytes": 4 * 1024**3,
+            "memory_pressure": {"some_avg10": 6.0, "full_avg10": 5.0},
+        })
+        self.assertFalse(allowed)
+        self.assertEqual(reason, "sustained full memory pressure")
+
     def test_public_topology_skips_local_stun_observer(self):
         self.assertFalse(lab_cli._needs_local_stun_observer("public-public"))
         self.assertFalse(lab_cli._needs_local_stun_observer("no-route"))

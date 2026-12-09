@@ -33,7 +33,7 @@ class AsymmetricSearchTests(unittest.TestCase):
     def test_resource_gate_before_namespace_start_is_not_misclassified_as_core_failure(self):
         completed = subprocess.CompletedProcess(
             [], 0,
-            '{"status":"UNSUPPORTED","reason":"less than 1 GiB available RAM",'
+            '{"status":"UNSUPPORTED","reason":"critically low available memory",'
             '"external_network_access":false,"host_network_namespace_modified":false}', "",
         )
         result = _read_attempt(Path("/unused"), completed)

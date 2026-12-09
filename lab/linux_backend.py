@@ -201,13 +201,38 @@ def _summarize_conntrack(text: str) -> dict[str, Any]:
 def resource_summary(path: Path = TASK_TEMP_ROOT) -> dict[str, Any]:
     disk = shutil.disk_usage(path)
     available_bytes = None
+    swap_free_bytes = None
     try:
         for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
             key, _, value = line.partition(":")
-            if key == "MemAvailable":
-                available_bytes = int(value.split()[0]) * 1024
-                break
+            if key in {"MemAvailable", "SwapFree"}:
+                amount = int(value.split()[0]) * 1024
+                if key == "MemAvailable":
+                    available_bytes = amount
+                else:
+                    swap_free_bytes = amount
     except (OSError, ValueError, IndexError):
+        pass
+    pressure: dict[str, float | None] = {"some_avg10": None, "full_avg10": None}
+    try:
+        for line in Path("/proc/pressure/memory").read_text(encoding="ascii").splitlines():
+            kind, *fields = line.split()
+            if kind not in {"some", "full"}:
+                continue
+            avg10 = next((field.partition("=")[2] for field in fields
+                          if field.startswith("avg10=")), None)
+            if avg10 is not None:
+                pressure[f"{kind}_avg10"] = float(avg10)
+    except (OSError, ValueError):
+        pass
+    oom_kill_count = None
+    try:
+        for line in Path("/proc/vmstat").read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(" ")
+            if key == "oom_kill":
+                oom_kill_count = int(value)
+                break
+    except (OSError, ValueError):
         pass
     try:
         load = [round(value, 2) for value in os.getloadavg()]
@@ -216,11 +241,37 @@ def resource_summary(path: Path = TASK_TEMP_ROOT) -> dict[str, Any]:
     return {
         "task_temp_free_bytes": disk.free,
         "memory_available_bytes": available_bytes,
+        "swap_free_bytes": swap_free_bytes,
+        "memory_pressure": pressure,
+        "oom_kill_count": oom_kill_count,
         "logical_cpu_count": os.cpu_count() or 1,
         "load_average": load,
         "max_parallel_cores": 3,
         "max_namespaces": MAX_NAMESPACES,
     }
+
+
+def resource_budget_allowed(resources: dict[str, Any]) -> tuple[bool, str | None]:
+    """Reject only low-disk or materially unsafe memory-pressure conditions."""
+    if resources.get("task_temp_free_bytes", 0) < MIN_FREE_BYTES:
+        return False, "less than 5 GiB free on task temporary storage"
+
+    available = resources.get("memory_available_bytes")
+    if not isinstance(available, int):
+        return False, "available memory could not be measured"
+    if available < 256 * 1024**2:
+        return False, "critically low available memory"
+
+    pressure = resources.get("memory_pressure")
+    full_avg10 = pressure.get("full_avg10") if isinstance(pressure, dict) else None
+    if isinstance(full_avg10, (int, float)) and full_avg10 >= 5.0:
+        return False, "sustained full memory pressure"
+
+    if available < 512 * 1024**2:
+        swap_free = resources.get("swap_free_bytes")
+        if not isinstance(swap_free, int) or swap_free < 1024 * 1024**2:
+            return False, "low available memory with less than 1 GiB swap free"
+    return True, None
 
 
 def _capture(args: list[str], *, input_text: str | None = None, timeout: float = 5.0,

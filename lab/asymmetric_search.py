@@ -13,12 +13,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from lab.linux_backend import resource_budget_allowed
+
 
 ROOT = Path(__file__).resolve().parents[1]
 LAB_BINARY = ROOT / "lab" / "artifacts" / "pornaul-lab"
 DEFAULT_SEEDS = (20261211, 20261212)
 MAX_RUNS = 16
-MIN_AVAILABLE_MEMORY = 1024**3
 MIN_FREE_DISK = 5 * 1024**3
 MAX_RESULT_BYTES = 64 * 1024
 ALLOWED_STATUSES = {"PASS", "TIMEOUT", "FAIL", "INCONCLUSIVE", "UNSUPPORTED", "NO_ROUTE"}
@@ -126,7 +127,7 @@ def _read_attempt(path: Path, completed: subprocess.CompletedProcess[str]) -> di
         if not isinstance(reason_code, str) or not re.fullmatch(r"[a-z0-9_-]{1,64}", reason_code):
             reason_code = "unknown_setup_failure"
         reason = str(output.get("reason", "")).casefold()
-        category = ("preflight_resource_gate" if "ram" in reason or "disk" in reason
+        category = ("preflight_resource_gate" if "ram" in reason or "memory" in reason or "disk" in reason
                     or reason_code in {"disk_space_low", "resource_limit"}
                     else "backend_unsupported" if output.get("status") == "UNSUPPORTED"
                     else "setup_" + reason_code)
@@ -321,11 +322,12 @@ def main() -> int:
         print(json.dumps({"status": "UNSUPPORTED", "reason": "preflight_output_invalid"}))
         return 2
     preflight_resources = preflight_data.get("resources", {})
+    resources_ok, resource_reason = resource_budget_allowed(preflight_resources)
     if (preflight.returncode != 0 or preflight_data.get("status") != "VERIFIED"
             or preflight_data.get("bounded_packet_capture_available") is not True
-            or preflight_resources.get("memory_available_bytes", 0) < MIN_AVAILABLE_MEMORY
-            or preflight_resources.get("task_temp_free_bytes", 0) < MIN_FREE_DISK):
+            or not resources_ok or preflight_resources.get("task_temp_free_bytes", 0) < MIN_FREE_DISK):
         print(json.dumps({"status": "UNSUPPORTED", "reason": "isolated_backend_or_capture_unavailable",
+                          "resource_reason": resource_reason,
                           "preflight_status": preflight_data.get("status", "unknown")}))
         return 2
 

@@ -23,6 +23,7 @@ from lab.linux_backend import (
     LabError,
     NamespaceLab,
     preflight,
+    resource_budget_allowed,
     resource_summary,
     verify_task_temp,
 )
@@ -33,7 +34,6 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "scripts" / "research_harness.py"
 LAUNCHER = Path(__file__).with_name("core_launcher.py")
 MAX_RESULT_BYTES = 8 * 1024 * 1024
-MIN_AVAILABLE_MEMORY = 1024**3
 
 
 def _print(value: dict[str, Any]) -> None:
@@ -65,12 +65,8 @@ def _reexec_isolated(command: list[str]) -> None:
 
 def _resources_allowed() -> tuple[bool, str | None, dict[str, Any]]:
     resources = resource_summary()
-    if resources["task_temp_free_bytes"] < 5 * 1024**3:
-        return False, "less than 5 GiB free on /var/tmp", resources
-    available = resources.get("memory_available_bytes")
-    if available is not None and available < MIN_AVAILABLE_MEMORY:
-        return False, "less than 1 GiB available RAM", resources
-    return True, None, resources
+    allowed, reason = resource_budget_allowed(resources)
+    return allowed, reason, resources
 
 
 def _needs_local_stun_observer(topology: str) -> bool:
