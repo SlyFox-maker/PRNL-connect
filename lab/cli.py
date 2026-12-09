@@ -73,6 +73,11 @@ def _resources_allowed() -> tuple[bool, str | None, dict[str, Any]]:
     return True, None, resources
 
 
+def _needs_local_stun_observer(topology: str) -> bool:
+    """Use the isolated observer only when a topology includes a NAT mapping."""
+    return topology not in {"public-public", "no-route"}
+
+
 def _safe_results_path(path: str) -> Path:
     result = Path(path).expanduser().resolve(strict=False)
     if result.exists() or result.is_symlink():
@@ -629,7 +634,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if args.capture_packets:
                 topology_result["packet_capture"] = network.start_packet_captures(run_root)
             namespace_map = _write_profile_seed_map(network, run_root,
-                                                    enable_stun=args.topology != "no-route",
+                                                    enable_stun=_needs_local_stun_observer(args.topology),
                                                     coordinator_relay=args.coordinator_relay,
                                                     invite_protocol=args.invite_protocol)
             harness_work_dir = run_root / "harness"

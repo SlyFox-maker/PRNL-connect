@@ -936,8 +936,58 @@ class HarnessHelpersTest(unittest.TestCase):
             }
         })
         self.assertEqual(result["requests"], 2)
+        self.assertEqual(result["result"], "other")
+        self.assertEqual(result["skip_reason"], "not_applicable")
         self.assertEqual(result["observed_provider_names"], ["Cloudflare"])
         self.assertNotIn(private_endpoint, str(result))
+
+    def test_external_stun_summary_keeps_only_known_result_codes(self):
+        for last_result, expected in (("failed", "failed"), ("cancelled", "cancelled"),
+                                      ("observed-unverified", "observed-unverified"),
+                                      ("provider failure at 203.0.113.7:3478", "other")):
+            with self.subTest(last_result=last_result):
+                result = harness.external_stun_summary({
+                    "ExternalSTUN": {"Requests": 1, "LastResult": last_result, "Observations": []},
+                })
+                self.assertEqual(result["result"], expected)
+                self.assertNotIn("203.0.113.7", str(result))
+
+    def test_external_stun_cancellation_reason_is_allowlisted(self):
+        state = {"Requests": 0, "LastResult": "cancelled",
+                 "LastError": "sufficient internal invite candidate became available", "Observations": []}
+        result = harness.external_stun_summary({"ExternalSTUN": state})
+        self.assertEqual(result["skip_reason"], "internal_candidate_available")
+        state["LastError"] = "cancellation detail contains 203.0.113.7:3478"
+        result = harness.external_stun_summary({"ExternalSTUN": state})
+        self.assertEqual(result["skip_reason"], "unknown")
+        self.assertNotIn("203.0.113.7", str(result))
+
+    def test_lab_observer_accepts_internal_candidate_cancellation_without_claiming_observation(self):
+        class ObserverHarness:
+            def __init__(self):
+                self.emitted = []
+
+            def lab_observer(self, _profile):
+                return {"observer_ip": "8.8.8.22", "expected_mapped_ip": "8.8.8.21"}
+
+            def cli(self, _profile, args, **_kwargs):
+                if args == ["stun", "external"]:
+                    return {"ok": True}
+                return {"data": {"ExternalSTUN": {
+                    "Requests": 0,
+                    "LastResult": "cancelled",
+                    "LastError": "sufficient internal invite candidate became available",
+                    "Observations": [],
+                }, "network": {"generation": 1}}}
+
+            def emit(self, *args, **kwargs):
+                self.emitted.append((args, kwargs))
+
+        observer = ObserverHarness()
+        result = harness.observe_lab_stun(observer, "participant-a", 0.0, "test.local_stun")
+        self.assertEqual(result["status"], "NOT_NEEDED")
+        self.assertFalse(result["candidate_is_reachability_proof"])
+        self.assertEqual(observer.emitted[0][0][1], "NOT_NEEDED")
 
     def test_version_detection_is_best_effort(self):
         self.assertEqual(harness.application_version(Path("/missing/prnl")), "unknown")

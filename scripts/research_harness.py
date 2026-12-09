@@ -3055,8 +3055,19 @@ def external_stun_summary(snapshot: dict[str, Any]) -> dict[str, Any]:
     state = field(snapshot, "ExternalSTUN", {}) or {}
     observations = field(state, "Observations", []) or []
     providers = sorted({str(field(item, "Provider", "unknown")) for item in observations})
+    last_result = str(field(state, "LastResult", "unknown"))
+    if last_result not in {"unknown", "running", "cancelled", "failed", "observed-unverified"}:
+        last_result = "other"
+    last_error = str(field(state, "LastError", ""))
+    skip_reason = "not_applicable"
+    if last_result == "cancelled":
+        skip_reason = {
+            "sufficient internal invite candidate became available": "internal_candidate_available",
+            "authenticated peer connection or request cancellation": "authenticated_connection_or_request_cancellation",
+        }.get(last_error, "unknown")
     return {"requests": int(field(state, "Requests", 0) or 0),
-            "result": str(field(state, "LastResult", "unknown")),
+            "result": last_result,
+            "skip_reason": skip_reason,
             "in_flight": bool(field(state, "InFlight", False)),
             "observed_provider_names": providers,
             "observation_count": len(observations)}
@@ -3095,9 +3106,22 @@ def observe_lab_stun(h: ResearchHarness, profile: str, started: float, stage: st
                and provider_ip == observer_ip and socket_id_present and socket_generation == 1
                and network_generation > 0 and observed_generation == network_generation)
     if not matched:
+        stun_state = external_stun_summary(snapshot)
+        if (observation is None and stun_state["requests"] == 0
+                and stun_state["result"] == "cancelled"
+                and stun_state["skip_reason"] == "internal_candidate_available"):
+            h.emit(stage, "NOT_NEEDED", started,
+                   reason_code="internal_candidate_available",
+                   candidate_is_reachability_proof=False,
+                   invite_candidate_will_be_checked_separately=True)
+            return {"status": "NOT_NEEDED", "reason_code": "internal_candidate_available",
+                    "candidate_is_reachability_proof": False}
         raise HarnessError("Core did not retain a fresh mapped endpoint from the configured local observer",
                            "lab_stun_observation_failed",
                            {"observation_count": min(len(observations), 8),
+                            "request_count": stun_state["requests"],
+                            "last_result": stun_state["result"],
+                            "skip_reason": stun_state["skip_reason"],
                             "mapped_endpoint_matches_fixture": mapped_ip == expected_ip,
                             "shared_socket_provenance_present": socket_id_present,
                             "network_generation_matches": observed_generation == network_generation})

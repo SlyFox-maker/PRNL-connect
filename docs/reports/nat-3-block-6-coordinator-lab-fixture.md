@@ -18,17 +18,24 @@ Extend the existing isolated lab runner so Interactive Invite v4 can be exercise
 
 ## Validation
 
-- `python3 -B -m unittest lab.test_lab scripts.test_research_harness` — PASS, 86 tests, 1 existing skip.
+- `python3 -B -m unittest lab.test_lab scripts.test_research_harness` — PASS, 90 tests, 1 existing skip. Regression coverage checks observer selection, candidate-based STUN cancellation, and redaction of provider errors/endpoints.
 - `python3 -B scripts/research_harness.py local-v4 --help` — PASS.
 - `python3 -B -m lab.cli run --help` — PASS.
 - `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node ./internal/coordination -run '^(TestInteractiveV4|TestCoordinationV2)' -count=1` — PASS.
 - `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node -run '^TestInteractiveV4' -count=1` — PASS after adding the direct-no-coordinator and three-attempt-bound regressions.
 - `git diff --check` — PASS.
-- Full Go suite/vet, race, cross-build, and v4 Core lab execution are still `NOT_RUN`. Available RAM remains below the 1 GiB laboratory resource gate; the ignored `lab/artifacts/pornaul-lab` binary is absent.
+- Initial public↔public Core-lab attempt — `INCONCLUSIVE`: the fixture requested local STUN observation for a topology with no NAT, and setup failed with `lab_stun_observation_failed` before Invite/Accept. This is a harness setup failure, not a connectivity result. The run cleaned its task-owned namespaces and left the host network namespace unchanged.
+- Fixed the observer selection so public↔public and no-route skip local STUN, while NAT topologies retain it. A second run was blocked before topology setup: the lab preflight reported 991,608,832 available bytes, below its 1 GiB gate, so status is `UNSUPPORTED` for resources; no Core was started.
+- The ignored `lab/artifacts/pornaul-lab` binary is available and was verified against checkpoint `6594765e48779c5c098d5c552e8762aac04e26fa`, with `vcs.modified=false`. Its SHA-256 is `033d4ea35ca435798e3b8da29ab9090dcb2a6e50866e8a172a58fd9416472ceb`. The lab run did not modify it.
+- Retried public↔public with the observer-selection fix: `PASS` for both Invite v4 directions; both peers authenticated over Direct QUIC, session proof passed, and Control, Ping, and bidirectional Chat passed. Reported connection times were 79 ms and 98 ms in this run. Warm-state Recovery was `NOT_CONFIRMED`; the run does not establish it.
+- The initial NAT↔NAT setup retries returned `INCONCLUSIVE` before Invite/Accept. The enhanced bounded diagnostic showed zero STUN requests and a Core cancellation because an internal candidate was already available. The harness had incorrectly treated this permitted fallback decision as an obligatory observer failure. It now marks only the exact `internal_candidate_available` cancellation as `NOT_NEEDED`, explicitly records that this is not reachability proof, and proceeds to verify the actual signed Invite separately. Raw provider errors and endpoints remain redacted.
+- Three-Core NAT↔NAT coordinator/Relay run after that fix — `PASS` in both Invite directions. Both participants authenticated to the explicitly opted-in coordinator and held Relay reservations; each v4 Invite contained 3 candidates (1 Identify, 2 Relay reservation) and 1 coordinator entry. In both directions, inviter authorization and responder grant receipt were observed, target session proof/Control/Ping/Chat passed, target path was QUIC over Relay, and coordinator Relay reservations remained present. Per-direction connection times were 8,264 ms and 8,277 ms. Mapping/filtering is the existing kernel nftables/conntrack approximation; packet capture was `NOT_RUN`.
+- Namespace cleanup was `PASS` for both completed lab runs; host network namespace modification and external network access remained `false`.
+- Full Go suite/vet, race, and cross-build remain `NOT_RUN`. The two-Core public baseline and three-Core NAT↔NAT v4 coordinator/Relay Core lab runs are now complete for this fixture.
 
 ## Evidence and limits
 
-This change makes a three-Core fixture available; it does not establish that the grant path works in a real Core lab run. No v4 Core process or NAT topology was started in this block. The prior service-level Coordination v2 integration test covers signed authorization, pending waiter delivery, grant redemption, and replay rejection. The lab fixture still needs execution after RAM clears the gate.
+The public↔public v4 baseline passed after correcting unnecessary observer setup. The NAT↔NAT three-Core fixture subsequently completed both directions with the grant path confirmed by both Core event types and authenticated target sessions over Relay. This validates the tested local fixture only: nftables/conntrack behavior is approximate, packet capture was not collected, and the run does not establish Internet or operator-NAT behavior.
 
 Warm-state Recovery, multi-coordinator failover, fixed-forward v4, delayed reverse connection, and v4 negative-control remain unsupported/not run. The Linux NAT emulator remains an approximation and no real-device or WAN result is implied.
 

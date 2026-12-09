@@ -29,6 +29,25 @@ from lab.models import (
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_public_topology_skips_local_stun_observer(self):
+        self.assertFalse(lab_cli._needs_local_stun_observer("public-public"))
+        self.assertFalse(lab_cli._needs_local_stun_observer("no-route"))
+        self.assertTrue(lab_cli._needs_local_stun_observer("nat-nat"))
+        self.assertTrue(lab_cli._needs_local_stun_observer("nat-public"))
+
+        class MapRecorder:
+            def namespace_map(self, _path, _profiles, *, enable_stun=True, **_kwargs):
+                self.enable_stun = enable_stun
+
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = MapRecorder()
+            lab_cli._write_profile_seed_map(
+                recorder, Path(directory),
+                enable_stun=lab_cli._needs_local_stun_observer("public-public"),
+                invite_protocol="v4",
+            )
+        self.assertFalse(recorder.enable_stun)
+
     def test_dial_trace_summary_keeps_plan_and_observation_distinct_and_omits_raw_values(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
