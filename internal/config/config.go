@@ -117,7 +117,7 @@ func Parse(args []string) (Config, error) {
 	holePunchLocalTest := flags.Bool("hole-punch-local-test", false, "diagnostic: exercise DCUtR on loopback after a relay connection")
 	stunMode := flags.String("stun-mode", "auto", "Distributed STUN service policy: auto, enabled, or disabled")
 	stunDiagnostic := flags.Bool("stun-diagnostic", false, "allow one-shot STUN probes of explicitly selected connected peers for local testing")
-	externalSTUNMode := flags.String("external-stun-mode", "disabled", "External STUN fallback: disabled, auto, or manual")
+	externalSTUNMode := flags.String("external-stun-mode", "auto", "External STUN fallback: auto on demand (default), disabled, or manual")
 	externalSTUNOnlyProvider := flags.String("external-stun-only-provider", "", "restrict external STUN requests to exactly one host:port for this run")
 	lanDiscovery := flags.Bool("lan-discovery", false, "discover and connect to peers on matching private LAN subnets with mDNS")
 	externalSTUNAllowRussian := flags.Bool("external-stun-allow-russian", false, "explicitly allow Russian external STUN providers (off by default)")
@@ -327,10 +327,9 @@ func NewPeerProfileConfig(profile string) (Config, error) {
 		IdentityPath:    filepath.Join(profileDir, "identity.key"),
 		Profile:         profile,
 		NetworkID:       NetworkID, RelayMode: "auto",
-		STUNMode:                "auto",
-		ExternalSTUNMode:        "disabled",
-		ExternalSTUNDenyRussian: true,
-		RelayMaxReservations:    128, RelayMaxCircuits: 16, RelayCircuitsPerPeer: 4,
+		STUNMode:             "auto",
+		ExternalSTUNMode:     "auto",
+		RelayMaxReservations: 128, RelayMaxCircuits: 16, RelayCircuitsPerPeer: 4,
 		RelayReservationTTL: time.Hour, RelayCircuitDuration: 2 * time.Minute, RelayCircuitBytes: 128 * 1024,
 	}, nil
 }

@@ -1,16 +1,22 @@
 # v0.5.13.4.2 — External STUN Provider Diversity
 
-Status: research candidate, not a production release. This update completes the reviewed endpoint catalog and keeps the external-provider path as a bounded last resort. It does not change PRNL's candidate authentication or reachability policy. A STUN response is an observation from one server; it is not proof that an inbound P2P connection is possible.
+Status: current Connectivity Core policy reference. The reviewed endpoint catalog is used by a bounded fallback. A STUN response is an observation from one server; it is not proof that an inbound P2P connection is possible and does not change candidate authentication or reachability policy.
 
 ## Policy
 
-PRNL's own listener, AutoNAT, port-mapping observations, Identify, peer-assisted discovery, Distributed STUN, Relay, and other eligible sources take priority. External STUN is considered only when the current eligible PRNL candidate set is insufficient and the profile has explicitly selected `auto` or `manual`. After an authenticated P2P connection, in-flight external requests are cancelled. External providers are not contacted periodically as heartbeats.
+The standard CLI defaults to internal PRNL STUN `auto` and External STUN `auto`. Internal STUN Auto serves only when the existing reachability policy permits it. New profiles and profiles without a saved External STUN choice use Auto; a saved per-profile choice is preserved. Users can fully disable external requests with `-external-stun-mode disabled`.
 
-Automatic fallback is sequential and limited to the `automatic` group. Endpoints whose operator terms are unclear or product-specific are available only on an explicit one-shot `stun external` request in Manual mode (or as user-supplied custom endpoints); they do not silently join Auto fallback. Russian endpoints are always last, disabled unless separately permitted, and blocked by the hard-deny setting regardless of other settings.
+PRNL's own listener, AutoNAT, port-mapping observations, Identify, peer-assisted discovery, Distributed STUN, Relay, and other eligible sources take priority. External STUN is considered only when the current eligible PRNL candidate set is insufficient. If a sufficient internal invite candidate appears while fallback is running, the current bounded operation may finish, but no subsequent provider probe starts. After an authenticated P2P connection, in-flight external requests are cancelled. External providers are not contacted periodically as heartbeats.
+
+Automatic fallback is sequential and limited to the reviewed non-Russian `automatic` group. Endpoints whose operator terms are unclear or product-specific are available only on an explicit one-shot `stun external` request in Manual mode (or as user-supplied custom endpoints); they do not silently join Auto fallback. Russian endpoints are excluded by default and require `-external-stun-allow-russian`; they remain last, and `-external-stun-deny-russian` blocks them regardless of other settings. The hard-deny flag is not set by default so that a deliberate opt-in remains possible.
 
 The transient `-external-stun-only-provider host:port` startup option filters eligible requests to one catalogued or configured endpoint for that process. It does not persist in profile settings and does not change catalog defaults. Russian hard-deny and allow rules still apply before the filter; an empty option preserves the existing provider-selection behavior.
 
 The shared operation budget is at most eight actual STUN Binding probes, independent of catalog size. The operation has an eight-second overall timeout, a 900 ms per-provider resolution/probe timeout, and a 45-second automatic retry cooldown. Each provider endpoint has a two-minute failure cooldown; a recent success may reorder endpoints only inside its own policy group and only for 15 minutes. Requests are sequential, use the existing shared QUIC UDP socket and a minimal 20-byte Binding Request, and stop once each usable local socket family has a fresh valid observation. No Peer ID, PRNL metadata, credentials, or optional identifying attributes are sent. Observations remain local, short-lived, and `observed-unverified`.
+
+### Privacy
+
+An external STUN operator can observe the source public IP address, UDP port, and request timing. That can reveal the user's network provider and approximate location to that operator. The Binding request contains no Peer ID, PRNL metadata, credentials, or application traffic. PRNL keeps the mapped endpoint as a short-lived local `observed-unverified` candidate; if the user creates and shares an invitation, the ordinary signed Invite includes the selected candidate endpoint and provenance for the intended recipient. The STUN response itself does not prove reachability. Users who do not want these requests can select `-external-stun-mode disabled`.
 
 ## Complete reviewed catalog
 

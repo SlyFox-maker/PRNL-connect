@@ -133,7 +133,7 @@ Node options (use -name value or -name=value):
   -relay-circuit-duration <duration> maximum circuit lifetime
   -relay-circuit-bytes <count>       byte limit per circuit direction
   -stun-mode auto|enabled|disabled   distributed STUN policy
-  -external-stun-mode disabled|auto|manual
+  -external-stun-mode auto|disabled|manual (default: auto; on-demand fallback)
   -external-stun-provider <host:port> add a provider; repeat as needed
   -external-stun-only-provider <host:port> restrict eligible provider requests to this endpoint for the run
   -external-stun-allow-russian       explicitly allow Russian STUN providers
@@ -380,7 +380,7 @@ func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 		cfg.STUNMode = "auto"
 	}
 	if cfg.ExternalSTUNMode == "" {
-		cfg.ExternalSTUNMode = "disabled"
+		cfg.ExternalSTUNMode = "auto"
 	}
 	if cfg.PortMappingMode == "" {
 		cfg.PortMappingMode = config.DefaultPortMappingMode

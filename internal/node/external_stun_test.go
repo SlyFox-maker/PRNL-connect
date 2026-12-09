@@ -10,6 +10,7 @@ import (
 	"time"
 
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/multiformats/go-multiaddr"
 	"github.com/pion/stun/v3"
 )
 
@@ -332,20 +333,25 @@ func TestExternalSTUNDisabledDoesNotSendRequests(t *testing.T) {
 }
 
 type localExternalSTUNResponder struct {
-	server   *net.UDPConn
-	endpoint string
-	requests atomic.Int32
-	done     chan struct{}
-	err      error
+	server    *net.UDPConn
+	endpoint  string
+	requests  atomic.Int32
+	onRequest func()
+	done      chan struct{}
+	err       error
 }
 
 func newLocalExternalSTUNResponder(t *testing.T, mappedIP net.IP) *localExternalSTUNResponder {
+	return newLocalExternalSTUNResponderWithHook(t, mappedIP, nil)
+}
+
+func newLocalExternalSTUNResponderWithHook(t *testing.T, mappedIP net.IP, onRequest func()) *localExternalSTUNResponder {
 	t.Helper()
 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	responder := &localExternalSTUNResponder{server: server, endpoint: server.LocalAddr().String(), done: make(chan struct{})}
+	responder := &localExternalSTUNResponder{server: server, endpoint: server.LocalAddr().String(), onRequest: onRequest, done: make(chan struct{})}
 	go func() {
 		defer close(responder.done)
 		_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -356,6 +362,9 @@ func newLocalExternalSTUNResponder(t *testing.T, mappedIP net.IP) *localExternal
 			return
 		}
 		responder.requests.Add(1)
+		if responder.onRequest != nil {
+			responder.onRequest()
+		}
 		request := stun.New()
 		if err := stun.Decode(buffer[:n], request); err != nil {
 			responder.err = err
@@ -373,6 +382,40 @@ func newLocalExternalSTUNResponder(t *testing.T, mappedIP net.IP) *localExternal
 		<-responder.done
 	})
 	return responder
+}
+
+func TestExternalSTUNStopsAfterFreshInternalCandidateAppears(t *testing.T) {
+	n := startExternalSTUNTestNode(t)
+	first := newLocalExternalSTUNResponderWithHook(t, net.IPv4(8, 8, 8, 8), func() {
+		address, err := multiaddr.NewMultiaddr("/ip4/8.8.8.8/tcp/4101")
+		if err != nil {
+			t.Errorf("parse internal test observation: %v", err)
+			return
+		}
+		n.reachability.observeOnSocket(address, n.host.ID(), tcpTransport, "", 0, time.Now())
+	})
+	second := newLocalExternalSTUNResponder(t, net.IPv4(8, 8, 4, 4))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := n.performExternalSTUNWithProviders(ctx, ExternalSTUNPolicy{Mode: "auto"}, []externalSTUNProvider{
+		{address: first.endpoint}, {address: second.endpoint},
+	})
+	if !errors.Is(err, errInternalInviteCandidateAvailable) {
+		t.Fatalf("fallback result = %v, want cancellation after internal candidate became available", err)
+	}
+	first.wait(t)
+	if first.requests.Load() != 1 || second.requests.Load() != 0 {
+		t.Fatalf("provider requests = first:%d second:%d; want one request before stopping", first.requests.Load(), second.requests.Load())
+	}
+	if !n.hasFreshInternalAdvancedInviteCandidate() {
+		t.Fatal("new internal observation was not accepted as an eligible invite candidate")
+	}
+	if got := n.Snapshot().ExternalSTUN.Requests; got != 1 {
+		t.Fatalf("external request count = %d, want exactly one bounded in-flight request", got)
+	}
+	if observations := n.Snapshot().ExternalSTUN.Observations; len(observations) != 0 {
+		t.Fatalf("redundant external observation was retained after internal evidence appeared: %+v", observations)
+	}
 }
 
 func (r *localExternalSTUNResponder) wait(t *testing.T) {

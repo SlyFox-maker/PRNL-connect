@@ -69,6 +69,73 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 	now := time.Now()
 	reachability := n.reachability.snapshot(now)
 	networkGeneration := reachability.NetworkGeneration
+	candidates := n.collectInternalAdvancedInviteCandidates(now, reachability, false)
+	if len(candidates) == 0 {
+		if allowPeerAssisted && len(n.host.Network().Peers()) > 0 {
+			ctx, cancel := context.WithTimeout(parent, peerObservationTotalLimit)
+			n.refreshPeerAssistedObservations(ctx)
+			cancel()
+			return n.createAdvancedInvite(parent, false, allowExternal)
+		}
+	}
+	var external ExternalSTUNSnapshot
+	if n.externalSTUN != nil {
+		external = n.externalSTUN.snapshot(now, networkGeneration)
+	}
+	// External observations remain a last resort: refresh candidates from an
+	// already-connected Direct peer first, and use cached external data only if
+	// the local and peer-assisted mechanisms still have no eligible candidate.
+	if len(candidates) == 0 {
+		candidates = n.collectInternalAdvancedInviteCandidates(now, reachability, true)
+	}
+	if len(candidates) == 0 {
+		if allowExternal && n.externalSTUN != nil {
+			policy := n.externalSTUN.snapshot(now, networkGeneration).Policy
+			if policy.Mode == "auto" {
+				if err := n.runExternalSTUN(parent, false, "no eligible internal candidates for invitation"); err == nil {
+					return n.createAdvancedInvite(parent, false, false)
+				} else {
+					return invite.AdvancedInvite{}, fmt.Errorf("no eligible public candidate; external STUN fallback failed: %w", err)
+				}
+			}
+		}
+		if external.Policy.Mode == "manual" {
+			return invite.AdvancedInvite{}, errors.New("no eligible public candidate; external STUN is in manual mode, run `stun external` and retry")
+		}
+		return invite.AdvancedInvite{}, errors.New("no eligible public candidate: no fresh public AutoNAT confirmation, public Identify/STUN observation, active finite mapping, literal public listener, or confirmed relay reservation is available")
+	}
+	preferredFamily := ""
+	if n.natProfiler != nil {
+		profile := n.natProfiler.snapshot(now, networkGeneration, nil, nil)
+		preferredFamily = preferredDirectInboundFamily(profile)
+	}
+	candidates = rankInviteCandidatesWithFamily(candidates, preferredFamily)
+	state := n.control.LocalState()
+	key := n.host.Peerstore().PrivKey(n.host.ID())
+	if key == nil {
+		return invite.AdvancedInvite{}, errors.New("the running host identity key is unavailable")
+	}
+	for count := len(candidates); count > 0; count-- {
+		created, err := invite.NewAdvancedInvite(key, state.Version, state.ControlProtocols, state.Transports, state.Capabilities, state.ProxyProtocols, networkGeneration, candidates[:count], now)
+		if err != nil {
+			return invite.AdvancedInvite{}, err
+		}
+		if _, err := invite.FormatAdvancedInviteURI(created); err == nil {
+			sources := make([]string, 0, len(created.Candidates))
+			for _, candidate := range created.Candidates {
+				sources = append(sources, candidate.Source)
+			}
+			n.emit(Event{Kind: "invite-candidates-selected", CandidateSources: sources, ConnectionDetail: created.SessionID})
+			return created, nil
+		} else if !strings.Contains(err.Error(), "exceeds") {
+			return invite.AdvancedInvite{}, err
+		}
+	}
+	return invite.AdvancedInvite{}, errors.New("eligible candidates do not fit within the 8 KiB invite size limit")
+}
+
+func (n *Node) collectInternalAdvancedInviteCandidates(now time.Time, reachability ReachabilitySnapshot, includeExternal bool) []invite.InviteCandidate {
+	networkGeneration := reachability.NetworkGeneration
 	candidates := make([]invite.InviteCandidate, 0, invite.AdvancedInviteMaxCandidates)
 	seen := make(map[string]int)
 	add := func(base multiaddr.Multiaddr, source, claim string, observed, expires time.Time, epoch, socketGeneration uint64) {
@@ -225,23 +292,8 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 			add(address, "relay-reservation", "active-relay-unverified", now, minTime(inviteExpiry, now.Add(inviteRelayCandidateTTL)), networkGeneration, 0)
 		}
 	}
-	if len(candidates) == 0 {
-		if allowPeerAssisted && len(n.host.Network().Peers()) > 0 {
-			ctx, cancel := context.WithTimeout(parent, peerObservationTotalLimit)
-			n.refreshPeerAssistedObservations(ctx)
-			cancel()
-			return n.createAdvancedInvite(parent, false, allowExternal)
-		}
-	}
-	var external ExternalSTUNSnapshot
-	if n.externalSTUN != nil {
-		external = n.externalSTUN.snapshot(now, networkGeneration)
-	}
-	// External observations remain a last resort: refresh candidates from an
-	// already-connected Direct peer first, and use cached external data only if
-	// the local and peer-assisted mechanisms still have no eligible candidate.
-	if len(candidates) == 0 {
-		for _, observation := range external.Observations {
+	if includeExternal && n.externalSTUN != nil {
+		for _, observation := range n.externalSTUN.snapshot(now, networkGeneration).Observations {
 			if observation.Status != "observed · unverified" || now.Sub(observation.Checked) < 0 || now.Sub(observation.Checked) > externalSTUNCandidateTTL || observation.SocketGeneration != 1 {
 				continue
 			}
@@ -251,50 +303,16 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 			}
 		}
 	}
-	if len(candidates) == 0 {
-		if allowExternal && n.externalSTUN != nil {
-			policy := n.externalSTUN.snapshot(now, networkGeneration).Policy
-			if policy.Mode == "auto" {
-				if err := n.runExternalSTUN(parent, false, "no eligible internal candidates for invitation"); err == nil {
-					return n.createAdvancedInvite(parent, false, false)
-				} else {
-					return invite.AdvancedInvite{}, fmt.Errorf("no eligible public candidate; external STUN fallback failed: %w", err)
-				}
-			}
-		}
-		if external.Policy.Mode == "manual" {
-			return invite.AdvancedInvite{}, errors.New("no eligible public candidate; external STUN is in manual mode, run `stun external` and retry")
-		}
-		return invite.AdvancedInvite{}, errors.New("no eligible public candidate: no fresh public AutoNAT confirmation, public Identify/STUN observation, active finite mapping, literal public listener, or confirmed relay reservation is available")
+	return candidates
+}
+
+func (n *Node) hasFreshInternalAdvancedInviteCandidate() bool {
+	if n == nil || n.host == nil || n.reachability == nil {
+		return false
 	}
-	preferredFamily := ""
-	if n.natProfiler != nil {
-		profile := n.natProfiler.snapshot(now, networkGeneration, nil, nil)
-		preferredFamily = preferredDirectInboundFamily(profile)
-	}
-	candidates = rankInviteCandidatesWithFamily(candidates, preferredFamily)
-	state := n.control.LocalState()
-	key := n.host.Peerstore().PrivKey(n.host.ID())
-	if key == nil {
-		return invite.AdvancedInvite{}, errors.New("the running host identity key is unavailable")
-	}
-	for count := len(candidates); count > 0; count-- {
-		created, err := invite.NewAdvancedInvite(key, state.Version, state.ControlProtocols, state.Transports, state.Capabilities, state.ProxyProtocols, networkGeneration, candidates[:count], now)
-		if err != nil {
-			return invite.AdvancedInvite{}, err
-		}
-		if _, err := invite.FormatAdvancedInviteURI(created); err == nil {
-			sources := make([]string, 0, len(created.Candidates))
-			for _, candidate := range created.Candidates {
-				sources = append(sources, candidate.Source)
-			}
-			n.emit(Event{Kind: "invite-candidates-selected", CandidateSources: sources, ConnectionDetail: created.SessionID})
-			return created, nil
-		} else if !strings.Contains(err.Error(), "exceeds") {
-			return invite.AdvancedInvite{}, err
-		}
-	}
-	return invite.AdvancedInvite{}, errors.New("eligible candidates do not fit within the 8 KiB invite size limit")
+	now := time.Now()
+	reachability := n.reachability.snapshot(now)
+	return len(n.collectInternalAdvancedInviteCandidates(now, reachability, false)) > 0
 }
 
 // refreshPeerAssistedObservations asks only a small deterministic set of

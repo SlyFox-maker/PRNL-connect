@@ -657,7 +657,7 @@ func TestSettingsExplainsStartupOnlyChanges(t *testing.T) {
 	m := newModel(context.Background(), core, "0.5.16.2", profileConfig)
 	m.setTab(tabSettings)
 	settings := strings.Join(m.renderSettings(120), "\n")
-	for _, value := range []string{"Port Mapping · disabled", "LAN Discovery · enabled", "M switches profile"} {
+	for _, value := range []string{"Port Mapping · disabled", "LAN Discovery · enabled", "External STUN · auto", "M switches profile"} {
 		if !strings.Contains(settings, value) {
 			t.Fatalf("Settings omitted %q:\n%s", value, settings)
 		}
@@ -2404,8 +2404,8 @@ func TestWizardCreatesPeerProfileUsingOnlyName(t *testing.T) {
 	if len(got.ListenAddresses) < 4 || got.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" || !slices.Contains(got.ListenAddresses, "/ip4/0.0.0.0/udp/0/quic-v1") {
 		t.Fatalf("new profile did not request automatic TCP/UDP ports: %v", got.ListenAddresses)
 	}
-	if got.ExternalSTUNMode != "disabled" || got.ExternalSTUNAllowRussian || !got.ExternalSTUNDenyRussian {
-		t.Fatalf("new profile enabled external STUN without consent: %+v", got)
+	if got.STUNMode != "auto" || got.ExternalSTUNMode != "auto" || got.ExternalSTUNAllowRussian || got.ExternalSTUNDenyRussian {
+		t.Fatalf("new profile STUN defaults are incorrect: %+v", got)
 	}
 }
 

@@ -27,7 +27,9 @@ const (
 	externalSTUNMaxProbes       = 8
 )
 
-// ExternalSTUNPolicy controls the opt-in last-resort endpoint observation.
+var errInternalInviteCandidateAvailable = errors.New("sufficient internal invite candidate became available")
+
+// ExternalSTUNPolicy controls the bounded last-resort endpoint observation.
 // Russian providers require AllowRussian and are always considered last;
 // DenyRussian takes precedence over every other setting.
 type ExternalSTUNPolicy struct {
@@ -327,7 +329,10 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 	cancel()
 	s.mu.Lock()
 	s.lastAt = time.Now()
-	if err != nil || requestErr != nil {
+	internalCandidateAvailable := errors.Is(err, errInternalInviteCandidateAvailable)
+	if internalCandidateAvailable {
+		s.lastResult, s.lastError = "cancelled", errInternalInviteCandidateAvailable.Error()
+	} else if err != nil || requestErr != nil {
 		if (errors.Is(err, context.Canceled) || requestErr != nil) && n.ctx.Err() == nil {
 			s.lastResult, s.lastError = "cancelled", "authenticated peer connection or request cancellation"
 		} else {
@@ -344,6 +349,10 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 	s.inFlight = nil
 	s.mu.Unlock()
 	if err != nil || requestErr != nil {
+		if internalCandidateAvailable {
+			n.emit(Event{Kind: "external-stun-cancelled", ConnectionDetail: "internal-candidate-available"})
+			return nil
+		}
 		kind := "external-stun-failed"
 		if (errors.Is(err, context.Canceled) || requestErr != nil) && n.ctx.Err() == nil {
 			kind = "external-stun-cancelled"
@@ -372,6 +381,9 @@ func (n *Node) performExternalSTUN(ctx context.Context, policy ExternalSTUNPolic
 
 func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy ExternalSTUNPolicy, providers []externalSTUNProvider) error {
 	if len(providers) == 0 {
+		if n.hasFreshInternalAdvancedInviteCandidate() {
+			return errInternalInviteCandidateAvailable
+		}
 		return errors.New("no external STUN providers are permitted by the current policy")
 	}
 	generation := n.reachability.snapshot(time.Now()).NetworkGeneration
@@ -411,6 +423,9 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 		if probes >= externalSTUNMaxProbes || ctx.Err() != nil || allSocketFamiliesObserved() {
 			break
 		}
+		if n.hasFreshInternalAdvancedInviteCandidate() {
+			return errInternalInviteCandidateAvailable
+		}
 		if (policy.DenyRussian && provider.russian) || (provider.russian && !policy.AllowRussian) {
 			continue
 		}
@@ -420,6 +435,9 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 		resolveCtx, cancelResolve := context.WithTimeout(ctx, externalSTUNProviderTimeout)
 		addresses, resolveErr := resolveSTUNProvider(resolveCtx, provider.address)
 		cancelResolve()
+		if n.hasFreshInternalAdvancedInviteCandidate() {
+			return errInternalInviteCandidateAvailable
+		}
 		if resolveErr != nil {
 			n.noteProviderFailure(provider.address, time.Now())
 			failures = append(failures, provider.address+": "+resolveErr.Error())
@@ -431,6 +449,9 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 			}
 			if socketDone[socketIndex] {
 				continue
+			}
+			if n.hasFreshInternalAdvancedInviteCandidate() {
+				return errInternalInviteCandidateAvailable
 			}
 			family := socketFamilies[socketIndex]
 			if family == 0 {
@@ -453,6 +474,9 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 			probeCtx, cancel := context.WithTimeout(ctx, externalSTUNProviderTimeout)
 			mapped, rtt, probeErr := n.stun.Probe(probeCtx, socketIndex, target)
 			cancel()
+			if n.hasFreshInternalAdvancedInviteCandidate() {
+				return errInternalInviteCandidateAvailable
+			}
 			if probeErr != nil {
 				n.noteProviderFailure(provider.address, time.Now())
 				failures = append(failures, provider.address+": "+probeErr.Error())

@@ -4114,7 +4114,7 @@ func (m model) renderSettings(width int) []string {
 		external.Mode = m.settings.ExternalSTUNMode
 	}
 	if external.Mode == "" {
-		external.Mode = "disabled"
+		external.Mode = "auto"
 	}
 	styleSetting := func(index int, line string) string {
 		if m.selectedSetting == index {

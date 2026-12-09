@@ -21,8 +21,11 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.PortMappingMode != "enabled" {
 		t.Fatalf("research default port mapping mode = %q, want enabled", cfg.PortMappingMode)
 	}
-	if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian || cfg.ExternalSTUNOnlyProvider != "" {
-		t.Fatalf("external STUN must be disabled by default: %+v", cfg)
+	if cfg.STUNMode != "auto" {
+		t.Fatalf("internal PRNL STUN mode = %q, want auto", cfg.STUNMode)
+	}
+	if cfg.ExternalSTUNMode != "auto" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian || cfg.ExternalSTUNOnlyProvider != "" {
+		t.Fatalf("unexpected External STUN defaults: %+v", cfg)
 	}
 	if cfg.EnableLANDiscovery {
 		t.Fatal("LAN discovery must be opt-in")
@@ -91,7 +94,7 @@ func TestParsePortMappingModeCanBeDisabledExplicitly(t *testing.T) {
 	}
 }
 
-func TestLegacyProfileWithoutExternalSTUNFieldsRemainsCompatible(t *testing.T) {
+func TestLegacyProfileWithoutExternalSTUNFieldsUsesCurrentDefaults(t *testing.T) {
 	setTestUserConfigDir(t)
 	if err := SaveLastRun(Config{
 		Profile: "legacy", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
@@ -110,8 +113,45 @@ func TestLegacyProfileWithoutExternalSTUNFieldsRemainsCompatible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian || len(cfg.ExternalSTUNProviders) != 0 {
-		t.Fatalf("missing legacy STUN fields did not receive safe defaults: %+v", cfg)
+	if cfg.ExternalSTUNMode != "auto" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian || len(cfg.ExternalSTUNProviders) != 0 {
+		t.Fatalf("missing legacy STUN fields did not receive current defaults: %+v", cfg)
+	}
+}
+
+func TestExternalSTUNDefaultCanBeDisabledAndRussianRemainsOptIn(t *testing.T) {
+	for _, args := range [][]string{{"-external-stun-mode", "disabled"}, {"--external-stun-mode=disabled"}} {
+		cfg, err := Parse(args)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", args, err)
+		}
+		if cfg.ExternalSTUNMode != "disabled" || cfg.ExternalSTUNAllowRussian {
+			t.Fatalf("Parse(%q) did not preserve External STUN opt-out: %+v", args, cfg)
+		}
+	}
+	cfg, err := NewPeerProfileConfig("stun-defaults")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.STUNMode != "auto" || cfg.ExternalSTUNMode != "auto" || cfg.ExternalSTUNAllowRussian || cfg.ExternalSTUNDenyRussian {
+		t.Fatalf("new profile STUN defaults = %+v", cfg)
+	}
+}
+
+func TestSavedExternalSTUNOptOutRemainsProfileSpecific(t *testing.T) {
+	setTestUserConfigDir(t)
+	if err := SaveLastRun(Config{
+		Profile: "stun-disabled", ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0"},
+		IdentityPath: "/profiles/stun-disabled/identity.key", NetworkID: NetworkID,
+		ExternalSTUNMode: "disabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]string{"-profile", "stun-disabled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ExternalSTUNMode != "disabled" {
+		t.Fatalf("saved profile opt-out = %q, want disabled", cfg.ExternalSTUNMode)
 	}
 }
 
