@@ -2,6 +2,8 @@
 
 **Current stage — LAB.3.3 asymmetric cold-genesis research (complete, no asymmetry reproduced).** The work extends LAB.3.2 `238c880bce3b58ba4b2a579754141090f7dea567` on the local research branch. Eight cold Core runs across heterogeneous 1↔2 and 2↔1 NAPT depth pairs timed out symmetrically. A task-local static UDP forward on one peer enabled authenticated Direct QUIC in both Invite directions for six completed runs; the actual transport dialer followed the mapped side. A final pair stopped before namespace startup at the 1 GiB memory gate. Exact mapping/filtering and mapping lifetime remain approximated or unsupported. No production Core or policy changed. See the [LAB.3.3 report](lab-3-3-asymmetric-cold-genesis.md), [LAB guide](../lab/README.md), and the [LAB.3.2 report](lab-3-2-core-integration.md).
 
+**Permanent validation policy:** future Connectivity Core, NAT traversal, transport-selection, Recovery, and Genesis implementation checkpoints use laboratory-first, risk-scaled validation. Major NAT checkpoints have expanded lab and cross-platform gates; field validation is separately approved. See the [Laboratory-First Connectivity Validation workflow](laboratory-first-validation-workflow.md). This policy update does not start NAT.2, LAB.4, production implementation, or field testing.
+
 ## Connectivity Core and NAT traversal research
 
 NAT.1 is complete. NAT.2 and every later stage require separate authorization; completion of NAT.1 does not start NAT.2.

@@ -1,6 +1,13 @@
 # PRNL CONNECT Handoff
 
-## Current task — LAB.3.3 Asymmetric Cold Genesis Research & Experimental Reproduction (2026-12-08)
+## Current task — Permanent Laboratory-First Validation Workflow (2026-12-08)
+
+- This documentation-only checkpoint defines risk-scaled lab-first validation for future Connectivity Core, NAT traversal, transport selection, Recovery, and Genesis work. Small changes use focused tests and relevant lab scenarios; major NAT checkpoints use an expanded matrix and cross-platform gates.
+- Field testing remains a separately approved gate, using standard `pornaul` / `pornaul.exe`. The workflow does not authorize NAT.2, LAB.4, implementation, WAN tests, merge, push, or release.
+- Policy details are in [`docs/laboratory-first-validation-workflow.md`](docs/laboratory-first-validation-workflow.md), with concise rules in root [`AGENTS.md`](AGENTS.md), [`lab/AGENTS.md`](lab/AGENTS.md), and [`lab/README.md`](lab/README.md). Roadmap summaries are updated in [`ROADMAP.md`](ROADMAP.md) and [`docs/roadmap.md`](docs/roadmap.md).
+- Validation for this change: documentation checks and the required scoped Graphify workflow only; no Go tests, Core runs, lab experiments, or external network activity are required or started.
+
+## Previous task — LAB.3.3 Asymmetric Cold Genesis Research & Experimental Reproduction (2026-12-08)
 
 - Worktree: `../PRNL Connect-lab123`, branch `feature/lab-3-1-advanced-nat-lab`; LAB.3.2 base `238c880bce3b58ba4b2a579754141090f7dea567` plus documentation checkpoint `0235c72`.
 - Result: requested A→B failure / authenticated Direct B→A success **NOT REPRODUCED**. No ConnectionGater or peer-specific dial block was used. Eight cold Core runs across 1↔2 and 2↔1 NAPT depths timed out symmetrically.

@@ -22,6 +22,15 @@
 - Unsupported and approximated cases must remain explicit in the scenario matrix and experiment output. Do not infer mapping/filtering from a single successful packet.
 - Do not add optimizer behavior or modify user profiles, identities, system settings, Core source, Data Plane checkpoints, or network policy.
 
+## Permanent validation workflow
+
+- The isolated PRNL Lab is the primary experimental validation tool for Connectivity Core, NAT traversal, transport selection, Recovery, and Genesis implementation checkpoints. Follow [`docs/laboratory-first-validation-workflow.md`](../docs/laboratory-first-validation-workflow.md).
+- For each small network-behavior checkpoint, analyze the changed component, run targeted unit/integration tests, the relevant lab scenarios and connected regressions, and compare with the previous stable checkpoint when the setup is comparable. Do not run the full lab matrix for every small change. Documentation-only and non-network-behavior changes do not require Core experiments.
+- For major NAT.2, NAT.3, and later checkpoints, run the expanded relevant lab regression matrix, stable-checkpoint comparisons, full Go test suite, `go vet`, required Race Detector checks, and Linux/Windows builds. Verify compile-time isolation of lab interfaces and report connection success, timing, Direct/Relay paths, and failure categories. Scale or stop validation according to the resource gates in root `AGENTS.md`.
+- `pornaul-lab` is for isolated lab runs. Standard `pornaul` and `pornaul.exe` are used for production and separately approved field validation. A standard binary may be run in an isolated lab when the scenario does not require lab-only interfaces. The Connectivity Core remains shared; lab interfaces are compile-time isolated. Never share lab profiles, identities, IPC endpoints, or artifacts with user runtime state.
+- Field validation is allowed only at separately approved major checkpoints. WAN, SSH, real servers, and user devices require explicit approval for the specific run. A lab PASS does not establish real-Internet behavior.
+- Report what ran and what did not, with reasons and limitations. Distinguish observations from hypotheses. Never replace unsupported scenarios with synthetic results or classify a lab setup/resource failure as a network failure; use the existing status model and record the setup blocker.
+
 ## Validation
 
 - Use `python3 -B`; run the bounded model tests and real `topology-check` / `run` experiments explicitly requested by the task.

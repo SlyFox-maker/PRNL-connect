@@ -1,5 +1,9 @@
 # Roadmap
 
+## Permanent Connectivity validation policy
+
+Connectivity Core, NAT traversal, transport-selection, Recovery, and Genesis changes follow the [Laboratory-First Connectivity Validation workflow](docs/laboratory-first-validation-workflow.md). Small implementation checkpoints receive focused tests and relevant isolated-lab coverage; major NAT checkpoints receive an expanded matrix and platform gates. Real-world field validation remains separately authorized. This policy records how approved work is validated and does not itself authorize a new implementation or experiment.
+
 ## Current checkpoint: Alternative Connectivity and Transport Research
 
 The documentation-only study is recorded in [Alternative Connectivity and Transport Research](docs/alternative-connectivity-transport-research.md) on branch `research/advanced-adaptive-nat-traversal-r2`, based on Connectivity Core R2 `8780d59f8cd737da7152307c0e711894f0b6b827` and prior adaptive NAT research `14109fe4afa9d63b010c49689547f66dfa63157c`. It compares TCP simultaneous open, ICE/WebRTC, HTTP relays, PCP Proxy, MASQUE, TURN, alternative transports, IPv6, Tor onion services, and peer-assisted relaying.
