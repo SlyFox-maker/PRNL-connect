@@ -518,6 +518,8 @@ func interactiveV3Result(session invite.InteractiveSession, extra map[string]any
 	case "connectivity budget exhausted":
 		outcome = "connectivity_budget_exhausted"
 		acceptance = "accepted"
+	case "waiting for initiator connection":
+		acceptance = "accepted"
 	case "unreachable", "proof failed":
 		outcome = "failed"
 		acceptance = "accepted"

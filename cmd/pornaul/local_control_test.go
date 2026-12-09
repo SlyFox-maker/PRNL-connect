@@ -108,6 +108,14 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 			t.Errorf("interactiveV3Result(%q) outcome/acceptance = %v/%v; want %s/%s", tc.state, result["session_outcome"], result["acceptance_state"], tc.outcome, tc.acceptance)
 		}
 	}
+	waiting := interactiveV3Result(invite.InteractiveSession{
+		ProtocolVersion: invite.InteractiveSessionV3Schema,
+		Direction:       "responder",
+		State:           "waiting for initiator connection",
+	}, nil)
+	if waiting["session_outcome"] != "pending" || waiting["acceptance_state"] != "accepted" {
+		t.Fatalf("accepted responder waiting for the initiator was misreported: outcome=%v acceptance=%v", waiting["session_outcome"], waiting["acceptance_state"])
+	}
 
 	secret := "prnlconnect://session/v3/invite/signed-secret"
 	response := localapi.Response{OK: true, Data: map[string]any{"protocol_version": invite.InteractiveSessionV3Schema, "token": secret, "action_required": "deliver_invite"}}
