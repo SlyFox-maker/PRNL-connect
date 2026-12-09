@@ -134,7 +134,15 @@ Explore selecting among multiple explicitly permitted alternative peers as poten
 
 The planned sequence is v0.6 Multi-Transport/Xray, v0.7 voluntary Multi-Hop/Exit, v0.7.1 traffic aggregation research, v0.8 resource accessibility cache, v0.9 distributed load balancing, v0.10 system VPN, v0.11 desktop GUI, v0.12 Android, and v1.0 production release. The v0.6.1–v0.6.3 Data Plane checkpoints are preserved but not integrated. Each stage requires its own design/authorization; v1.0 has no date and requires security, compatibility, platform, operational, and approved field gates.
 
-## 7. Documentation map
+## 7. Worktree and artifact disposition
+
+The primary checkout is restored to `/home/sly/PRNL Connect` on `main`. The previous primary research checkout was clean in tracked files; its committed Data Plane changes remain reachable through the preserved research/Data Plane refs. Its ignored binaries, profile/data directories, local access notes, and other user-owned files were left in place.
+
+The following redundant, completed worktrees were removed only after confirming that they were clean, their HEADs were ancestors of integrated `main`, and their only ignored contents were regenerable `graphify-out` directories. Their Git branches and commits were not deleted: `PRNL Connect-integration-r2`, `PRNL Connect-nat-research-r2`, `PRNL Connect-nat1`, `PRNL Connect-nat2-wan-fix`, `PRNL Connect-nat22`, `PRNL Connect-nat23`, `PRNL Connect-nat24`, and `PRNL Connect-validation-8587790`.
+
+Preserved worktrees: `PRNL Connect-lab123` (ignored `data/` and `lab/artifacts/`), `PRNL Connect-nat25` (ignored standard binaries and `lab/artifacts/`), and `PRNL Connect-nat25-baseline` (detached baseline with existing tracked modifications and untracked lab trace files). These were not cleaned or rewritten. Go caches, user profiles, identities, Data Plane branches, and Freeze tags were preserved.
+
+## 8. Documentation map
 
 - Current instructions and invariants: [`AGENTS.md`](AGENTS.md).
 - Concise current checkpoint: [`HANDOFF.md`](HANDOFF.md), [`ROADMAP.md`](ROADMAP.md), and [`docs/roadmap.md`](docs/roadmap.md).
