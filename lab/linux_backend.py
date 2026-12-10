@@ -370,7 +370,6 @@ def preflight() -> dict[str, Any]:
         "host_network_namespace_modified": False,
         "root_required_for_controller": False,
         "bounded_packet_capture_available": shutil.which("tcpdump") is not None,
-        "local_wss_certificate_tool_available": shutil.which("openssl") is not None,
     }
     if platform.system() != "Linux":
         result.update(status=UNSUPPORTED, reason="The namespace backend is Linux-only; portable scenario definitions remain available.")

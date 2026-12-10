@@ -11,7 +11,7 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/udp/0/quic-v1"}
+	want := []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0", "/ip4/0.0.0.0/tcp/0/wss", "/ip6/::/tcp/0/wss", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/udp/0/quic-v1"}
 	if !reflect.DeepEqual(cfg.ListenAddresses, want) {
 		t.Fatalf("listen addresses = %v, want %v", cfg.ListenAddresses, want)
 	}
@@ -241,7 +241,7 @@ func TestParseBootstrapDefaultsToPort4001(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4001", "/ip4/0.0.0.0/udp/4001/quic-v1", "/ip6/::/udp/4001/quic-v1"}
+	want := []string{"/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4001", "/ip4/0.0.0.0/tcp/4001/wss", "/ip6/::/tcp/4001/wss", "/ip4/0.0.0.0/udp/4001/quic-v1", "/ip6/::/udp/4001/quic-v1"}
 	if !reflect.DeepEqual(cfg.ListenAddresses, want) {
 		t.Fatalf("bootstrap listen addresses = %v, want %v", cfg.ListenAddresses, want)
 	}
@@ -327,7 +327,7 @@ func TestBootstrapEntryHintDoesNotSelectBootstrapPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Bootstrap || cfg.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" || cfg.ListenAddresses[2] != "/ip4/0.0.0.0/udp/0/quic-v1" {
+	if cfg.Bootstrap || cfg.ListenAddresses[0] != "/ip4/0.0.0.0/tcp/0" || cfg.ListenAddresses[4] != "/ip4/0.0.0.0/udp/0/quic-v1" {
 		t.Fatalf("ordinary peer with entry hint did not get automatic listen ports: %+v", cfg)
 	}
 }

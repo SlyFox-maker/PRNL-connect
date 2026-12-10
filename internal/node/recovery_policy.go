@@ -50,6 +50,12 @@ func (p *recoveryAddressPolicy) setRegistry(r *registry) {
 func (p *recoveryAddressPolicy) InterceptPeerDial(peer.ID) bool { return true }
 
 func (p *recoveryAddressPolicy) InterceptAddrDial(id peer.ID, address ma.Multiaddr) bool {
+	// The automatic WSS SNI is a compact encoding of the authenticated server
+	// identity. Check it against libp2p's expected dial Peer ID before the TLS
+	// handshake so the outer TLS identity and inner libp2p identity cannot diverge.
+	if !wssAddressMatchesExpectedPeer(address, id) {
+		return false
+	}
 	p.mu.RLock()
 	r := p.registry
 	diagnostic := p.diagnostic

@@ -2,6 +2,8 @@
 
 **Status:** IMPLEMENTED / PARTIALLY VALIDATED. The work is on `feature/nat-5-https-wss-relay`, based on main checkpoint `3cec88b816ea2c46872331691fb4a6d5dada7128`. It is not merged or published. NAT.6 has not started.
 
+The original NAT.5 record below describes its initial WebPKI-only checkpoint. The current autonomous identity model and validation in **NAT.5.1** supersede earlier statements requiring manual certificates or a public hostname.
+
 ## Scope and implementation
 
 NAT.5 adds optional TLS/WSS listening to the existing libp2p Host, allowing that Host's existing Circuit Relay v2 service and Coordination v2 endpoint to be reached over outbound WSS. It does not add a custom HTTPS relay, a second Host, a separate Recovery worker, a new dependency, or a new relay wire protocol. Existing TCP, QUIC, WebTransport, WebRTC, Relay v2, and Recovery paths remain available.
@@ -19,7 +21,7 @@ No new discovery protocol was added. WSS coordinator endpoints are carried by th
 - TLS certificate-chain and hostname validation remain enabled; no `InsecureSkipVerify` path was added.
 - TLS certificate validation and libp2p Peer ID authentication are separate checks; both must pass.
 - Signed Invite v4 coordinator authorization, consent, freshness, candidate provenance, deadlines, attempt budgets, and Relay resource caps remain in force.
-- WSS is opt-in by listener and certificate configuration. No standard listener or STUN default changed.
+- At the initial NAT.5 checkpoint WSS was opt-in and required operator certificate paths. NAT.5.1 now includes secure WSS in the standard listener defaults and removes the manual-certificate requirement for Peer-ID-bound identity mode.
 - Certificate/key file paths may be saved with the named profile; key material is never read into or written by profile persistence.
 - POSIX key permissions are checked. Windows builds are covered, but Windows ACL enforcement and physical Windows runtime were not validated.
 - The existing Relay v2 caps and admission behavior apply. WSS adds no independent admission or queue system.
@@ -71,3 +73,65 @@ The lab proves the current Core can reach its task-owned v4 coordinator over aut
 ## Graphify and completion
 
 Graphify was unavailable at task start because the managed graph output was absent. The scoped project builder was used for the final update after source and documentation changes. Final Graphify check/build/freshness results are recorded in the completion summary. NAT.5 remains **IMPLEMENTED / PARTIALLY VALIDATED** until separately authorized public WAN WSS validation and integration review. Merge and NAT.6 are not included in this checkpoint.
+
+## NAT.5.1 — Autonomous Peer Identity-bound WSS
+
+**Status:** IMPLEMENTED / PARTIALLY VALIDATED in the current feature worktree. This section supersedes the initial NAT.5 certificate-provisioning description above. No new Go dependency, custom crypto primitive, parallel Host, new discovery protocol, or Invite wire-schema change was introduced.
+
+### Design
+
+For secure WebSocket listeners without an operator certificate, PRNL now creates an ephemeral ECDSA TLS key and certificate in memory. The pinned go-libp2p TLS identity-extension API signs the ephemeral public key with the node's persistent libp2p identity. The advertised SNI is a synthetic DNS-independent label derived from the canonical Peer ID; it uses the reserved `.p2p.invalid` suffix and is not resolved through DNS. A client verifies the extension signature, certificate validity, hostname/SNI binding, and exact expected Peer ID before the unchanged libp2p secure-connection handshake independently authenticates that Peer ID. For a circuit address, the TLS identity is checked against the first-hop Relay Peer ID; target authentication remains the inner libp2p connection's responsibility.
+
+Secure WSS listener addresses without manual cert/key flags use this identity mode. The standard listener defaults now include WSS on the same OS-assigned TCP ports as TCP. Supplying both existing certificate flags retains an optional WebPKI mode with system-root, hostname, and validity verification; the synthetic identity namespace is rejected in that mode. There is no system trust-store change, unverified fallback, TOFU, or downgrade. Mixed secure/plain WebSocket listeners are rejected.
+
+The certificate manager rotates the ephemeral key and certificate lazily on the next TLS handshake after its bounded renewal age, without restarting Core. Certificates have a bounded validity interval and fail closed outside it. A new TLS ticket key is installed on rotation. TLS resumption uses a bounded 32-entry client cache scoped by server name, and every full or resumed handshake still runs the strict verifier; old tickets stop resuming after rotation. Go's TLS early-data flag applies to QUIC, not TCP TLS; WSS over TCP has no 0-RTT application data to replay. Tests confirm same-peer session resumption, reject reuse across peer names, re-run peer verification after resumption, and reject old tickets after rotation. The same WSS transport registration retains TCP, QUIC, WebTransport, and WebRTC.
+
+This authenticates a WSS endpoint when reached; it does not create an endpoint, route, DNS record, public reachability, or Relay discovery. Existing Invite v4 coordinator entries, authenticated discovery/Registry, Relay v2, Coordination and Recovery supply candidates and lifecycle. Invite v3 semantics and target candidate validation are unchanged. WSS underlay does not change target classification from Relay to Direct.
+
+### Targeted checks and isolated lab
+
+Targeted tests cover automatic operation without DNS/CA, exact expected Peer ID, wrong Peer ID/SNI, tampered or incorrectly bound certificates, optional WebPKI hostname/trust, concurrent dials to different peers, TLS session resumption and cross-peer ticket separation, ticket invalidation on rotation, bounded clock skew/fail-closed expiry, Relay first-hop identity, shared TCP/WSS listener port, and retention of TCP/QUIC connectivity.
+
+The isolated current↔current NAT↔NAT Invite v4 run passed both orientations using autonomous WSS. Both participants authenticated the target, completed session proof, and passed Control, bidirectional Ping and Chat; the target path remained Relay v2 over the WSS underlay. Direct TCP/UDP canaries remained blocked, packet evidence showed WSS TCP handshakes on both NATs, and cleanup passed. Post-fix connection times were 16.308 s and 16.331 s in this one fixture run; these are observations, not a performance estimate. The Linux NAT model remains **APPROXIMATED**. The first retry was inconclusive before network attempts because the harness derived SNI from Peer ID differently than Go; the harness was corrected and the successful run used the same peer identity.
+
+Targeted local commands:
+
+```sh
+GOTMPDIR=/var/tmp/prnl-nat51-go-tmp GOMAXPROCS=1 GOMEMLIMIT=768MiB \
+  go test -p 1 ./internal/node ./internal/config \
+  -run 'TestWSS|TestAutomaticWSS|TestParseWSS|TestBootstrapEntryHint' -count=1
+GOTMPDIR=/var/tmp/prnl-nat51-go-tmp GOMAXPROCS=1 GOMEMLIMIT=768MiB \
+  go test -race -p 1 ./internal/node -run 'TestAutomaticWSS' -count=1
+python3 -B -m unittest lab.test_lab
+```
+
+The targeted Go and Python checks passed; the Python laboratory suite contains 57 tests. Paired Invite v4 lab outcomes and observed timings are recorded above. Both paths were authenticated WSS underlays with the target classified Relayed, and direct upgrade was not confirmed. No Direct-connectivity claim is made.
+
+The final lab used `--topology nat-nat --coordinator-relay --wss-relay --capture-packets --invite-protocol v4 --seed 20261210`, with the laboratory binary built from the working tree based at `e1fee42713d4734ac133eb9a4a774ada748e205e`. Binary SHA-256: `f7031ce4093ae363cba920040cf9b162132cbbd7b96fd11bf3fdd2aa1e9c67b8`. The result recorded two PASS orientations and cleanup, WSS TCP handshakes from both NAT sides, and blocked direct TCP/UDP canaries. The NAT topology remains approximate.
+
+Final local major-checkpoint validation on the current source tree:
+
+| Check | Result |
+|---|---|
+| `go test -p 1 ./... -count=1` | PASS after the shared-listener fix; all Go packages, including `internal/node` (311.984 s) |
+| `go vet -p 1 ./...` | PASS after the shared-listener fix |
+| `go test -race -p 1 ./internal/node -run 'TestAutomaticWSS' -count=1` | PASS after the shared-listener fix |
+| `go test -p 1 ./internal/node -run 'TestWSS|TestAutomaticWSS' -count=1` | PASS |
+| `go test -p 1 ./internal/node -run 'TestAutomaticWSSSharesTCPListenerPort|TestAutomaticWSSPeerIdentityTLSWithoutDNSOrCA' -count=1` | PASS after the shared-listener fix |
+| `python3 -B -m unittest lab.test_lab` | PASS; 57 tests |
+| Linux amd64 standard build, `CGO_ENABLED=0` | PASS; SHA-256 `a9d1ad3d65fed346d9cc4359de3edcb8af8f4420b8693a1edaad413155d3f793` |
+| Windows amd64 standard cross-build, `CGO_ENABLED=0` | PASS; SHA-256 `69584d01f0e26e90210e0d6f2ed82ba0154f56b8b788292b4a2c5ab44f90b79d` |
+
+The local and cross-build binaries report `vcs.revision=e1fee42713d4734ac133eb9a4a774ada748e` and `vcs.modified=true`; they include the tested working tree and are temporary validation outputs, not committed or published artifacts. The lab binary was rebuilt after the shared-listener fix. An initial full-suite run found stale expectations for the WSS default addresses, and a later run found the option count assertion after enabling TCP sharing; both were updated. The final full suite and other listed checks pass.
+
+### Remaining gates
+
+- WAN validation is **NOT RUN** for this implementation checkpoint. These source changes have not been authorized for publication to the feature branch, so the Git-native remote build workflow cannot build this exact tree on Pornaul. The earlier `e1fee427...` remote build would test the old implementation and is not evidence for NAT.5.1.
+- A shared TCP/WSS listener omission was reproduced and fixed as `PRNL-REG-NAT5-WSS-LISTENER-001`. Its targeted production-path regression and post-fix isolated WSS Relay run pass.
+- Physical Windows runtime is **NOT RUN**. Windows native networking, clock behavior and ACL-specific operation remain unverified.
+- Autonomous trust does not solve reachability. Without an existing reachable entry point/Relay candidate, WSS cannot bootstrap itself. Some networks block outbound TCP/WebSocket paths. Rotation is applied on a later TLS handshake; already-established connections are not re-authenticated by rotation.
+- No public-WAN conclusion, measured performance claim, or real-router NAT equivalence is inferred.
+
+All local NAT.5.1 gates listed above pass. NAT.5 remains **IMPLEMENTED / PARTIALLY VALIDATED** pending an authorized Git-native WAN run of this exact checkpoint; physical Windows runtime also remains untested. Merge and NAT.6 are not included.
+
+Graphify was rebuilt after the NAT.5.1 implementation and documentation changes; final freshness is **CURRENT**.

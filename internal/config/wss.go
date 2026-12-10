@@ -25,22 +25,21 @@ func validateWSSListenerConfig(listenAddresses []string, certificatePath, keyPat
 		_, tlsErr := address.ValueForProtocol(ma.P_TLS)
 		if wssErr == nil || wsErr == nil && tlsErr == nil {
 			secure = true
-			name, sniErr := address.ValueForProtocol(ma.P_SNI)
-			if sniErr != nil || strings.TrimSpace(name) == "" {
-				return errors.New("secure WebSocket listen addresses require /tls/sni/<hostname>/ws")
+			if certificatePath != "" {
+				name, sniErr := address.ValueForProtocol(ma.P_SNI)
+				if sniErr != nil || strings.TrimSpace(name) == "" {
+					return errors.New("WebPKI WSS listeners require /tls/sni/<hostname>/ws")
+				}
 			}
 		} else {
 			plaintext = true
 		}
 	}
-	if secure && certificatePath == "" {
-		return errors.New("secure WebSocket listeners require -wss-tls-cert and -wss-tls-key")
-	}
 	if certificatePath != "" && !secure {
 		return errors.New("WSS certificate files require a secure WebSocket listen address")
 	}
 	if secure && plaintext {
-		return errors.New("WSS certificate configuration cannot include a plaintext WebSocket listener")
+		return errors.New("secure and plaintext WebSocket listeners cannot be combined")
 	}
 	return nil
 }

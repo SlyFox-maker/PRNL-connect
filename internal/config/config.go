@@ -112,8 +112,8 @@ func Parse(args []string) (Config, error) {
 	relayReservationTTL := flags.Duration("relay-reservation-ttl", time.Hour, "relay reservation lifetime (renewed by libp2p clients)")
 	relayDuration := flags.Duration("relay-circuit-duration", 2*time.Minute, "maximum circuit duration")
 	relayBytes := flags.Int64("relay-circuit-bytes", 128*1024, "maximum bytes per circuit direction")
-	wssTLSCertFile := flags.String("wss-tls-cert", "", "full-chain TLS certificate file for secure WebSocket listen addresses")
-	wssTLSKeyFile := flags.String("wss-tls-key", "", "private key file for secure WebSocket listen addresses")
+	wssTLSCertFile := flags.String("wss-tls-cert", "", "optional WebPKI certificate chain for secure WebSocket listeners; Peer-ID-bound certificates are automatic")
+	wssTLSKeyFile := flags.String("wss-tls-key", "", "private key matching -wss-tls-cert for optional WebPKI mode")
 	relayDiagnostic := flags.Bool("relay-diagnostic", false, "enable explicit local Circuit Relay diagnostics")
 	forceRelay := flags.String("relay-force", "", "diagnostic: reserve on this relay /p2p/<peer-id> multiaddress")
 	blockDirect := flags.String("relay-block-direct", "", "diagnostic: block direct connections to this Peer ID")
@@ -334,6 +334,8 @@ func defaultListenAddresses(bootstrap bool) []string {
 	return []string{
 		"/ip4/0.0.0.0/tcp/" + port,
 		"/ip6/::/tcp/" + port,
+		"/ip4/0.0.0.0/tcp/" + port + "/wss",
+		"/ip6/::/tcp/" + port + "/wss",
 		"/ip4/0.0.0.0/udp/" + port + "/quic-v1",
 		"/ip6/::/udp/" + port + "/quic-v1",
 	}
@@ -352,7 +354,7 @@ func NewPeerProfileConfig(profile string) (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1", "/ip6/::/udp/0/quic-v1"},
+		ListenAddresses: defaultListenAddresses(false),
 		PortMappingMode: DefaultPortMappingMode,
 		IdentityPath:    filepath.Join(profileDir, "identity.key"),
 		Profile:         profile,

@@ -197,10 +197,22 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Root cause:** local v4 coordinator candidate collection and `connectV4Coordinator` accepted only QUIC and Relay candidates, while signed coordinator-entry verification reused v3 target-candidate validation, which intentionally does not allow WSS. The new transport listener itself and Circuit Relay v2 were functioning.
 - **Affected components:** `internal/node/coordination.go`, `internal/invite/interactive_v4.go`.
 - **Fix:** admit bounded public, current-generation, Peer-ID-bound WSS only for signed v4 coordinator underlays. Keep v3 and v4 target candidate validators unchanged; target connections through WSS continue to be classified as Relay v2.
-- **Invariant:** a WSS coordinator underlay does not authenticate or prove the target session. Require normal TLS certificate validation, libp2p Peer ID authentication, consent, signed coordinator authorization, target authentication, and session proof. Never label a WSS Relay path as Direct or direct TCP.
+- **Invariant:** a WSS coordinator underlay does not authenticate or prove the target session. Require strict TLS endpoint verification (Peer-ID-bound certificate or WebPKI), libp2p Peer ID authentication, consent, signed coordinator authorization, target authentication, and session proof. Never label a WSS Relay path as Direct or direct TCP.
 - **Regression tests:** `TestInteractiveV4CoordinatorEntrySupportsWSSRelayUnderlayOnly`, `TestWSSHostRetainsTCPQUICAndAuthenticatesPeer`, `TestRelayCandidateSourceUsesAuthenticatedRoles`.
 - **Related revisions/reports:** NAT.5 work is based on `3cec88b816ea2c46872331691fb4a6d5dada7128`; see [`reports/nat-5-https-wss-relay.md`](reports/nat-5-https-wss-relay.md). The corrective commit is the final local `feature/nat-5-https-wss-relay` checkpoint.
 - **Experimental status:** targeted tests PASS. Isolated NAT↔NAT Invite v4 passed both directions after the correction with WSS packet evidence, target session proof and applications; no-WSS Relay fallback also passed. Public WAN WSS is NOT RUN.
+
+### PRNL-REG-NAT5-WSS-LISTENER-001 — Shared TCP port did not expose the WSS listener
+
+- **Symptoms:** a Core started with plaintext TCP and secure WebSocket on the same fixed TCP port, but its active listener-address set contained TCP only; peers could not discover or dial the expected WSS endpoint.
+- **Reproduction conditions:** start the production `StartWithOptions` path with `/ip4/127.0.0.1/tcp/<port>` and `/ip4/127.0.0.1/tcp/<port>/wss`; inspect `Network().ListenAddresses()`. Before the fix, the WSS address was absent. The configured defaults use the same TCP port for TCP and WSS.
+- **Root cause:** the custom transport registration replaced libp2p's defaults but did not enable its `ShareTCPListener` option. The pinned WebSocket and TCP transports therefore did not use the shared TCP protocol demultiplexer required to expose both protocols on one socket.
+- **Affected components:** `internal/node/wss.go` transport setup and default TCP/WSS listener integration.
+- **Fix:** enable the pinned libp2p `ShareTCPListener()` option when a WebSocket listener is configured; leave non-WebSocket listener behavior unchanged.
+- **Invariant:** when TCP and WSS are configured on one port, both authenticated listener addresses must remain available; adding WSS cannot silently hide the existing TCP listener or fail closed without an explicit startup error.
+- **Regression tests:** `TestAutomaticWSSSharesTCPListenerPort` checks the actual production Host listener-address set contains both transports on the requested same port. `TestWSSHostRetainsTCPQUICAndAuthenticatesPeer` checks TCP/QUIC remain usable with WSS configured.
+- **Related revisions/reports:** pre-fix NAT.5.1 base `e1fee42713d4734ac133eb9a4a774ada748e205e`; corrective checkpoint and evidence are in [`reports/nat-5-https-wss-relay.md`](reports/nat-5-https-wss-relay.md).
+- **Experimental status:** reproduced locally before the fix; targeted production-path regression passes with `ShareTCPListener`. Final full suite and isolated NAT↔NAT WSS validation pass after the correction. Public WAN validation of this current checkpoint is pending authorized publication for Git-native remote build.
 
 ## Update procedure
 

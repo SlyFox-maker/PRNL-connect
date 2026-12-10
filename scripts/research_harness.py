@@ -783,13 +783,7 @@ class ResearchHarness:
                 if profile != "v4-relay-coordinator" or self.tcp_only:
                     raise HarnessError("WSS is limited to the isolated v4 coordinator profile",
                                        "invalid_wss_relay_profile")
-                certificate = self.env.get("PRNL_LAB_WSS_CERT_FILE", "")
-                private_key = self.env.get("PRNL_LAB_WSS_KEY_FILE", "")
-                if not certificate or not private_key:
-                    raise HarnessError("isolated WSS coordinator has no task-owned certificate pair",
-                                       "wss_certificate_missing")
-                listen = ["/ip4/0.0.0.0/tcp/443/tls/sni/relay.lab.invalid/ws"]
-                options.extend(["-wss-tls-cert", certificate, "-wss-tls-key", private_key])
+                listen = ["/ip4/0.0.0.0/tcp/443/wss"]
         elif mode == "gateway":
             listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
             options = ["-port-mapping", "enabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
@@ -1027,12 +1021,14 @@ def bootstrap_tcp_address(snapshot: dict[str, Any], expected_peer: str) -> str:
 
 
 def bootstrap_wss_address(snapshot: dict[str, Any], expected_peer: str) -> str:
-    """Return only the isolated task-local secure WebSocket listener for the v4 WSS fixture."""
+    """Return the automatic Peer-ID-bound WSS listener for the expected fixture peer."""
+    expected_hash = hashlib.sha256(expected_peer.encode("ascii")).digest()
+    expected_sni = "p" + base64.b32encode(expected_hash).decode("ascii").lower().rstrip("=") + ".p2p.invalid"
     for raw in field(snapshot, "listeningaddresses", []) or []:
         address = str(raw)
         if "/tcp/" not in address or "/tls/" not in address or "/ws" not in address:
             continue
-        if "/sni/relay.lab.invalid/" not in address:
+        if f"/sni/{expected_sni}/" not in address:
             continue
         if "/p2p/" not in address:
             address += "/p2p/" + expected_peer

@@ -60,7 +60,7 @@ The exact v4 TCP-only WAN flow was attempted in both Invite directions using sta
 
 ## NAT.5 WSS coordinator / Relay underlay
 
-`--wss-relay` adds a task-local three-Core fixture to NAT↔NAT Invite v4 runs. It is restricted to `--topology nat-nat --coordinator-relay --invite-protocol v4 --capture-packets`. The task-local coordinator listens on WSS using a short-lived certificate from a local ephemeral CA; only the task-owned harness Cores trust that CA. The normal CLI/IPC Invite v4 flow, target authentication, session proof, Control, Ping, Chat, and Circuit Relay v2 remain in use. Packet summaries confirm WSS TCP handshakes at each NAT and the selective TCP/UDP peer-to-peer guard verifies those direct paths are blocked. Raw certificates, keys, addresses, packet payloads, and peer IDs are not retained in the result.
+`--wss-relay` adds a task-local three-Core fixture to NAT↔NAT Invite v4 runs. It is restricted to `--topology nat-nat --coordinator-relay --invite-protocol v4 --capture-packets`. The task-local coordinator uses the production automatic certificate bound to its PRNL Peer ID; the fixture creates no CA and injects no trust roots. The normal CLI/IPC Invite v4 flow, target authentication, session proof, Control, Ping, Chat, and Circuit Relay v2 remain in use. Packet summaries confirm WSS TCP handshakes at each NAT and the selective TCP/UDP peer-to-peer guard verifies those direct paths are blocked. Raw certificates, addresses, packet payloads, and peer IDs are not retained in the result.
 
 Example, using the ignored lab binary and task-owned result path:
 
@@ -73,7 +73,7 @@ python3 -B -m lab.cli run \
   --results /var/tmp/prnl-lab-results/nat-nat-v4-wss.jsonl
 ```
 
-The Linux nftables/conntrack mapping/filtering remains **APPROXIMATED**. This proves the application can use an authenticated WSS underlay to reach its existing Relay v2 coordinator in this isolated fixture; it does not establish real Internet certificate provisioning, reachability through managed HTTPS proxies, broad NAT equivalence, or WAN performance. The WSS-enabled mode is intentionally unavailable on other topologies and protocols until a fixture can independently verify its network path.
+The Linux nftables/conntrack mapping/filtering remains **APPROXIMATED**. This proves the application can use an authenticated Peer-ID-bound WSS underlay to reach its existing Relay v2 coordinator in this isolated fixture; it does not establish Internet reachability, reachability through managed HTTPS proxies, broad NAT equivalence, or WAN performance. The WSS-enabled mode is intentionally unavailable on other topologies and protocols until a fixture can independently verify its network path.
 
 ## NAT.5 Direct connectivity baseline
 

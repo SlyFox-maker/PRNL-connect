@@ -94,52 +94,6 @@ def _safe_results_path(path: str) -> Path:
     return result
 
 
-def _create_lab_wss_certificate(run_root: Path) -> tuple[Path, Path, Path]:
-    """Create an ephemeral CA and WSS leaf certificate for the isolated relay fixture."""
-    openssl = shutil.which("openssl")
-    if not openssl:
-        raise LabError("the WSS lab fixture requires local openssl", "unsupported_wss_certificate_tool")
-    directory = run_root / "wss-certificate"
-    directory.mkdir(mode=0o700)
-    ca_key = directory / "ca.key"
-    ca_cert = directory / "ca.crt"
-    leaf_key = directory / "relay.key"
-    leaf_csr = directory / "relay.csr"
-    leaf_cert = directory / "relay.crt"
-    extensions = directory / "relay.ext"
-    extensions.write_text(
-        "basicConstraints=critical,CA:FALSE\n"
-        "keyUsage=critical,digitalSignature,keyEncipherment\n"
-        "extendedKeyUsage=serverAuth\n"
-        "subjectAltName=DNS:relay.lab.invalid\n",
-        encoding="ascii")
-    commands = (
-        [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-         "-keyout", str(ca_key), "-out", str(ca_cert), "-nodes", "-days", "2",
-         "-subj", "/CN=PRNL Isolated Lab CA", "-addext", "basicConstraints=critical,CA:TRUE",
-         "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
-        [openssl, "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-         "-keyout", str(leaf_key), "-out", str(leaf_csr), "-nodes", "-subj", "/CN=relay.lab.invalid"],
-        [openssl, "x509", "-req", "-in", str(leaf_csr), "-CA", str(ca_cert), "-CAkey", str(ca_key),
-         "-CAcreateserial", "-out", str(leaf_cert), "-days", "2", "-extfile", str(extensions)],
-    )
-    for command in commands:
-        try:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=10, check=False)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise LabError("local WSS certificate generation did not complete",
-                           "wss_certificate_generation_failed") from exc
-        if result.returncode != 0:
-            raise LabError("local WSS certificate generation did not complete",
-                           "wss_certificate_generation_failed")
-    for private_path in (ca_key, leaf_key):
-        os.chmod(private_path, 0o600)
-    for protected_path in (ca_cert, leaf_csr, leaf_cert, extensions):
-        os.chmod(protected_path, 0o600)
-    return leaf_cert, leaf_key, ca_cert
-
-
 def _wss_relay_packet_evidence(topology_result: dict[str, Any]) -> dict[str, Any]:
     captures = topology_result.get("packet_evidence", {}).get("captures", [])
     by_side: dict[str, dict[str, int]] = {"A": {}, "B": {}}
@@ -437,9 +391,6 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  warm_generation_change: bool = False,
                  invite_protocol: str = "v3", tcp_only: bool = False,
                  wss_relay: bool = False,
-                 wss_certificate: Path | None = None,
-                 wss_private_key: Path | None = None,
-                 wss_ca_certificate: Path | None = None,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -475,9 +426,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     if keep_artifacts:
         command.append("--keep")
     if wss_relay:
-        if (invite_protocol != "v4" or not coordinator_relay or not wss_certificate
-                or not wss_private_key or not wss_ca_certificate):
-            raise LabError("WSS relay requires the isolated v4 coordinator fixture and task-owned certificates",
+        if invite_protocol != "v4" or not coordinator_relay:
+            raise LabError("WSS relay requires the isolated v4 coordinator fixture",
                            "invalid_wss_relay_fixture")
         command.append("--wss-relay")
     env = os.environ.copy()
@@ -485,9 +435,10 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     env["GOMAXPROCS"] = "1"
     env["GOMEMLIMIT"] = "384MiB"
     if wss_relay:
-        env["PRNL_LAB_WSS_CERT_FILE"] = str(wss_certificate)
-        env["PRNL_LAB_WSS_KEY_FILE"] = str(wss_private_key)
-        env["SSL_CERT_FILE"] = str(wss_ca_certificate)
+        # The fixture exercises the production Peer-ID-bound certificate path;
+        # no lab CA or external trust-root override is required.
+        env.pop("SSL_CERT_FILE", None)
+        env.pop("SSL_CERT_DIR", None)
     process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
@@ -790,8 +741,6 @@ def _isolated_run(args: argparse.Namespace) -> int:
         topology_result: dict[str, Any] = {}
         cleanup_pass = False
         try:
-            wss_certificate, wss_private_key, wss_ca_certificate = (
-                _create_lab_wss_certificate(run_root) if args.wss_relay else (None, None, None))
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
             topology_result = network.build_topology(args.topology)
             fixed_quic_listener_side = static_forward_side.casefold()
@@ -848,9 +797,6 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   warm_generation_change=args.warm_generation_change,
                                                   tcp_only=args.tcp_only,
                                                   wss_relay=args.wss_relay,
-                                                  wss_certificate=wss_certificate,
-                                                  wss_private_key=wss_private_key,
-                                                  wss_ca_certificate=wss_ca_certificate,
                                                   keep_artifacts=args.keep_artifacts)
             summary = _summarize(records)
             dial_trace = _summarize_dial_traces(harness_work_dir)
@@ -1138,7 +1084,7 @@ def main() -> int:
     run.add_argument("--coordinator-direct-control", action="store_true",
                      help="for NAT-NAT with --coordinator-relay, require Direct target paths and no participant Relay reservations")
     run.add_argument("--wss-relay", action="store_true",
-                     help="use an ephemeral CA-backed WSS-only coordinator and block peer-to-peer TCP/UDP")
+                     help="use an automatic Peer-ID-bound WSS coordinator and block peer-to-peer TCP/UDP")
     run.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                      help="run only the requested Interactive Invite initiator direction in a fresh topology")
     run.add_argument("--invite-pinning", choices=("pinned", "unpinned"), default=None,

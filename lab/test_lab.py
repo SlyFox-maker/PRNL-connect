@@ -3,6 +3,8 @@
 import unittest
 import os
 import signal
+import base64
+import hashlib
 import json
 import subprocess
 import struct
@@ -47,12 +49,14 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(address, "/ip4/8.8.8.10/tcp/41000/p2p/expected-peer")
 
     def test_v4_wss_relay_selects_only_secure_sni_entry_and_requires_wss_listener(self):
+        peer = "expected-peer"
+        sni = "p" + base64.b32encode(hashlib.sha256(peer.encode("ascii")).digest()).decode("ascii").lower().rstrip("=") + ".p2p.invalid"
         snapshot = {"listeningaddresses": [
             "/ip4/8.8.8.10/tcp/41000",
-            "/ip4/8.8.8.10/tcp/443/tls/sni/relay.lab.invalid/ws",
+            f"/ip4/8.8.8.10/tcp/443/tls/sni/{sni}/ws",
         ]}
-        self.assertEqual(bootstrap_wss_address(snapshot, "expected-peer"),
-                         "/ip4/8.8.8.10/tcp/443/tls/sni/relay.lab.invalid/ws/p2p/expected-peer")
+        self.assertEqual(bootstrap_wss_address(snapshot, peer),
+                         f"/ip4/8.8.8.10/tcp/443/tls/sni/{sni}/ws/p2p/{peer}")
         configured = verify_startup_config({
             "portmapping": {"mode": "disabled"}, "relay": {"mode": "enabled"},
             "stun": {"mode": "disabled"}, "holepunch": {"enabled": False},
@@ -60,18 +64,6 @@ class ExperimentModelTests(unittest.TestCase):
             "ListeningAddresses": [snapshot["listeningaddresses"][1]],
         }, "disabled", relay_mode="enabled", required_transports=("wss",))
         self.assertTrue(configured["wss_listener_active"])
-
-    def test_wss_lab_certificate_is_ephemeral_scoped_and_valid(self):
-        with tempfile.TemporaryDirectory(dir="/var/tmp") as root:
-            run_root = Path(root)
-            os.chmod(run_root, 0o700)
-            cert, key, ca = lab_cli._create_lab_wss_certificate(run_root)
-            self.assertTrue(all(path.is_file() and path.resolve().is_relative_to(run_root.resolve())
-                                for path in (cert, key, ca)))
-            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
-            self.assertIn(b"DNS:relay.lab.invalid", subprocess.run(
-                ["openssl", "x509", "-in", str(cert), "-noout", "-ext", "subjectAltName"],
-                check=True, stdout=subprocess.PIPE).stdout)
 
     def test_wss_packet_evidence_requires_handshake_from_both_nat_sides(self):
         evidence = {"packet_evidence": {"captures": [
@@ -564,28 +556,29 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("--three-core-relay", command)
         self.assertEqual(command.count("--three-core-relay"), 1)
 
-    def test_v4_harness_run_wss_coordinator_forwards_only_task_certificate_paths(self):
+    def test_v4_harness_run_wss_coordinator_uses_automatic_identity_tls(self):
         process = mock.Mock()
         process.communicate.return_value = (b"", b"")
         process.returncode = 0
         with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
             root = Path(directory)
-            cert, key, ca = (root / "relay.crt", root / "relay.key", root / "ca.crt")
-            for path in (cert, key, ca):
-                path.touch(mode=0o600)
             with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
-                 mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+                 mock.patch.object(lab_cli, "_read_harness_result", return_value=[]), \
+                 mock.patch.dict(os.environ, {"SSL_CERT_FILE": str(root / "foreign-ca.pem"),
+                                               "SSL_CERT_DIR": str(root / "foreign-ca-dir")}):
                 lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
                                      "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
                                      direction="a-to-b", coordinator_relay=True, invite_protocol="v4",
-                                     wss_relay=True, wss_certificate=cert, wss_private_key=key,
-                                     wss_ca_certificate=ca)
+                                     wss_relay=True)
         command = popen.call_args.args[0]
         environment = popen.call_args.kwargs["env"]
         self.assertIn("--wss-relay", command)
-        self.assertEqual(environment["PRNL_LAB_WSS_CERT_FILE"], str(cert))
-        self.assertEqual(environment["PRNL_LAB_WSS_KEY_FILE"], str(key))
-        self.assertEqual(environment["SSL_CERT_FILE"], str(ca))
+        self.assertNotIn("-wss-tls-cert", command)
+        self.assertNotIn("-wss-tls-key", command)
+        self.assertNotIn("PRNL_LAB_WSS_CERT_FILE", environment)
+        self.assertNotIn("PRNL_LAB_WSS_KEY_FILE", environment)
+        self.assertNotIn("SSL_CERT_FILE", environment)
+        self.assertNotIn("SSL_CERT_DIR", environment)
 
     def test_wss_relay_requires_verified_nat_v4_coordinator_capture_fixture(self):
         argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/tmp/lab",

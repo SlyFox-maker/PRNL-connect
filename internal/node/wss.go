@@ -10,6 +10,8 @@ import (
 	"time"
 
 	libp2p "github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	libp2ptcp "github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	libp2pwebrtc "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
@@ -51,14 +53,57 @@ func wssListenerNames(addresses []ma.Multiaddr) ([]string, bool, bool, error) {
 		secure = true
 		name, err := address.ValueForProtocol(ma.P_SNI)
 		if err != nil || strings.TrimSpace(name) == "" {
-			return nil, false, false, errors.New("secure WebSocket listen addresses require an explicit TLS SNI hostname")
+			return nil, false, false, errors.New("secure WebSocket listener is missing its normalized TLS identity name")
 		}
 		names = append(names, name)
 	}
 	return names, secure, plaintext, nil
 }
 
-func wssTransportOptions(addresses []ma.Multiaddr, certificatePath, keyPath string) ([]libp2p.Option, error) {
+// normalizeWSSListenerAddresses supplies a DNS-independent SNI for automatic
+// Peer-ID-bound TLS. Explicit WebPKI certificate mode keeps the operator's SNI.
+func normalizeWSSListenerAddresses(addresses []ma.Multiaddr, localID peer.ID, webPKI bool) ([]ma.Multiaddr, error) {
+	if localID == "" {
+		return nil, errors.New("local Peer ID is required for WSS listener identity")
+	}
+	normalized := make([]ma.Multiaddr, len(addresses))
+	copy(normalized, addresses)
+	for i, address := range addresses {
+		if !isSecureWebsocketAddress(address) {
+			continue
+		}
+		if webPKI {
+			if name, err := address.ValueForProtocol(ma.P_SNI); err != nil || strings.TrimSpace(name) == "" {
+				return nil, errors.New("WebPKI WSS listener requires /tls/sni/<hostname>/ws")
+			}
+			continue
+		}
+		base := websocketAddressBase(address)
+		suffix, err := ma.NewMultiaddr("/tls/sni/" + wssPeerSNI(localID) + "/ws")
+		if err != nil {
+			return nil, errors.New("could not construct automatic WSS identity address")
+		}
+		normalized[i] = base.Encapsulate(suffix)
+	}
+	return normalized, nil
+}
+
+func websocketAddressBase(address ma.Multiaddr) ma.Multiaddr {
+	var parts []ma.Multiaddrer
+	for _, part := range ma.Split(address) {
+		component := part
+		protocol := component.Protocol()
+		switch protocol.Code {
+		case ma.P_TLS, ma.P_SNI, ma.P_WS, ma.P_WSS:
+			return ma.Join(parts...)
+		default:
+			parts = append(parts, &component)
+		}
+	}
+	return ma.Join(parts...)
+}
+
+func wssTransportOptions(addresses []ma.Multiaddr, identity crypto.PrivKey, certificatePath, keyPath string) ([]libp2p.Option, error) {
 	names, hasSecureWSS, hasPlainWS, err := wssListenerNames(addresses)
 	if err != nil {
 		return nil, err
@@ -66,34 +111,62 @@ func wssTransportOptions(addresses []ma.Multiaddr, certificatePath, keyPath stri
 	if (certificatePath == "") != (keyPath == "") {
 		return nil, errors.New("both WSS certificate and private key files are required")
 	}
-	if !hasSecureWSS && certificatePath == "" {
-		return nil, nil
-	}
-	if !hasSecureWSS {
+	if certificatePath != "" && !hasSecureWSS {
 		return nil, errors.New("WSS certificate files require at least one secure WebSocket listen address")
 	}
-	if certificatePath == "" {
-		return nil, errors.New("secure WebSocket listeners require WSS certificate and private key files")
+	if hasSecureWSS && hasPlainWS {
+		return nil, errors.New("secure and plaintext WebSocket listeners cannot be combined")
 	}
-	if hasPlainWS {
-		return nil, errors.New("WSS certificate configuration cannot include a plaintext WebSocket listener")
+	localID, err := peer.IDFromPrivateKey(identity)
+	if err != nil {
+		return nil, errors.New("could not derive WSS identity from local Peer ID")
 	}
-	certificate, err := loadWSSCertificate(certificatePath, keyPath, names)
+	var serverTLS *tls.Config
+	if hasSecureWSS {
+		if certificatePath != "" {
+			certificate, err := loadWSSCertificate(certificatePath, keyPath, names)
+			if err != nil {
+				return nil, err
+			}
+			serverTLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
+		} else {
+			for _, name := range names {
+				if name != wssPeerSNI(localID) {
+					return nil, errors.New("automatic WSS listener identity does not match the local Peer ID")
+				}
+			}
+			manager, err := newWSSCertificateManager(identity, localID, names[0], time.Now)
+			if err != nil {
+				return nil, errors.New("could not create automatic Peer-ID-bound WSS certificate")
+			}
+			serverTLS = manager.serverTLSConfig()
+		}
+	}
+	clientTLS, err := newWSSClientTLSConfig(nil)
 	if err != nil {
 		return nil, err
 	}
-	serverTLS := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
-	return []libp2p.Option{
+	options := []libp2p.Option{
 		// Supplying a transport constructor suppresses libp2p's default transport
 		// set. Re-register the pinned defaults and replace only its WebSocket
-		// constructor so QUIC, TCP, WebTransport, and WebRTC remain available.
+		// constructor so automatic Peer-ID trust is available to WSS dials even
+		// when this node is not itself listening on WSS.
 		libp2p.NoTransports,
 		libp2p.Transport(libp2ptcp.NewTCPTransport),
 		libp2p.Transport(libp2pquic.NewTransport),
-		libp2p.Transport(libp2pwebsocket.New, libp2pwebsocket.WithTLSConfig(serverTLS)),
+		libp2p.Transport(libp2pwebsocket.New,
+			libp2pwebsocket.WithTLSClientConfig(clientTLS),
+			libp2pwebsocket.WithTLSConfig(serverTLS)),
 		libp2p.Transport(libp2pwebtransport.New),
 		libp2p.Transport(libp2pwebrtc.New),
-	}, nil
+	}
+	if hasSecureWSS || hasPlainWS {
+		// The default TCP and WebSocket listeners intentionally share one TCP
+		// port. Enable libp2p's protocol demultiplexer so both addresses remain
+		// available instead of silently exposing only one of them.
+		options = append(options, libp2p.ShareTCPListener())
+	}
+	return options, nil
 }
 
 func loadWSSCertificate(certificatePath, keyPath string, names []string) (tls.Certificate, error) {

@@ -401,6 +401,10 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	if err != nil {
 		return nil, fmt.Errorf("derive local peer ID: %w", err)
 	}
+	addresses, err = normalizeWSSListenerAddresses(addresses, localID, options.WSSTLSCertFile != "" || options.WSSTLSKeyFile != "")
+	if err != nil {
+		return nil, fmt.Errorf("configure WSS listener identity: %w", err)
+	}
 	var bootstrapInfo *peer.AddrInfo
 	if options.BootstrapPeer != "" {
 		address, err := multiaddr.NewMultiaddr(options.BootstrapPeer)
@@ -539,7 +543,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		// Security order applies to connections using libp2p's transport upgrader.
 		// QUIC performs its own TLS 1.3 handshake and is not changed by this order.
 		libp2p.Security(noise.ID, noise.New), libp2p.Security(libp2ptls.ID, libp2ptls.New)}
-	wssOptions, err := wssTransportOptions(addresses, options.WSSTLSCertFile, options.WSSTLSKeyFile)
+	wssOptions, err := wssTransportOptions(addresses, key, options.WSSTLSCertFile, options.WSSTLSKeyFile)
 	if err != nil {
 		return nil, err
 	}
