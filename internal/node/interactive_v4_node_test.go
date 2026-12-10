@@ -103,6 +103,41 @@ func TestInteractiveV4UnpinnedConsentConnectAndProof(t *testing.T) {
 	}
 }
 
+func TestInteractiveV4DirectTCPGenesisProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
+	b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+	inviteURI, session, err := a.CreateInteractiveInviteV4(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV4(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, idB); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(12*time.Second, func() bool {
+		return a.interactiveSession(session.ID).State == "session authenticated" && a.Connected(idB)
+	}); err != nil {
+		t.Fatalf("v4 TCP Genesis did not complete proof: %v state=%+v", err, a.interactiveSession(session.ID))
+	}
+	for _, conn := range a.host.Network().ConnsToPeer(b.host.ID()) {
+		if conn.Stat().Limited {
+			continue
+		}
+		if transportFor(conn.RemoteMultiaddr()) != "libp2p-tcp" {
+			t.Fatalf("v4 TCP-only Genesis used unexpected transport: %s", conn.RemoteMultiaddr())
+		}
+		return
+	}
+	t.Fatal("v4 authenticated session has no direct TCP connection")
+}
+
 func TestInteractiveV4RetriesDirectGenesisAfterTransientDialDenial(t *testing.T) {
 	setTestConfigRootForGenesis(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)

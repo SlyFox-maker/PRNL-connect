@@ -127,9 +127,13 @@ The architecture and Unpinned-only handshake are approved. `invite v4` creates a
 
 NAT.3 is completed and integrated in main at accepted checkpoint `147f161` followed by integration documentation `f0490fe`. The [canonical WAN/integration report](docs/reports/nat-3-final-integration-wan-validation.md) retains tested SHAs, results and Grand Challenge limitations. New stages use current-version testing by default; old checkpoints are diagnostic baselines, and broad mixed-version gates belong to separately scoped major compatibility validation. Permanent execution rules live in AGENTS; transient work state lives in HANDOFF.
 
+### NAT.4 — TCP Hole Punching
+
+Pinned go-libp2p v0.50.0 already provides transport-aware DCUtR TCP simultaneous-open, and the normal PRNL Host enables it unless disabled. Relay-backed peers use the existing authenticated libp2p DCUtR lifecycle; TCP Genesis candidates are already supported. PRNL custom direct Coordination planning remains QUIC-only and does not gate this separate Relay-assisted upgrade. No parallel puncher or dependency was needed. See `docs/reports/nat-4-tcp-hole-punching.md`.
+
 ### Later Connectivity and Lab work
 
-- NAT.4–NAT.7 remain planned research/implementation stages as scoped in [`docs/roadmap.md`](docs/roadmap.md), not started.
+- NAT.4 is validated on its feature branch pending merge; NAT.5–NAT.7 remain planned stages as scoped in [`docs/roadmap.md`](docs/roadmap.md), not started.
 - NAT.8.1 diagnostics export and NAT.8.3 limited fixes/WAN validation are separately gated; NAT.8.4 Freeze R3 follows only after required gates close.
 - LAB.4–LAB.7 remain future research; unsupported packet/NAT models require independent backend verification.
 - Backward Connectivity Compatibility remains a standing requirement. NAT.2's accepted 3/4 result is an explicitly tracked exception whose closure belongs to NAT.8.2.

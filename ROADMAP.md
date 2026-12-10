@@ -23,7 +23,8 @@ All Connectivity Core, NAT traversal, transport selection, Recovery, and Genesis
 | LAB.1–LAB.3.3 | Integrated research tooling/evidence | Isolated virtual topology and Core experiments; asymmetric cold-genesis target was not reproduced. Approximate/unsupported models remain labeled as such. |
 | NAT.2.1–NAT.2.5 | Integrated | Candidate ranking, scheduling, timing, path selection, and integration validation. Preserve the mixed-version 3/4 outcome. |
 | NAT.3 — Distributed Coordination & Peer-Assisted Genesis | Integrated in `main` at `147f161` | v4 Direct Genesis passed both Invite directions on the authorized Arch↔Ubuntu pair. The v3 responder proof-state rewind is fixed and regression-tested; full Go suite, vet, and Windows cross-build passed on the code checkpoint. Mixed-version results remain partial; WAN coordinator failover, alternate-coordinator Recovery, and in-flight grant cancellation remain open for Grand Challenge. NAT.4 remains not started. |
-| NAT.4–NAT.7 | Planned, not started | Additional traversal/transport strategies require separate scoped decisions and must preserve existing Direct/Relay/Recovery paths. |
+| NAT.4 — TCP Hole Punching | Validated on feature branch; pending integration | Reuses pinned libp2p DCUtR TCP simultaneous open. Focused Relay-upgrade and v4 Genesis tests pass; loopback evidence only. WAN NAT success remains unmeasured. Custom Coordination candidate exchange remains QUIC-only. |
+| NAT.5–NAT.7 | Planned, not started | Further traversal strategies require separate scope and must preserve existing Direct/Relay/Recovery paths. |
 | NAT.8.1 — Connectivity Diagnostics & Metrics Export | Planned, not started | Bounded, privacy-reviewed local diagnostic export. |
 | NAT.8.2 — Grand Challenge | Mandatory future gate | Include the NAT.2 Ubuntu → R2 Arch failed Direct-only cell, legacy R2 responder-state race, failed NAT.3 v3 directions, an independent WAN coordinator/Relay point for v4, alternate-coordinator Recovery, in-flight grant cancellation, and matched topology/version comparisons. Do not alter Freeze R2 to manufacture a pass. |
 | NAT.8.3 — Limited fixes and final WAN validation | Planned, gated | Requires separate authorization and finite consented tests. |
@@ -53,4 +54,4 @@ These branches remain separate from Connectivity Core `main` and have not been r
 - **v0.12 — Android.**
 - **v1.0 — Production release:** only after security, compatibility, platform, operational, and approved field gates are defined and passed. No date or release claim is implied.
 
-Roadmap entries are not implementation authorization. NAT.3 is complete; NAT.4 and Data Plane remain unauthorized. Future stages define their objective, invariants, minimum risk-based checks and completion criteria before work; use current-version checks by default and preserve Grand Challenge obligations without expanding each stage into that matrix.
+Roadmap entries are not implementation authorization. NAT.3 is complete; NAT.4 is on its feature branch pending merge approval, and NAT.5/Data Plane are not started. Future stages define objective, invariants, risk-selected checks and completion criteria.

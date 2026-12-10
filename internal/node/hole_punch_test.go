@@ -104,6 +104,18 @@ func TestLocalDCUtRUpgradeThroughRelay(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("DCUtR upgrade not confirmed: A=%+v B=%+v A links=%+v A events=%+v B events=%+v", a.Snapshot().HolePunch, b.Snapshot().HolePunch, a.connectionCounts(b.host.ID()), drainNodeEvents(a), drainNodeEvents(b))
 	}
+	// relayTestNode listens on TCP only. Require the upgraded path itself to be
+	// TCP so this cannot pass on an unrelated QUIC or ordinary direct dial.
+	var directTCP bool
+	for _, conn := range a.host.Network().ConnsToPeer(b.host.ID()) {
+		if conn.Stat().Limited || transportFor(conn.RemoteMultiaddr()) != "libp2p-tcp" {
+			continue
+		}
+		directTCP = true
+	}
+	if !directTCP {
+		t.Fatalf("DCUtR reported success without a direct TCP path: %+v", a.connectionCounts(b.host.ID()))
+	}
 	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
 		t.Fatalf("Ping after upgrade: %v", err)
 	}

@@ -1,16 +1,8 @@
 # PRNL Connect Handoff
 
-## Working state — 2026-12-10
+## Working state — NAT.4 TCP Hole Punching
 
-- Task: Development Workflow Optimization; documentation only.
-- Branch/worktree: `feature/development-workflow-optimization`, `PRNL Connect-workflow`.
-- Base: integrated main `f0490fe3cbfc562a80ea8449560a5ed1e661b50f`; final checkpoint is the commit containing this state (see `git log -1`).
-- Completed: consolidated risk-based rules; removed routine mixed-version gates; standardized short paths, detached process lifetime and direct CLI diagnostics; assigned document ownership and this file as compact resume state.
-- Validation: production/test/script contents unchanged from base. Only document consistency, diff check and one final Graphify rebuild are required. Exact results are in the workflow report.
-- Task-owned processes: none. WAN/build/test processes: none started.
-- Current hypothesis: no product investigation active. Known infrastructure pitfalls are indexed in the regression knowledge base.
-- Next action: review this single documentation checkpoint for merge; do not start NAT.4.
-- Blockers: none for documentation completion. Legacy harness remote builder retains a fixed RAM gate; ordinary WAN uses direct CLI and adaptive checks; see the workflow report before selecting bulk runs.
+This worktree is `feature/nat-4-tcp-hole-punching`, based on `e39f8ce8e96484001202f8141875718e779ca7ae`. Pinned libp2p DCUtR already supports TCP simultaneous open and is enabled in the normal Core. Added explicit tests for relay-assisted direct TCP upgrade and v4 TCP Genesis. Focused Node, Coordination and targeted Race checks pass; details are in `docs/reports/nat-4-tcp-hole-punching.md`. No WAN or full suite was run. Merge requires approval; NAT.5 is not started.
 
 ## Stable project and evidence
 
