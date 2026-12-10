@@ -244,6 +244,12 @@ func TestInteractiveV3ImportConsentConnectionAndOnlineProof(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("responder did not report the one-way proof response accurately: state=%+v events=%+v", b.interactiveSession(issued.ID), drainNodeEvents(b))
 	}
+	if !b.setV3TransportAuthenticated(issued.ID, idA) {
+		t.Fatal("late authenticated connection was not accepted for the active v3 responder session")
+	}
+	if got := b.interactiveSession(issued.ID).State; got != "proof response sent · peer receipt unknown" {
+		t.Fatalf("late authenticated connection rewound responder proof state: got=%q", got)
+	}
 	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
 		t.Fatal("v3 checks did not establish a direct authenticated transport")
 	}

@@ -1244,8 +1244,13 @@ func (n *Node) setV3TransportAuthenticated(sessionID string, target peer.ID) boo
 		return false
 	}
 	if entry.view.Direction == "initiator" {
-		entry.view.State = "authenticated transport · proof pending"
-	} else {
+		if entry.view.State != "session authenticated" {
+			entry.view.State = "authenticated transport · proof pending"
+		}
+	} else if entry.view.State != "proof response sent · peer receipt unknown" {
+		// A second authenticated connection can arrive after the responder has
+		// already answered the session proof. Do not rewind that later proof
+		// state when a concurrent/late dial reports transport authentication.
 		entry.view.State = "authenticated transport · awaiting initiator proof"
 	}
 	entry.view.Transport = interactiveConnectedTransport(n, target.String())
