@@ -79,9 +79,9 @@ def _supports_coordinator_relay_fixture(topology: str) -> bool:
     return topology in {"nat-nat", "udp-unavailable", "public-public"}
 
 
-def _coordinator_direct_control(topology: str) -> bool:
-    """Public peers test target Direct while an opted-in coordinator is present."""
-    return topology == "public-public"
+def _coordinator_direct_control(topology: str, requested: bool = False) -> bool:
+    """Require target Direct only for the public control or explicit NAT-NAT control."""
+    return topology == "public-public" or (requested and topology == "nat-nat")
 
 
 def _safe_results_path(path: str) -> Path:
@@ -814,7 +814,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   coordinator_relay=args.coordinator_relay,
                                                   source_state=source_state,
                                                   coordinator_direct_control=(args.coordinator_relay
-                                                                               and _coordinator_direct_control(args.topology)),
+                                                                               and _coordinator_direct_control(
+                                                                                   args.topology,
+                                                                                   args.coordinator_direct_control)),
                                                   direction=args.direction or "",
                                                   invite_pinning=invite_pinning,
                                                   core_start_order=args.core_start_order,
@@ -1110,6 +1112,8 @@ def main() -> int:
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
                      help="run a three-Core NAT-NAT Relay case or public-public direct coordinator control")
+    run.add_argument("--coordinator-direct-control", action="store_true",
+                     help="for NAT-NAT with --coordinator-relay, require Direct target paths and no participant Relay reservations")
     run.add_argument("--wss-relay", action="store_true",
                      help="use an ephemeral CA-backed WSS-only coordinator and block peer-to-peer TCP/UDP")
     run.add_argument("--direction", choices=("a-to-b", "b-to-a"),
@@ -1145,6 +1149,11 @@ def main() -> int:
         parser.error("seed must be between 0 and 2^63-1")
     if args.command == "run" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
+    if args.command == "run" and args.coordinator_direct_control and (
+            not args.coordinator_relay or args.topology != "nat-nat"):
+        parser.error("--coordinator-direct-control requires --coordinator-relay on nat-nat")
+    if args.command == "run" and args.coordinator_direct_control and args.wss_relay:
+        parser.error("--coordinator-direct-control cannot be combined with the WSS Relay target-path scenario")
     if args.command == "run" and args.warm_recovery and (
             args.coordinator_relay or not args.direction or args.topology == "no-route"):
         parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")

@@ -87,6 +87,13 @@ class ExperimentModelTests(unittest.TestCase):
             lab_cli.main()
         self.assertEqual(result.exception.code, 2)
 
+    def test_nat_nat_direct_coordinator_control_requires_explicit_coordinator_fixture(self):
+        argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/tmp/lab",
+                "--commit", "a" * 40, "--results", "/tmp/results", "--coordinator-direct-control"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
+            lab_cli.main()
+        self.assertEqual(result.exception.code, 2)
+
     def test_resource_budget_allows_sub_gib_memory_with_swap_and_low_pressure(self):
         allowed, reason = lab_cli.resource_budget_allowed({
             "task_temp_free_bytes": 8 * 1024**3,
@@ -152,6 +159,9 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertFalse(lab_cli._supports_coordinator_relay_fixture("nat-public"))
         self.assertTrue(lab_cli._coordinator_direct_control("public-public"))
         self.assertFalse(lab_cli._coordinator_direct_control("nat-nat"))
+        self.assertTrue(lab_cli._coordinator_direct_control("nat-nat", requested=True))
+        self.assertFalse(lab_cli._coordinator_direct_control("nat-public"))
+        self.assertFalse(lab_cli._coordinator_direct_control("nat-nat-single-double", requested=True))
 
     def test_coordinator_direct_control_is_forwarded_to_lab_runner(self):
         process = mock.Mock()
