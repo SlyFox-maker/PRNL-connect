@@ -45,6 +45,37 @@ The evidence does not support a single confirmed root cause:
 
 TCP DCUtR therefore remains an **unresolved failure after variable TCP setup progress**. No production Core change was made, and no NAT restriction was weakened to obtain a pass. Existing QUIC, authenticated TCP Relay, and Relay preservation passed.
 
+## Targeted root-cause investigation
+
+Investigation checkpoint: local documentation checkpoint `6e5854188c39540baac5e241efa46f85cbd06293`; production source remains the published `431b870dc7481c9d4bcde7831d18db3ee0e4b46d`.
+
+### A. TCP simultaneous open and post-handshake reset
+
+| Probe | Result | What it establishes |
+| --- | --- | --- |
+| Minimal TCP simultaneous open without PRNL/libp2p, two independent NAT namespaces, seed `20261210` | **PASS in the Linux conntrack NAPT approximation** | Both peers bound a listener and outgoing TCP socket to the same task-local port with `SO_REUSEPORT`, then connected concurrently to the other peer's observed WAN endpoint. Packet capture correlated each LAN source port `45173` with the same WAN source port `45173`. Both sockets reached `ESTABLISHED`, exchanged a short payload, and no RST was captured. Cleanup passed. |
+| Temporary standalone libp2p Host probe, seed `20261211`, TCP transport only | **INCONCLUSIVE for simultaneous open** | Both `Host.Connect` calls returned authenticated Direct TCP connections using the default libp2p security stack and the supplied opposite-role `WithSimultaneousConnect` contexts. The calls returned in about 3 ms, but router packet capture contained only its readiness canaries and both reported connection directions were outbound. This does not prove that the target flow traversed the NATs as a simultaneous open, so it is not counted as a hole-punch result. The temporary probe and binary were not retained. |
+
+The raw probe rules out a universal TCP simultaneous-open failure in this particular virtual topology. It does not verify that the NAT model matches consumer routers, and it does not explain the PRNL DCUtR result. The earlier PRNL capture places the observed RST packets on the two participant sides of the NATs; it does not associate them with an exact 4-tuple or a specific socket. The router/NAT itself is therefore not shown to originate those RSTs.
+
+Pinned go-libp2p `v0.50.0` sets `SO_LINGER(0)` on an outbound TCP socket before calling the transport upgrader. Its source explicitly documents that closing such a socket emits RST rather than FIN. This is consistent with endpoint-originated RSTs after an upgrade failure, but does not prove which upgrade step failed or which side first initiated teardown. Reuseport is active by default where supported; the earlier `LIBP2P_TCP_REUSEPORT=false` run removed peer SYN-ACK. The exact PRNL DCUtR failure therefore remains **unresolved between its candidate/timing/role integration and the TCP upgrade path**. No confirmed production defect was found, so no source change or regression-knowledge-base entry was justified.
+
+### B. TCP-only Invite v4 candidate discovery
+
+The `candidate_count=0`, `attempts=0` WAN result is a **confirmed limitation of the tested cold NAT topology**, not evidence of a failed TCP dial. `CreateInteractiveInviteV4` reuses `localInteractiveCandidateStateV3`, which obtains candidates through `CreateAdvancedInviteContext` and its common candidate collector. That collector may include a TCP candidate only from an eligible public literal TCP listener, confirmed AutoNAT address, fresh TCP Identify observation, an active port mapping, or a confirmed Relay reservation. A TCP Identify observation requires a pre-existing authenticated TCP connection. External PRNL STUN observations are UDP/QUIC candidates and cannot safely supply a TCP mapping.
+
+In the tested TCP-only WAN setup, both nodes were behind NAT, had no UDP socket/STUN observation, no existing authenticated TCP path, no port mapping, and no Relay reservation. Thus neither side had a policy-approved endpoint from which to bootstrap cold Genesis. The collector correctly produced no candidates and the dial scheduler correctly made no attempts. Substituting a UDP observation or an unverified TCP endpoint would violate candidate provenance and would not establish that the TCP mapping is reachable. No candidate-policy bypass or production change is warranted for this topology.
+
+### Focused regression checks
+
+- `GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node -run '^(TestInteractiveV4DirectTCPGenesisProof|TestLocalDCUtRUpgradeThroughRelay|TestLocalDCUtRFailurePreservesRelay|TestAdvancedInviteCollectorDoesNotExportPrivateListeners|TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGeneration)$' -count=1` — **PASS**.
+- `python3 -B -m lab.cli preflight` — **VERIFIED** before isolated probes; rootless namespace isolation available, no external access or host-network changes. Available memory was about 788 MiB, free swap about 4.8 GiB, memory-pressure full average about 2.1%, OOM-kill counter 0, and `/var/tmp` had about 17 GiB free.
+- Raw TCP simultaneous-open probe — **PASS**, limited to the Linux conntrack approximation and the exact tested tuple.
+- Standalone libp2p probe — **INCONCLUSIVE as a simultaneous-open test** for the capture/direction reasons above.
+- WAN, full Go suite, `go vet`, cross-build, and a repeat of successful QUIC validation — **NOT RUN**. No production code changed and the task authorized only local targeted diagnosis.
+
+All temporary probes, binaries, captures, and namespace holders created by this investigation were cleaned up. Persistent lab artifacts, Go caches, the research workspace, and the ignored `pornaul-lab` binary were preserved.
+
 ## Checks and cleanup
 
 - `python3 -B -m unittest lab.test_lab -q` — **47 PASS** on the unchanged lab implementation from the accepted code checkpoint; not repeated because this follow-up changed no code.
