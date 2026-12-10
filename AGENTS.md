@@ -92,6 +92,7 @@ Linux and Windows are equal target platforms. Design every feature, architecture
 
 - Check free space on every filesystem used by the build or tests before resource-intensive work. Do not start resource-intensive builds when the relevant disk filesystem has less than 5 GB free; stop work if space becomes critically low.
 - Check RAM, swap, and tmpfs usage before resource-intensive work. Reduce Go compilation and test parallelism when these resources are constrained.
+- Do not impose a fixed 1 GiB available-RAM minimum on laboratory or WAN work. Evaluate current `MemAvailable`, free swap, memory PSI, per-process pressure, and OOM counters where the OS exposes them; run builds and experiments sequentially and reuse existing binaries and caches. If pressure becomes critical, stop or abort only task-owned work. Never terminate user applications or change system settings to make a test fit. Record unavailable resource metrics and distinguish resource/setup failures from network outcomes.
 - Reuse the existing persistent Go build cache and module cache reported by `go env GOCACHE GOMODCACHE GOPATH`. Do not create a new GOPATH or duplicate module/build caches in `/tmp` for each run.
 - Do not place persistent Go caches on a memory-backed `/tmp`. Check `GOTMPDIR` and `TMPDIR` before changing temporary build locations.
 - Do not automatically clear persistent Go caches; doing so forces a full dependency rebuild.
