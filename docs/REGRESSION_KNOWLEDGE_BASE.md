@@ -1,0 +1,169 @@
+# PRNL Connect Regression Knowledge Base
+
+This is durable engineering memory for confirmed PRNL regressions and recurring validation failures. Review it before changing Connectivity Core, NAT traversal, transport selection, Recovery, Genesis, or Data Plane code. When a previously working path fails after a code change, a regression in our execution path is the leading hypothesis. Separate source/test evidence from field evidence; do not promote a hypothesis or a setup failure to a root cause.
+
+## Confirmed product defects and fixes
+
+### PRNL-REG-GENESIS-001 — Active v3 worker was invisible to Recovery exclusion
+
+- **Symptoms:** a second connectivity path could schedule competing Recovery work while Interactive Invite v3 checks were active for that peer.
+- **Reproduction conditions:** active v3 checks followed by a Recovery wake for the same peer.
+- **Root cause:** Recovery inspected a legacy display-state string that did not represent v3's active worker, despite the mutex-protected `checksRunning` state being true.
+- **Affected components:** `internal/node/recovery.go` and Interactive Invite v3 worker lifecycle.
+- **Fix:** use the existing `checksRunning` state for v3 exclusion; preserve the single Recovery worker and normal completion wake-up.
+- **Invariant:** one bounded connectivity owner per peer path; cancellation/completion returns control to the existing Recovery worker.
+- **Regression tests:** asymmetric Genesis/Recovery coverage in `internal/node/asymmetric_genesis_test.go`.
+- **Related revisions/reports:** `dd60308f0035a68c5185ffcb468b6b026e66a644`; [`asymmetric-genesis-validation.md`](asymmetric-genesis-validation.md).
+- **Experimental status:** local regressions PASS; no claim that this caused a specific historical WAN failure.
+
+### PRNL-REG-QUIC-001 — Lexical QUIC simultaneous-server role blocked outbound Genesis
+
+- **Symptoms:** some asymmetric v3 Genesis cases failed to finish transport/proof under opposite identity/dialer role orderings.
+- **Reproduction conditions:** pinned go-libp2p v0.50.0 QUIC, with direct role chosen from lexical Peer ID order and one permitted dialer assigned simultaneous-server mode.
+- **Root cause:** every v3 direct call selected simultaneous mode from lexical roles. In the pinned QUIC transport, the simultaneous server waits for an incoming handshake instead of making an ordinary outbound dial.
+- **Affected components:** v3 direct dial mode selection and retry scheduling.
+- **Fix:** alternate ordinary outbound and simultaneous attempts within the existing six-call and 60-second bounds.
+- **Invariant:** retain both dial modes; Peer ID ordering must not lock a side into server-only behavior. Do not expand budgets.
+- **Regression tests:** `TestInteractiveV3AsymmetricGenesis` and its bounded asymmetric matrix.
+- **Related revisions/reports:** `dd60308f0035a68c5185ffcb468b6b026e66a644`; [`asymmetric-genesis-validation.md`](asymmetric-genesis-validation.md), [`peer-assisted-genesis.md`](peer-assisted-genesis.md).
+- **Experimental status:** local matrix PASS; this proves the software role-selection defect, not a user's NAT class.
+
+### PRNL-REG-V3-001 — Late Accept could not finish proof after responder became terminal
+
+- **Symptoms:** responder outbound checks ended before an out-of-band Accept arrived; a later authenticated reverse transport existed, but proof failed.
+- **Reproduction conditions:** delayed Accept after the bounded responder dial budget, followed by authenticated reverse connection.
+- **Root cause:** the responder had already entered terminal `unreachable`, so the valid transcript-bound proof handler rejected the session.
+- **Affected components:** Interactive Invite v3 responder state and proof lifecycle.
+- **Fix:** passively wait for the initiator connection within the original session/check deadline; do not start another worker or relax proof validation.
+- **Invariant:** proof requires active consented transcript and authenticated target connection; no deadline extension or candidate-validation bypass.
+- **Regression tests:** `TestInteractiveV3LateAcceptAfterResponderDialBudget`, v3 Direct/Relay proof and cancellation tests.
+- **Related revisions/reports:** `dd60308f0035a68c5185ffcb468b6b026e66a644`; [`asymmetric-genesis-validation.md`](asymmetric-genesis-validation.md), [`interactive-invite-v3-core-v0.5.17.5.2.md`](interactive-invite-v3-core-v0.5.17.5.2.md).
+- **Experimental status:** local Direct/Relay proof tests PASS; WAN evidence is path-specific.
+
+### PRNL-REG-V3-002 — Symmetric proof requests raced terminal session state
+
+- **Symptoms:** both peers initiating proof could reset or race a valid proof stream.
+- **Reproduction conditions:** two simultaneous proof requests for one v3 transcript.
+- **Root cause:** symmetric proof initiation made both endpoints race their terminal session transitions.
+- **Affected components:** v3 proof initiator/responder roles.
+- **Fix:** only the Invite initiator sends the signed proof request; the responder verifies it and returns one signed response.
+- **Invariant:** proof remains asymmetric and transcript-bound; responder response-sent state does not claim initiator receipt.
+- **Regression tests:** v3 proof, replay, cancellation, and responder-state tests in `internal/node/interactive_v3_test.go` and `internal/node/asymmetric_genesis_test.go`.
+- **Related revisions/reports:** `0d19312`, `12e3f879e9ae2ce1a0784bea76ecc9f9a27b1d8f`; [`interactive-invite-v3-core-v0.5.17.5.2.md`](interactive-invite-v3-core-v0.5.17.5.2.md), [`nat-2-wan-incident.md`](nat-2-wan-incident.md).
+- **Experimental status:** targeted local tests PASS. A separate late-retry status overwrite in unchanged Freeze R2 remains deferred to NAT.8.2.
+
+### PRNL-REG-CANDIDATE-001 — Replayed signed observations must not renew freshness
+
+- **Symptoms:** replayed candidate data could be mistaken for a fresh observation if receipt/envelope time replaced source-observation expiry.
+- **Reproduction conditions:** replay the same signed observation after its monotonic candidate lifetime expires, including after wall-clock adjustment.
+- **Root cause:** source identity, original expiry, and Invite-local retention are distinct facts. Historical reports establish a regression risk and protected invariant, not a separate NAT-attributed field defect.
+- **Affected components:** candidate identity, v3 candidate anchoring, evidence and network/socket generations.
+- **Fix / guard:** retain the source observation's original monotonic expiry; require enough residual lifetime for the bounded attempt window; invalidate stale network-generation candidates.
+- **Invariant:** signatures and repeat delivery cannot renew source freshness. Observed candidates remain unverified and do not prove reachability.
+- **Regression tests:** `TestInteractiveV3RepeatedCandidateUpdateCannotRenewExpiredObservation`, `TestInteractiveCandidateFreshnessRequiresResidualAttemptWindow`, `TestCandidateFreshnessUsesOriginalExpiryAndGeneration`, `TestInteractiveV3NetworkGenerationInvalidatesLocalCandidateSnapshot`.
+- **Related revisions/reports:** `a16c796b0702d950b820d2b6db1206f9e31dbeff`, `c05db9e`, `9d7f1be46703322b9563c7574149f773e2dfe091`; [`nat-1-connectivity-evidence.md`](nat-1-connectivity-evidence.md), [`nat-2-4-adaptive-network-transport-selection.md`](nat-2-4-adaptive-network-transport-selection.md).
+- **Experimental status:** recorded unit/component/Race checks PASS; candidate freshness is not evidence of reachability.
+
+### PRNL-REG-WINDOWS-001 — Windows IPv4 route values arrived IPv4-mapped
+
+- **Symptoms:** route/gateway checks could reject or misclassify valid IPv4 values on Windows.
+- **Reproduction conditions:** Windows route provider returns `::ffff:a.b.c.d` while gateway and family checks expect native IPv4.
+- **Root cause:** route source and gateway were consumed without unmapping the IPv4 value before family/scope comparisons.
+- **Affected components:** `internal/portmapping/gateway.go` route normalization and gateway diagnostics.
+- **Fix:** normalize route source/gateway values before validation and use native IPv4 for protocol clients.
+- **Invariant:** preserve source scope and gateway matching after normalization; do not accept unrelated gateway locations.
+- **Regression tests:** `TestNormalizeRouteAddressesAcceptsNativeAndMappedIPv4`, `TestNormalizeRouteAddressesPreservesSourceRestrictions`, `TestNormalizeRouteAddressesRequiresIPv4Gateway`.
+- **Related revisions/reports:** `4b452c8`, `df64f58e8c53206c6f7d1fd54f1bccbfb190de4a`; [`connectivity-core-final-validation-freeze.md`](connectivity-core-final-validation-freeze.md), [`asymmetric-genesis-validation.md`](asymmetric-genesis-validation.md).
+- **Experimental status:** normalization tests PASS; physical Windows runtime is a separate evidence class.
+
+### PRNL-REG-NAT2-001 — Early cancellation interrupted Identify and Relay setup
+
+- **Symptoms:** Relay Chat, v3 over Relay, alternate Relay Recovery, and forced-Relay checks failed after low-level connection notification.
+- **Reproduction conditions:** NAT.2.2 canceled shared `Host.Connect` on `ConnectedF` before BasicHost finished Identify and post-connection Relay setup.
+- **Root cause:** transport-connected was mistaken for completion of the libp2p connection lifecycle.
+- **Affected components:** NAT.2.2 connection cancellation, Identify, Relay setup, Recovery, Coordination.
+- **Fix:** let native `Host.Connect` finish Identify for Recovery, Coordination, Relay, and non-direct Invite paths; keep early cancellation scoped to the bounded direct Interactive Invite case.
+- **Invariant:** `ConnectedF` is not Identify/setup completion; keep Relay and Recovery available and budgets unchanged.
+- **Regression tests:** `TestInteractiveCheckCancelsRecoveryDialForSamePeer`, Relay package tests, `TestInteractiveV3ProofOverRelayCircuit`, and bounded NAT.2.5 Relay integration.
+- **Related revisions/reports:** NAT.2.5 checkpoint `af998a3ae746a52455383b0145fa5f21176b4b2f`; [`nat-2-5-integration-validation.md`](nat-2-5-integration-validation.md).
+- **Experimental status:** targeted tests and final available isolated Relay integration PASS; fixture repeatability remains limited.
+
+### PRNL-REG-RELAY-001 — Direct retries consumed the Relay fallback attempt
+
+- **Symptoms:** a session with usable Relay candidates could finish its Direct retry budget without starting the required Relay fallback.
+- **Reproduction conditions:** Direct attempts fail until the shared connectivity budget is nearly exhausted while an approved Relay candidate remains available.
+- **Root cause:** Direct retry scheduling used the whole bounded attempt allowance without reserving an attempt for the already-supported Relay path.
+- **Affected components:** Interactive Invite v3 dial scheduling and Direct-to-Relay fallback.
+- **Fix:** reserve the bounded final attempt for Relay whenever a usable Relay candidate is present; preserve the existing session deadline and global attempt cap.
+- **Invariant:** adding or prioritizing Direct candidates must not starve an available Relay fallback or increase the session budget.
+- **Regression tests:** `TestInteractiveV3DirectBudgetFallsBackToRelay` and its bounded candidate/fallback checks.
+- **Related revisions/reports:** NAT.2.5 checkpoint `af998a3ae746a52455383b0145fa5f21176b4b2f`; [`nat-2-5-integration-validation.md`](nat-2-5-integration-validation.md).
+- **Experimental status:** targeted test PASS; isolated coordinator/Relay fixture repeatability is limited and is reported separately.
+
+### PRNL-REG-RECOVERY-001 — Recovery reused stale interface classification after network change
+
+- **Symptoms:** just after network generation changed, address filtering could briefly use interface prefixes from the previous network.
+- **Reproduction conditions:** Recovery policy runs during the 30-second interface-prefix cache lifetime after a monitored route/interface change.
+- **Root cause:** the local prefix cache outlived the network generation that created it.
+- **Affected components:** Recovery address policy and network-change ordering.
+- **Fix:** invalidate the synchronized interface cache on the new snapshot/change before generation update and Recovery wake-up.
+- **Invariant:** prior-network classification cannot govern the new generation; preserve libp2p transport ranking and the single Recovery worker.
+- **Regression tests:** `TestRecoveryAddressPolicyRefreshesInterfaceCacheAfterInvalidation`, `TestRecoveryAddressPolicyInterfaceRefreshAndInvalidationAreConcurrentSafe`, `TestNetworkGenerationMakesPreviousReachabilityAndIdentifyObservationsStale`.
+- **Related revisions/reports:** `9d7f1be46703322b9563c7574149f773e2dfe091`; [`nat-2-4-adaptive-network-transport-selection.md`](nat-2-4-adaptive-network-transport-selection.md).
+- **Experimental status:** targeted tests and Race checks PASS; real interface churn remains a separate field condition.
+
+## Confirmed validation/setup incidents (not product connectivity defects)
+
+### PRNL-OPS-STUN-001 — Startup generation invalidated an in-flight External STUN fallback
+
+- **Symptoms:** a test reported zero External STUN requests or canceled candidate collection immediately after Core startup.
+- **Reproduction conditions:** harness requested Invite before the Network Monitor established and stabilized its initial generation.
+- **Root cause:** the initial reachability poll intentionally invalidated in-flight observations; the reproduced request was canceled before DNS/socket selection and before the probe counter increment. This was a readiness race, not evidence of provider timeout or blocked UDP.
+- **Affected components:** experiment sequencing, Network Monitor readiness, External STUN cancellation.
+- **Fix:** wait for the existing monitor and generation to stabilize before Invite/Accept collection; keep generation-change cancellation and bounded fallback.
+- **Invariant:** External STUN remains on-demand, bounded, and cancelable; sufficient internal observations stop subsequent external probes; observations never prove reachability.
+- **Regression tests:** `TestExternalSTUNStopsAfterFreshInternalCandidateAppears` and fake-provider fallback/cancellation tests in `internal/node/external_stun_test.go`.
+- **Related reports:** [`data-throughput-validation-v0.5.16.md`](data-throughput-validation-v0.5.16.md), [`external-stun-providers-v0.5.13.4.2.md`](external-stun-providers-v0.5.13.4.2.md).
+- **Experimental status:** bounded reproduction and local fake-provider tests PASS after readiness correction; public provider responses are time-specific observations.
+
+### PRNL-OPS-IPC-001 — Long profile path prevented Unix IPC readiness
+
+- **Symptoms:** a headless process could exist while CLI/IPC reported `daemon_unavailable` because the local socket could not be created or reached.
+- **Reproduction conditions:** long XDG root, profile hierarchy, and `control.sock` path on Linux.
+- **Root cause:** Unix local API rejects socket paths at or above 104 bytes. This is a process/IPC setup failure, not a network failure.
+- **Affected components:** task-owned profile layout and Unix local IPC endpoint creation.
+- **Fix / guard:** use short task-owned `XDG_CONFIG_HOME` and profile names; validate the final socket path before startup; verify task-owned PID and IPC readiness before/after important actions. Classify IPC setup failures separately from dial outcomes.
+- **Invariant:** never redirect or alter a user profile to fit a test; retain bounded IPC deadlines and private endpoints.
+- **Regression tests:** `internal/localapi/pipe_unix_test.go` and short-path fixtures such as `TestLocalAPIRequestResponseAndProfileIsolation`.
+- **Related reports:** [`connectivity-core-final-validation-freeze.md`](connectivity-core-final-validation-freeze.md); permanent rules in root and `lab/AGENTS.md`.
+- **Experimental status:** setup failure reproduced and avoided with short task-owned paths; the wait timeout response limitation is not classified as connectivity failure.
+
+### PRNL-OPS-IPC-002 — Wait timeout response was lost at the IPC deadline
+
+- **Symptoms:** `wait peer-connected` expired with `daemon_unavailable` and `read local API frame: EOF` instead of returning its structured `wait_timeout` result; the Core and subsequent IPC requests remained healthy.
+- **Reproduction conditions:** a bounded local API handler waits until its request context expires, then returns a timeout response; client and server connection deadlines were set to the same instant as the handler deadline.
+- **Root cause:** both IPC endpoints closed the connection at the request deadline, leaving no time to encode/read the handler's final bounded response.
+- **Affected components:** `internal/localapi` request/response deadlines and Automation CLI wait diagnostics.
+- **Fix:** retain the handler's original bounded context deadline but give the local IPC connection a one-second response-write grace, allowing the final structured timeout to cross the socket.
+- **Invariant:** response grace does not extend handler execution, session deadlines, network attempt budgets, or local API maximum timeout; an IPC error is never a connectivity result.
+- **Regression tests:** `TestLocalAPIRequestTimeoutReturnsStructuredResponse`.
+- **Related revisions/reports:** this NAT.3 corrective report and its associated code checkpoint; the first WAN occurrence is recorded there as an IPC/command failure.
+- **Experimental status:** observed in an authorized WAN run; targeted local API regression PASS after the fix. The WAN invite outcome is reported independently.
+
+## Active corrective investigation
+
+### PRNL-REG-NAT3-V4-001 — v4 Direct Genesis did not reuse the proven v3 dial strategy
+
+- **Symptoms:** NAT.3 v4 failed target proof in both Invite directions on the authorized Arch↔Ubuntu pair while matched v3 runs succeeded on the same pair.
+- **Reproduction conditions:** fresh task-owned profiles, same standard-binary policy, non-Russian External STUN Auto, port mapping disabled, no independent coordinator/Relay point; old v4 binary had signed candidates but no authenticated target connection.
+- **Root cause:** old v4 made one Direct attempt per side and selected simultaneous QUIC mode for every Direct attempt. Unlike the already-fixed v3 path, it did not alternate ordinary outbound and simultaneous modes or retry inside the existing bounded window. The WAN failure alone does not prove a NAT limitation; source and a local old-code regression test reproduce the strategy defect.
+- **Affected components:** `internal/node/interactive_v4_node.go` Direct Genesis scheduling and attempt accounting.
+- **Corrective change:** make Direct Genesis run before responder coordinator waits; alternate bounded ordinary/simultaneous dialing; retry only inside the existing session deadline and shared attempt budget, reserving proof and any usable Relay attempt.
+- **Invariant:** no-coordinator Invite v4 retains ordinary Direct Genesis. Do not relax identity confirmation, authentication, signed proof, candidate validation, consent, deadlines, resource limits, or Relay fallback.
+- **Regression tests:** `TestInteractiveV4RetriesDirectGenesisAfterTransientDialDenial`, `TestInteractiveV4ConnectivityAttemptsReserveProofAndRelay`, and v4 no-coordinator proof/cancellation tests.
+- **Related revisions/reports:** original lifecycle `b36acc8009795cbb48b540d573813e450124599f`; [`nat-3-distributed-coordination-plan.md`](nat-3-distributed-coordination-plan.md), [`reports/nat-3-final-integration-wan-validation.md`](reports/nat-3-final-integration-wan-validation.md), current corrective diff.
+- **Experimental status:** old-code WAN symptoms and local regression reproduced. Corrected WAN matrix remains pending; update this item before closing the stage.
+
+## Update procedure
+
+Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

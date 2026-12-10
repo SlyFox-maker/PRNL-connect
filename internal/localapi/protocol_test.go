@@ -50,6 +50,41 @@ func TestLocalAPIRequestResponseAndProfileIsolation(t *testing.T) {
 	}
 }
 
+func TestLocalAPIRequestTimeoutReturnsStructuredResponse(t *testing.T) {
+	profileDir := shortLocalAPITestDir(t)
+	server, err := Listen(profileDir, func(ctx context.Context, _ Request) Response {
+		<-ctx.Done()
+		// Simulate a handler completing its timeout cleanup before replying.
+		time.Sleep(5 * time.Millisecond)
+		return Response{OK: false, Code: "wait_timeout", Error: "request deadline reached"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCtx, cancelServer := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(serverCtx) }()
+	t.Cleanup(func() {
+		cancelServer()
+		select {
+		case err := <-served:
+			if err != nil {
+				t.Errorf("serve: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("local API server did not stop")
+		}
+	})
+
+	response, err := Call(context.Background(), profileDir, Request{Command: "wait", TimeoutMS: 30})
+	if err != nil {
+		t.Fatalf("timed request lost its response: %v", err)
+	}
+	if response.OK || response.Code != "wait_timeout" {
+		t.Fatalf("unexpected timeout response: %+v", response)
+	}
+}
+
 func TestLocalAPIRejectsConcurrentProfileListener(t *testing.T) {
 	dir := shortLocalAPITestDir(t)
 	first, err := Listen(dir, func(context.Context, Request) Response { return Response{OK: true} })

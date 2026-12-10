@@ -12,6 +12,8 @@
 - Run the controller inside a fresh rootless user/network namespace. Never call `sudo`, change host firewall/routes/interfaces/sysctls, or attach a host interface.
 - The isolated fabric must have no default route. Router namespaces may route only into the task-owned virtual fabric.
 - Keep all namespace holders and profile mappings task-owned and bounded. Stop exact harness-owned Core processes through the harness and terminate only namespace holders created by this run.
+- For WAN/Core automation, set `XDG_CONFIG_HOME` and each named profile beneath a short task-owned directory, and verify the final Unix IPC socket path is within the platform limit before daemon startup. This prevents recurrence of the NAT.2 long-socket-path setup failure. Check IPC readiness immediately before and after significant CLI actions. A `daemon_unavailable` result is a process/IPC setup failure until the task-owned PID, exit status, logs, and readiness checks establish otherwise; it is not a connectivity failure.
+- Keep headless Core lifetime independent of transient shell/SSH clients using the already validated launch method for that device. Record task-owned PID, exit status, sanitized process logs, panic/fatal status, and available OOM counters; never stop unrelated processes. Confirm process and IPC readiness from a separate shell/SSH call before interpreting network outcomes.
 - Use fresh temporary PRNL profiles and identities. Do not save Peer IDs, private keys, raw invites, packet captures, or raw Core logs in Git or structured results.
 - Results are bounded sanitized JSONL outside the source allowlist. Never remove a path that was not created by the current run.
 

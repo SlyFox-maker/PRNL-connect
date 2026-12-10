@@ -20,6 +20,9 @@ const (
 	RequestTimeout    = 20 * time.Second
 	MaxRequestTimeout = 5 * time.Minute
 	MaxConcurrent     = 8
+	// responseWriteGrace lets a handler return a bounded timeout response
+	// after its request context expires, without extending handler execution.
+	responseWriteGrace = time.Second
 )
 
 type Request struct {
@@ -142,7 +145,7 @@ func (s *Server) handle(parent context.Context, conn net.Conn) {
 			return
 		}
 	}
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	_ = conn.SetDeadline(time.Now().Add(timeout + responseWriteGrace))
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	response := s.handler(ctx, request)
@@ -197,7 +200,7 @@ func Call(ctx context.Context, profileDir string, request Request) (Response, er
 	if timeout > MaxRequestTimeout {
 		return zero, errors.New("local API request timeout exceeds maximum")
 	}
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(timeout + responseWriteGrace)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}

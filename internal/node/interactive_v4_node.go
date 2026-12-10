@@ -427,6 +427,22 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		n.finishInteractiveV4(sessionID, "waiting for fresh candidates", errors.New("the local network generation changed after v4 candidates were collected"))
 		return
 	}
+	remoteInvite := !initiator
+	lastErr := n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+	if n.Connected(target) {
+		if initiator {
+			if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
+				n.finishInteractiveV4(sessionID, "proof failed", proofErr)
+			}
+		} else {
+			n.waitInteractiveV4Responder(ctx, sessionID, target)
+			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+		}
+		return
+	}
+	// Direct Genesis is the primary path. Give both sides an immediate direct
+	// attempt before a responder waits for coordinator grants; coordinator
+	// availability must not decide whether the ordinary candidate path runs.
 	if !initiator {
 		n.runInteractiveV4CoordinatorWaits(ctx, sessionID)
 		if ctx.Err() != nil {
@@ -445,23 +461,10 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		}
 		return
 	}
-	if err := n.dialInteractiveV4State(ctx, sessionID, target, !initiator, false); err == nil && n.Connected(target) {
-		if initiator {
-			if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
-				n.finishInteractiveV4(sessionID, "proof failed", proofErr)
-			}
-		} else {
-			n.waitInteractiveV4Responder(ctx, sessionID, target)
-			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
-		}
-		return
-	}
-	if !initiator {
-		n.waitInteractiveV4Responder(ctx, sessionID, target)
-		n.finishInteractiveV4Wait(sessionID, initiator, ctx)
-		return
-	}
 	for _, coordinatorEntry := range n.interactiveV4CoordinatorEntries(sessionID) {
+		if !initiator {
+			break
+		}
 		if ctx.Err() != nil || n.Connected(target) {
 			break
 		}
@@ -498,6 +501,25 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 			break
 		}
 		_, _ = n.waitInteractiveForPeerOrDelay(ctx, target, boundedWait(ctx, 2*time.Second))
+	}
+	if ctx.Err() == nil && !n.Connected(target) {
+		lastErr = n.retryInteractiveV4Direct(ctx, sessionID, target, remoteInvite, lastErr)
+	}
+	if n.Connected(target) {
+		if initiator {
+			if err := n.runInteractiveV4Proof(sessionID, target, ctx); err != nil {
+				n.finishInteractiveV4(sessionID, "proof failed", err)
+			}
+		} else {
+			n.waitInteractiveV4Responder(ctx, sessionID, target)
+			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+		}
+		return
+	}
+	if !initiator {
+		n.waitInteractiveV4Responder(ctx, sessionID, target)
+		n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+		return
 	}
 	if ctx.Err() == nil && !n.Connected(target) {
 		if err := n.dialInteractiveV4State(ctx, sessionID, target, false, true); err == nil && n.Connected(target) {
@@ -579,12 +601,15 @@ func (n *Node) dialInteractiveV4State(ctx context.Context, sessionID string, tar
 	if len(addresses) == 0 {
 		return errors.New("v4 session has no fresh approved candidate for this path")
 	}
-	if err := n.incrementInteractiveV4DialAttempt(sessionID); err != nil {
+	attempt, err := n.incrementInteractiveV4DialAttempt(sessionID)
+	if err != nil {
 		return err
 	}
+	n.emitInteractive("interactive-v4-connectivity-attempt", n.interactiveSession(sessionID), nil)
 	dialCtx, cancel := context.WithTimeout(ctx, interactiveDialTimeout)
 	defer cancel()
-	return n.dialInteractiveAddressesMode(dialCtx, target, addresses, !relayOnly, !relayOnly)
+	simultaneous := !relayOnly && attempt%2 == 0
+	return n.dialInteractiveAddressesMode(dialCtx, target, addresses, !relayOnly, simultaneous)
 }
 
 func (n *Node) waitInteractiveV4Responder(ctx context.Context, sessionID string, target peer.ID) {
@@ -641,6 +666,7 @@ func (n *Node) runInteractiveV4Proof(sessionID string, target peer.ID, ctx conte
 	}
 	original, answer := *entry.v4.invite, *entry.v4.accept
 	entry.v4.dialAttempts++ // one bounded proof stream per authenticated attempt
+	entry.view.Attempts = entry.v4.dialAttempts
 	n.interactiveMu.Unlock()
 	request, err := invite.NewInteractiveSessionProofRequestV4(n.host.Peerstore().PrivKey(n.host.ID()), original, answer)
 	if err != nil {
@@ -688,6 +714,110 @@ func (n *Node) runInteractiveV4Proof(sessionID string, target peer.ID, ctx conte
 	n.interactiveMu.Unlock()
 	n.emitInteractive("interactive-v4-session-authenticated", view, nil)
 	return nil
+}
+
+// retryInteractiveV4Direct applies the same bounded, alternating QUIC dial
+// roles used by v3. The path budget reserves one v4 attempt for proof and, if
+// present, one for Relay fallback. Coordinator work and direct retries share
+// the existing monotonic check deadline.
+func (n *Node) retryInteractiveV4Direct(ctx context.Context, sessionID string, target peer.ID, remoteInvite bool, lastErr error) error {
+	if ctx == nil {
+		return errors.New("v4 direct retry context is required")
+	}
+	if target == "" || ctx.Err() != nil {
+		return ctx.Err()
+	}
+	state := n.interactiveV4RemoteState(sessionID, remoteInvite)
+	if state == nil {
+		return errors.New("no v4 candidate state is available for direct retries")
+	}
+	_, relay := interactiveV3Addresses(*state, target)
+	directLimit := interactiveV4DirectDialLimit(len(relay) > 0)
+	deadline := n.interactiveV4CheckDeadline(sessionID)
+	var attempt int
+	for ctx.Err() == nil && !n.Connected(target) {
+		if !n.v4LocalGenerationCurrent(sessionID) {
+			return errors.New("local network generation changed during v4 checks")
+		}
+		state = n.interactiveV4RemoteState(sessionID, remoteInvite)
+		if state == nil {
+			return errors.New("v4 candidate state expired during direct retries")
+		}
+		direct, relay := interactiveV3Addresses(*state, target)
+		if len(direct) == 0 {
+			if lastErr == nil {
+				lastErr = errors.New("v4 direct candidates expired in the local monotonic retention window")
+			}
+			return lastErr
+		}
+		attempt = n.interactiveV4DialAttempts(sessionID)
+		if attempt >= directLimit {
+			if lastErr == nil {
+				lastErr = errors.New("v4 direct connectivity attempt budget exhausted")
+			}
+			return lastErr
+		}
+		attemptErr := n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+		if n.Connected(target) {
+			return nil
+		}
+		if attemptErr != nil {
+			lastErr = attemptErr
+		} else {
+			lastErr = errors.New("libp2p v4 dial did not establish an authenticated connection")
+		}
+		if errors.Is(attemptErr, libp2pswarm.ErrDialBackoff) {
+			return attemptErr
+		}
+		attempt = n.interactiveV4DialAttempts(sessionID)
+		attemptsRemaining := directLimit - attempt
+		if attemptsRemaining <= 0 || ctx.Err() != nil {
+			return lastErr
+		}
+		requestedDelay := time.Second + time.Duration(attempt)*time.Second + time.Duration(attempt%3)*150*time.Millisecond
+		directRemaining := deadline - n.monotonicElapsed()
+		if len(relay) > 0 {
+			directRemaining -= interactiveDialTimeout
+		}
+		delay := boundedInteractiveRetryDelay(requestedDelay, directRemaining, attemptsRemaining, interactiveDialTimeout)
+		if delay <= 0 {
+			return lastErr
+		}
+		if _, err := n.waitInteractiveForPeerOrDelay(ctx, target, delay); err != nil {
+			return err
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return lastErr
+}
+
+func interactiveV4DirectDialLimit(hasRelay bool) int {
+	// The shared v4 attempt budget includes the target session proof stream.
+	limit := interactiveDialRounds - 1
+	if hasRelay {
+		limit--
+	}
+	return max(0, limit)
+}
+
+func (n *Node) interactiveV4CheckDeadline(sessionID string) time.Duration {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.checkDeadlineSet {
+		return entry.v4.checkDeadlineElapsed
+	}
+	return 0
+}
+
+func (n *Node) interactiveV4DialAttempts(sessionID string) int {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil {
+		return entry.v4.dialAttempts
+	}
+	return interactiveDialRounds
 }
 
 func (n *Node) handleInteractiveV4Proof(stream network.Stream) {
@@ -922,20 +1052,22 @@ func (n *Node) incrementInteractiveV4CoordinatorAttempt(sessionID string) {
 	n.interactiveMu.Unlock()
 }
 
-func (n *Node) incrementInteractiveV4DialAttempt(sessionID string) error {
+func (n *Node) incrementInteractiveV4DialAttempt(sessionID string) (int, error) {
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || n.sessionExpiredLocked(entry, n.wallNow()) || !entry.v4.checkDeadlineSet || n.monotonicElapsed() >= entry.v4.checkDeadlineElapsed {
-		return errors.New("v4 session check deadline has expired")
+		return 0, errors.New("v4 session check deadline has expired")
 	}
-	if entry.v4.dialAttempts >= interactiveDialRounds {
-		return errors.New("v4 session-wide dial budget exhausted")
+	// Keep one of the six shared session attempts available for signed target
+	// proof after a transport authenticates.
+	if entry.v4.dialAttempts >= interactiveDialRounds-1 {
+		return 0, errors.New("v4 session-wide connectivity attempt budget exhausted")
 	}
 	entry.v4.dialAttempts++
 	entry.view.Attempts = entry.v4.dialAttempts
 	entry.view.UpdatedAt = n.wallNow()
-	return nil
+	return entry.v4.dialAttempts, nil
 }
 
 func (n *Node) interactiveV4GrantWake(sessionID string) <-chan struct{} {

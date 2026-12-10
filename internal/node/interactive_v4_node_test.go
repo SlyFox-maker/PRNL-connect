@@ -3,12 +3,33 @@ package node
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 )
+
+type v4TransientDialGate struct {
+	recoveryAddressPolicy
+	target   peer.ID
+	allowed  atomic.Bool
+	attempts atomic.Int32
+	denials  atomic.Int32
+}
+
+func (g *v4TransientDialGate) InterceptAddrDial(id peer.ID, address ma.Multiaddr) bool {
+	if id == g.target {
+		g.attempts.Add(1)
+		if !g.allowed.Load() {
+			g.denials.Add(1)
+			return false
+		}
+	}
+	return g.recoveryAddressPolicy.InterceptAddrDial(id, address)
+}
 
 func TestInteractiveV4UnpinnedConsentConnectAndProof(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
@@ -79,6 +100,93 @@ func TestInteractiveV4UnpinnedConsentConnectAndProof(t *testing.T) {
 	}
 	if got := a.interactiveSession(inviterSession.ID); got.Attempts != attempts || got.State != "session authenticated" {
 		t.Fatalf("repeated connect restarted an authenticated v4 session: before=%d after=%+v", attempts, got)
+	}
+}
+
+func TestInteractiveV4RetriesDirectGenesisAfterTransientDialDenial(t *testing.T) {
+	setTestConfigRootForGenesis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	gateA := &v4TransientDialGate{target: idB}
+	gateB := &v4TransientDialGate{target: idA}
+	options := Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		PortMappingMode: "disabled", RelayDiagnostic: true,
+		STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+		testConnectionGater: gateA,
+	}
+	a, err := StartWithOptions(ctx, keyA, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	options.testConnectionGater = gateB
+	b, err := StartWithOptions(ctx, keyB, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	inviteURI, session, err := a.CreateInteractiveInviteV4(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := invite.ParseInteractiveInviteV4URI(inviteURI)
+	if err != nil || len(value.Coordinators) != 0 || len(value.State.Candidates) == 0 {
+		t.Fatalf("the no-coordinator fixture must contain direct candidates: candidates=%d coordinators=%d err=%v", len(value.State.Candidates), len(value.Coordinators), err)
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV4(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, idB); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		return gateA.attempts.Load() > 0 && gateB.attempts.Load() > 0
+	}); err != nil {
+		t.Fatal("both initial direct dials were not observed by the task-local gates")
+	}
+	if gateA.denials.Load() == 0 || gateB.denials.Load() == 0 {
+		t.Fatal("the test did not deny the first direct dial from each participant")
+	}
+	gateA.allowed.Store(true)
+	gateB.allowed.Store(true)
+
+	if err := waitFor(6*time.Second, func() bool {
+		return a.interactiveSession(session.ID).Attempts >= 2 || b.interactiveSession(session.ID).Attempts >= 2 || a.interactiveSession(session.ID).State == "session authenticated"
+	}); err != nil {
+		a.CancelInteractiveSession(session.ID)
+		b.CancelInteractiveSession(session.ID)
+		t.Fatal("v4 did not make a bounded retry after the first direct dials were denied")
+	}
+	if !a.Connected(idB) || a.interactiveSession(session.ID).State != "session authenticated" {
+		if err := waitFor(6*time.Second, func() bool {
+			return a.Connected(idB) && a.interactiveSession(session.ID).State == "session authenticated"
+		}); err != nil {
+			a.CancelInteractiveSession(session.ID)
+			b.CancelInteractiveSession(session.ID)
+			t.Fatal("v4 did not complete authenticated target proof after its direct retry")
+		}
+	}
+	if !a.Connected(idB) || a.interactiveSession(session.ID).State != "session authenticated" {
+		a.CancelInteractiveSession(session.ID)
+		b.CancelInteractiveSession(session.ID)
+		t.Fatal("v4 did not retry direct Genesis after the transient first-dial denial")
+	}
+	if err := a.verifyControlAndPing(ctx, idB); err != nil {
+		t.Fatalf("Control/Ping failed after v4 target proof: %v", err)
+	}
+}
+
+func TestInteractiveV4ConnectivityAttemptsReserveProofAndRelay(t *testing.T) {
+	if got, want := interactiveV4DirectDialLimit(false), interactiveDialRounds-1; got != want {
+		t.Fatalf("v4 direct dial limit without Relay=%d, want %d to reserve proof", got, want)
+	}
+	if got, want := interactiveV4DirectDialLimit(true), interactiveDialRounds-2; got != want {
+		t.Fatalf("v4 direct dial limit with Relay=%d, want %d to reserve Relay and proof", got, want)
 	}
 }
 

@@ -7,6 +7,8 @@
 
 This file is the compact handoff for future work. Detailed evidence remains in the linked stage reports; where a short summary and a report differ in scope or certainty, the report's explicit evidence boundary governs.
 
+Before opening a new Connectivity, NAT, or Data Plane stage, also review the permanent [Regression Knowledge Base](docs/REGRESSION_KNOWLEDGE_BASE.md). It records established failure causes and preservation invariants that HANDOFF does not attempt to retain.
+
 ## 1. Product and architecture
 
 PRNL Connect is a cross-platform peer connectivity application built around a single libp2p Host and persistent identity per profile. `internal/node` owns network lifecycle and policy; CLI/Automation, profile-local IPC, and TUI share that Core. Linux and Windows are equal targets. The Connectivity Core currently supplies authenticated peer connectivity, Control, Ping, Chat, discovery, candidate coordination, Recovery, Circuit Relay v2, DCUtR, and signed Interactive Invite flows. It does not include an integrated user Data Plane.
