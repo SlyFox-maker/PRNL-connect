@@ -2,7 +2,7 @@
 
 ## Working state — NAT.4 TCP Hole Punching
 
-This worktree is `feature/nat-4-tcp-hole-punching`, based on `e39f8ce8e96484001202f8141875718e779ca7ae`. Pinned libp2p DCUtR already supports TCP simultaneous open and is enabled in the normal Core. Added explicit tests for relay-assisted direct TCP upgrade and v4 TCP Genesis. Focused Node, Coordination and targeted Race checks pass; details are in `docs/reports/nat-4-tcp-hole-punching.md`. No WAN or full suite was run. Merge requires approval; NAT.5 is not started.
+This worktree is `feature/nat-4-tcp-hole-punching`, based on `e39f8ce8e96484001202f8141875718e779ca7ae`. Pinned libp2p DCUtR supports TCP simultaneous open and is enabled in the normal Core. The local Core fixture confirms tracer-reported Relay→Direct TCP, authenticated target identity, Control/Ping/Chat, and retained Relay after direct-path closure or DCUtR failure. The requested UDP-unavailable NAT↔NAT fixture is unsupported by the current lab: UDP blocking is namespace-wide and would also disable Relay transport. This NAT experiment is NOT RUN and is carried into the NAT.8 Grand Challenge. Details: `docs/reports/nat-4-tcp-hole-punching.md`. No WAN or full suite was run. Merge requires approval; NAT.5 is not started.
 
 ## Stable project and evidence
 

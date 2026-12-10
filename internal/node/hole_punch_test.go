@@ -123,6 +123,10 @@ func TestLocalDCUtRUpgradeThroughRelay(t *testing.T) {
 	if err != nil || state.PeerID != b.PeerID() {
 		t.Fatalf("Control after upgrade: state=%+v err=%v", state, err)
 	}
+	message, err := a.SendChat(ctx, b.host.ID(), "TCP DCUtR direct path")
+	if err != nil || message.Status != "delivered" {
+		t.Fatalf("Chat over direct TCP DCUtR: message=%+v err=%v", message, err)
+	}
 	if err := waitFor(5*time.Second, func() bool {
 		for _, route := range a.Snapshot().Routes {
 			if route.Route.Destination == b.PeerID() && route.Status == "direct" {
@@ -157,6 +161,10 @@ func TestLocalDCUtRUpgradeThroughRelay(t *testing.T) {
 	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
 		t.Fatalf("Ping after relay fallback: %v", err)
 	}
+	message, err = b.SendChat(ctx, a.host.ID(), "TCP DCUtR relay fallback")
+	if err != nil || message.Status != "delivered" {
+		t.Fatalf("Chat over preserved Relay: message=%+v err=%v", message, err)
+	}
 }
 
 func TestLocalDCUtRFailurePreservesRelay(t *testing.T) {
@@ -180,6 +188,10 @@ func TestLocalDCUtRFailurePreservesRelay(t *testing.T) {
 	}
 	if _, err := a.Ping(ctx, b.host.ID()); err != nil {
 		t.Fatalf("Ping over retained relay: %v", err)
+	}
+	message, err := a.SendChat(ctx, b.host.ID(), "TCP DCUtR failed; Relay retained")
+	if err != nil || message.Status != "delivered" {
+		t.Fatalf("Chat over retained Relay: message=%+v err=%v", message, err)
 	}
 }
 

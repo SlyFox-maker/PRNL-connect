@@ -129,7 +129,7 @@ NAT.3 is completed and integrated in main at accepted checkpoint `147f161` follo
 
 ### NAT.4 — TCP Hole Punching
 
-Pinned go-libp2p v0.50.0 already provides transport-aware DCUtR TCP simultaneous-open, and the normal PRNL Host enables it unless disabled. Relay-backed peers use the existing authenticated libp2p DCUtR lifecycle; TCP Genesis candidates are already supported. PRNL custom direct Coordination planning remains QUIC-only and does not gate this separate Relay-assisted upgrade. No parallel puncher or dependency was needed. See `docs/reports/nat-4-tcp-hole-punching.md`.
+Pinned go-libp2p v0.50.0 already provides transport-aware DCUtR TCP simultaneous-open, and the normal PRNL Host enables it unless disabled. Relay-backed peers use the existing authenticated libp2p DCUtR lifecycle; TCP Genesis candidates are already supported. Local Core tests confirm a tracer-reported Relay→Direct TCP path, target identity, Control/Ping/Chat, and Relay retention after failure or direct-path closure. The existing lab cannot isolate UDP blocking between NAT peers while preserving UDP Relay traffic, so NAT↔NAT TCP DCUtR with UDP unavailable is UNSUPPORTED/NOT RUN and remains a NAT.8 Grand Challenge item. PRNL custom direct Coordination planning remains QUIC-only and does not gate this separate Relay-assisted upgrade. No parallel puncher or dependency was needed. See `docs/reports/nat-4-tcp-hole-punching.md`.
 
 ### Later Connectivity and Lab work
 
