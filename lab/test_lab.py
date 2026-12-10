@@ -28,7 +28,12 @@ from lab.models import (
     capability_matrix,
     experiment_id,
 )
-from scripts.research_harness import bootstrap_tcp_address, bootstrap_wss_address, verify_startup_config
+from scripts.research_harness import (
+    bootstrap_tcp_address,
+    bootstrap_wss_address,
+    v4_coordinator_grant_observation,
+    verify_startup_config,
+)
 
 
 class ExperimentModelTests(unittest.TestCase):
@@ -729,6 +734,57 @@ class ExperimentModelTests(unittest.TestCase):
         records[3]["status"] = "PASS"
         result = _summarize(records)
         self.assertEqual(result["coordinator_grant_flow"], "PASS")
+
+    def test_v4_timeout_summary_keeps_coordinator_and_grant_evidence_separate(self):
+        observation = {
+            "observation": "CAPTURED",
+            "result": "AUTHORIZED_AND_RECEIVED",
+            "initiator_authorized": True,
+            "initiator_authorization_failed": False,
+            "responder_grant_received": True,
+            "responder_wait_failed": False,
+            "event_kinds_only": True,
+            "peer_ids_and_event_payloads_redacted": True,
+        }
+        records = [
+            {"stage": "a-to-b.v4.coordinator-links", "status": "PASS"},
+            {"stage": "a-to-b.v4.invite", "status": "PASS", "coordinator_count": 1},
+            {"stage": "a-to-b.v4.accept", "status": "PASS"},
+            {"stage": "a-to-b.connectivity", "status": "TIMEOUT", "reason_code": "v4_connectivity_timeout",
+             "failure_facts": {"candidate_count": 2, "attempts": 5,
+                               "coordinator_grant_events": observation}},
+            {"stage": "local-v4", "status": "TIMEOUT"},
+        ]
+        result = _summarize(records)
+        self.assertEqual(result["status"], "TIMEOUT")
+        self.assertEqual(result["coordinator_enabled_scenario"], "PASS")
+        self.assertEqual(result["coordinator_grant_flow"], "AUTHORIZED_AND_RECEIVED")
+
+        records[3]["failure_facts"]["coordinator_grant_events"] = {
+            **observation,
+            "result": "NO_GRANT_EVENT_OBSERVED",
+            "initiator_authorized": False,
+            "responder_grant_received": False,
+        }
+        result = _summarize(records)
+        self.assertEqual(result["coordinator_grant_flow"], "NO_GRANT_EVENT_OBSERVED")
+        self.assertNotEqual(result["coordinator_grant_flow"], "NOT_RUN")
+
+    def test_v4_failed_session_diagnostics_do_not_infer_unobserved_grant_was_not_run(self):
+        with mock.patch("scripts.research_harness.event_kinds", side_effect=[set(), set()]):
+            result = v4_coordinator_grant_observation(object(), "inviter", "responder")
+        self.assertEqual(result["result"], "NO_GRANT_EVENT_OBSERVED")
+        self.assertFalse(result["initiator_authorized"])
+        self.assertFalse(result["responder_grant_received"])
+        self.assertTrue(result["event_kinds_only"])
+        self.assertTrue(result["peer_ids_and_event_payloads_redacted"])
+
+        with mock.patch("scripts.research_harness.event_kinds", side_effect=[
+            {"interactive-v4-coordinator-grant-authorized"},
+            {"interactive-v4-coordinator-grant-received"},
+        ]):
+            result = v4_coordinator_grant_observation(object(), "inviter", "responder")
+        self.assertEqual(result["result"], "AUTHORIZED_AND_RECEIVED")
 
     def test_v4_static_forward_fixture_remains_unsupported_before_setup(self):
         args = SimpleNamespace(invite_pinning=None, invite_protocol="v4", coordinator_relay=False,

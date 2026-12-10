@@ -532,6 +532,40 @@ def event_kinds(h: ResearchHarness, profile: str) -> set[str]:
     return {str(field(item, "kind", "")) for item in values if isinstance(item, dict)}
 
 
+def v4_coordinator_grant_observation(h: ResearchHarness, initiator: str,
+                                    responder: str) -> dict[str, Any]:
+    """Read only sanitized grant-related event kinds after a failed v4 session."""
+    try:
+        initiator_events = event_kinds(h, initiator)
+        responder_events = event_kinds(h, responder)
+    except HarnessError:
+        return {"observation": "UNAVAILABLE"}
+    authorized = "interactive-v4-coordinator-grant-authorized" in initiator_events
+    authorization_failed = "interactive-v4-coordinator-attempt-failed" in initiator_events
+    received = "interactive-v4-coordinator-grant-received" in responder_events
+    wait_failed = "interactive-v4-coordinator-wait-failed" in responder_events
+    if authorized and received:
+        result = "AUTHORIZED_AND_RECEIVED"
+    elif authorized:
+        result = "AUTHORIZED_RECEIPT_NOT_OBSERVED"
+    elif authorization_failed:
+        result = "AUTHORIZATION_ATTEMPT_FAILED"
+    elif wait_failed:
+        result = "RESPONDER_WAIT_FAILED"
+    else:
+        result = "NO_GRANT_EVENT_OBSERVED"
+    return {
+        "observation": "CAPTURED",
+        "result": result,
+        "initiator_authorized": authorized,
+        "initiator_authorization_failed": authorization_failed,
+        "responder_grant_received": received,
+        "responder_wait_failed": wait_failed,
+        "event_kinds_only": True,
+        "peer_ids_and_event_payloads_redacted": True,
+    }
+
+
 def wait_control_capability(h: ResearchHarness, profile: str, remote: str, capability: str,
                             timeout: float = 15.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
@@ -1950,8 +1984,16 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         initial = field(field(connected, "data", {}), "session", {}) or {}
         if field(initial, "id", "") != session_id:
             raise HarnessError("v4 connect did not remain bound to the local Invite", "v4_session_mismatch")
-        sa, sb, session = wait_v4_connectivity(h, a, b, aid, bid, initiator, session_id,
-                                               responder_id, timeout)
+        try:
+            sa, sb, session = wait_v4_connectivity(h, a, b, aid, bid, initiator, session_id,
+                                                   responder_id, timeout)
+        except HarnessError as exc:
+            if relay_fixture:
+                diagnostic = dict(exc.diagnostic or {})
+                diagnostic["coordinator_grant_events"] = v4_coordinator_grant_observation(
+                    h, initiator, responder)
+                raise HarnessError(str(exc), exc.code, diagnostic, exc.operation) from exc
+            raise
         if relay_fixture:
             sa, sb = wait_hole_punch_result(h, a, b)
         paths_a, paths_b = active_paths(sa, bid), active_paths(sb, aid)

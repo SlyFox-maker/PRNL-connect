@@ -295,6 +295,31 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     )
     v4_grant_record = next((item for item in reversed(records)
                             if str(item.get("stage", "")).endswith(".v4.coordinator-grant")), None)
+    failed_grant_observations = [
+        value.get("coordinator_grant_events")
+        for failure in failures
+        for value in [failure.get("failure_facts")]
+        if isinstance(value, dict) and isinstance(value.get("coordinator_grant_events"), dict)
+    ]
+    grant_event_observation = next(
+        (item for item in reversed(failed_grant_observations)
+         if item.get("observation") == "CAPTURED"),
+        None,
+    )
+    grant_event_unavailable = any(item.get("observation") == "UNAVAILABLE"
+                                  for item in failed_grant_observations)
+    if v4_grant_record:
+        v4_grant_flow = str(v4_grant_record.get("status", "UNOBSERVED"))
+    elif grant_event_observation:
+        v4_grant_flow = str(grant_event_observation.get("result", "UNOBSERVED"))
+    elif grant_event_unavailable:
+        v4_grant_flow = "UNAVAILABLE"
+    elif v4_fixture and final_status == "PASS":
+        v4_grant_flow = "NOT_RUN"
+    elif v4_fixture:
+        v4_grant_flow = "UNOBSERVED"
+    else:
+        v4_grant_flow = "NOT_APPLICABLE"
     peer_assisted_candidates = 0
     readiness = next((item for item in records if str(item.get("stage", "")).endswith(".readiness")), {})
     for item in records:
@@ -334,16 +359,14 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "failure_categories": failure_categories,
         "failure_facts": failure_facts,
         "coordinator_enabled_scenario": (
-            "PASS" if final_status == "PASS" and v4_coordinator_links and v4_coordinator_entry else
+            "PASS" if v4_coordinator_links and v4_coordinator_entry else
             "NOT_RUN_OR_INCOMPLETE" if v4_fixture else
             "PASS" if final_status == "PASS" and any(
                 item.get("stage", "").endswith(".coordinator") and item.get("status") == "PASS"
                 for item in records
             ) else "NOT_RUN_OR_INCOMPLETE"
         ),
-        "coordinator_grant_flow": (str(v4_grant_record.get("status", "NOT_RUN"))
-                                   if v4_grant_record else "NOT_APPLICABLE" if not v4_fixture
-                                   else "NOT_RUN"),
+        "coordinator_grant_flow": v4_grant_flow,
         "relay_enabled_scenario": "PASS" if final_status == "PASS" and relay_preserved else "NOT_RUN_OR_INCOMPLETE",
         "relay_preserved_after_connect": relay_preserved if auth else None,
         "dcutr_outcomes": dcutr_results,
