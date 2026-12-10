@@ -2,8 +2,8 @@
 
 **Context checkpoint date:** 2026-12-10 (America/Mexico_City)
 **Canonical branch:** `main`
-**Current production-code checkpoint:** `235e48ae091736a77d6748156c6f17803ef088c6`
-**State:** NAT.2 is integrated. NAT.3 corrective code checkpoint is `7fe1cf599dde251e7a7750be43190b9bd0415a0e` on `feature/nat-3-distributed-coordination`, also published at the matching origin ref. It fixes the confirmed v3 responder proof-state rewind and passes current-code v4 WAN Direct Genesis in both Invite directions on the authorized pair. NAT.3 is not merged. The feature is unpinned Invite v4/Accept v4 plus Coordination v2; final matrix and evidence are in [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md) and [`docs/reports/nat-3-final-integration-wan-validation.md`](docs/reports/nat-3-final-integration-wan-validation.md). Distributed coordinator failover over WAN remains unvalidated because no independent third WAN point was available. This engineering checkpoint is not a public production release.
+**Current code checkpoint:** `147f1610e6344d94096a6bf958343c80e4217ae1`
+**State:** NAT.2 and NAT.3 are integrated. NAT.3 includes the v3 responder proof-state fix and passed v4 Direct Genesis WAN checks in both Invite directions on the authorized pair. It adds unpinned Invite v4/Accept v4 and Coordination v2. Distributed coordinator failover over WAN remains unvalidated because no independent third WAN point was available. Evidence and constraints are in [`docs/nat-3-distributed-coordination-plan.md`](docs/nat-3-distributed-coordination-plan.md) and [`docs/reports/nat-3-final-integration-wan-validation.md`](docs/reports/nat-3-final-integration-wan-validation.md). This engineering checkpoint is not a public production release.
 
 This file is the compact handoff for future work. Detailed evidence remains in the linked stage reports; where a short summary and a report differ in scope or certainty, the report's explicit evidence boundary governs.
 

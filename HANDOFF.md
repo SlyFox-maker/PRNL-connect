@@ -25,9 +25,9 @@ GOMAXPROCS=1 GOMEMLIMIT=450MiB TMPDIR=/var/tmp go vet -p 1 ./...       PASS
 
 The tests ran serially under the documented resource limits. At that NAT.2 integration checkpoint, production code was unchanged and no additional WAN, SSH, Relay validation, or NAT research was run. Physical Windows runtime remains `NOT RUN`. Subsequent NAT.3 validation is documented separately below.
 
-## NAT.3 corrective validation — current feature checkpoint
+## NAT.3 — completed and integrated
 
-Current NAT.3 corrective branch is `feature/nat-3-distributed-coordination` at `7fe1cf599dde251e7a7750be43190b9bd0415a0e`, pushed to the matching origin ref. It is not merged; `main`, Freeze R2, and Data Plane refs are unchanged. The canonical UX remains `invite v4` for a real unpinned Invite and `connect <URL>` for automatic Invite/Accept dispatch, with the same consent and identity confirmation in TUI and Automation CLI/IPC. V1/v2/v3 remain supported without automatic downgrade. Coordinator grants remain single-use, volatile, session-bound and monotonic; the three-attempt cap and target proof remain mandatory.
+NAT.3 is integrated on `main` at `147f1610e6344d94096a6bf958343c80e4217ae1`. The canonical UX remains `invite v4` for a real unpinned Invite and `connect <URL>` for automatic Invite/Accept dispatch, with the same consent and identity confirmation in TUI and Automation CLI/IPC. V1/v2/v3 remain supported without automatic downgrade. Coordinator grants remain single-use, volatile, session-bound and monotonic; the three-attempt cap and target proof remain mandatory.
 
 The new real-Core/Host regression passes the case-C unavailable-first/second-coordinator failover, bounded deadline and target proof; the all-unavailable case J also terminates and cleans up. The loopback test gater is deterministic fixture control, not NAT evidence. Existing A/B/H/K/L lab results remain scoped as recorded; D and alternate-coordinator Recovery remain open, and H's live cancellation of an in-flight grant remains inconclusive. The virtual NAT backend is approximate.
 
@@ -35,7 +35,7 @@ Current-code NAT.3 v4 Direct Genesis passed both Invite directions on the author
 
 A confirmed v3 responder diagnostic-state race was fixed: a late additional authenticated transport no longer rewinds the responder after it has sent the proof response. The targeted test and targeted Race Detector passed; full Go suite, full vet, and Windows cross-build also passed on 7fe. Freeze R2 remains unchanged and retains its legacy state behavior. Binary hashes, RTTs, sanitized results, and scope limits are in [`docs/reports/nat-3-final-integration-wan-validation.md`](docs/reports/nat-3-final-integration-wan-validation.md).
 
-Targeted Node and Race tests, full Go suite, full vet, and Linux/Windows cross-builds passed on the corrected checkpoint. Physical Windows runtime is `NOT RUN`. The task-owned Cores were stopped; no user processes or profiles were changed. NAT.3 is not merged; `main`, Freeze R2, and Data Plane refs are unchanged. NAT.4 is not started.
+Targeted Node and Race tests, full Go suite, full vet, and Linux/Windows cross-builds passed on the corrected code checkpoint. Physical Windows runtime is `NOT RUN`. NAT.3 is integrated; Freeze R2 and Data Plane refs are unchanged. NAT.4 is not started.
 
 NAT.8.2 must include the transferred NAT.2 mixed-version failure, legacy Freeze R2 responder-state race, unsuccessful NAT.3 mixed-version directions (without more runs unless separately authorized), an independent WAN coordinator for v4, alternate-coordinator Recovery, in-flight grant-cancellation evidence, approximate NAT caveats, and the one-off failed-v4 process-exit anomaly. See [`docs/roadmap.md`](docs/roadmap.md), [`docs/nat-2-wan-incident.md`](docs/nat-2-wan-incident.md), and the NAT.3 final validation report.
 
