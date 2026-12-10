@@ -64,7 +64,9 @@ All checks ran sequentially with persistent Go caches, `GOMAXPROCS=1`, `GOMEMLIM
 - Both standard build metadata reports `vcs.revision=3cec88b816ea2c46872331691fb4a6d5dada7128`, `vcs.modified=true`. They were built from this reviewed dirty feature worktree, not from an immutable final commit.
 - Physical Windows runtime: **NOT RUN**.
 
-## WAN status and limits
+## Initial WAN status and limits (superseded)
+
+The following was accurate before the NAT.5.1 checkpoint was authorized for a Git-native WAN run. See the follow-up validation section at the end of this report for the current result.
 
 Public WAN WSS validation is **NOT RUN**. No authorized public WSS Relay hostname, publicly trusted certificate fixture, or separately reachable WSS endpoint was supplied for this stage. No WAN, SSH, external STUN, or external probe was run. The public-certificate path, actual managed-network egress behavior, Windows native TLS/socket behavior, and field relay capacity remain unverified.
 
@@ -124,14 +126,42 @@ Final local major-checkpoint validation on the current source tree:
 
 The local and cross-build binaries report `vcs.revision=e1fee42713d4734ac133eb9a4a774ada748e` and `vcs.modified=true`; they include the tested working tree and are temporary validation outputs, not committed or published artifacts. The lab binary was rebuilt after the shared-listener fix. An initial full-suite run found stale expectations for the WSS default addresses, and a later run found the option count assertion after enabling TCP sharing; both were updated. The final full suite and other listed checks pass.
 
-### Remaining gates
+### Remaining gates before the authorized WAN follow-up
 
-- WAN validation is **NOT RUN** for this implementation checkpoint. These source changes have not been authorized for publication to the feature branch, so the Git-native remote build workflow cannot build this exact tree on Pornaul. The earlier `e1fee427...` remote build would test the old implementation and is not evidence for NAT.5.1.
-- A shared TCP/WSS listener omission was reproduced and fixed as `PRNL-REG-NAT5-WSS-LISTENER-001`. Its targeted production-path regression and post-fix isolated WSS Relay run pass.
+- The shared TCP/WSS listener omission was reproduced and fixed as `PRNL-REG-NAT5-WSS-LISTENER-001`. Its targeted production-path regression and post-fix isolated WSS Relay run pass.
 - Physical Windows runtime is **NOT RUN**. Windows native networking, clock behavior and ACL-specific operation remain unverified.
 - Autonomous trust does not solve reachability. Without an existing reachable entry point/Relay candidate, WSS cannot bootstrap itself. Some networks block outbound TCP/WebSocket paths. Rotation is applied on a later TLS handshake; already-established connections are not re-authenticated by rotation.
-- No public-WAN conclusion, measured performance claim, or real-router NAT equivalence is inferred.
+- The old paragraph's pre-authorization statement that WAN had not run is superseded by the results below. NAT.5 remains **IMPLEMENTED / PARTIALLY VALIDATED** because WSS Relay WAN and native Windows runtime remain unverified. Merge and NAT.6 are not included.
 
-All local NAT.5.1 gates listed above pass. NAT.5 remains **IMPLEMENTED / PARTIALLY VALIDATED** pending an authorized Git-native WAN run of this exact checkpoint; physical Windows runtime also remains untested. Merge and NAT.6 are not included.
+Graphify was rebuilt after the NAT.5.1 implementation. The follow-up documentation update is refreshed below.
 
-Graphify was rebuilt after the NAT.5.1 implementation and documentation changes; final freshness is **CURRENT**.
+## NAT.5.1 WAN validation and automatic WSS selection
+
+**Checkpoint and artifacts.** The run used published source checkpoint `9cea5886c54a192e4b5c253a51b38062a539fe27`. The local standard Linux binary SHA-256 was `72d36abc89c2728bc7ae98a5b50a18872089fbdf2ed73acc7b0f6d82ef061016`; the Pornaul Ubuntu native binary SHA-256 was `ff9d17c04b147ca3a85d64ad574851e55261c7d87b88e754264a3ecc27cff9a2`. Both report `vcs.revision=9cea5886c54a192e4b5c253a51b38062a539fe27` and `vcs.modified=false`. Only task-owned short profiles were used. No third node, public hostname, external CA, additional service, or manual certificate was introduced.
+
+### WAN result matrix
+
+| Check | Result | Evidence |
+|---|---|---|
+| Invite v4, Arch inviter → Ubuntu responder | **PASS** | Fresh task profiles; signed target identity matched consent; inviter reached authenticated session state and responder sent the proof response; target path Direct QUIC IPv4, Relay count 0; Control, Ping and Chat passed in both directions. |
+| Invite v4, Ubuntu inviter → Arch responder | **PASS** | Independent fresh profiles; same target-authentication and proof checks; Direct QUIC IPv4, Relay count 0; Control, Ping and Chat passed in both directions. |
+| Recovery after controlled disconnect, Arch invite orientation | **PASS** | Reconnected to the target over Direct QUIC with Relay count 0. |
+| Recovery after controlled disconnect, Ubuntu invite orientation | **PASS for connection recovery; session status changed** | The target connection returned over Direct QUIC. The Arch responder then reported “waiting for fresh candidates” after its network monitor advanced generation on an interface-removed event. No connectivity failure remained; no regression was inferred from this generation invalidation. |
+| Forced WSS transport, Arch → Ubuntu | **PASS** | A single task-owned Core dialed the Ubuntu Core's own advertised, Peer-ID-bound WSS listener. The authenticated connection was Direct WSS, Relay count 0, with TLS identity verification followed by libp2p `/noise` authentication; the remote status independently showed the inbound WSS connection to the expected peer. TCP, TLS, WebSocket upgrade and libp2p authentication therefore completed. This was a transport-only dial, not an Invite session or WSS Relay. |
+| Forced WSS transport, Ubuntu → Arch | **INCONCLUSIVE at route layer** | One bounded attempt used the Arch Core's literal public IPv6 WSS hint, marked `unconfirmed`. The Ubuntu host returned `connect: network is unreachable`; the TCP handshake was not reached, so TLS and WebSocket upgrade were not attempted. No SYN/packet capture was taken for this direction. This does not establish NAT filtering or a WSS implementation defect. No confirmed, current, direct Arch WSS endpoint was available in the status snapshot. |
+
+The first Invite v4 run was invalidated before proof by a local network-generation change because the Invite was created before network readiness. It was excluded from the connectivity result. A second clean-profile run passed Arch→Ubuntu; an independent third run passed Ubuntu→Arch. The invalidated setup was not counted as a NAT failure. Ping observations were single samples and are not performance estimates.
+
+The WSS client profile had port mapping, Relay and external STUN disabled to isolate the transport. The Ubuntu listener used the standard WSS-enabled Core without user-provided certificate or key files. The endpoint was conveyed to the forced transport test as a bootstrap hint; therefore this proves direct WSS transport authentication, not automatic candidate discovery or automatic transport choice. The reverse attempt's unconfirmed IPv6 endpoint lacked a route from Ubuntu. All task-owned Cores exited cleanly (status 0); logs had no panic/fatal output, and the remote OOM kill counter remained zero.
+
+### What automatic WSS selection currently does
+
+| Mechanism | Current behavior | Validation status |
+|---|---|---|
+| Transport registration and TLS trust | The standard Host registers the pinned libp2p WebSocket transport with the peer-specific verifier and retains TCP, QUIC, WebTransport and WebRTC. No DNS, public CA or manual certificate is needed in autonomous identity mode. | WAN Direct WSS pass Arch→Ubuntu; existing negative identity and certificate tests pass. |
+| Endpoint acquisition from an authenticated peer | Control/Identify listen addresses include WSS; the Registry and bounded discovery admission accept a WSS multiaddress as TCP-backed, while the WSS SNI must bind to the expected peer before dialing. | Source-verified. Not separately isolated as a WAN auto-discovery experiment in this run. |
+| Recovery of a known peer | Recovery can retain a current/previously authenticated WSS address and submit it to the existing libp2p dial scheduler under the existing address policy. The normal scheduler can choose among supplied addresses; no WSS-only Recovery worker was added. | Source-verified; not separately tested over WAN in this run. |
+| Invite v4 coordinator underlay | An Invite requests bounded entries only from already connected peers that opted into Coordination v2. The signed coordinator entry can carry a current public WSS listener candidate. The v4 flow automatically dials signed coordinator candidates and can use WSS to reach the coordinator before existing Coordination/Relay v2. The target still must authenticate and complete session proof; its path remains Relay when relayed. | Previously recorded isolated v4 WSS-underlay runs passed in both orientations with direct target TCP/UDP blocked. The two current WAN Invite sessions had zero coordinator entries, so automatic WSS coordinator selection was not exercised over WAN. |
+| Cold Direct WSS target Genesis / v4 WSS target fallback | Secure WSS is deliberately not serialized as a direct target candidate: `inviteTransport` returns no target-candidate type for it. Thus the successful forced Direct WSS dial does not mean `invite v4` automatically selects WSS to the invitee. | Not implemented in NAT.5.1; defer explicit typed target candidates, ranking and fallback policy to NAT.7 Unified Genesis. |
+
+The core can automatically use WSS in the already-designed coordinator/Relay and known-peer Recovery contexts when a valid WSS endpoint has been supplied by those existing mechanisms. It does not independently discover a globally reachable WSS service, and WSS does not create a route through NAT. The WAN test confirms TLS trust and direct endpoint use in one direction only; it does not validate WSS Relay end-to-end over WAN, general NAT reachability, or automatic target-transport fallback. No Go tests, builds, lab experiments, or QUIC-only checks were rerun for this report-only follow-up. Graphify freshness is updated after this documentation change.
