@@ -2,7 +2,11 @@
 
 ## Working state — NAT.4 TCP Hole Punching
 
-This worktree is `feature/nat-4-tcp-hole-punching`, based on `e39f8ce8e96484001202f8141875718e779ca7ae`. Pinned libp2p DCUtR supports TCP simultaneous open and is enabled in the normal Core. The local Core fixture confirms tracer-reported Relay→Direct TCP, authenticated target identity, Control/Ping/Chat, and retained Relay after direct-path closure or DCUtR failure. The requested UDP-unavailable NAT↔NAT fixture is unsupported by the current lab: UDP blocking is namespace-wide and would also disable Relay transport. This NAT experiment is NOT RUN and is carried into the NAT.8 Grand Challenge. Details: `docs/reports/nat-4-tcp-hole-punching.md`. No WAN or full suite was run. Merge requires approval; NAT.5 is not started.
+This worktree is `feature/nat-4-tcp-hole-punching`, based on `deceaa46045a0f56fbdb75b655870daf2cd36220`; a local follow-up checkpoint is being prepared. The selective target-pair UDP guard and packet capture are implemented. The first v4 run with a QUIC coordinator entry had no TCP candidate and timed out in both directions. A targeted A→B v4 run using the coordinator's TCP entry obtained a TCP candidate and passed authenticated Relay, coordinator grant, session proof, Control, Ping, Chat and cleanup. DCUtR failed: peer SYNs were seen at both NAT egresses, but no SYN-ACK or Direct TCP connection formed; Relay remained. Kernel NAPT is approximate. Corrected v4 B→A is not run.
+
+The standard authorized SSH account was verified. The persistent remote research repository does not contain the current NAT.4 checkpoint and no SHA-keyed binary exists for it; `origin` does not advertise the feature branch. WAN v4 is therefore NOT RUN until the branch becomes fetchable for the approved Git-native build. Publishing that branch requires user approval. Do not substitute an unrelated remote SHA or transfer binaries. No user process/profile or server policy was changed.
+
+Targeted lab unit tests pass (47). The NAT↔NAT v4 lab evidence and known limits are in `docs/reports/nat-4-tcp-hole-punching.md`. Next: only after branch-publication approval, fetch the exact local follow-up checkpoint in the persistent remote repository, build/reuse its SHA-keyed standard binary, then run the scoped WAN v4 checks. If no independent Relay endpoint can be formed from the two authorized devices, classify that DCUtR WAN item NOT RUN. No mixed-version matrix, global firewall/routes, merge or NAT.5.
 
 ## Stable project and evidence
 

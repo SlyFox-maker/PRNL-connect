@@ -26,6 +26,25 @@ python3 -B -m lab.cli run \
 
 This is still a rootless, isolated IX experiment. The runner uses the standard CLI/IPC flow; the local lab observer and coordinator are task-owned. A reported coordinator grant `PASS` requires the authenticated authorization and the responder's redeemed grant receipt events. Candidate entry presence alone is not counted as grant use.
 
+## NAT.4 selective UDP guard and v4 TCP Relay diagnostics
+
+`udp-unavailable` installs bounded nftables rules on the outer NATs that drop UDP only between the two target peers. Coordinator/Relay and local observer traffic use separate addresses and remain allowed. The topology check sends an explicit canary each way and verifies both drop counters and routes. Core runs require `--capture-packets`; capture summaries expose packet flags and pair-specific counts without retaining raw addresses or packet payloads. The NAT behavior is Linux conntrack NAPT **APPROXIMATED**, not an exact mapping/filtering model.
+
+For the v4 TCP Relay scenario, the harness supplies the coordinator's task-local TCP listener as the entry address. This allows the existing authenticated endpoint-observation mechanism to expose a current TCP candidate in the signed Invite and Accept. The coordinator still has QUIC available for other lab cases; the selected v4 entry and participant-to-coordinator path are TCP. The run uses the production Automation CLI/IPC `invite v4` and `connect <URL>` flow.
+
+Example, requiring the ignored `lab/artifacts/pornaul-lab` binary:
+
+```sh
+python3 -B -m lab.cli run \
+  --topology udp-unavailable --coordinator-relay --capture-packets \
+  --invite-protocol v4 --direction a-to-b \
+  --binary lab/artifacts/pornaul-lab \
+  --commit <40-character-checkpoint-sha> --seed 20261210 \
+  --results /var/tmp/prnl-lab-results/udp-unavailable-v4.jsonl
+```
+
+The runner separately reports the v4 authenticated Relay/application result and whether TCP DCUtR is proven by both the tracer and packet evidence. Pure TCP SYN packets without a tracer-confirmed direct connection do not count as a hole punch. On 2026-12-10, v4 A→B authenticated over TCP Relay with session proof, Control/Ping/Chat, coordinator grant and Relay preservation. The tracer reported `dcutr_failed`; pure peer SYNs were observed at both NAT egresses, but no peer SYN-ACK or Direct TCP path formed. The packet NAT model remains approximate. v4 B→A with the corrected TCP entry is `NOT_RUN`; WAN v4 is also `NOT_RUN` pending a fetchable approved branch ref. Details and exact classification are in [`docs/reports/nat-4-tcp-hole-punching.md`](../docs/reports/nat-4-tcp-hole-punching.md).
+
 ## NAT.2.5 integrated validation
 
 The lab build emits a bounded per-Core JSONL trace only when the isolated harness supplies a private trace path. Records use peer and endpoint aliases; raw Peer IDs, multiaddrs, free-form errors, tokens, and user traffic are omitted. The trace distinguishes PRNL candidate evaluation and Host.Connect input requests from the authenticated endpoint actually observed. The pinned libp2p metrics hook provides completed address-dial failures and aggregate dial-worker completion, but no per-address start callback, no exact address execution order, and no Peer ID on a failed-address callback. Do not interpret the request's input list as actual dial order.
@@ -169,8 +188,8 @@ The backend requires Linux, Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, a
 
 [Patchbay's NAT guide](https://github.com/n0-computer/patchbay/blob/main/docs/guide/nat-and-firewalls.md) and [hole-punching reference](https://github.com/n0-computer/patchbay/blob/main/docs/reference/holepunching.md) use network namespaces and nftables to test kernel packet paths and describe which custom combinations the backend can express. PRNL LAB's current masquerade+conntrack fixture is much narrower; it does not claim Patchbay's configurable behavior. No Patchbay code or dependency was added.
 
-The current namespace-wide UDP block cannot validate TCP DCUtR between two NAT peers through a UDP Relay: it also blocks the peers' UDP Relay paths. NAT↔NAT TCP DCUtR with selective target-path UDP blocking remains NOT RUN for NAT.4 and is carried to the NAT.8 Grand Challenge. The local Core DCUtR TCP fixture proves the protocol path and Relay preservation only; it is not a NAT traversal result.
+The `udp-unavailable` guard can preserve a Relay path while blocking UDP between target peers, but the current Core experiment did not complete TCP DCUtR. This remains a real NAT-traversal failure/limitation in the approximate kernel fixture, not evidence that the public Internet or all NATs behave the same way. Preserve the tracer failure, SYN-only packet evidence, and Relay fallback for later diagnosis; do not label it a successful TCP hole punch.
 
 ## Boundaries
 
-The intended experiments used no WAN, SSH, external STUN, gateway probe, scan, or host-facing path. The six exploratory R2 External STUN attempts from LAB.3.1 remain disclosed in [that report](../docs/lab-3-1-advanced-nat-lab.md). During LAB.3.2, a regression command accidentally launched the standard binary briefly outside the isolated namespace. It did not issue `stun external`; it was stopped, but generic Core network activity cannot be ruled out. That invocation created repository-local default identity/lock/registry files, which were preserved and not read or removed. Full details are in the [LAB.3.2 report](../docs/lab-3-2-core-integration.md). NAT.2.5 added only bounded lab tracing and an Interactive direct-dial cancellation correction; lab interfaces remain compile-tagged. No Data Plane work, NAT.3, or LAB.4–LAB.7 implementation is authorized by this checkpoint.
+LAB.1–LAB.3 experiments used no WAN, SSH, external STUN, gateway probe, scan, or host-facing path. The six exploratory R2 External STUN attempts from LAB.3.1 remain disclosed in [that report](../docs/lab-3-1-advanced-nat-lab.md). During LAB.3.2, a regression command accidentally launched the standard binary briefly outside the isolated namespace. It did not issue `stun external`; it was stopped, but generic Core network activity cannot be ruled out. That invocation created repository-local default identity/lock/registry files, which were preserved and not read or removed. Full details are in the [LAB.3.2 report](../docs/lab-3-2-core-integration.md). NAT.2.5 added only bounded lab tracing and an Interactive direct-dial cancellation correction; lab interfaces remain compile-tagged. NAT.4's separately authorized WAN status is documented in its report.

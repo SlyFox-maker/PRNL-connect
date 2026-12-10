@@ -5,6 +5,7 @@ import os
 import signal
 import json
 import struct
+import sys
 import tempfile
 from types import SimpleNamespace
 from pathlib import Path
@@ -26,9 +27,27 @@ from lab.models import (
     capability_matrix,
     experiment_id,
 )
+from scripts.research_harness import bootstrap_tcp_address
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_v4_tcp_relay_fixture_selects_only_task_local_tcp_entry(self):
+        address = bootstrap_tcp_address({
+            "listeningaddresses": [
+                "/ip4/8.8.8.10/udp/49000/quic-v1",
+                "/ip4/8.8.8.10/tcp/41000",
+            ]
+        }, "expected-peer")
+        self.assertEqual(address, "/ip4/8.8.8.10/tcp/41000/p2p/expected-peer")
+
+    def test_udp_unavailable_core_run_requires_packet_capture(self):
+        argv = ["lab.cli", "run", "--topology", "udp-unavailable", "--binary", "/tmp/lab",
+                "--commit", "deceaa46045a0f56fbdb75b655870daf2cd36220", "--results", "/tmp/results",
+                "--coordinator-relay"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
+            lab_cli.main()
+        self.assertEqual(result.exception.code, 2)
+
     def test_resource_budget_allows_sub_gib_memory_with_swap_and_low_pressure(self):
         allowed, reason = lab_cli.resource_budget_allowed({
             "task_temp_free_bytes": 8 * 1024**3,
@@ -237,6 +256,33 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["distinct_wan_udp_source_ports"], 1)
         self.assertNotIn("8.8.8.21", repr(result))
 
+    def test_packet_capture_distinguishes_peer_tcp_simultaneous_open_from_syn_ack(self):
+        ethernet = (b"\x00" * 12) + b"\x08\x00"
+
+        def tcp_packet(source, destination, flags):
+            ip_header = bytearray(20)
+            ip_header[0] = 0x45
+            ip_header[2:4] = (40).to_bytes(2, "big")
+            ip_header[8] = 64
+            ip_header[9] = 6
+            ip_header[12:16] = bytes(source)
+            ip_header[16:20] = bytes(destination)
+            tcp = struct.pack("!HHIIHHHH", 51000, 52000, 0, 0, (5 << 12) | flags, 8192, 0, 0)
+            return ethernet + bytes(ip_header) + tcp
+
+        packets = (tcp_packet((8, 8, 8, 21), (8, 8, 8, 22), 0x02)
+                   + tcp_packet((8, 8, 8, 22), (8, 8, 8, 21), 0x12))
+        header = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
+        records = b"".join(struct.pack("<IIII", 0, index, 54, 54) + packets[index * 54:(index + 1) * 54]
+                            for index in range(2))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tcp.pcap"
+            path.write_bytes(header + records)
+            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0", {"8.8.8.21"}, {"8.8.8.22"})
+        self.assertEqual(result["tcp_peer_syn_outbound_packets"], 1)
+        self.assertEqual(result["tcp_peer_syn_ack_inbound_packets"], 1)
+        self.assertNotIn("8.8.8.22", repr(result))
+
     def test_conntrack_summary_reports_mapping_and_reply_state_without_tuples(self):
         snapshot = "\n".join((
             "ipv4 2 udp 17 29 src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=3478 "
@@ -252,6 +298,87 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["distinct_udp_external_mapping_ports"], 2)
         self.assertEqual(result["local_sockets_with_multiple_external_ports"], 1)
         self.assertNotIn("10.64.1.2", repr(result))
+
+    def test_conntrack_summary_reports_tcp_mapping_and_listener_port_reuse_without_tuples(self):
+        snapshot = "\n".join((
+            "ipv4 2 tcp 6 29 SYN_SENT src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=52000 "
+            "src=8.8.8.22 dst=8.8.8.21 sport=52000 dport=51000 [UNREPLIED]",
+            "ipv4 2 tcp 6 29 ESTABLISHED src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=52000 "
+            "src=8.8.8.22 dst=8.8.8.21 sport=52000 dport=51000 [ASSURED]",
+        ))
+        result = _summarize_conntrack(snapshot)
+        self.assertEqual(result["tcp_entries"], 2)
+        self.assertEqual(result["tcp_unreplied_entries"], 1)
+        self.assertEqual(result["tcp_assured_entries"], 1)
+        self.assertEqual(result["distinct_tcp_local_sockets"], 1)
+        self.assertEqual(result["distinct_tcp_remote_tuples"], 1)
+        self.assertEqual(result["tcp_entries_with_source_port_preserved"], 2)
+        self.assertNotIn("10.64.1.2", repr(result))
+
+    def test_selective_udp_guard_only_targets_peer_pair_and_exempts_stun(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+
+        def fake_ns(router, args, *, input_text=None, timeout=5.0):
+            if args[:3] == ["nft", "-f", "-"]:
+                return ""
+            peer = "8.8.8.22" if router == "r10" else "8.8.8.21"
+            return (f' iifname "lan0" oifname "wan0" ip daddr {peer} udp dport != 3478 counter packets 0 bytes 0 drop\n'
+                    f' iifname "wan0" oifname "lan0" ip saddr {peer} udp sport != 3478 counter packets 0 bytes 0 drop\n')
+
+        with mock.patch.object(lab, "_ns", side_effect=fake_ns) as command:
+            result = lab.install_peer_udp_guard()
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["stun_udp_3478_exempt"])
+        self.assertTrue(result["coordinator_relay_exempt_by_peer_address"])
+        installed = [call.kwargs["input_text"] for call in command.call_args_list
+                     if call.kwargs.get("input_text")]
+        self.assertEqual(len(installed), 2)
+        self.assertIn("ip daddr 8.8.8.22 udp dport != 3478", installed[0])
+        self.assertIn("ip saddr 8.8.8.22 udp sport != 3478", installed[0])
+        self.assertIn("ip daddr 8.8.8.21 udp dport != 3478", installed[1])
+
+    def test_selective_udp_guard_requires_both_nat_sides_and_canary_counters(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+        values = iter((
+            {"outbound_drops": 0, "inbound_drops": 0}, {"outbound_drops": 1, "inbound_drops": 0},
+            {"outbound_drops": 0, "inbound_drops": 0}, {"outbound_drops": 1, "inbound_drops": 0},
+        ))
+        with mock.patch.object(lab, "_peer_udp_guard_rules", side_effect=lambda *_: next(values)), \
+             mock.patch.object(lab, "_ns", return_value="") as namespace_call:
+            result = lab.probe_peer_udp_guard({"rule_pairs": 2})
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["outbound_peer_udp_canary_dropped_each_direction"])
+        self.assertEqual(namespace_call.call_count, 2)
+
+    def test_udp_unavailable_topology_builds_guard_before_reporting_core_ready(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.delay_ms = 0
+        lab.loss_percent = 0.0
+        lab.seed = 7
+        lab.endpoint_public_ips = {}
+        lab.nat_routers = {}
+
+        def add_nat(endpoint, *, side_index, layers=1, static_port_forward=False):
+            lab.endpoint_public_ips[endpoint] = f"8.8.8.{20 + side_index}"
+            lab.nat_routers[endpoint] = [f"r{side_index}0"]
+            return 1
+
+        with mock.patch.object(lab, "add_nat_side", side_effect=add_nat), \
+             mock.patch.object(lab, "add_public_device"), \
+             mock.patch.object(lab, "ensure_peer_observers"), \
+             mock.patch.object(lab, "install_peer_udp_guard", return_value={"status": "PASS"}) as install, \
+             mock.patch.object(lab, "probe_peer_udp_guard", return_value={"status": "PASS"}) as probe, \
+             mock.patch.object(lab, "apply_link_conditions"), \
+             mock.patch.object(lab, "assert_isolated_fabric"):
+            result = lab.build_topology("udp-unavailable")
+        install.assert_called_once_with()
+        probe.assert_called_once_with({"status": "PASS"})
+        self.assertEqual(result["peer_udp_guard"]["status"], "PASS")
+        self.assertEqual(result["nat_layers"], [1, 1])
 
     def test_harness_cancellation_signals_owned_process_and_reraises(self):
         process = mock.Mock()
@@ -552,7 +679,7 @@ class ExperimentModelTests(unittest.TestCase):
         ])
 
     def test_heterogeneous_nat_topology_check_probes_isolated_gateway_not_unmapped_peer(self):
-        for name in ("nat-nat-single-double", "nat-nat-double-single"):
+        for name in ("nat-nat-single-double", "nat-nat-double-single", "udp-unavailable"):
             with self.subTest(name=name):
                 self.assertEqual(_topology_probe_target(name), ("peer-a", "8.8.8.1"))
 
@@ -584,6 +711,20 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(TOPOLOGIES["no-route"].core_attempt, "TIMEOUT")
         self.assertIn("isolated observer", capability_matrix()["core_nat_scope"])
 
+    def test_udp_unavailable_v4_relay_is_verified_but_tcp_hole_punch_remains_failed(self):
+        topology = TOPOLOGIES["udp-unavailable"]
+        self.assertEqual(topology.topology_setup, SUPPORTED)
+        self.assertEqual(topology.packet_model, APPROXIMATED)
+        self.assertEqual(topology.core_experiment, "PASS")
+        self.assertEqual(topology.core_attempt, "FAIL")
+        self.assertEqual(topology.nat_layers_a, 1)
+        self.assertEqual(topology.nat_layers_b, 1)
+        extreme = capability_matrix()["complexity_levels"]["Extreme"]["scenarios"]
+        result = next(item for item in extreme if item["topology"] == "udp-unavailable")
+        self.assertEqual(result["status"], "INCONCLUSIVE")
+        self.assertEqual(result["relay_application_path"], "PASS")
+        self.assertEqual(result["dcutr_tcp_upgrade"], "FAIL")
+
     def test_experiment_id_rejects_unknown_topology_and_out_of_range_seed(self):
         with self.assertRaises(ValueError):
             experiment_id("not-a-topology", 1)
@@ -599,6 +740,18 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("/ip4/198.18.0.10/tcp/0", result)
         self.assertIn("/ip4/198.18.0.10/udp/0/quic-v1", result)
         self.assertIsNone(namespace_command(arguments, "pair-a", {"pair-a": os.getpid()}))
+
+    def test_namespace_launcher_accepts_one_tcp_listener_for_isolated_tcp_only_core(self):
+        arguments = ["/tmp/pornaul", "daemon", "start", "-profile", "pair-a",
+                     "-listen", "/ip4/0.0.0.0/tcp/0"]
+        mapping = {"pair-a": {"pid": os.getpid(), "listen_ip": "198.18.0.10"}}
+        result = namespace_command(arguments, "pair-a", mapping)
+        self.assertIsNotNone(result)
+        self.assertIn("/ip4/198.18.0.10/tcp/0", result)
+        self.assertIsNone(namespace_command(
+            ["/tmp/pornaul", "daemon", "start", "-profile", "pair-a",
+             "-listen", "/ip4/0.0.0.0/tcp/0", "-listen", "/ip4/127.0.0.1/tcp/0"],
+            "pair-a", mapping))
 
     def test_namespace_launcher_allows_only_manual_local_stun_for_lab_binary(self):
         arguments = ["/lab/artifacts/pornaul-lab", "daemon", "start", "-profile", "pair-a",

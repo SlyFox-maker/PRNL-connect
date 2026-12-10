@@ -559,7 +559,7 @@ class ResearchHarness:
     def __init__(self, executable: Path, config_root: Path, results: Path, *,
                  create_config: bool = True, payload_root: Path | None = None,
                  core_launcher: Path | None = None, core_mode: str = "local",
-                 run_id: str | None = None) -> None:
+                 run_id: str | None = None, tcp_only: bool = False) -> None:
         self.executable = executable.resolve()
         self.config_root = config_root.resolve()
         if create_config:
@@ -583,6 +583,8 @@ class ResearchHarness:
         self.run_id = run_id or hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode()).hexdigest()[:12]
         self.core_launcher = core_launcher.resolve() if core_launcher else None
         self.core_mode = core_mode
+        self.tcp_only = tcp_only
+        self.required_transports = ("tcp",) if tcp_only else ("tcp", "quic")
         self.lab_namespace_map = load_lab_namespace_map(self.env) if core_mode == "lab" else {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.logs: list[Any] = []
@@ -736,7 +738,9 @@ class ResearchHarness:
                        "-external-stun-mode", "disabled"]
         elif mode == "lab":
             quic_port = LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener else 0
-            listen = ["/ip4/0.0.0.0/tcp/0", f"/ip4/0.0.0.0/udp/{quic_port}/quic-v1"]
+            listen = ["/ip4/0.0.0.0/tcp/0"]
+            if not self.tcp_only:
+                listen.append(f"/ip4/0.0.0.0/udp/{quic_port}/quic-v1")
             external_mode = "manual" if self.lab_observer(profile) is not None else "disabled"
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", external_mode]
@@ -958,6 +962,20 @@ def bootstrap_quic_address(snapshot: dict[str, Any], expected_peer: str) -> str:
     raise HarnessError("coordinator has no isolated QUIC listener for the bootstrap hint", "coordinator_listener_missing")
 
 
+def bootstrap_tcp_address(snapshot: dict[str, Any], expected_peer: str) -> str:
+    """Return only the task-local TCP listener used to observe TCP NAT mappings."""
+    for raw in field(snapshot, "listeningaddresses", []) or []:
+        address = str(raw)
+        if "/tcp/" not in address or "/udp/" in address:
+            continue
+        if "/p2p/" not in address:
+            address += "/p2p/" + expected_peer
+        if address.endswith("/p2p/" + expected_peer):
+            return address
+    raise HarnessError("coordinator has no isolated TCP listener for the bootstrap hint",
+                       "coordinator_listener_missing")
+
+
 def relay_reservation_count(snapshot: dict[str, Any]) -> int:
     relay = field(snapshot, "relay", {}) or {}
     values = field(relay, "usedrelays", []) or []
@@ -1171,6 +1189,9 @@ def wait_v3_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                          session_profile: str, session_id: str,
                          timeout: float = 45.0) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     deadline = time.monotonic() + timeout
+    sa: dict[str, Any] = {}
+    sb: dict[str, Any] = {}
+    session: dict[str, Any] = {}
     while time.monotonic() < deadline:
         sa = field(h.cli(a, ["status"], timeout=4), "data", {})
         sb = field(h.cli(b, ["status"], timeout=4), "data", {})
@@ -1199,8 +1220,34 @@ def wait_v3_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                 and field(session, "remote_candidate_age", "") == "unknown"):
             return sa, sb, session
         time.sleep(V3_IPC_POLL_INTERVAL_SECONDS)
+    core_session = field(session, "session", {}) or {}
+    state = str(field(session, "session_state", "unknown"))
+    if state not in {"unreachable", "proof failed", "connectivity budget exhausted", "checking connectivity",
+                     "waiting for peer", "accepted"}:
+        state = "unknown"
+    failure_stage = str(field(core_session, "failure_stage", ""))
+    if failure_stage not in {"candidate_freshness", "direct_upgrade", "post_connect_validation",
+                             "connectivity_check", "session"}:
+        failure_stage = "unknown"
+    last_error = str(field(core_session, "last_error", ""))
+    paths_a = active_paths(sa, bid)
+    paths_b = active_paths(sb, aid)
+    diagnostic = {
+        "session_state": state,
+        "failure_stage": failure_stage,
+        "candidate_count": max(0, min(32, int(field(core_session, "candidate_count", 0) or 0))),
+        "attempts": max(0, min(32, int(field(core_session, "attempts", 0) or 0))),
+        "transport_authenticated": bool(field(session, "transport_authenticated", False)),
+        "proof_state": str(field(session, "proof_state", "unknown"))[:32],
+        "session_outcome": str(field(session, "session_outcome", "unknown"))[:32],
+        "target_connected_a": is_connected(sa, bid),
+        "target_connected_b": is_connected(sb, aid),
+        "target_paths_a": paths_a[:4],
+        "target_paths_b": paths_b[:4],
+        "last_error": safe_error("unknown", last_error) if last_error else None,
+    }
     raise HarnessError("authenticated v3 transport, Control synchronization, and proof did not complete within the bound",
-                       "v3_connectivity_timeout")
+                       "v3_connectivity_timeout", diagnostic)
 
 
 def expected_v3_outcome_count(*, three_core_relay: bool, requested_direction: str) -> int:
@@ -1395,10 +1442,12 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         external_b = "manual" if h.lab_observer(b) is not None else "disabled"
         config_a = verify_startup_config(
             sa, external_a, relay_mode="disabled", hole_punch_enabled=relay_fixture,
-            expected_quic_port=(LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener_side == "a" else None))
+            expected_quic_port=(LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener_side == "a" else None),
+            required_transports=h.required_transports)
         config_b = verify_startup_config(
             sb, external_b, relay_mode="disabled", hole_punch_enabled=relay_fixture,
-            expected_quic_port=(LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener_side == "b" else None))
+            expected_quic_port=(LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener_side == "b" else None),
+            required_transports=h.required_transports)
         aid, bid = peer_id(sa), peer_id(sb)
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary v3 profiles did not create independent identities", "identity_check_failed")
@@ -1411,6 +1460,7 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
                requested_initiator_side=initiator_side.upper(),
                peer_id_order="A_LT_B" if aid < bid else "B_LT_A",
                core_start_order=core_start_order, invite_pinning="pinned" if invite_is_pinned else "unpinned",
+               required_transports=list(h.required_transports),
                static_port_forward_side=fixed_quic_listener_side.upper() or "NONE",
                coordinator="local-public-relay" if relay_fixture else "none")
         relay_before = {a: 0, b: 0}
@@ -1506,7 +1556,11 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
         connectivity_duration_ms = max(0, round((time.monotonic() - connectivity_started) * 1000))
         if relay_fixture:
             sa, sb = wait_hole_punch_result(h, a, b)
-        path_a, path_b = active_path(sa, bid), active_path(sb, aid)
+        paths_a, paths_b = active_paths(sa, bid), active_paths(sb, aid)
+        path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"),
+                      paths_a[0] if paths_a else active_path(sa, bid))
+        path_b = next((path for path in paths_b if path["connection_type"].casefold() == "direct"),
+                      paths_b[0] if paths_b else active_path(sb, aid))
         actual_dialer = infer_connection_dialer(path_a, path_b)
         valid_paths = {"direct", "relayed", "direct + relayed"}
         if (path_a["connection_type"].casefold() not in valid_paths
@@ -1539,6 +1593,18 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
             dcutr_outcome = "NOT_OBSERVED" if relay_fixture else "DISABLED"
         dcutr_failure_categories = sorted({item["failure_category"] for item in dcutr_evidence
                                            if item["failure_category"] != "none"})
+        direct_tcp_a = any(path["connection_type"].casefold() == "direct"
+                           and path["transport"].casefold() == "tcp" for path in paths_a)
+        direct_tcp_b = any(path["connection_type"].casefold() == "direct"
+                           and path["transport"].casefold() == "tcp" for path in paths_b)
+        relay_target_a = any(path["connection_type"].casefold() in {"relayed", "direct + relayed"}
+                             for path in paths_a)
+        relay_target_b = any(path["connection_type"].casefold() in {"relayed", "direct + relayed"}
+                             for path in paths_b)
+        tcp_dcutr_confirmed = (relay_fixture and dcutr_outcome == "SUCCEEDED"
+                               and direct_tcp_a and direct_tcp_b)
+        relay_target_path_preserved = relay_fixture and relay_target_a and relay_target_b
+        relay_fallback_after_dcutr_failure = (dcutr_outcome == "FAILED" and relay_target_path_preserved)
         h.emit(f"{scenario}.authentication", "PASS", started,
                expected_peer_authenticated=True, transport_authenticated=True,
                proof_complete=(field(session, "proof_state", "") == "completed"),
@@ -1546,6 +1612,12 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
                control_synced_both_directions=True, ping_both_directions=True, ping_rtt_ms=ping_rtt,
                connectivity_duration_ms=connectivity_duration_ms,
                path_a=path_a, path_b=path_b, actual_connection_dialer=actual_dialer,
+               all_authenticated_paths_a=paths_a, all_authenticated_paths_b=paths_b,
+               direct_tcp_path_a=direct_tcp_a, direct_tcp_path_b=direct_tcp_b,
+               tcp_dcutr_upgrade_confirmed=tcp_dcutr_confirmed,
+               relay_target_path_a=relay_target_a, relay_target_path_b=relay_target_b,
+               relay_target_path_preserved=relay_target_path_preserved,
+               relay_fallback_after_dcutr_failure=relay_fallback_after_dcutr_failure,
                requested_initiator_side=initiator_side.upper(),
                peer_id_order="A_LT_B" if aid < bid else "B_LT_A",
                core_start_order=core_start_order, accept_bytes=accept_meta["bytes"],
@@ -1634,6 +1706,10 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
                 "transport_a": path_a["transport"], "transport_b": path_b["transport"],
                 "security_a": path_a["security_protocol"], "security_b": path_b["security_protocol"],
                 "dcutr_outcome": dcutr_outcome,
+                "direct_tcp_path_a": direct_tcp_a, "direct_tcp_path_b": direct_tcp_b,
+                "tcp_dcutr_upgrade_confirmed": tcp_dcutr_confirmed,
+                "relay_target_path_preserved": relay_target_path_preserved,
+                "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
                 "dcutr_failure_categories": dcutr_failure_categories,
                 "peer_assisted_candidates": invite_candidates["candidate_sources"].get("peer-assisted", 0),
                 "relay_preserved": not relay_fixture or (final_relay_a > 0 and final_relay_b > 0),
@@ -1664,16 +1740,37 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
         session = v4_session(h, session_profile, session_id)
         state = str(field(session, "state", "unknown"))
         if state in terminal_failures:
+            core_session = session
+            last_error = str(field(core_session, "last_error", ""))
             raise HarnessError("Interactive Invite v4 ended before authenticated target proof",
-                               "v4_session_failed", {"session_state": state})
+                               "v4_session_failed", {
+                                   "session_state": state[:40],
+                                   "candidate_count": max(0, min(32, int(field(core_session, "candidate_count", 0) or 0))),
+                                   "attempts": max(0, min(32, int(field(core_session, "attempts", 0) or 0))),
+                                   "failure_stage": str(field(core_session, "failure_stage", "unknown"))[:40],
+                                   "last_error": safe_error("unknown", last_error) if last_error else None,
+                               })
         if (state == "session authenticated" and field(session, "peer_id", "") == expected_peer
                 and bool(field(session, "transport", ""))
                 and is_connected(sa, bid) and is_connected(sb, aid)
                 and has_control_record(sa, bid) and has_control_record(sb, aid)):
             return sa, sb, session
         time.sleep(V3_IPC_POLL_INTERVAL_SECONDS)
+    last_error = str(field(session, "last_error", ""))
+    diagnostic = {
+        "session_state": str(field(session, "state", "unknown"))[:40],
+        "candidate_count": max(0, min(32, int(field(session, "candidate_count", 0) or 0))),
+        "attempts": max(0, min(32, int(field(session, "attempts", 0) or 0))),
+        "failure_stage": str(field(session, "failure_stage", "unknown"))[:40],
+        "transport_authenticated": bool(field(session, "transport", "")),
+        "target_connected_a": is_connected(sa, bid),
+        "target_connected_b": is_connected(sb, aid),
+        "target_paths_a": active_paths(sa, bid)[:4],
+        "target_paths_b": active_paths(sb, aid)[:4],
+        "last_error": safe_error("unknown", last_error) if last_error else None,
+    }
     raise HarnessError("authenticated v4 target connection, Control, and proof did not complete within the bound",
-                       "v4_connectivity_timeout")
+                       "v4_connectivity_timeout", diagnostic)
 
 
 def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: bool) -> bool:
@@ -1788,6 +1885,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
                                     "--output", str(accept_path)], timeout=30)
         accept_meta = validate_token_file(accept_path, "prnlconnect://session/v4/accept/")
+        accept_candidates = token_candidate_summary(accept_path)
         responder_session = field(field(accepted, "data", {}), "session", {}) or {}
         if (field(responder_session, "id", "") != session_id
                 or field(responder_session, "peer_id", "") != invite_creator_id):
@@ -1796,6 +1894,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         accept_uri = accept_path.read_text(encoding="ascii").rstrip("\n")
         h.emit(f"{scenario}.v4.accept", "PASS", started, accept_bytes=accept_meta["bytes"],
                accept_sha256=accept_meta["sha256"], explicit_identity_confirmation=True,
+               candidate_count=accept_candidates["candidate_count"],
+               candidate_sources=accept_candidates["candidate_sources"],
+               candidate_transports=accept_candidates["candidate_transports"],
+               candidate_families=accept_candidates["candidate_families"],
                accept_values_and_peer_ids_redacted=True)
 
         connectivity_started = time.monotonic()
@@ -1805,8 +1907,43 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             raise HarnessError("v4 connect did not remain bound to the local Invite", "v4_session_mismatch")
         sa, sb, session = wait_v4_connectivity(h, a, b, aid, bid, initiator, session_id,
                                                responder_id, timeout)
-        path_a, path_b = active_path(sa, bid), active_path(sb, aid)
+        if relay_fixture:
+            sa, sb = wait_hole_punch_result(h, a, b)
+        paths_a, paths_b = active_paths(sa, bid), active_paths(sb, aid)
+        path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"),
+                      paths_a[0] if paths_a else active_path(sa, bid))
+        path_b = next((path for path in paths_b if path["connection_type"].casefold() == "direct"),
+                      paths_b[0] if paths_b else active_path(sb, aid))
         actual_dialer = infer_connection_dialer(path_a, path_b)
+        dcutr_evidence = (dcutr_evidence_summary(h, a, bid) + dcutr_evidence_summary(h, b, aid)
+                          if relay_fixture else [])
+        hp_a = field(sa, "holepunch", {}) or {}
+        hp_b = field(sb, "holepunch", {}) or {}
+        dcutr_successes = max(int(field(hp_a, "successes", 0) or 0),
+                              int(field(hp_b, "successes", 0) or 0))
+        dcutr_failures = max(int(field(hp_a, "failures", 0) or 0),
+                             int(field(hp_b, "failures", 0) or 0))
+        if any(item["dcutr_result"] == "succeeded" for item in dcutr_evidence) or dcutr_successes:
+            dcutr_outcome = "SUCCEEDED"
+        elif any(item["dcutr_result"] in {"failed", "setup-failed", "candidate-unavailable"}
+                 for item in dcutr_evidence) or dcutr_failures:
+            dcutr_outcome = "FAILED"
+        else:
+            dcutr_outcome = "NOT_OBSERVED" if relay_fixture else "DISABLED"
+        dcutr_failure_categories = sorted({item["failure_category"] for item in dcutr_evidence
+                                           if item["failure_category"] != "none"})
+        direct_tcp_a = any(path["connection_type"].casefold() == "direct"
+                           and path["transport"].casefold() == "tcp" for path in paths_a)
+        direct_tcp_b = any(path["connection_type"].casefold() == "direct"
+                           and path["transport"].casefold() == "tcp" for path in paths_b)
+        relay_target_a = any(path["connection_type"].casefold() in {"relayed", "direct + relayed"}
+                             for path in paths_a)
+        relay_target_b = any(path["connection_type"].casefold() in {"relayed", "direct + relayed"}
+                             for path in paths_b)
+        tcp_dcutr_confirmed = (relay_fixture and dcutr_outcome == "SUCCEEDED"
+                               and direct_tcp_a and direct_tcp_b)
+        relay_target_path_preserved = relay_fixture and relay_target_a and relay_target_b
+        relay_fallback_after_dcutr_failure = (dcutr_outcome == "FAILED" and relay_target_path_preserved)
         relay_preserved = (relay_reservation_count(sa) > 0 and relay_reservation_count(sb) > 0
                            if relay_reservations_required else None)
         valid_paths = {"direct", "relayed", "direct + relayed"}
@@ -1840,6 +1977,14 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                session_proof="PASS", initiator_session_state=str(field(session, "state", "unknown")),
                responder_proof_response_state=str(field(v4_session(h, responder, session_id), "state", "unknown")),
                path_a=path_a, path_b=path_b, actual_connection_dialer=actual_dialer,
+               all_authenticated_paths_a=paths_a, all_authenticated_paths_b=paths_b,
+               direct_tcp_path_a=direct_tcp_a, direct_tcp_path_b=direct_tcp_b,
+               tcp_dcutr_upgrade_confirmed=tcp_dcutr_confirmed,
+               relay_target_path_a=relay_target_a, relay_target_path_b=relay_target_b,
+               relay_target_path_preserved=relay_target_path_preserved,
+               relay_fallback_after_dcutr_failure=relay_fallback_after_dcutr_failure,
+               dcutr_outcome=dcutr_outcome, dcutr_failure_categories=dcutr_failure_categories,
+               dcutr_events=len(dcutr_evidence), direct_upgrade_confirmed=dcutr_outcome == "SUCCEEDED",
                requested_invite_direction=direction.upper(), peer_id_order="A_LT_B" if aid < bid else "B_LT_A",
                control_synced_both_directions=True, ping_both_directions=True,
                ping_rtt_ms=[field(field(ping_a, "data", {}), "rtt_ms", None),
@@ -1859,6 +2004,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         return {"status": "PASS", "direction": direction, "transport_a": path_a["transport"],
                 "transport_b": path_b["transport"], "actual_dialer": actual_dialer,
                 "proof_complete": True, "connectivity_duration_ms": elapsed,
+                "dcutr_outcome": dcutr_outcome, "direct_tcp_path_a": direct_tcp_a,
+                "direct_tcp_path_b": direct_tcp_b, "tcp_dcutr_upgrade_confirmed": tcp_dcutr_confirmed,
+                "relay_target_path_preserved": relay_target_path_preserved,
+                "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
                 "coordinator_grant_flow": coordinator_grant_flow,
                 "relay_preserved_after_connect": relay_preserved if relay_fixture else None}
     finally:
@@ -1918,10 +2067,11 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             external_mode = "manual" if h.lab_observer(coordinator) is not None else "disabled"
             verify_startup_config(coordinator_snapshot, external_mode, relay_mode="enabled",
                                   hole_punch_enabled=False)
-            bootstrap_address = bootstrap_quic_address(coordinator_snapshot, coordinator_peer)
+            bootstrap_address = bootstrap_tcp_address(coordinator_snapshot, coordinator_peer)
             h.emit("coordinator.v4.readiness", "PASS", started, explicit_coordination_opt_in=True,
                    relay_service_enabled=True, bootstrap_role_declared=True, isolated_public_ix=True,
-                   listener_transport="QUIC", peer_id_and_address_redacted=True)
+                   listener_transport="TCP_AND_QUIC", participant_entry_transport="TCP",
+                   peer_id_and_address_redacted=True)
         for direction in directions:
             try:
                 outcomes.append(run_v4_pair(h, "v4", direction, args.connect_timeout,
@@ -1988,7 +2138,7 @@ def local_v3_suite(args: argparse.Namespace) -> int:
         verify_lab_binary(binary)
     h = ResearchHarness(binary, config_root, Path(args.results).resolve(),
                         core_launcher=Path(args.core_launcher) if args.core_launcher else None,
-                        core_mode=args.core_mode, run_id=args.run_id)
+                        core_mode=args.core_mode, run_id=args.run_id, tcp_only=args.tcp_only)
     started = time.monotonic()
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
@@ -4122,6 +4272,8 @@ def main() -> int:
     local_v3.add_argument("--warm-generation-change", action="store_true",
                           help="also add a task-owned interface and wait for network-generation change before UDP block")
     local_v3.add_argument("--core-mode", choices=("local", "lab"), default="local")
+    local_v3.add_argument("--tcp-only", action="store_true",
+                          help="isolated lab only: start participants with TCP listeners and no UDP listener")
     local_v3.add_argument("--core-launcher", help="optional argv-safe launcher used only for harness-owned Core processes")
     local_v3.add_argument("--run-id", help="caller-supplied sanitized run identifier for reproducible result grouping")
     local_v3.add_argument("--keep", action="store_true")
@@ -4212,6 +4364,9 @@ def main() -> int:
         parser.error("connect-timeout must be 5..90 seconds")
     if args.mode == "local-v3" and args.core_mode == "lab" and not args.core_launcher:
         parser.error("--core-mode lab requires --core-launcher")
+    if args.mode == "local-v3" and args.tcp_only and (args.core_mode != "lab" or args.three_core_relay
+                                                       or args.lab_fixed_quic_listener_side):
+        parser.error("--tcp-only requires a two-Core lab run without Relay or UDP port mapping")
     if args.mode == "local-v4" and args.core_mode == "lab" and not args.core_launcher:
         parser.error("--core-mode lab requires --core-launcher")
     if args.mode == "local-v3" and args.warm_recovery and (

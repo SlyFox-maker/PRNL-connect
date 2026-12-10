@@ -36,8 +36,8 @@ class LabError(RuntimeError):
         self.code = code
 
 
-def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str, int, int, int] | None:
-    """Return source/destination IP, IP protocol, and transport ports for bounded packet summaries."""
+def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str, int, int, int, int] | None:
+    """Decode bounded packet fields; never retain payload or raw endpoint data in reports."""
     offset = 0
     ether_type = 0
     if link_type == 1:  # Ethernet
@@ -79,15 +79,17 @@ def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str,
 
     if protocol == 17 and len(packet) >= transport_offset + 8:
         source_port, destination_port = struct.unpack_from("!HH", packet, transport_offset)
-        return source, destination, protocol, source_port, destination_port
+        return source, destination, protocol, source_port, destination_port, 0
     if protocol == 6 and len(packet) >= transport_offset + 20:
         source_port, destination_port = struct.unpack_from("!HH", packet, transport_offset)
-        return source, destination, protocol, source_port, destination_port
-    return source, destination, protocol, 0, 0
+        tcp_flags = packet[transport_offset + 13]
+        return source, destination, protocol, source_port, destination_port, tcp_flags
+    return source, destination, protocol, 0, 0, 0
 
 
 def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
-                    inbound_addresses: set[str] | None = None) -> dict[str, Any]:
+                    inbound_addresses: set[str] | None = None,
+                    peer_addresses: set[str] | None = None) -> dict[str, Any]:
     if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_CAPTURE_BYTES:
         return {"status": "INCONCLUSIVE", "reason": "capture_missing_or_oversized"}
     raw = path.read_bytes()
@@ -107,7 +109,11 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
               "udp_packets": 0, "tcp_packets": 0, "udp_stun_packets": 0,
               "udp_application_packets": 0, "udp_outbound_packets": 0,
               "udp_inbound_packets": 0, "tcp_outbound_packets": 0,
-              "tcp_inbound_packets": 0}
+              "tcp_inbound_packets": 0, "tcp_syn_outbound_packets": 0,
+              "tcp_syn_inbound_packets": 0, "tcp_syn_ack_outbound_packets": 0,
+              "tcp_syn_ack_inbound_packets": 0, "tcp_rst_packets": 0,
+              "tcp_peer_syn_outbound_packets": 0, "tcp_peer_syn_inbound_packets": 0,
+              "tcp_peer_syn_ack_outbound_packets": 0, "tcp_peer_syn_ack_inbound_packets": 0}
     udp_source_ports: set[int] = set()
     udp_targets: set[tuple[str, int]] = set()
     offset = 24
@@ -121,7 +127,7 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
         decoded = _decode_captured_transport(packet, link_type)
         if decoded is None:
             continue
-        source, destination, protocol, source_port, destination_port = decoded
+        source, destination, protocol, source_port, destination_port, tcp_flags = decoded
         counts["packets"] += 1
         counts["ipv6_packets" if ":" in source else "ipv4_packets"] += 1
         outgoing = source in outbound_addresses
@@ -141,10 +147,31 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
                 counts["udp_inbound_packets"] += 1
         elif protocol == 6:
             counts["tcp_packets"] += 1
+            syn = bool(tcp_flags & 0x02)
+            ack = bool(tcp_flags & 0x10)
+            syn_ack = syn and ack
+            if tcp_flags & 0x04:
+                counts["tcp_rst_packets"] += 1
             if outgoing:
                 counts["tcp_outbound_packets"] += 1
+                if syn and not ack:
+                    counts["tcp_syn_outbound_packets"] += 1
+                    if peer_addresses and destination in peer_addresses:
+                        counts["tcp_peer_syn_outbound_packets"] += 1
+                if syn_ack:
+                    counts["tcp_syn_ack_outbound_packets"] += 1
+                    if peer_addresses and destination in peer_addresses:
+                        counts["tcp_peer_syn_ack_outbound_packets"] += 1
             elif incoming:
                 counts["tcp_inbound_packets"] += 1
+                if syn and not ack:
+                    counts["tcp_syn_inbound_packets"] += 1
+                    if peer_addresses and source in peer_addresses:
+                        counts["tcp_peer_syn_inbound_packets"] += 1
+                if syn_ack:
+                    counts["tcp_syn_ack_inbound_packets"] += 1
+                    if peer_addresses and source in peer_addresses:
+                        counts["tcp_peer_syn_ack_inbound_packets"] += 1
     counts["distinct_wan_udp_source_ports"] = len(udp_source_ports) if interface == "wan0" else 0
     counts["distinct_wan_udp_targets"] = len(udp_targets) if interface == "wan0" else 0
     counts["status"] = "PASS"
@@ -155,10 +182,16 @@ def _summarize_conntrack(text: str) -> dict[str, Any]:
     if len(text.encode("utf-8", errors="replace")) > 256 * 1024:
         return {"status": "INCONCLUSIVE", "reason": "conntrack_snapshot_oversized"}
     udp_entries = tcp_entries = udp_unreplied = udp_assured = 0
+    tcp_unreplied = tcp_assured = tcp_preserved_ports = 0
     udp_sockets: set[tuple[str, str, str]] = set()
     udp_remote_tuples: set[tuple[str, str, str, str]] = set()
     udp_external_ports: set[str] = set()
     mapping_ports_by_socket: dict[tuple[str, str, str], set[str]] = {}
+    tcp_sockets: set[tuple[str, str, str]] = set()
+    tcp_remote_tuples: set[tuple[str, str, str, str]] = set()
+    tcp_external_ports: set[str] = set()
+    tcp_mapping_ports_by_socket: dict[tuple[str, str, str], set[str]] = {}
+    tcp_remotes_by_socket: dict[tuple[str, str, str], set[tuple[str, str]]] = {}
     for line in text.splitlines():
         fields = line.split()
         if len(fields) < 8 or fields[2] not in {"udp", "tcp"}:
@@ -172,6 +205,19 @@ def _summarize_conntrack(text: str) -> dict[str, Any]:
         protocol = fields[2]
         if protocol == "tcp":
             tcp_entries += 1
+            if "[UNREPLIED]" in line:
+                tcp_unreplied += 1
+            if "[ASSURED]" in line:
+                tcp_assured += 1
+            local_socket = (protocol, source[0], source_port[0])
+            tcp_sockets.add(local_socket)
+            tcp_remote_tuples.add((source[0], source_port[0], destination[0], destination_port[0]))
+            tcp_remotes_by_socket.setdefault(local_socket, set()).add((destination[0], destination_port[0]))
+            mapped_port = destination_port[1]
+            tcp_external_ports.add(mapped_port)
+            tcp_mapping_ports_by_socket.setdefault(local_socket, set()).add(mapped_port)
+            if mapped_port == source_port[0]:
+                tcp_preserved_ports += 1
             continue
         udp_entries += 1
         if "[UNREPLIED]" in line:
@@ -195,6 +241,16 @@ def _summarize_conntrack(text: str) -> dict[str, Any]:
         "distinct_udp_external_mapping_ports": len(udp_external_ports),
         "local_sockets_with_multiple_external_ports": sum(
             1 for ports in mapping_ports_by_socket.values() if len(ports) > 1),
+        "tcp_unreplied_entries": tcp_unreplied,
+        "tcp_assured_entries": tcp_assured,
+        "distinct_tcp_local_sockets": len(tcp_sockets),
+        "distinct_tcp_remote_tuples": len(tcp_remote_tuples),
+        "distinct_tcp_external_mapping_ports": len(tcp_external_ports),
+        "tcp_sockets_with_multiple_remote_tuples": sum(
+            1 for remotes in tcp_remotes_by_socket.values() if len(remotes) > 1),
+        "tcp_sockets_with_multiple_external_ports": sum(
+            1 for ports in tcp_mapping_ports_by_socket.values() if len(ports) > 1),
+        "tcp_entries_with_source_port_preserved": tcp_preserved_ports,
     }
 
 
@@ -348,6 +404,7 @@ class NamespaceLab:
         self.observer_bindings: set[tuple[str, int]] = set()
         self.endpoint_ips: dict[str, str] = {}
         self.endpoint_public_ips: dict[str, str] = {}
+        self.nat_routers: dict[str, list[str]] = {}
         self.host_ifaces: set[str] = {"lo"}
         self.root_netns_inode = os.stat("/proc/self/ns/net").st_ino
         self._run(["ip", "link", "set", "lo", "up"])
@@ -435,6 +492,7 @@ class NamespaceLab:
             raise LabError("only one or two Linux NAPT layers are supported", "unsupported_nat_depth")
         device = self.add_namespace(endpoint)
         routers = [f"r{side_index}{index}" for index in range(layers)]
+        self.nat_routers[endpoint] = routers
         for router in routers:
             self.add_namespace(router)
         first_net = 10 + self.seed % 100 + side_index
@@ -614,7 +672,7 @@ table inet prnl_lab_filter {
         if topology.cgnat:
             raise LabError("CGNAT is catalogued but its shared subscriber allocator is not implemented",
                            "unsupported_topology")
-        if topology_name in {"asymmetric", "udp-unavailable", "hairpin-enabled", "hairpin-disabled"}:
+        if topology_name in {"asymmetric", "hairpin-enabled", "hairpin-disabled"}:
             raise LabError("topology is catalogued but has no verified packet-policy backend",
                            "unsupported_topology")
         if topology_name == "public-public":
@@ -639,12 +697,17 @@ table inet prnl_lab_filter {
                     self._ns(endpoint, ["sysctl", "-q", "-w",
                                         f"net.ipv6.conf.{setting}.disable_ipv6=1"])
         self.ensure_peer_observers()
+        peer_udp_guard = None
+        if topology_name == "udp-unavailable":
+            peer_udp_guard = self.install_peer_udp_guard()
         self.apply_link_conditions()
         self.assert_isolated_fabric()
         port_forward_evidence = self.verify_static_port_forwards(topology_name)
         if port_forward_evidence["status"] not in {"PASS", "NOT_APPLICABLE"}:
             raise LabError("static task-local UDP port forward did not install on every NAT layer",
                            "static_port_forward_invalid")
+        if topology_name == "udp-unavailable":
+            peer_udp_guard = self.probe_peer_udp_guard(peer_udp_guard)
         return {
             "topology": topology_name,
             "device_count": 2,
@@ -655,6 +718,7 @@ table inet prnl_lab_filter {
             "static_udp_port_forward_port": (LAB_STATIC_QUIC_FORWARD_PORT
                                              if topology.static_port_forward_side else None),
             "static_udp_port_forward_evidence": port_forward_evidence,
+            "peer_udp_guard": peer_udp_guard,
             "mapping_model": APPROXIMATED if sum(nat_layers) else "NOT_APPLICABLE",
             "filtering_model": APPROXIMATED if sum(nat_layers) else "NOT_APPLICABLE",
             "link_condition": {"delay_ms": self.delay_ms, "loss_percent": self.loss_percent,
@@ -663,6 +727,89 @@ table inet prnl_lab_filter {
             "external_network_access": False,
             "host_network_namespace_modified": False,
         }
+
+    def _peer_udp_guard_rules(self, router: str, peer_address: str) -> dict[str, int]:
+        output = self._ns(router, ["nft", "list", "chain", "inet", "prnl_lab_peer_udp", "guard"])
+        counters: dict[str, int] = {}
+        for line in output.splitlines():
+            if "counter packets" not in line or " drop" not in line:
+                continue
+            match = re.search(r"counter packets ([0-9]+) bytes [0-9]+", line)
+            if not match:
+                continue
+            if 'iifname "lan0"' in line and f"ip daddr {peer_address}" in line:
+                counters["outbound_drops"] = int(match.group(1))
+            elif 'iifname "wan0"' in line and f"ip saddr {peer_address}" in line:
+                counters["inbound_drops"] = int(match.group(1))
+        return counters
+
+    def install_peer_udp_guard(self) -> dict[str, Any]:
+        """Block only direct UDP between the two NAT peers; retain local STUN and IX Relay traffic."""
+        endpoints = ("peer-a", "peer-b")
+        installed: dict[str, dict[str, int]] = {}
+        for endpoint, remote in (("peer-a", "peer-b"), ("peer-b", "peer-a")):
+            routers = self.nat_routers.get(endpoint, [])
+            if not routers:
+                raise LabError("selective peer UDP blocking requires NAT on both endpoints",
+                               "peer_udp_guard_topology_invalid")
+            router = routers[-1]
+            remote_ip = self.endpoint_public_ips[remote]
+            rules = (
+                "table inet prnl_lab_peer_udp {\n"
+                " chain guard {\n"
+                "  type filter hook forward priority -1; policy accept;\n"
+                f'  iifname "lan0" oifname "wan0" ip daddr {remote_ip} udp dport != 3478 counter drop\n'
+                f'  iifname "wan0" oifname "lan0" ip saddr {remote_ip} udp sport != 3478 counter drop\n'
+                " }\n"
+                "}\n"
+            )
+            self._ns(router, ["nft", "-f", "-"], input_text=rules)
+            counters = self._peer_udp_guard_rules(router, remote_ip)
+            if set(counters) != {"outbound_drops", "inbound_drops"}:
+                raise LabError("target-only UDP guard did not install both directional rules",
+                               "peer_udp_guard_unverified")
+            installed[endpoint] = counters
+        return {"status": "PASS", "rule_pairs": 2, "stun_udp_3478_exempt": True,
+                "coordinator_relay_exempt_by_peer_address": True, "raw_addresses_retained": False,
+                "initial_counters": installed}
+
+    def probe_peer_udp_guard(self, guard: dict[str, Any]) -> dict[str, Any]:
+        before: dict[str, dict[str, int]] = {}
+        after: dict[str, dict[str, int]] = {}
+        for endpoint, remote in (("peer-a", "peer-b"), ("peer-b", "peer-a")):
+            router = self.nat_routers[endpoint][-1]
+            remote_ip = self.endpoint_public_ips[remote]
+            before[endpoint] = self._peer_udp_guard_rules(router, remote_ip)
+            script = (
+                "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
+                f"s.sendto(b'prnl-lab-peer-udp-canary',({remote_ip!r},9)); s.close()"
+            )
+            self._ns(endpoint, ["python3", "-B", "-c", script], timeout=3)
+            after[endpoint] = self._peer_udp_guard_rules(router, remote_ip)
+        drops_verified = all(
+            after[endpoint].get("outbound_drops", 0) > before[endpoint].get("outbound_drops", 0)
+            for endpoint in ("peer-a", "peer-b"))
+        if not drops_verified:
+            raise LabError("task-owned UDP canary did not hit both selective peer drop rules",
+                           "peer_udp_guard_probe_failed")
+        return {"status": "PASS", "rule_pairs": guard["rule_pairs"],
+                "outbound_peer_udp_canary_dropped_each_direction": True,
+                "inbound_peer_udp_drop_rules_present": True,
+                "stun_udp_3478_exempt": True,
+                "coordinator_relay_exempt_by_peer_address": True,
+                "post_canary_counters": after,
+                "raw_addresses_retained": False}
+
+    def snapshot_peer_udp_guard(self) -> dict[str, Any]:
+        if not getattr(self, "nat_routers", None):
+            return {"status": "NOT_APPLICABLE"}
+        values: dict[str, dict[str, int]] = {}
+        for endpoint, remote in (("peer-a", "peer-b"), ("peer-b", "peer-a")):
+            router = self.nat_routers[endpoint][-1]
+            values[endpoint] = self._peer_udp_guard_rules(router, self.endpoint_public_ips[remote])
+        return {"status": "PASS" if all(set(row) == {"outbound_drops", "inbound_drops"}
+                                         for row in values.values()) else "INCONCLUSIVE",
+                "counters": values, "raw_addresses_retained": False}
 
     def ensure_peer_observers(self) -> None:
         for endpoint in ("peer-a", "peer-b"):
@@ -761,6 +908,10 @@ table inet prnl_lab_filter {
                         outbound_addresses = inbound_addresses = peer_addresses
                     else:
                         outbound_addresses = inbound_addresses = local_addresses
+                    peer_addresses: set[str] = set()
+                    if interface == "wan0" and router == self.nat_routers.get(f"peer-{side.lower()}", [None])[-1]:
+                        remote = "peer-b" if side == "A" else "peer-a"
+                        peer_addresses = {self.endpoint_public_ips[remote]}
                     key = f"peer-{side.lower()}-layer-{layer}-{interface}"
                     path = directory / f"{key}.pcap"
                     command = ["nsenter", f"--net=/proc/{pid}/ns/net", "--", tcpdump,
@@ -773,6 +924,7 @@ table inet prnl_lab_filter {
                         "process": process, "path": path, "local_addresses": local_addresses,
                         "outbound_addresses": outbound_addresses,
                         "inbound_addresses": inbound_addresses,
+                        "peer_addresses": peer_addresses,
                         "side": side, "layer": layer, "interface": interface,
                     }
                     started.append(key)
@@ -817,7 +969,7 @@ table inet prnl_lab_filter {
                     except (OSError, subprocess.TimeoutExpired):
                         pass
             summary = _summarize_pcap(item["path"], item["outbound_addresses"], item["interface"],
-                                      item["inbound_addresses"])
+                                      item["inbound_addresses"], item["peer_addresses"])
             if process.returncode not in {0, -signal.SIGINT} or summary.get("status") != "PASS":
                 clean = False
             summaries.append({"side": item["side"], "layer": item["layer"],

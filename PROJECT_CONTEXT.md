@@ -129,11 +129,11 @@ NAT.3 is completed and integrated in main at accepted checkpoint `147f161` follo
 
 ### NAT.4 — TCP Hole Punching
 
-Pinned go-libp2p v0.50.0 already provides transport-aware DCUtR TCP simultaneous-open, and the normal PRNL Host enables it unless disabled. Relay-backed peers use the existing authenticated libp2p DCUtR lifecycle; TCP Genesis candidates are already supported. Local Core tests confirm a tracer-reported Relay→Direct TCP path, target identity, Control/Ping/Chat, and Relay retention after failure or direct-path closure. The existing lab cannot isolate UDP blocking between NAT peers while preserving UDP Relay traffic, so NAT↔NAT TCP DCUtR with UDP unavailable is UNSUPPORTED/NOT RUN and remains a NAT.8 Grand Challenge item. PRNL custom direct Coordination planning remains QUIC-only and does not gate this separate Relay-assisted upgrade. No parallel puncher or dependency was needed. See `docs/reports/nat-4-tcp-hole-punching.md`.
+Pinned go-libp2p v0.50.0 already provides transport-aware DCUtR TCP simultaneous-open, and the normal PRNL Host enables it unless disabled. Relay-backed peers use the existing authenticated libp2p DCUtR lifecycle; TCP Genesis candidates are already supported. In NAT.4 follow-up validation, the isolated v4 TCP Relay path passed target proof, Control/Ping/Chat, and Relay preservation, but the tracer reported `dcutr_failed`; packet captures observed peer SYNs at both NAT egresses without a SYN-ACK or Direct TCP connection. Kernel NAPT remains approximate. Corrected v4 B→A and WAN v4 remain NOT RUN. TCP Hole Punching is therefore not yet validated or merge-ready. PRNL custom direct Coordination planning remains QUIC-only and does not gate this separate Relay-assisted upgrade. No parallel puncher or dependency was added. See `docs/reports/nat-4-tcp-hole-punching.md`.
 
 ### Later Connectivity and Lab work
 
-- NAT.4 is validated on its feature branch pending merge; NAT.5–NAT.7 remain planned stages as scoped in [`docs/roadmap.md`](docs/roadmap.md), not started.
+- NAT.4 remains under validation on its feature branch; NAT.5–NAT.7 remain planned stages as scoped in [`docs/roadmap.md`](docs/roadmap.md), not started.
 - NAT.8.1 diagnostics export and NAT.8.3 limited fixes/WAN validation are separately gated; NAT.8.4 Freeze R3 follows only after required gates close.
 - LAB.4–LAB.7 remain future research; unsupported packet/NAT models require independent backend verification.
 - Backward Connectivity Compatibility remains a standing requirement. NAT.2's accepted 3/4 result is an explicitly tracked exception whose closure belongs to NAT.8.2.

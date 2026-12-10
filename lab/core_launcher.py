@@ -57,12 +57,17 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
             argument in {"-lab-local-stun-provider", "--lab-local-stun-provider"}
             for argument in prepared):
         return None
+    listen_indices = [index for index, argument in enumerate(prepared[:-1]) if argument == "-listen"]
+    if not 1 <= len(listen_indices) <= 2:
+        return None
     replaced = 0
     for index, argument in enumerate(prepared[:-1]):
-        if argument == "-listen" and prepared[index + 1].startswith("/ip4/0.0.0.0/"):
+        if argument == "-listen":
+            if not prepared[index + 1].startswith("/ip4/0.0.0.0/"):
+                return None
             prepared[index + 1] = prepared[index + 1].replace("/ip4/0.0.0.0/", f"/ip4/{parsed_ip}/", 1)
             replaced += 1
-    if replaced != 2 or not Path(f"/proc/{pid}/ns/net").exists():
+    if replaced != len(listen_indices) or not Path(f"/proc/{pid}/ns/net").exists():
         return None
     return ["nsenter", f"--net=/proc/{pid}/ns/net", "--", *prepared]
 

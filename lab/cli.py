@@ -76,7 +76,7 @@ def _needs_local_stun_observer(topology: str) -> bool:
 
 def _supports_coordinator_relay_fixture(topology: str) -> bool:
     """Keep the target-NAT case and direct-path-with-coordinator control available."""
-    return topology in {"nat-nat", "public-public"}
+    return topology in {"nat-nat", "udp-unavailable", "public-public"}
 
 
 def _coordinator_direct_control(topology: str) -> bool:
@@ -209,6 +209,13 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         if value in {"direct_dial_failed", "dcutr_failed", "candidate_unavailable", "setup_failed"}
     })
     relay_preserved = bool(auth) and all(item.get("relay_preserved_after_connect") is True for item in auth)
+    tcp_dcutr_confirmed = any(item.get("tcp_dcutr_upgrade_confirmed") is True for item in auth)
+    direct_tcp_both_peers = bool(auth) and all(
+        item.get("direct_tcp_path_a") is True and item.get("direct_tcp_path_b") is True for item in auth)
+    relay_target_path_preserved = bool(auth) and all(
+        item.get("relay_target_path_preserved") is True for item in auth)
+    relay_fallback_after_dcutr_failure = any(
+        item.get("relay_fallback_after_dcutr_failure") is True for item in auth)
     v4_fixture = bool(final and final.get("stage") == "local-v4")
     v4_coordinator_links = any(
         str(item.get("stage", "")).endswith(".v4.coordinator-links") and item.get("status") == "PASS"
@@ -276,11 +283,59 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "dcutr_outcomes": dcutr_results,
         "dcutr_failure_categories": dcutr_failures,
         "direct_upgrade_confirmed": any(value == "SUCCEEDED" for value in dcutr_results),
+        "tcp_dcutr_upgrade_confirmed": tcp_dcutr_confirmed,
+        "direct_tcp_paths_both_peers": direct_tcp_both_peers,
+        "relay_target_path_preserved": relay_target_path_preserved,
+        "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
         "peer_assisted_candidates_in_invite": peer_assisted_candidates,
     }
     result["interactive_v4_scenarios" if final and final.get("stage") == "local-v4"
            else "interactive_v3_scenarios"] = len(auth)
     return result
+
+
+def _tcp_nat_evidence(topology_result: dict[str, Any], core_result: dict[str, Any]) -> dict[str, Any]:
+    """Require authenticated Core, DCUtR tracer, target-specific SYN evidence, and UDP guard proof."""
+    guard = topology_result.get("peer_udp_guard", {})
+    runtime = topology_result.get("peer_udp_guard_runtime", {})
+    initial = guard.get("post_canary_counters", {}) if isinstance(guard, dict) else {}
+    current = runtime.get("counters", {}) if isinstance(runtime, dict) else {}
+    udp_attempt_drops = {
+        side: int(current.get(side, {}).get("outbound_drops", 0))
+        - int(initial.get(side, {}).get("outbound_drops", 0))
+        for side in ("peer-a", "peer-b")
+    }
+    captures = topology_result.get("packet_evidence", {}).get("captures", [])
+    peer_syn_by_side = {"A": 0, "B": 0}
+    peer_syn_ack_by_side = {"A": 0, "B": 0}
+    for item in captures if isinstance(captures, list) else []:
+        if item.get("interface") != "wan0" or item.get("side") not in peer_syn_by_side:
+            continue
+        side = item["side"]
+        peer_syn_by_side[side] += int(item.get("tcp_peer_syn_outbound_packets", 0))
+        peer_syn_ack_by_side[side] += int(item.get("tcp_peer_syn_ack_outbound_packets", 0))
+    syn_each_edge = all(peer_syn_by_side[side] > 0 for side in ("A", "B"))
+    direct_tcp = core_result.get("direct_tcp_paths_both_peers") is True
+    tracer = core_result.get("tcp_dcutr_upgrade_confirmed") is True
+    relay_target_path = core_result.get("relay_target_path_preserved") is True
+    relay_fallback = core_result.get("relay_fallback_after_dcutr_failure") is True
+    authenticated = core_result.get("authenticated_peer_and_session_proof") is True
+    status = "PASS" if authenticated and direct_tcp and tracer and syn_each_edge else "NOT_CONFIRMED"
+    return {
+        "status": status,
+        "initial_path": "RELAY_REQUIRED_BEFORE_DCUTR" if guard.get("status") == "PASS" else "UNKNOWN",
+        "target_udp_guard_verified": guard.get("status") == "PASS",
+        "target_udp_drop_delta_by_side": udp_attempt_drops,
+        "relay_target_path_preserved": relay_target_path,
+        "relay_fallback_after_failed_dcutr": relay_fallback,
+        "authenticated_direct_tcp_both_peers": direct_tcp and authenticated,
+        "dcutr_tracer_success": tracer,
+        "pure_peer_syn_packets_by_nat_egress": peer_syn_by_side,
+        "peer_syn_ack_packets_by_nat_egress": peer_syn_ack_by_side,
+        "simultaneous_open_packet_evidence": syn_each_edge,
+        "ordinary_direct_tcp_dial_is_not_counted_as_hole_punch": True,
+        "mapping_filtering_model": "Linux conntrack NAPT approximation",
+    }
 
 
 def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
@@ -290,7 +345,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  core_start_order: str = "a-first",
                  fixed_quic_listener_side: str = "", warm_recovery: bool = False,
                  warm_generation_change: bool = False,
-                 invite_protocol: str = "v3") -> tuple[list[dict[str, Any]], int]:
+                 invite_protocol: str = "v3", tcp_only: bool = False,
+                 keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
     if invite_protocol == "v4" and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
@@ -320,6 +376,10 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.append("--warm-recovery")
     if warm_generation_change:
         command.append("--warm-generation-change")
+    if tcp_only:
+        command.append("--tcp-only")
+    if keep_artifacts:
+        command.append("--keep")
     env = os.environ.copy()
     env["PRNL_LAB_NAMESPACE_MAP"] = str(namespace_map)
     env["GOMAXPROCS"] = "1"
@@ -540,7 +600,7 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
     if topology == "public-nat":
         return "peer-b", "8.8.8.8"
     if topology in {"nat-nat", "nat-nat-single-double", "nat-nat-double-single",
-                    "nat-nat-single-double-portmap-a", "nat-nat-single-double-portmap-b",
+                    "nat-nat-single-double-portmap-a", "nat-nat-single-double-portmap-b", "udp-unavailable",
                     "double-nat", "cascaded-nat"}:
         return "peer-a", "8.8.8.1"
     if topology == "nat-public":
@@ -572,7 +632,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
                            "lab_binary_required") from exc
         if not re.fullmatch(r"[0-9a-fA-F]{7,64}", args.commit):
             raise LabError("commit must be a 7..64 digit hexadecimal revision", "commit_invalid")
-        core_topologies = {"public-public", "nat-public", "public-nat", "nat-nat",
+        core_topologies = {"public-public", "nat-public", "public-nat", "nat-nat", "udp-unavailable",
                            "nat-nat-single-double", "nat-nat-double-single",
                            "nat-nat-single-double-portmap-a", "nat-nat-single-double-portmap-b",
                            "double-nat", "cascaded-nat", "no-route"}
@@ -597,6 +657,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
         experiment_conditions = {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}
         if args.coordinator_relay:
             experiment_conditions["coordinator_relay"] = True
+        if args.tcp_only:
+            experiment_conditions["transport_mode"] = "tcp-only"
         if args.invite_protocol == "v4":
             experiment_conditions["invite_protocol"] = "v4-unpinned"
         if args.direction:
@@ -623,8 +685,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
             fixed_quic_listener_side = static_forward_side.casefold()
             if args.coordinator_relay:
                 if not _supports_coordinator_relay_fixture(args.topology):
-                    raise LabError("the three-Core coordinator/Relay fixture requires nat-nat or public-public topology",
+                    raise LabError("the three-Core coordinator/Relay fixture requires an isolated supported topology",
                                    "unsupported_coordinator_topology")
+                if args.tcp_only:
+                    raise LabError("TCP-only participant listeners cannot use the QUIC Relay fixture",
+                                   "tcp_only_relay_conflict")
                 network.add_public_device("coordinator", "8.8.8.10/24")
                 topology_result["device_count"] = 3
                 topology_result["coordinator"] = "public-isolated-ix"
@@ -643,7 +708,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if args.capture_packets:
                 topology_result["packet_capture"] = network.start_packet_captures(run_root)
             namespace_map = _write_profile_seed_map(network, run_root,
-                                                    enable_stun=_needs_local_stun_observer(args.topology),
+                                                    enable_stun=(_needs_local_stun_observer(args.topology)
+                                                                 and not args.tcp_only),
                                                     coordinator_relay=args.coordinator_relay,
                                                     invite_protocol=args.invite_protocol)
             harness_work_dir = run_root / "harness"
@@ -660,7 +726,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   core_start_order=args.core_start_order,
                                                   fixed_quic_listener_side=fixed_quic_listener_side,
                                                   warm_recovery=args.warm_recovery,
-                                                  warm_generation_change=args.warm_generation_change)
+                                                  warm_generation_change=args.warm_generation_change,
+                                                  tcp_only=args.tcp_only,
+                                                  keep_artifacts=args.keep_artifacts)
             summary = _summarize(records)
             dial_trace = _summarize_dial_traces(harness_work_dir)
             if args.warm_recovery and dial_trace.get("warm_state_recovery_evidence", {}).get("status") != "PASS":
@@ -672,13 +740,19 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 summary["status"] = "TIMEOUT"
             return_code = harness_exit
         finally:
+            if network and args.topology == "udp-unavailable":
+                try:
+                    topology_result["peer_udp_guard_runtime"] = network.snapshot_peer_udp_guard()
+                except (LabError, OSError):
+                    topology_result["peer_udp_guard_runtime"] = {"status": "INCONCLUSIVE"}
             if network and args.capture_packets and topology_result:
                 topology_result["conntrack_evidence"] = network.capture_conntrack_summaries()
             packet_evidence = network.stop_packet_captures() if network else {"status": "NOT_RUN"}
             if topology_result:
                 topology_result["packet_evidence"] = packet_evidence
             cleanup_pass = network.cleanup() if network else True
-            shutil.rmtree(run_root)
+            if not args.keep_artifacts:
+                shutil.rmtree(run_root)
         if not cleanup_pass:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
@@ -694,6 +768,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
         elif args.topology not in {"public-public", "no-route"} and overall_status not in {
                 "PASS", "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"}:
             return_code = 1
+        if args.topology == "udp-unavailable":
+            topology_result["tcp_nat_validation"] = _tcp_nat_evidence(topology_result, summary)
         _print({
             "status": overall_status,
             "experiment_id": run_id,
@@ -710,11 +786,14 @@ def _isolated_run(args: argparse.Namespace) -> int:
             invite_pinning if args.direction else "LEGACY_PINNED_AND_UNPINNED",
             "core_start_order": args.core_start_order,
             "core_connectivity_status": core_status,
+            "transport_mode": "TCP_ONLY" if args.tcp_only else "TCP_AND_QUIC",
             "result": summary,
             "dial_trace": dial_trace,
             "namespace_cleanup": "PASS" if cleanup_pass else "FAIL",
             "structured_harness_results": str(results),
-            "external_stun": "MANUAL_LOCAL_OBSERVER" if _needs_local_stun_observer(args.topology) else "DISABLED",
+            "task_owned_run_directory": str(run_root) if args.keep_artifacts else "REMOVED",
+            "external_stun": ("DISABLED" if args.tcp_only else
+                              "MANUAL_LOCAL_OBSERVER" if _needs_local_stun_observer(args.topology) else "DISABLED"),
             "mapping_filtering_fidelity": ("KERNEL_NFT_CONNTRACK_APPROXIMATED"
                                             if topology_result.get("router_count", 0)
                                             else "NOT_APPLICABLE"),
@@ -928,6 +1007,10 @@ def main() -> int:
                      help="also change the network generation before the UDP block and Recovery")
     run.add_argument("--capture-packets", action="store_true",
                      help="capture bounded packet metadata on task-owned NAT router interfaces")
+    run.add_argument("--tcp-only", action="store_true",
+                     help="two-Core Invite v3 run with TCP-only listeners and no UDP socket")
+    run.add_argument("--keep-artifacts", action="store_true",
+                     help="retain this task-owned run directory for diagnosis; remove it manually after review")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())
@@ -955,6 +1038,12 @@ def main() -> int:
         parser.error("the initial Invite v4 runner supports two-Core cold scenarios only")
     if args.command == "run" and args.invite_protocol == "v4" and args.invite_pinning is not None:
         parser.error("--invite-pinning applies to v3; Invite v4 is always unpinned")
+    if args.command == "run" and args.tcp_only and (args.invite_protocol != "v3" or args.coordinator_relay):
+        parser.error("--tcp-only requires Invite v3 and cannot be combined with coordinator Relay")
+    if args.command == "run" and args.topology == "udp-unavailable" and not args.coordinator_relay:
+        parser.error("udp-unavailable requires the isolated coordinator/Relay fixture to preserve Relay UDP")
+    if args.command == "run" and args.topology == "udp-unavailable" and not args.capture_packets:
+        parser.error("udp-unavailable requires --capture-packets to verify target TCP traversal evidence")
     if args.command in {"run", "topology-check"}:
         if not os.environ.get("PRNL_LAB_INNER"):
             subcommand = [args.command, *sys.argv[2:]]

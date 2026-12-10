@@ -1,15 +1,41 @@
 # NAT.4 — TCP Hole Punching validation
 
-Base: `e39f8ce8e96484001202f8141875718e779ca7ae`. Branch: `feature/nat-4-tcp-hole-punching`.
+Status: **validation incomplete; not ready to merge**. Source base: `deceaa46045a0f56fbdb75b655870daf2cd36220`; branch: `feature/nat-4-tcp-hole-punching`. This report includes the follow-up v4 laboratory investigation. No production Go source or dependency changed.
 
-Pinned go-libp2p v0.50.0 includes transport-aware DCUtR and TCP simultaneous open. PRNL enables `libp2p.EnableHolePunching` by default. Existing Relay-to-Direct upgrade uses that service; TCP candidates are supported by Invite Genesis. No independent puncher or dependency was warranted. PRNL custom Coordination direct candidate plans remain QUIC-only; that path is distinct from libp2p DCUtR negotiated across an authenticated Relay connection.
+## v4 laboratory integration
 
-Test changes require the relay-upgrade fixture to confirm a non-limited direct TCP connection after tracer-confirmed DCUtR, and add v4 TCP-only Genesis proof coverage. Ordinary direct TCP Genesis is measured separately from hole punching.
+The Linux backend now has a bounded target-pair UDP guard on the two outer NATs. It drops only participant-to-participant UDP and preserves the local coordinator/Relay and STUN observer paths. Outbound and inbound guard rules, a two-way UDP canary, drop counters, and bounded TCP packet summaries are checked independently. The guard is enabled only in the task-owned namespaces. `--capture-packets` is mandatory for `udp-unavailable` Core runs. Kernel nftables/conntrack NAPT remains **APPROXIMATED**.
 
-PASS: `GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/node -run '^(TestLocalDCUtRUpgradeThroughRelay|TestLocalDCUtRFailurePreservesRelay)$' -count=1 -v`. The TCP-only relay fixture observed tracer-confirmed DCUtR success, a non-limited direct TCP connection to the expected authenticated Peer ID, Control, Ping, and Chat. After closing the direct connection, the Relay path remained available and carried Ping and Chat. A separate test-only direct-peer gate forced DCUtR failure; Relay remained and carried Ping and Chat. This gate validates fallback behavior, not NAT behavior.
+The first Invite v4 run used the coordinator's QUIC entry. Both Invite orientations timed out. The signed Invite and Accept each contained one QUIC Identify candidate and two Relay candidates, but no TCP endpoint. This was a lab setup limitation, not evidence that a TCP candidate was attempted or rejected by NAT.
 
-Previously completed at checkpoint `76f28ac`: broader focused Genesis/transport tests, targeted Race on both DCUtR relay tests, and Coordination candidate/three-peer tests passed. The TCP transport assertion uses the established `libp2p-tcp` classifier.
+For a targeted follow-up, participants entered the same public isolated coordinator over its TCP listener. That produced one signed TCP Identify candidate plus two Relay candidates in each v4 message, using the existing authenticated endpoint-observation and Invite pipeline. Invite v4 A→B then completed the target's authenticated TCP Relay connection, coordinator grant, session proof, Control, bidirectional Ping (0.63 ms / 0.55 ms in the local virtual network), bidirectional Chat, and cleanup. Both Relay reservations and the target Relay path remained available.
 
-The requested NAT↔NAT topology with UDP unavailable between target peers was **UNSUPPORTED / NOT RUN** in the existing lab. `python3 -B -m lab.cli scenarios` reports `extreme-udp-unavailable` as unsupported because UDP-only blocking and TCP fallback are not implemented. The current `block-udp` namespace action blocks all UDP, including the target-to-Relay path, so it cannot prove a TCP punch while retaining Relay. The kernel NAT fixture is an NAPT approximation, not independently configurable mapping/filtering behavior. No lab infrastructure was added. Carry this exact topology into NAT.8 Grand Challenge.
+The DCUtR tracer reported `dcutr_failed`. Packet captures saw pure peer SYN packets at both NAT egresses (16 from A and 18 from B); no target SYN-ACK and no authenticated Direct TCP connection followed. The target UDP guard passed its canaries; this corrected run made no additional target UDP attempts. Therefore:
 
-The local fixture uses real Core/libp2p hosts and TCP listeners over isolated loopback with controlled Relay/test gates. It proves the Relay→Direct TCP DCUtR code path and Relay fallback behavior, not TCP traversal through heterogeneous NAT or WAN effectiveness. Full Go suite, vet, cross-build, WAN and physical Windows were not run; no production Go code/dependency changed. Merge awaits approval; NAT.5 not started.
+- v4 TCP Relay, authentication, proof, Control, Ping, Chat, coordinator grant, and Relay preservation: **PASS** for A→B.
+- TCP simultaneous-open packet activity: observed, but handshake: **FAIL**.
+- Tracer-confirmed TCP DCUtR upgrade and Direct TCP: **NOT CONFIRMED**.
+- Invite v4 B→A with this corrected TCP-entry fixture: **NOT RUN**.
+- NAT equivalence: **APPROXIMATED**; no physical-router behavior is inferred.
+
+An earlier public↔NAT TCP-only Direct run used Invite v3 and is diagnostic only. It is not evidence for the v4 acceptance gate. The initial v4 QUIC-entry runs also remain setup diagnostics, not successful traversal results.
+
+## Harness and regression checks
+
+Changes are restricted to the existing Linux lab backend/CLI, the shared research harness, its tests, and this documentation. `core_launcher.py` now accepts the single TCP listener used in a TCP-only fixture as well as the normal two-listener form. The TCP-only launcher regression passes. The UDP-unavailable CLI rejects runs without packet capture. The v4 runner reports bounded candidate summaries for both signed messages and records safe timeout state/path diagnostics without emitting URIs, Peer IDs, or raw endpoints.
+
+- `python3 -B -m unittest lab.test_lab -q` — **47 PASS** after the v4 diagnostics and fixture updates.
+- `python3 -B -m lab.cli topology-check --topology udp-unavailable --seed 20261210` — **PASS**: target UDP canaries dropped in both directions, isolated routes retained, cleanup passed.
+- Initial v4 QUIC-entry run — **TIMEOUT** in both Invite directions; authenticated target proof absent.
+- Corrected v4 TCP-entry run, A→B — application/session workflow **PASS**, DCUtR **FAILED**, Direct TCP **NOT CONFIRMED**, Relay preserved.
+- Resource checks showed no OOM-kill increase. Captures, logs and task-owned profiles were held only in temporary lab directories for diagnosis.
+
+No Go source changed, so Go tests, `go vet`, production builds and full Go suite were not repeated. Previous focused Core/DCUtR tests at checkpoint `76f28ac` remain historical evidence for loopback code-path behavior only; they do not establish NAT traversal.
+
+## WAN status and remaining gate
+
+The approved SSH path was verified using the `prnl-research` account, explicit key, port 3648, `IdentitiesOnly=yes`, and `BatchMode=yes`. The persistent remote research repository exists, but its detached checkout is `7fe1cf599dde251e7a7750be43190b9bd0415a0e`; it does not contain checkpoint `deceaa46045a0f56fbdb75b655870daf2cd36220`. A SHA-keyed standard binary for `deceaa` is absent, and the feature branch is not advertised by `origin`. No build or WAN process was run with an unrelated checkpoint. No user process, profile, firewall, or route was changed.
+
+WAN Invite v4 in both directions, TCP-only Genesis, and any independent-Relay DCUtR upgrade remain **NOT RUN**. The code checkpoint must first become fetchable from the approved Git remote for the documented Git-native build workflow. Publishing this feature branch was not authorized by the current task; request that permission before pushing. With only the two approved devices, do not claim an independent third-Relay topology unless the existing server can host a separate task-owned Relay process and path without changing server policy.
+
+The local coordinator/Relay fixture proves authenticated v4 fallback over TCP and that Relay survives a failed DCUtR attempt. It does not prove TCP hole punching through real NAT. NAT.4 remains open; do not merge or begin NAT.5.
