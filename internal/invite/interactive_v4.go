@@ -13,6 +13,8 @@ import (
 
 	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/netpolicy"
 )
 
 const (
@@ -274,10 +276,70 @@ func VerifyInteractiveCoordinatorEntryV4(entry InteractiveCoordinatorEntryV4, co
 		return errors.New("interactive v4 coordinator capability is missing or noncanonical")
 	}
 	state := InteractiveCandidateStateV3{PeerID: coordinator.String(), NetworkID: InteractiveNetworkID, AppVersion: "", Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{}, ProxyProtocols: []string{}, NetworkGeneration: entry.NetworkGeneration, Candidates: entry.Candidates}
-	if err := validateInteractiveCandidateStateV3(state, coordinator, false); err != nil {
+	if err := validateInteractiveCoordinatorCandidatesV4(state, coordinator); err != nil {
 		return fmt.Errorf("interactive v4 coordinator candidates are invalid: %w", err)
 	}
 	return verifyInteractiveV4(entry.PublicKey, entry.Signature, coordinator.String(), interactiveV4CoordinatorDomain, entry.payload())
+}
+
+// validateInteractiveCoordinatorCandidatesV4 permits a WSS endpoint only as
+// a signed v4 coordinator underlay. Target candidate states and Invite v3 keep
+// their existing QUIC/TCP/Relay-only policy.
+func validateInteractiveCoordinatorCandidatesV4(state InteractiveCandidateStateV3, owner peer.ID) error {
+	if len(state.Candidates) == 0 || len(state.Candidates) > InteractiveSessionV4MaxCoordCandidates {
+		return errors.New("interactive v4 coordinator candidate count is invalid")
+	}
+	ordinary := state
+	ordinary.Candidates = make([]InteractiveCandidateV3, 0, len(state.Candidates))
+	seen := make(map[string]struct{}, len(state.Candidates))
+	previous := ""
+	for _, candidate := range state.Candidates {
+		if !validHexSize(candidate.ObservationID, 16) || candidate.ObservationID <= previous {
+			return errors.New("interactive v4 coordinator candidates must have sorted unique observation IDs")
+		}
+		previous = candidate.ObservationID
+		if _, exists := seen[candidate.ObservationID]; exists {
+			return errors.New("interactive v4 coordinator candidate observation ID is duplicated")
+		}
+		seen[candidate.ObservationID] = struct{}{}
+		if candidate.Transport != "wss" {
+			ordinary.Candidates = append(ordinary.Candidates, candidate)
+			continue
+		}
+		if candidate.NetworkGeneration == 0 || candidate.NetworkGeneration != state.NetworkGeneration ||
+			candidate.Source != "listener" || candidate.Claim != "observed-unverified" ||
+			len(candidate.Multiaddr) == 0 || len(candidate.Multiaddr) > 1024 || strings.TrimSpace(candidate.Multiaddr) != candidate.Multiaddr {
+			return errors.New("interactive v4 WSS coordinator candidate provenance or generation is invalid")
+		}
+		address, err := ma.NewMultiaddr(candidate.Multiaddr)
+		if err != nil {
+			return errors.New("interactive v4 WSS coordinator candidate address is invalid")
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || info.ID != owner || len(info.Addrs) != 1 {
+			return errors.New("interactive v4 WSS coordinator candidate must bind to its signing Peer ID")
+		}
+		base := info.Addrs[0]
+		ip, ok := v3LiteralIP(base)
+		if !ok || candidate.Family != v3Family(ip) || !netpolicy.IsPublicMultiaddr(base) {
+			return errors.New("interactive v4 WSS coordinator candidate must use a public literal endpoint")
+		}
+		_, tcpErr := base.ValueForProtocol(ma.P_TCP)
+		_, tlsErr := base.ValueForProtocol(ma.P_TLS)
+		_, wsErr := base.ValueForProtocol(ma.P_WS)
+		sni, sniErr := base.ValueForProtocol(ma.P_SNI)
+		if tcpErr != nil || tlsErr != nil || wsErr != nil || sniErr != nil || strings.TrimSpace(sni) == "" {
+			return errors.New("interactive v4 WSS coordinator candidate requires TCP, TLS, SNI, and WebSocket")
+		}
+		port, err := base.ValueForProtocol(ma.P_TCP)
+		if err != nil || port == "0" {
+			return errors.New("interactive v4 WSS coordinator candidate port is invalid")
+		}
+		if _, err := base.ValueForProtocol(ma.P_CIRCUIT); err == nil {
+			return errors.New("interactive v4 WSS coordinator candidate cannot contain a Relay circuit")
+		}
+	}
+	return validateInteractiveCandidateStateV3(ordinary, owner, false)
 }
 
 // NewInteractiveInviteV4Session creates the identifiers needed to request

@@ -67,6 +67,9 @@ func transportFor(address multiaddr.Multiaddr) string {
 	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
 		return "libp2p-relay-v2"
 	}
+	if isSecureWebsocketAddress(address) {
+		return "libp2p-wss"
+	}
 	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
 		return tcpTransport
 	}
@@ -418,7 +421,7 @@ func (n *Node) runSync() {
 type liveTransports struct{ n *Node }
 
 func (t liveTransports) Supports(name string) bool {
-	return name == tcpTransport || name == "libp2p-quic-v1"
+	return name == tcpTransport || name == "libp2p-wss" || name == "libp2p-quic-v1"
 }
 func (t liveTransports) CanReach(id, name string) bool {
 	peerID, err := peer.Decode(id)

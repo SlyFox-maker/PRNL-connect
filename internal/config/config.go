@@ -39,6 +39,8 @@ type Config struct {
 	RelayReservationTTL         time.Duration
 	RelayCircuitDuration        time.Duration
 	RelayCircuitBytes           int64
+	WSSTLSCertFile              string
+	WSSTLSKeyFile               string
 	RelayDiagnostic             bool
 	ForceRelay                  string
 	BlockDirectPeer             string
@@ -110,6 +112,8 @@ func Parse(args []string) (Config, error) {
 	relayReservationTTL := flags.Duration("relay-reservation-ttl", time.Hour, "relay reservation lifetime (renewed by libp2p clients)")
 	relayDuration := flags.Duration("relay-circuit-duration", 2*time.Minute, "maximum circuit duration")
 	relayBytes := flags.Int64("relay-circuit-bytes", 128*1024, "maximum bytes per circuit direction")
+	wssTLSCertFile := flags.String("wss-tls-cert", "", "full-chain TLS certificate file for secure WebSocket listen addresses")
+	wssTLSKeyFile := flags.String("wss-tls-key", "", "private key file for secure WebSocket listen addresses")
 	relayDiagnostic := flags.Bool("relay-diagnostic", false, "enable explicit local Circuit Relay diagnostics")
 	forceRelay := flags.String("relay-force", "", "diagnostic: reserve on this relay /p2p/<peer-id> multiaddress")
 	blockDirect := flags.String("relay-block-direct", "", "diagnostic: block direct connections to this Peer ID")
@@ -230,7 +234,7 @@ func Parse(args []string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid -external-stun-only-provider: %w", err)
 		}
 	}
-	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders), ExternalSTUNOnlyProvider: *externalSTUNOnlyProvider, EnableLANDiscovery: *lanDiscovery, CoordinationService: *coordinationService}
+	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, WSSTLSCertFile: strings.TrimSpace(*wssTLSCertFile), WSSTLSKeyFile: strings.TrimSpace(*wssTLSKeyFile), RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders), ExternalSTUNOnlyProvider: *externalSTUNOnlyProvider, EnableLANDiscovery: *lanDiscovery, CoordinationService: *coordinationService}
 	if *profile != "" {
 		var explicitExternalMode, explicitRussianAllow, explicitRussianDeny, explicitExternalProviders bool
 		flags.Visit(func(f *flag.Flag) {
@@ -256,6 +260,21 @@ func Parse(args []string) (Config, error) {
 			}
 			if !coordinationServiceWasProvided {
 				cfg.CoordinationService = saved.CoordinationService
+			}
+			var explicitWSSCert, explicitWSSKey bool
+			flags.Visit(func(f *flag.Flag) {
+				switch f.Name {
+				case "wss-tls-cert":
+					explicitWSSCert = true
+				case "wss-tls-key":
+					explicitWSSKey = true
+				}
+			})
+			if !explicitWSSCert {
+				cfg.WSSTLSCertFile = saved.WSSTLSCertFile
+			}
+			if !explicitWSSKey {
+				cfg.WSSTLSKeyFile = saved.WSSTLSKeyFile
 			}
 			if !explicitExternalMode && saved.ExternalSTUNMode != "" {
 				cfg.ExternalSTUNMode = saved.ExternalSTUNMode
@@ -300,6 +319,9 @@ func Parse(args []string) (Config, error) {
 	cfg = MergeEntryPoints(cfg, entryPoints)
 	if len(cfg.EntryPoints) > 32 {
 		return Config{}, errors.New("configuration contains more than 32 distinct entry points")
+	}
+	if err := validateWSSListenerConfig(cfg.ListenAddresses, cfg.WSSTLSCertFile, cfg.WSSTLSKeyFile); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }

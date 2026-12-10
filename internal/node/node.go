@@ -63,6 +63,8 @@ const (
 // Options configures one Pornaul node.
 type Options struct {
 	ListenAddresses     []string
+	WSSTLSCertFile      string
+	WSSTLSKeyFile       string
 	PortMappingMode     string
 	STUNDiagnostic      bool
 	Bootstrap           bool
@@ -537,6 +539,11 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		// Security order applies to connections using libp2p's transport upgrader.
 		// QUIC performs its own TLS 1.3 handshake and is not changed by this order.
 		libp2p.Security(noise.ID, noise.New), libp2p.Security(libp2ptls.ID, libp2ptls.New)}
+	wssOptions, err := wssTransportOptions(addresses, options.WSSTLSCertFile, options.WSSTLSKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	hostOptions = append(hostOptions, wssOptions...)
 	var portMappingManager *portmapping.Manager
 	if portMappingMode == "enabled" {
 		hostOptions = append(hostOptions, libp2p.NATManager(func(network network.Network) basichost.NATManager {

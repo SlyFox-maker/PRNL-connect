@@ -218,6 +218,12 @@ func topologyTransportFromAddress(raw string) string {
 	if err != nil {
 		return "unknown"
 	}
+	_, wsErr := address.ValueForProtocol(multiaddr.P_WS)
+	_, tlsErr := address.ValueForProtocol(multiaddr.P_TLS)
+	_, wssErr := address.ValueForProtocol(multiaddr.P_WSS)
+	if wssErr == nil || wsErr == nil && tlsErr == nil {
+		return "WSS"
+	}
 	if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
 		return "QUIC"
 	}

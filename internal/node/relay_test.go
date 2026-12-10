@@ -422,13 +422,29 @@ func TestRelayCandidateSourceUsesAuthenticatedRoles(t *testing.T) {
 	r := newRegistry(local.String())
 	now := time.Now()
 	for _, id := range []peer.ID{direct, indirect} {
-		r.observeState(control.State{PeerID: id.String(), Roles: []string{"peer", "relay"}, ListenAddresses: []string{"/ip4/127.0.0.1/tcp/4001/p2p/" + id.String()}, Revision: 1}, id.String(), now)
+		addresses := []string{"/ip4/127.0.0.1/tcp/4001/p2p/" + id.String()}
+		if id == direct {
+			addresses = append(addresses, "/ip4/8.8.8.80/tcp/443/tls/sni/relay.example.test/ws/p2p/"+id.String())
+		}
+		r.observeState(control.State{PeerID: id.String(), Roles: []string{"peer", "relay"}, ListenAddresses: addresses, Revision: 1}, id.String(), now)
 	}
 	source := &relayCandidateSource{}
 	source.setRegistry(r)
 	result := source.peers(context.Background(), 8)
 	if len(result) != 2 {
 		t.Fatalf("got %d candidates, want 2", len(result))
+	}
+	wssOffered := false
+	for candidate := range result {
+		if candidate.ID != direct {
+			continue
+		}
+		for _, address := range candidate.Addrs {
+			wssOffered = wssOffered || isSecureWebsocketAddress(address)
+		}
+	}
+	if !wssOffered {
+		t.Fatal("authenticated relay-role discovery filtered the eligible WSS address")
 	}
 	if len(source.peers(context.Background(), 8)) != 0 {
 		t.Fatal("candidate source ignored retry delay")

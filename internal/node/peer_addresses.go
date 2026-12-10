@@ -135,7 +135,9 @@ func summarizePeerConnections(connections []network.Conn) []PeerConnectionSummar
 		}
 		transport := "unknown"
 		if remote != nil {
-			if _, err := remote.ValueForProtocol(ma.P_QUIC_V1); err == nil {
+			if isSecureWebsocketAddress(remote) {
+				transport = "WSS"
+			} else if _, err := remote.ValueForProtocol(ma.P_QUIC_V1); err == nil {
 				transport = "QUIC"
 			} else if _, err := remote.ValueForProtocol(ma.P_TCP); err == nil {
 				transport = "TCP"
@@ -207,7 +209,9 @@ func activeConnectionPath(address ma.Multiaddr) string {
 		connectionType = "Relayed"
 	}
 	transport := "unknown transport"
-	if _, err := address.ValueForProtocol(ma.P_QUIC_V1); err == nil {
+	if isSecureWebsocketAddress(address) {
+		transport = "WSS"
+	} else if _, err := address.ValueForProtocol(ma.P_QUIC_V1); err == nil {
 		transport = "QUIC"
 	} else if _, err := address.ValueForProtocol(ma.P_TCP); err == nil {
 		transport = "TCP"

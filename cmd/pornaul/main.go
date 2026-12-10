@@ -428,6 +428,8 @@ func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 	startNode := func(listenAddresses []string) (*node.Node, error) {
 		return node.StartWithOptions(nodeCtx, key, node.Options{
 			ListenAddresses:     listenAddresses,
+			WSSTLSCertFile:      cfg.WSSTLSCertFile,
+			WSSTLSKeyFile:       cfg.WSSTLSKeyFile,
 			PortMappingMode:     cfg.PortMappingMode,
 			Bootstrap:           cfg.Bootstrap,
 			BootstrapPeer:       cfg.BootstrapPeer,

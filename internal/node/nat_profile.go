@@ -299,6 +299,9 @@ func (p *natBehaviorProfiler) recordAuthenticatedConnection(conn network.Conn, n
 		return
 	}
 	transport := conn.ConnState().Transport
+	if isSecureWebsocketAddress(remote) {
+		transport = "wss"
+	}
 	if !validEvidenceToken(transport, 64) {
 		transport = strings.TrimPrefix(transportFor(remote), "libp2p-")
 	}

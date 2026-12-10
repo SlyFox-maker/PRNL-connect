@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ func (n *Node) localCoordinationV4Candidates(ctx context.Context) (uint64, []inv
 	}
 	candidates := make([]invite.InteractiveCandidateV3, 0, invite.InteractiveSessionV4MaxCoordCandidates)
 	for _, candidate := range state.Candidates {
-		if candidate.Transport != "quic-v1" && candidate.Transport != "relay-v2" {
+		if candidate.Transport != "quic-v1" && candidate.Transport != "relay-v2" && candidate.Transport != "wss" {
 			continue
 		}
 		candidates = append(candidates, candidate)
@@ -41,10 +42,54 @@ func (n *Node) localCoordinationV4Candidates(ctx context.Context) (uint64, []inv
 			break
 		}
 	}
-	if len(candidates) == 0 || state.NetworkGeneration == 0 {
-		return 0, nil, errors.New("no current public QUIC or Relay coordinator candidate is available")
+	if state.NetworkGeneration != 0 && len(candidates) < invite.InteractiveSessionV4MaxCoordCandidates {
+		for _, address := range n.host.Addrs() {
+			candidate, ok := n.localWSSCoordinatorCandidate(address, state.NetworkGeneration)
+			if !ok {
+				continue
+			}
+			duplicate := false
+			for _, current := range candidates {
+				if current.Multiaddr == candidate.Multiaddr {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				candidates = append(candidates, candidate)
+			}
+			if len(candidates) == invite.InteractiveSessionV4MaxCoordCandidates {
+				break
+			}
+		}
 	}
+	if len(candidates) == 0 || state.NetworkGeneration == 0 {
+		return 0, nil, errors.New("no current public QUIC, WSS, or Relay coordinator candidate is available")
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ObservationID < candidates[j].ObservationID })
 	return state.NetworkGeneration, candidates, nil
+}
+
+func (n *Node) localWSSCoordinatorCandidate(address ma.Multiaddr, generation uint64) (invite.InteractiveCandidateV3, bool) {
+	if n == nil || n.host == nil || generation == 0 || !isSecureWebsocketAddress(address) || !publicInviteEndpoint(address) {
+		return invite.InteractiveCandidateV3{}, false
+	}
+	if _, err := address.ValueForProtocol(ma.P_CIRCUIT); err == nil {
+		return invite.InteractiveCandidateV3{}, false
+	}
+	if _, err := address.ValueForProtocol(ma.P_P2P); err == nil {
+		return invite.InteractiveCandidateV3{}, false
+	}
+	full := address.Encapsulate(ma.StringCast("/p2p/" + n.host.ID().String()))
+	identity := invite.InviteCandidate{Multiaddr: full.String(), Transport: "wss", Family: inviteFamily(address),
+		Source: "listener", Claim: "observed-unverified", NetworkEpoch: generation}
+	observationID, err := n.interactiveV3ObservationID(identity)
+	if err != nil {
+		return invite.InteractiveCandidateV3{}, false
+	}
+	return invite.InteractiveCandidateV3{ObservationID: observationID, Multiaddr: full.String(),
+		Transport: "wss", Family: inviteFamily(address), Source: "listener", Claim: "observed-unverified",
+		NetworkGeneration: generation}, true
 }
 
 // connectV4Coordinator uses only the coordinator addresses covered by its
@@ -88,6 +133,11 @@ func (n *Node) connectV4Coordinator(ctx context.Context, coordinator peer.ID, ca
 			}
 		} else if candidate.Transport == "relay-v2" {
 			if _, err := base.ValueForProtocol(ma.P_CIRCUIT); err != nil || candidate.Source != "relay-reservation" {
+				continue
+			}
+		} else if candidate.Transport == "wss" {
+			if !isSecureWebsocketAddress(base) || candidate.Source != "listener" ||
+				candidate.Claim != "observed-unverified" || !publicInviteEndpoint(base) {
 				continue
 			}
 		} else {

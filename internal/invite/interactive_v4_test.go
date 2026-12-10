@@ -143,6 +143,47 @@ func TestInteractiveV4CoordinatorEntryIsBoundToSignerInviterAndSession(t *testin
 	}
 }
 
+func TestInteractiveV4CoordinatorEntrySupportsWSSRelayUnderlayOnly(t *testing.T) {
+	coordinatorKey := v3FixedKey(0x53)
+	inviterKey := v3FixedKey(0x54)
+	coordinatorID, err := peer.IDFromPrivateKey(coordinatorKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviterID, err := peer.IDFromPrivateKey(inviterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := InteractiveCandidateV3{
+		ObservationID: "101112131415161718191a1b1c1d1e1f",
+		Multiaddr:     "/ip4/9.9.9.9/tcp/443/tls/sni/relay.example.test/ws/p2p/" + coordinatorID.String(),
+		Transport:     "wss", Family: "ipv4", Source: "listener", Claim: "observed-unverified",
+		NetworkGeneration: 7,
+	}
+	entry, err := NewInteractiveCoordinatorEntryV4(coordinatorKey, inviterID.String(),
+		"202122232425262728292a2b2c2d2e2f", "303132333435363738393a3b3c3d3e3f",
+		"404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+		15*time.Minute, 7, []string{"connection-coordination-v2"}, []InteractiveCandidateV3{candidate})
+	if err != nil {
+		t.Fatalf("signed v4 coordinator entry rejected a valid WSS underlay: %v", err)
+	}
+	if err := VerifyInteractiveCoordinatorEntryV4(entry, coordinatorID, inviterID, entry.SessionID); err != nil {
+		t.Fatalf("valid signed WSS coordinator entry failed verification: %v", err)
+	}
+
+	state := v3TestState(inviterKey, "8.8.4.4", "4101", "505152535455565758595a5b5c5d5e5f")
+	state.Candidates = append(state.Candidates, InteractiveCandidateV3{
+		ObservationID: "606162636465666768696a6b6c6d6e6f",
+		Multiaddr:     "/ip4/9.9.9.8/tcp/443/tls/sni/relay.example.test/ws/p2p/" + inviterID.String(),
+		Transport:     "wss", Family: "ipv4", Source: "listener", Claim: "observed-unverified",
+		NetworkGeneration: state.NetworkGeneration,
+	})
+	if _, err := NewInteractiveInviteV4(inviterKey, "707172737475767778797a7b7c7d7e7f",
+		"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", state, nil); err == nil {
+		t.Fatal("WSS coordinator-only transport escaped into the Invite target candidate state")
+	}
+}
+
 func TestInteractiveV4CoordinatorEntryRejectsInvalidTTLBeforeEncoding(t *testing.T) {
 	coordinatorKey := v3FixedKey(0x44)
 	inviterID, err := peer.IDFromPrivateKey(v3FixedKey(0x45))

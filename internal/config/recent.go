@@ -29,6 +29,8 @@ type recentConfig struct {
 	RelayReservationTTL         string   `json:"relay_reservation_ttl,omitempty"`
 	RelayCircuitDuration        string   `json:"relay_circuit_duration,omitempty"`
 	RelayCircuitBytes           int64    `json:"relay_circuit_bytes,omitempty"`
+	WSSTLSCertFile              string   `json:"wss_tls_cert_file,omitempty"`
+	WSSTLSKeyFile               string   `json:"wss_tls_key_file,omitempty"`
 	STUNMode                    string   `json:"stun_mode,omitempty"`
 	ExternalSTUNMode            string   `json:"external_stun_mode,omitempty"`
 	ExternalSTUNAllowRussian    bool     `json:"external_stun_allow_russian,omitempty"`
@@ -331,6 +333,8 @@ func loadRecentRun(path string) (*Config, error) {
 		RelayMaxCircuits:            saved.RelayMaxCircuits,
 		RelayCircuitsPerPeer:        saved.RelayCircuitsPerPeer,
 		RelayCircuitBytes:           saved.RelayCircuitBytes,
+		WSSTLSCertFile:              saved.WSSTLSCertFile,
+		WSSTLSKeyFile:               saved.WSSTLSKeyFile,
 		STUNMode:                    saved.STUNMode,
 		ExternalSTUNMode:            saved.ExternalSTUNMode,
 		ExternalSTUNAllowRussian:    saved.ExternalSTUNAllowRussian,
@@ -471,6 +475,8 @@ func saveRecentRun(path string, cfg Config) error {
 		RelayReservationTTL:         cfg.RelayReservationTTL.String(),
 		RelayCircuitDuration:        cfg.RelayCircuitDuration.String(),
 		RelayCircuitBytes:           cfg.RelayCircuitBytes,
+		WSSTLSCertFile:              cfg.WSSTLSCertFile,
+		WSSTLSKeyFile:               cfg.WSSTLSKeyFile,
 		STUNMode:                    cfg.STUNMode,
 		ExternalSTUNMode:            cfg.ExternalSTUNMode,
 		ExternalSTUNAllowRussian:    cfg.ExternalSTUNAllowRussian,

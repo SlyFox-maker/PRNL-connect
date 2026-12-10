@@ -47,6 +47,23 @@ The runner separately reports the v4 authenticated Relay/application result and 
 
 The exact v4 TCP-only WAN flow was attempted in both Invite directions using standard binaries, but both sides had zero usable candidates and zero dial attempts because the TCP-only Core had no UDP socket for STUN observation. These are setup-inconclusive results, not TCP dial failures. Dual-transport WAN v4 succeeded over Direct QUIC and Recovery restored that path; see [`docs/reports/nat-4-tcp-hole-punching.md`](../docs/reports/nat-4-tcp-hole-punching.md) for the versioned evidence and limits.
 
+## NAT.5 WSS coordinator / Relay underlay
+
+`--wss-relay` adds a task-local three-Core fixture to NAT↔NAT Invite v4 runs. It is restricted to `--topology nat-nat --coordinator-relay --invite-protocol v4 --capture-packets`. The task-local coordinator listens on WSS using a short-lived certificate from a local ephemeral CA; only the task-owned harness Cores trust that CA. The normal CLI/IPC Invite v4 flow, target authentication, session proof, Control, Ping, Chat, and Circuit Relay v2 remain in use. Packet summaries confirm WSS TCP handshakes at each NAT and the selective TCP/UDP peer-to-peer guard verifies those direct paths are blocked. Raw certificates, keys, addresses, packet payloads, and peer IDs are not retained in the result.
+
+Example, using the ignored lab binary and task-owned result path:
+
+```sh
+python3 -B -m lab.cli run \
+  --topology nat-nat --coordinator-relay --wss-relay --capture-packets \
+  --invite-protocol v4 --seed 20261210 --connect-timeout 45 \
+  --binary lab/artifacts/pornaul-lab \
+  --commit <source-checkpoint-sha> --source-state working-tree \
+  --results /var/tmp/prnl-lab-results/nat-nat-v4-wss.jsonl
+```
+
+The Linux nftables/conntrack mapping/filtering remains **APPROXIMATED**. This proves the application can use an authenticated WSS underlay to reach its existing Relay v2 coordinator in this isolated fixture; it does not establish real Internet certificate provisioning, reachability through managed HTTPS proxies, broad NAT equivalence, or WAN performance. The WSS-enabled mode is intentionally unavailable on other topologies and protocols until a fixture can independently verify its network path.
+
 ## NAT.2.5 integrated validation
 
 The lab build emits a bounded per-Core JSONL trace only when the isolated harness supplies a private trace path. Records use peer and endpoint aliases; raw Peer IDs, multiaddrs, free-form errors, tokens, and user traffic are omitted. The trace distinguishes PRNL candidate evaluation and Host.Connect input requests from the authenticated endpoint actually observed. The pinned libp2p metrics hook provides completed address-dial failures and aggregate dial-worker completion, but no per-address start callback, no exact address execution order, and no Peer ID on a failed-address callback. Do not interpret the request's input list as actual dial order.

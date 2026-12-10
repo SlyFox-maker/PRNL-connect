@@ -4,6 +4,7 @@ import unittest
 import os
 import signal
 import json
+import subprocess
 import struct
 import sys
 import tempfile
@@ -27,7 +28,7 @@ from lab.models import (
     capability_matrix,
     experiment_id,
 )
-from scripts.research_harness import bootstrap_tcp_address
+from scripts.research_harness import bootstrap_tcp_address, bootstrap_wss_address, verify_startup_config
 
 
 class ExperimentModelTests(unittest.TestCase):
@@ -39,6 +40,44 @@ class ExperimentModelTests(unittest.TestCase):
             ]
         }, "expected-peer")
         self.assertEqual(address, "/ip4/8.8.8.10/tcp/41000/p2p/expected-peer")
+
+    def test_v4_wss_relay_selects_only_secure_sni_entry_and_requires_wss_listener(self):
+        snapshot = {"listeningaddresses": [
+            "/ip4/8.8.8.10/tcp/41000",
+            "/ip4/8.8.8.10/tcp/443/tls/sni/relay.lab.invalid/ws",
+        ]}
+        self.assertEqual(bootstrap_wss_address(snapshot, "expected-peer"),
+                         "/ip4/8.8.8.10/tcp/443/tls/sni/relay.lab.invalid/ws/p2p/expected-peer")
+        configured = verify_startup_config({
+            "portmapping": {"mode": "disabled"}, "relay": {"mode": "enabled"},
+            "stun": {"mode": "disabled"}, "holepunch": {"enabled": False},
+            "externalstun": {"policy": {"mode": "disabled", "denyrussian": True}},
+            "ListeningAddresses": [snapshot["listeningaddresses"][1]],
+        }, "disabled", relay_mode="enabled", required_transports=("wss",))
+        self.assertTrue(configured["wss_listener_active"])
+
+    def test_wss_lab_certificate_is_ephemeral_scoped_and_valid(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as root:
+            run_root = Path(root)
+            os.chmod(run_root, 0o700)
+            cert, key, ca = lab_cli._create_lab_wss_certificate(run_root)
+            self.assertTrue(all(path.is_file() and path.resolve().is_relative_to(run_root.resolve())
+                                for path in (cert, key, ca)))
+            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+            self.assertIn(b"DNS:relay.lab.invalid", subprocess.run(
+                ["openssl", "x509", "-in", str(cert), "-noout", "-ext", "subjectAltName"],
+                check=True, stdout=subprocess.PIPE).stdout)
+
+    def test_wss_packet_evidence_requires_handshake_from_both_nat_sides(self):
+        evidence = {"packet_evidence": {"captures": [
+            {"side": side, "interface": "wan0", "tcp_service_syn_outbound_packets": 1,
+             "tcp_service_syn_ack_inbound_packets": 1, "tcp_service_outbound_packets": 8,
+             "tcp_service_inbound_packets": 8}
+            for side in ("A", "B")
+        ]}}
+        self.assertEqual(lab_cli._wss_relay_packet_evidence(evidence)["status"], "PASS")
+        evidence["packet_evidence"]["captures"].pop()
+        self.assertEqual(lab_cli._wss_relay_packet_evidence(evidence)["status"], "INCONCLUSIVE")
 
     def test_udp_unavailable_core_run_requires_packet_capture(self):
         argv = ["lab.cli", "run", "--topology", "udp-unavailable", "--binary", "/tmp/lab",
@@ -283,6 +322,35 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["tcp_peer_syn_ack_inbound_packets"], 1)
         self.assertNotIn("8.8.8.22", repr(result))
 
+    def test_packet_capture_counts_only_wss_service_handshake_without_addresses(self):
+        ethernet = (b"\x00" * 12) + b"\x08\x00"
+
+        def tcp_packet(source, destination, source_port, destination_port, flags):
+            ip_header = bytearray(20)
+            ip_header[0] = 0x45
+            ip_header[2:4] = (40).to_bytes(2, "big")
+            ip_header[8] = 64
+            ip_header[9] = 6
+            ip_header[12:16] = bytes(source)
+            ip_header[16:20] = bytes(destination)
+            tcp = struct.pack("!HHIIHHHH", source_port, destination_port, 0, 0,
+                              (5 << 12) | flags, 8192, 0, 0)
+            return ethernet + bytes(ip_header) + tcp
+
+        packets = (tcp_packet((8, 8, 8, 21), (8, 8, 8, 10), 51000, 443, 0x02)
+                   + tcp_packet((8, 8, 8, 10), (8, 8, 8, 21), 443, 51000, 0x12))
+        header = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
+        records = b"".join(struct.pack("<IIII", 0, index, 54, 54) + packets[index * 54:(index + 1) * 54]
+                            for index in range(2))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "wss.pcap"
+            path.write_bytes(header + records)
+            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0", {"8.8.8.21"},
+                                     service_addresses={"8.8.8.10"}, service_ports={443})
+        self.assertEqual(result["tcp_service_syn_outbound_packets"], 1)
+        self.assertEqual(result["tcp_service_syn_ack_inbound_packets"], 1)
+        self.assertNotIn("8.8.8.10", repr(result))
+
     def test_conntrack_summary_reports_mapping_and_reply_state_without_tuples(self):
         snapshot = "\n".join((
             "ipv4 2 udp 17 29 src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=3478 "
@@ -352,6 +420,48 @@ class ExperimentModelTests(unittest.TestCase):
             result = lab.probe_peer_udp_guard({"rule_pairs": 2})
         self.assertEqual(result["status"], "PASS")
         self.assertTrue(result["outbound_peer_udp_canary_dropped_each_direction"])
+        self.assertEqual(namespace_call.call_count, 2)
+
+    def test_selective_direct_guard_blocks_only_peer_tcp_udp_and_leaves_relay_address_outside_rules(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+
+        def fake_ns(router, args, *, input_text=None, timeout=5.0):
+            if args[:3] == ["nft", "-f", "-"]:
+                return ""
+            peer = "8.8.8.22" if router == "r10" else "8.8.8.21"
+            return "\n".join(
+                f'iifname "{iif}" oifname "{oif}" ip {"daddr" if iif == "lan0" else "saddr"} {peer} {transport} counter packets 0 bytes 0 drop'
+                for transport in ("tcp", "udp") for iif, oif in (("lan0", "wan0"), ("wan0", "lan0")))
+
+        with mock.patch.object(lab, "_ns", side_effect=fake_ns) as command:
+            result = lab.install_peer_direct_guard()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["blocked_transports"], ["TCP", "UDP"])
+        rules = [call.kwargs["input_text"] for call in command.call_args_list
+                 if call.kwargs.get("input_text")]
+        self.assertEqual(len(rules), 2)
+        self.assertIn("ip daddr 8.8.8.22 meta l4proto tcp counter drop", rules[0])
+        self.assertIn("ip daddr 8.8.8.22 meta l4proto udp counter drop", rules[0])
+        self.assertNotIn("8.8.8.10", rules[0])
+        self.assertIn("ip saddr 8.8.8.22 meta l4proto tcp counter drop", rules[0])
+
+    def test_selective_direct_guard_canaries_hit_tcp_udp_drops_each_direction(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+        counters = [
+            {"tcp_outbound_drops": 0, "tcp_inbound_drops": 0, "udp_outbound_drops": 0, "udp_inbound_drops": 0},
+            {"tcp_outbound_drops": 1, "tcp_inbound_drops": 0, "udp_outbound_drops": 1, "udp_inbound_drops": 0},
+            {"tcp_outbound_drops": 0, "tcp_inbound_drops": 0, "udp_outbound_drops": 0, "udp_inbound_drops": 0},
+            {"tcp_outbound_drops": 1, "tcp_inbound_drops": 0, "udp_outbound_drops": 1, "udp_inbound_drops": 0},
+        ]
+        with mock.patch.object(lab, "_peer_direct_guard_rules", side_effect=counters), \
+             mock.patch.object(lab, "_ns", return_value="") as namespace_call:
+            result = lab.probe_peer_direct_guard({"rule_pairs": 2})
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["outbound_tcp_and_udp_canary_dropped_each_direction"])
         self.assertEqual(namespace_call.call_count, 2)
 
     def test_udp_unavailable_topology_builds_guard_before_reporting_core_ready(self):
@@ -438,6 +548,37 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("local-v4", command)
         self.assertIn("--three-core-relay", command)
         self.assertEqual(command.count("--three-core-relay"), 1)
+
+    def test_v4_harness_run_wss_coordinator_forwards_only_task_certificate_paths(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+            root = Path(directory)
+            cert, key, ca = (root / "relay.crt", root / "relay.key", root / "ca.crt")
+            for path in (cert, key, ca):
+                path.touch(mode=0o600)
+            with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+                 mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+                lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                     "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
+                                     direction="a-to-b", coordinator_relay=True, invite_protocol="v4",
+                                     wss_relay=True, wss_certificate=cert, wss_private_key=key,
+                                     wss_ca_certificate=ca)
+        command = popen.call_args.args[0]
+        environment = popen.call_args.kwargs["env"]
+        self.assertIn("--wss-relay", command)
+        self.assertEqual(environment["PRNL_LAB_WSS_CERT_FILE"], str(cert))
+        self.assertEqual(environment["PRNL_LAB_WSS_KEY_FILE"], str(key))
+        self.assertEqual(environment["SSL_CERT_FILE"], str(ca))
+
+    def test_wss_relay_requires_verified_nat_v4_coordinator_capture_fixture(self):
+        argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/tmp/lab",
+                "--commit", "deceaa46045a0f56fbdb75b655870daf2cd36220", "--results", "/tmp/results",
+                "--coordinator-relay", "--wss-relay", "--invite-protocol", "v4"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
+            lab_cli.main()
+        self.assertEqual(result.exception.code, 2)
 
     def test_harness_failure_parser_exposes_only_bounded_code(self):
         stderr = (b"research harness: {\"category\":\"unknown\",\"code\":\"lab_binary_invalid\","

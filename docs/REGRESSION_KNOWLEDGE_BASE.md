@@ -188,6 +188,20 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** corrective code checkpoint `7fe1cf599dde251e7a7750be43190b9bd0415a0e`; [`reports/nat-3-final-integration-wan-validation.md`](reports/nat-3-final-integration-wan-validation.md).
 - **Experimental status:** targeted test and targeted Race Detector PASS; full Go suite, full `go vet`, and Linux/Windows cross-build PASS on the checkpoint. Current v4 WAN checks also pass both Invite directions. Freeze R2 was not changed and retains its legacy state behavior; that historical behavior remains NAT.8.2 evidence.
 
+## NAT.5 corrective findings
+
+### PRNL-REG-NAT5-WSS-COORD-001 — Invite v4 coordinator entries excluded WSS underlays
+
+- **Symptoms:** a WSS-only coordinator authenticated over the WebSocket transport, but Invite v4 contained no usable coordinator entry and the target session could not start through that coordinator.
+- **Reproduction conditions:** isolated three-Core NAT↔NAT v4 run with an explicitly opted-in Relay coordinator listening only on WSS, while peer-to-peer UDP and TCP were selectively blocked and the coordinator path remained allowed. The first run returned `v4_coordinator_entry_missing`; no target attempt was implied by this setup result.
+- **Root cause:** local v4 coordinator candidate collection and `connectV4Coordinator` accepted only QUIC and Relay candidates, while signed coordinator-entry verification reused v3 target-candidate validation, which intentionally does not allow WSS. The new transport listener itself and Circuit Relay v2 were functioning.
+- **Affected components:** `internal/node/coordination.go`, `internal/invite/interactive_v4.go`.
+- **Fix:** admit bounded public, current-generation, Peer-ID-bound WSS only for signed v4 coordinator underlays. Keep v3 and v4 target candidate validators unchanged; target connections through WSS continue to be classified as Relay v2.
+- **Invariant:** a WSS coordinator underlay does not authenticate or prove the target session. Require normal TLS certificate validation, libp2p Peer ID authentication, consent, signed coordinator authorization, target authentication, and session proof. Never label a WSS Relay path as Direct or direct TCP.
+- **Regression tests:** `TestInteractiveV4CoordinatorEntrySupportsWSSRelayUnderlayOnly`, `TestWSSHostRetainsTCPQUICAndAuthenticatesPeer`, `TestRelayCandidateSourceUsesAuthenticatedRoles`.
+- **Related revisions/reports:** NAT.5 work is based on `3cec88b816ea2c46872331691fb4a6d5dada7128`; see [`reports/nat-5-https-wss-relay.md`](reports/nat-5-https-wss-relay.md). The corrective commit is the final local `feature/nat-5-https-wss-relay` checkpoint.
+- **Experimental status:** targeted tests PASS. Isolated NAT↔NAT Invite v4 passed both directions after the correction with WSS packet evidence, target session proof and applications; no-WSS Relay fallback also passed. Public WAN WSS is NOT RUN.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

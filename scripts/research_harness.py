@@ -728,7 +728,8 @@ class ResearchHarness:
     def start_core(self, profile: str, mode: str = "local", *, cwd: Path | None = None,
                    extra_options: list[str] | None = None, disable_hole_punch: bool = True,
                    relay_diagnostic: bool = True, fixed_quic_listener: bool = False,
-                   trace_profile: str = "", trace_role: str = "") -> None:
+                   trace_profile: str = "", trace_role: str = "",
+                   wss_relay: bool = False) -> None:
         log_path = self.config_root / f"{profile}.core.log"
         log = log_path.open("wb")
         self.logs.append(log)
@@ -744,6 +745,17 @@ class ResearchHarness:
             external_mode = "manual" if self.lab_observer(profile) is not None else "disabled"
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", external_mode]
+            if wss_relay:
+                if profile != "v4-relay-coordinator" or self.tcp_only:
+                    raise HarnessError("WSS is limited to the isolated v4 coordinator profile",
+                                       "invalid_wss_relay_profile")
+                certificate = self.env.get("PRNL_LAB_WSS_CERT_FILE", "")
+                private_key = self.env.get("PRNL_LAB_WSS_KEY_FILE", "")
+                if not certificate or not private_key:
+                    raise HarnessError("isolated WSS coordinator has no task-owned certificate pair",
+                                       "wss_certificate_missing")
+                listen = ["/ip4/0.0.0.0/tcp/443/tls/sni/relay.lab.invalid/ws"]
+                options.extend(["-wss-tls-cert", certificate, "-wss-tls-key", private_key])
         elif mode == "gateway":
             listen = ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"]
             options = ["-port-mapping", "enabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
@@ -929,24 +941,28 @@ def verify_startup_config(snapshot: dict[str, Any], external_mode: str,
     external = field(policy, "mode", "unknown")
     deny_russian = bool(field(policy, "denyrussian", False))
     listeners = field(snapshot, "ListeningAddresses", []) or []
-    has_tcp = any("/tcp/" in str(value) for value in listeners)
+    has_tcp = any("/tcp/" in str(value) and "/ws" not in str(value) for value in listeners)
     has_quic = any("/udp/" in str(value) and "/quic-v1" in str(value) for value in listeners)
+    has_wss = any("/tcp/" in str(value) and "/tls/" in str(value) and "/ws" in str(value)
+                  for value in listeners)
     fixed_quic = any(f"/udp/{expected_quic_port}/quic-v1" in str(value) for value in listeners) \
         if expected_quic_port is not None else None
     if mapping != port_mapping_mode or relay != relay_mode or stun != "disabled" or hp is not hole_punch_enabled:
         raise HarnessError("Core did not apply the requested mapping/Relay/STUN/DCUtR profile", "startup_config_mismatch")
     if external != external_mode or (external_mode == "auto" and not deny_russian):
         raise HarnessError("Core External STUN policy differs from the bounded research configuration", "startup_config_mismatch")
-    if any(transport not in {"tcp", "quic"} for transport in required_transports):
+    if any(transport not in {"tcp", "quic", "wss"} for transport in required_transports):
         raise HarnessError("Core transport readiness request is invalid", "transport_requirement_invalid")
     if (("tcp" in required_transports and not has_tcp)
-            or ("quic" in required_transports and not has_quic)):
+            or ("quic" in required_transports and not has_quic)
+            or ("wss" in required_transports and not has_wss)):
         raise HarnessError("Core did not activate the requested listeners", "transport_start_incomplete")
     if expected_quic_port is not None and not fixed_quic:
         raise HarnessError("Core did not bind the task-local forwarded QUIC port", "fixed_quic_listener_missing")
     return {"port_mapping": mapping, "relay": relay, "distributed_stun": stun,
             "external_stun": external, "russian_external_stun_denied": deny_russian,
             "hole_punching_enabled": hp, "tcp_listener_active": has_tcp, "quic_listener_active": has_quic,
+            "wss_listener_active": has_wss,
             "fixed_quic_listener_verified": fixed_quic}
 
 
@@ -973,6 +989,22 @@ def bootstrap_tcp_address(snapshot: dict[str, Any], expected_peer: str) -> str:
         if address.endswith("/p2p/" + expected_peer):
             return address
     raise HarnessError("coordinator has no isolated TCP listener for the bootstrap hint",
+                       "coordinator_listener_missing")
+
+
+def bootstrap_wss_address(snapshot: dict[str, Any], expected_peer: str) -> str:
+    """Return only the isolated task-local secure WebSocket listener for the v4 WSS fixture."""
+    for raw in field(snapshot, "listeningaddresses", []) or []:
+        address = str(raw)
+        if "/tcp/" not in address or "/tls/" not in address or "/ws" not in address:
+            continue
+        if "/sni/relay.lab.invalid/" not in address:
+            continue
+        if "/p2p/" not in address:
+            address += "/p2p/" + expected_peer
+        if address.endswith("/p2p/" + expected_peer):
+            return address
+    raise HarnessError("coordinator has no isolated WSS listener for the bootstrap hint",
                        "coordinator_listener_missing")
 
 
@@ -1779,7 +1811,8 @@ def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: b
 
 def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
                 core_start_order: str = "a-first", coordinator_peer: str = "",
-                bootstrap_address: str = "", coordinator_direct_control: bool = False) -> dict[str, Any]:
+                bootstrap_address: str = "", coordinator_direct_control: bool = False,
+                wss_relay: bool = False) -> dict[str, Any]:
     """Run Invite v4 over two isolated Cores, optionally with a third coordinator/Relay Core."""
     if direction not in {"a-to-b", "b-to-a"}:
         raise HarnessError("v4 direction is outside the allowlist", "invalid_connection_direction")
@@ -1838,11 +1871,18 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                relay_reservations_required=relay_reservations_required,
                raw_peer_ids_and_addresses_redacted=True)
         relay_before = {a: 0, b: 0}
+        coordinator_paths_by_profile: dict[str, list[dict[str, str]]] = {}
         if relay_fixture:
             for profile in (a, b):
                 h.cli(profile, ["wait", "peer-connected", coordinator_peer], timeout=35)
                 snapshot = wait_control_capability(h, profile, coordinator_peer,
                                                    "connection-coordination-v2")
+                coordinator_paths = active_paths(snapshot, coordinator_peer)
+                coordinator_paths_by_profile[profile] = coordinator_paths
+                if wss_relay and not any(path["transport"].casefold() in {"wss", "libp2p-wss"}
+                                         for path in coordinator_paths):
+                    raise HarnessError("participant did not authenticate its coordinator over WSS",
+                                       "wss_coordinator_path_missing")
                 reservations = wait_relay_reservation(h, profile) if relay_reservations_required else snapshot
                 if relay_reservations_required and relay_reservation_count(reservations) < 1:
                     raise HarnessError("participant did not reserve the local coordinator Relay",
@@ -1855,6 +1895,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    authenticated_participant_links=2, v2_opt_in_capability_verified=True,
                    relay_reservations_required=relay_reservations_required,
                    relay_reservations_verified=(True if relay_reservations_required else None),
+                   wss_underlay_verified=(all(any(path["transport"].casefold() in {"wss", "libp2p-wss"}
+                                                       for path in coordinator_paths_by_profile.get(profile, []))
+                                              for profile in (a, b)) if wss_relay else None),
+                   coordinator_path_a=coordinator_paths_by_profile.get(a, []),
+                   coordinator_path_b=coordinator_paths_by_profile.get(b, []),
                    peer_ids_and_addresses_redacted=True)
         if h.core_mode == "lab":
             for profile in (a, b):
@@ -1949,6 +1994,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         valid_paths = {"direct", "relayed", "direct + relayed"}
         if path_a["connection_type"].casefold() not in valid_paths or path_b["connection_type"].casefold() not in valid_paths:
             raise HarnessError("v4 did not expose an authenticated Direct or Relay target path", "v4_path_not_confirmed")
+        if wss_relay and (path_a["connection_type"].casefold() != "relayed"
+                          or path_b["connection_type"].casefold() != "relayed"
+                          or direct_tcp_a or direct_tcp_b or not relay_target_path_preserved):
+            raise HarnessError("v4 target path was not exclusively authenticated through the WSS-backed Relay",
+                               "wss_relay_target_path_unconfirmed")
         if not relay_reservations_required and (path_a["connection_type"].casefold() != "direct"
                                                 or path_b["connection_type"].casefold() != "direct"):
             raise HarnessError("v4 direct-path control did not establish an authenticated Direct path",
@@ -1995,6 +2045,9 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                relay="available-on-local-coordinator" if relay_fixture else "disabled",
                coordinator="opted-in-entry-present" if relay_fixture else "none",
                coordinator_grant_flow=coordinator_grant_flow,
+               wss_relay_underlay=wss_relay,
+               coordinator_paths_a=coordinator_paths_by_profile.get(a, []),
+               coordinator_paths_b=coordinator_paths_by_profile.get(b, []),
                relay_reservations_before=relay_before,
                relay_preserved_after_connect=relay_preserved if relay_fixture else None,
                raw_peer_ids_and_addresses_redacted=True)
@@ -2009,6 +2062,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 "relay_target_path_preserved": relay_target_path_preserved,
                 "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
                 "coordinator_grant_flow": coordinator_grant_flow,
+                "wss_relay_underlay": wss_relay,
                 "relay_preserved_after_connect": relay_preserved if relay_fixture else None}
     finally:
         clean_a = h.stop_core(a)
@@ -2039,6 +2093,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     outcomes: list[dict[str, Any]] = []
     failed = False
     directions = (args.direction,) if args.direction else ("a-to-b", "b-to-a")
+    wss_relay = bool(getattr(args, "wss_relay", False))
     coordinator = "v4-relay-coordinator"
     coordinator_started = False
     coordinator_peer = ""
@@ -2057,7 +2112,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                    "cold_genesis_state_not_clean")
             h.start_core(coordinator, mode="lab", trace_profile="coordinator", trace_role="coordinator",
                          extra_options=["-bootstrap", "-relay-mode", "enabled", "-coordination-service"],
-                         disable_hole_punch=True, relay_diagnostic=False)
+                         disable_hole_punch=True, relay_diagnostic=False, wss_relay=wss_relay)
             coordinator_started = True
             coordinator_snapshot = h.wait_ready(coordinator)
             coordinator_peer = peer_id(coordinator_snapshot)
@@ -2066,11 +2121,14 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                    "coordinator_identity_missing")
             external_mode = "manual" if h.lab_observer(coordinator) is not None else "disabled"
             verify_startup_config(coordinator_snapshot, external_mode, relay_mode="enabled",
-                                  hole_punch_enabled=False)
-            bootstrap_address = bootstrap_tcp_address(coordinator_snapshot, coordinator_peer)
+                                  hole_punch_enabled=False,
+                                  required_transports=("wss",) if wss_relay else ("tcp", "quic"))
+            bootstrap_address = (bootstrap_wss_address(coordinator_snapshot, coordinator_peer)
+                                 if wss_relay else bootstrap_tcp_address(coordinator_snapshot, coordinator_peer))
             h.emit("coordinator.v4.readiness", "PASS", started, explicit_coordination_opt_in=True,
                    relay_service_enabled=True, bootstrap_role_declared=True, isolated_public_ix=True,
-                   listener_transport="TCP_AND_QUIC", participant_entry_transport="TCP",
+                   listener_transport="WSS_ONLY" if wss_relay else "TCP_AND_QUIC",
+                   participant_entry_transport="WSS" if wss_relay else "TCP",
                    peer_id_and_address_redacted=True)
         for direction in directions:
             try:
@@ -2078,7 +2136,8 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             core_start_order=args.core_start_order,
                                             coordinator_peer=coordinator_peer,
                                             bootstrap_address=bootstrap_address,
-                                            coordinator_direct_control=args.coordinator_direct_control))
+                                            coordinator_direct_control=args.coordinator_direct_control,
+                                            wss_relay=wss_relay))
             except HarnessError as exc:
                 failed = True
                 status = ("TIMEOUT" if "timeout" in exc.code else
@@ -2124,7 +2183,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     h.emit("local-v4", final, started, protocol="unpinned-interactive-invite-v4",
            scenarios=outcomes, config_root_removed_after_run=removed,
            config_root_owned_by_caller=not owned_root, leftover_process_count=len(live),
-           bounded_scenarios=len(outcomes))
+           bounded_scenarios=len(outcomes), wss_relay_underlay=wss_relay)
     return 0 if final in {"PASS", "TIMEOUT", "INCONCLUSIVE"} and args.core_mode == "lab" else int(final != "PASS")
 
 
@@ -4290,6 +4349,8 @@ def main() -> int:
     local_v4.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first")
     local_v4.add_argument("--three-core-relay", action="store_true",
                           help="use an opted-in coordinator with Relay service in an isolated fixture")
+    local_v4.add_argument("--wss-relay", action="store_true",
+                          help="use only task-owned WSS on the coordinator in the isolated v4 fixture")
     local_v4.add_argument("--coordinator-direct-control", action="store_true",
                           help="require a Direct target path while a coordinator is present; participant Relay reservations are not required")
     local_v4.add_argument("--core-mode", choices=("local", "lab"), default="local")
@@ -4369,6 +4430,9 @@ def main() -> int:
         parser.error("--tcp-only requires a two-Core lab run without Relay or UDP port mapping")
     if args.mode == "local-v4" and args.core_mode == "lab" and not args.core_launcher:
         parser.error("--core-mode lab requires --core-launcher")
+    if args.mode == "local-v4" and args.wss_relay and (
+            args.core_mode != "lab" or not args.three_core_relay):
+        parser.error("--wss-relay requires the isolated three-Core lab fixture")
     if args.mode == "local-v3" and args.warm_recovery and (
             args.core_mode != "lab" or args.three_core_relay or not args.direction):
         parser.error("--warm-recovery requires a two-Core lab run with one explicit --direction")

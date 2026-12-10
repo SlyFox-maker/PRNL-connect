@@ -340,7 +340,12 @@ func (s *Service) LocalState() State {
 	transports := map[string]bool{}
 	for _, address := range s.host.Addrs() {
 		addresses = append(addresses, address.Encapsulate(multiaddr.StringCast("/p2p/"+s.host.ID().String())).String())
-		if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+		_, wsErr := address.ValueForProtocol(multiaddr.P_WS)
+		_, tlsErr := address.ValueForProtocol(multiaddr.P_TLS)
+		_, wssErr := address.ValueForProtocol(multiaddr.P_WSS)
+		if wssErr == nil || wsErr == nil && tlsErr == nil {
+			transports["libp2p-wss"] = true
+		} else if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
 			transports["libp2p-tcp"] = true
 		}
 		if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
@@ -350,6 +355,9 @@ func (s *Service) LocalState() State {
 	transportList := make([]string, 0, len(transports))
 	if transports["libp2p-tcp"] {
 		transportList = append(transportList, "libp2p-tcp")
+	}
+	if transports["libp2p-wss"] {
+		transportList = append(transportList, "libp2p-wss")
 	}
 	if transports["libp2p-quic-v1"] {
 		transportList = append(transportList, "libp2p-quic-v1")

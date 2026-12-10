@@ -74,6 +74,7 @@ func TestPortableEntryPointsRequireImplementedTransports(t *testing.T) {
 		valid   bool
 	}{
 		{name: "tcp", address: "/ip4/203.0.113.7/tcp/4101/p2p/" + networkTestPeerID, valid: true},
+		{name: "wss relay bootstrap", address: "/ip4/203.0.113.7/tcp/443/tls/sni/relay.example.test/ws/p2p/" + networkTestPeerID, valid: true},
 		{name: "quic", address: "/ip4/203.0.113.7/udp/4102/quic-v1/p2p/" + networkTestPeerID, valid: true},
 		{name: "udp without transport", address: "/ip4/203.0.113.7/udp/4103/p2p/" + networkTestPeerID},
 	} {

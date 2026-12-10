@@ -94,6 +94,72 @@ def _safe_results_path(path: str) -> Path:
     return result
 
 
+def _create_lab_wss_certificate(run_root: Path) -> tuple[Path, Path, Path]:
+    """Create an ephemeral CA and WSS leaf certificate for the isolated relay fixture."""
+    openssl = shutil.which("openssl")
+    if not openssl:
+        raise LabError("the WSS lab fixture requires local openssl", "unsupported_wss_certificate_tool")
+    directory = run_root / "wss-certificate"
+    directory.mkdir(mode=0o700)
+    ca_key = directory / "ca.key"
+    ca_cert = directory / "ca.crt"
+    leaf_key = directory / "relay.key"
+    leaf_csr = directory / "relay.csr"
+    leaf_cert = directory / "relay.crt"
+    extensions = directory / "relay.ext"
+    extensions.write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        "subjectAltName=DNS:relay.lab.invalid\n",
+        encoding="ascii")
+    commands = (
+        [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+         "-keyout", str(ca_key), "-out", str(ca_cert), "-nodes", "-days", "2",
+         "-subj", "/CN=PRNL Isolated Lab CA", "-addext", "basicConstraints=critical,CA:TRUE",
+         "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+        [openssl, "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+         "-keyout", str(leaf_key), "-out", str(leaf_csr), "-nodes", "-subj", "/CN=relay.lab.invalid"],
+        [openssl, "x509", "-req", "-in", str(leaf_csr), "-CA", str(ca_cert), "-CAkey", str(ca_key),
+         "-CAcreateserial", "-out", str(leaf_cert), "-days", "2", "-extfile", str(extensions)],
+    )
+    for command in commands:
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise LabError("local WSS certificate generation did not complete",
+                           "wss_certificate_generation_failed") from exc
+        if result.returncode != 0:
+            raise LabError("local WSS certificate generation did not complete",
+                           "wss_certificate_generation_failed")
+    for private_path in (ca_key, leaf_key):
+        os.chmod(private_path, 0o600)
+    for protected_path in (ca_cert, leaf_csr, leaf_cert, extensions):
+        os.chmod(protected_path, 0o600)
+    return leaf_cert, leaf_key, ca_cert
+
+
+def _wss_relay_packet_evidence(topology_result: dict[str, Any]) -> dict[str, Any]:
+    captures = topology_result.get("packet_evidence", {}).get("captures", [])
+    by_side: dict[str, dict[str, int]] = {"A": {}, "B": {}}
+    for item in captures if isinstance(captures, list) else []:
+        if item.get("interface") != "wan0" or item.get("side") not in by_side:
+            continue
+        side = str(item["side"])
+        for name in ("tcp_service_outbound_packets", "tcp_service_inbound_packets",
+                     "tcp_service_syn_outbound_packets", "tcp_service_syn_ack_inbound_packets"):
+            by_side[side][name] = by_side[side].get(name, 0) + int(item.get(name, 0))
+    passed = all(by_side[side].get("tcp_service_syn_outbound_packets", 0) > 0
+                 and by_side[side].get("tcp_service_syn_ack_inbound_packets", 0) > 0
+                 for side in ("A", "B"))
+    return {"status": "PASS" if passed else "INCONCLUSIVE",
+            "wss_service_port": 443,
+            "authenticated_outbound_wss_tcp_handshake_each_peer": passed,
+            "packet_counts_by_peer_side": by_side,
+            "raw_addresses_and_packets_retained": False}
+
+
 def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True,
                             coordinator_relay: bool = False, invite_protocol: str = "v3") -> Path:
     path = run_root / "core-namespaces.json"
@@ -341,11 +407,16 @@ def _tcp_nat_evidence(topology_result: dict[str, Any], core_result: dict[str, An
 def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  namespace_map: Path, connect_timeout: int, work_dir: Path | None = None, *, coordinator_relay: bool = False,
                  coordinator_direct_control: bool = False,
+                 source_state: str = "",
                  direction: str = "", invite_pinning: str = "pinned",
                  core_start_order: str = "a-first",
                  fixed_quic_listener_side: str = "", warm_recovery: bool = False,
                  warm_generation_change: bool = False,
                  invite_protocol: str = "v3", tcp_only: bool = False,
+                 wss_relay: bool = False,
+                 wss_certificate: Path | None = None,
+                 wss_private_key: Path | None = None,
+                 wss_ca_certificate: Path | None = None,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -355,7 +426,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     command = [
         sys.executable, "-B", str(HARNESS), f"local-{invite_protocol}",
         "--binary", str(binary), "--results", str(results),
-        "--commit", commit, "--source-state", f"checkpoint:{commit}",
+        "--commit", commit, "--source-state", source_state or f"checkpoint:{commit}",
         "--connect-timeout", str(connect_timeout), "--core-mode", "lab",
         "--core-launcher", str(LAUNCHER), "--run-id", run_id,
     ]
@@ -380,10 +451,20 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.append("--tcp-only")
     if keep_artifacts:
         command.append("--keep")
+    if wss_relay:
+        if (invite_protocol != "v4" or not coordinator_relay or not wss_certificate
+                or not wss_private_key or not wss_ca_certificate):
+            raise LabError("WSS relay requires the isolated v4 coordinator fixture and task-owned certificates",
+                           "invalid_wss_relay_fixture")
+        command.append("--wss-relay")
     env = os.environ.copy()
     env["PRNL_LAB_NAMESPACE_MAP"] = str(namespace_map)
     env["GOMAXPROCS"] = "1"
     env["GOMEMLIMIT"] = "384MiB"
+    if wss_relay:
+        env["PRNL_LAB_WSS_CERT_FILE"] = str(wss_certificate)
+        env["PRNL_LAB_WSS_KEY_FILE"] = str(wss_private_key)
+        env["SSL_CERT_FILE"] = str(wss_ca_certificate)
     process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
@@ -655,8 +736,14 @@ def _isolated_run(args: argparse.Namespace) -> int:
             })
             return 0
         experiment_conditions = {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}
+        source_state = ("working-tree-with-local-changes" if args.source_state == "working-tree"
+                        else f"checkpoint:{args.commit.lower()}")
+        experiment_conditions["source_state"] = args.source_state
         if args.coordinator_relay:
             experiment_conditions["coordinator_relay"] = True
+        if args.wss_relay:
+            experiment_conditions["wss_relay"] = True
+            experiment_conditions["peer_direct_tcp_udp_blocked"] = True
         if args.tcp_only:
             experiment_conditions["transport_mode"] = "tcp-only"
         if args.invite_protocol == "v4":
@@ -680,6 +767,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
         topology_result: dict[str, Any] = {}
         cleanup_pass = False
         try:
+            wss_certificate, wss_private_key, wss_ca_certificate = (
+                _create_lab_wss_certificate(run_root) if args.wss_relay else (None, None, None))
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
             topology_result = network.build_topology(args.topology)
             fixed_quic_listener_side = static_forward_side.casefold()
@@ -693,6 +782,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 network.add_public_device("coordinator", "8.8.8.10/24")
                 topology_result["device_count"] = 3
                 topology_result["coordinator"] = "public-isolated-ix"
+            if args.wss_relay:
+                topology_result["peer_direct_guard"] = network.probe_peer_direct_guard(
+                    network.install_peer_direct_guard())
             if args.topology == "no-route":
                 network._ns("peer-a", ["ip", "link", "set", "eth0", "down"])
                 route = subprocess.run(
@@ -706,7 +798,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 topology_result["route_lookup"] = "NO_ROUTE"
                 topology_result["expected_core_result"] = "NO_ROUTE"
             if args.capture_packets:
-                topology_result["packet_capture"] = network.start_packet_captures(run_root)
+                topology_result["packet_capture"] = network.start_packet_captures(
+                    run_root, service_address="8.8.8.10" if args.wss_relay else "")
             namespace_map = _write_profile_seed_map(network, run_root,
                                                     enable_stun=(_needs_local_stun_observer(args.topology)
                                                                  and not args.tcp_only),
@@ -719,6 +812,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   harness_work_dir,
                                                   invite_protocol=args.invite_protocol,
                                                   coordinator_relay=args.coordinator_relay,
+                                                  source_state=source_state,
                                                   coordinator_direct_control=(args.coordinator_relay
                                                                                and _coordinator_direct_control(args.topology)),
                                                   direction=args.direction or "",
@@ -728,6 +822,10 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   warm_recovery=args.warm_recovery,
                                                   warm_generation_change=args.warm_generation_change,
                                                   tcp_only=args.tcp_only,
+                                                  wss_relay=args.wss_relay,
+                                                  wss_certificate=wss_certificate,
+                                                  wss_private_key=wss_private_key,
+                                                  wss_ca_certificate=wss_ca_certificate,
                                                   keep_artifacts=args.keep_artifacts)
             summary = _summarize(records)
             dial_trace = _summarize_dial_traces(harness_work_dir)
@@ -745,11 +843,18 @@ def _isolated_run(args: argparse.Namespace) -> int:
                     topology_result["peer_udp_guard_runtime"] = network.snapshot_peer_udp_guard()
                 except (LabError, OSError):
                     topology_result["peer_udp_guard_runtime"] = {"status": "INCONCLUSIVE"}
+            if network and args.wss_relay:
+                try:
+                    topology_result["peer_direct_guard_runtime"] = network.snapshot_peer_direct_guard()
+                except (LabError, OSError):
+                    topology_result["peer_direct_guard_runtime"] = {"status": "INCONCLUSIVE"}
             if network and args.capture_packets and topology_result:
                 topology_result["conntrack_evidence"] = network.capture_conntrack_summaries()
             packet_evidence = network.stop_packet_captures() if network else {"status": "NOT_RUN"}
             if topology_result:
                 topology_result["packet_evidence"] = packet_evidence
+                if args.wss_relay:
+                    topology_result["wss_relay_packet_evidence"] = _wss_relay_packet_evidence(topology_result)
             cleanup_pass = network.cleanup() if network else True
             if not args.keep_artifacts:
                 shutil.rmtree(run_root)
@@ -757,6 +862,12 @@ def _isolated_run(args: argparse.Namespace) -> int:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
             return_code = 1
+        if args.wss_relay and (
+                topology_result.get("peer_direct_guard_runtime", {}).get("status") != "PASS"
+                or topology_result.get("wss_relay_packet_evidence", {}).get("status") != "PASS"):
+            if summary.get("status") == "PASS":
+                summary["status"] = "INCONCLUSIVE"
+                summary["wss_network_evidence"] = "INCONCLUSIVE"
         if args.topology == "no-route":
             overall_status = "NO_ROUTE" if topology_result.get("route_lookup") == "NO_ROUTE" else "FAIL"
             core_status = summary["status"]
@@ -776,6 +887,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "seed": args.seed,
             "topology": args.topology,
             "commit": args.commit.lower(),
+            "source_state": source_state,
             "binary_sha256_prefix": hashlib.sha256(binary.read_bytes()).hexdigest()[:16],
             "topology_result": topology_result,
             "direction": args.direction or ("BOTH_A_TO_B_AND_B_TO_A" if args.invite_protocol == "v4"
@@ -800,6 +912,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "gateway_probes": "DISABLED",
             "coordinator": "ENABLED" if args.coordinator_relay else "NONE",
             "relay": "ENABLED_ON_LOCAL_COORDINATOR" if args.coordinator_relay else "DISABLED",
+            "wss_relay_underlay": "ENABLED" if args.wss_relay else "DISABLED",
             "external_network_access": False,
             "host_network_namespace_modified": False,
             "resource_limits": resources,
@@ -986,6 +1099,8 @@ def main() -> int:
     run.add_argument("--topology", choices=tuple(TOPOLOGIES), required=True)
     run.add_argument("--binary", required=True)
     run.add_argument("--commit", required=True)
+    run.add_argument("--source-state", choices=("checkpoint", "working-tree"), default="checkpoint",
+                     help="label whether --commit identifies the exact source or only the dirty worktree base")
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--results", required=True)
     run.add_argument("--connect-timeout", type=int, default=20)
@@ -995,6 +1110,8 @@ def main() -> int:
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
                      help="run a three-Core NAT-NAT Relay case or public-public direct coordinator control")
+    run.add_argument("--wss-relay", action="store_true",
+                     help="use an ephemeral CA-backed WSS-only coordinator and block peer-to-peer TCP/UDP")
     run.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                      help="run only the requested Interactive Invite initiator direction in a fresh topology")
     run.add_argument("--invite-pinning", choices=("pinned", "unpinned"), default=None,
@@ -1044,6 +1161,10 @@ def main() -> int:
         parser.error("udp-unavailable requires the isolated coordinator/Relay fixture to preserve Relay UDP")
     if args.command == "run" and args.topology == "udp-unavailable" and not args.capture_packets:
         parser.error("udp-unavailable requires --capture-packets to verify target TCP traversal evidence")
+    if args.command == "run" and args.wss_relay and (
+            args.topology != "nat-nat" or not args.coordinator_relay or args.invite_protocol != "v4"
+            or args.tcp_only or not args.capture_packets):
+        parser.error("--wss-relay requires nat-nat, --coordinator-relay, Invite v4, and --capture-packets")
     if args.command in {"run", "topology-check"}:
         if not os.environ.get("PRNL_LAB_INNER"):
             subcommand = [args.command, *sys.argv[2:]]

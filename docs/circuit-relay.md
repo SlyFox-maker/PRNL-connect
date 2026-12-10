@@ -2,6 +2,25 @@
 
 PRNL CONNECT uses go-libp2p v0.50.0 Circuit Relay v2. The relay transport is part of the libp2p host. Relay **service** uses Auto policy by default; `-relay-mode enabled` (or legacy `-relay`) forces it on, and `-relay-mode disabled` forbids it. Settings cycles Auto → Enabled → Disabled. Relay and Bootstrap are independent. Enabling the role starts the stock libp2p relay service on the existing host without changing the Peer ID or DHT mode. Manual disabling can end existing circuits; automatic deactivation first stops new requests and waits for active circuits to finish.
 
+## Optional TLS/WSS listener
+
+An operator may expose the existing libp2p Relay service over WSS by configuring a secure WebSocket listener and certificate paths. This uses the existing Host, Relay v2, Peer ID authentication, and resource limits; it is not a new HTTP relay protocol and does not make a target connection Direct.
+
+```sh
+./pornaul \
+  -profile wss-relay \
+  -relay-mode enabled \
+  -listen /ip4/0.0.0.0/tcp/8443/tls/sni/relay.example.net/ws \
+  -wss-tls-cert /etc/pornaul/fullchain.pem \
+  -wss-tls-key /etc/pornaul/privkey.pem
+```
+
+Provide a certificate chain trusted by ordinary client system roots. The leaf must be current and cover the exact SNI hostname in its SAN. Startup rejects incomplete certificate/key pairs, unsupported file sizes, invalid or expired certificates, a SAN mismatch, and group/world-readable POSIX private keys. TLS 1.2 is the minimum. Clients retain standard certificate verification and then authenticate the expected libp2p Peer ID; there is no insecure TLS mode or user-entered certificate override. Windows build support is covered by the shared Go implementation, but Windows key-file ACLs and native runtime behavior were not physically validated in NAT.5.
+
+The certificate is loaded at Core startup. Renewed files take effect after restarting the relay Core; automatic ACME provisioning and live certificate reload are not implemented. Keep certificate private keys under the operator's normal secret-management policy.
+
+An ordinary invite user does not manually select the WSS URL, port, or certificate. The existing signed Invite v4 coordinator-entry flow may advertise a current public WSS underlay, while authenticated Relay-role candidates continue through the Peer Registry/AutoRelay path. There is no independent public WSS directory: if an existing bootstrap, coordinator, DHT result, or authenticated peer cannot provide a valid WSS address, the client cannot discover an otherwise unknown relay. Invite v3 target candidates are unchanged. In all cases the target session uses and reports Circuit Relay v2 as `Relayed`; only the coordinator/Relay underlay is WSS.
+
 Auto is a conservative local policy. It requires fresh confirmed public reachability and a usable public address, at least one connected peer, fewer than two authenticated connected Relay alternatives known to be ready, valid configured limits, and 25% Resource Manager headroom. It does not infer public reachability from a VPS, Bootstrap role, or a listening socket. Two positive checks are required before activation; three negative checks and a five-minute cooldown precede deactivation. Checks run roughly every 30–39 seconds with per-node jitter. During automatic draining, new reservations and circuits are refused; the service closes when the last active circuit ends. This is not a global network-demand optimizer, and Unknown AutoNAT state keeps Auto inactive. Full adaptive load and demand estimation is deferred to v0.9.
 
 An ordinary peer supplies directly authenticated, recent Relay-role peers from its Peer Registry to libp2p AutoRelay. AutoRelay checks that a candidate speaks Circuit Relay v2, establishes an outbound connection, requests and refreshes reservations, removes lost relays, and tries alternatives. Its current goal is two reservations from at most eight candidates. The application does not treat a role claim as a working relay. `relay_service_ready` becomes true only after a reservation request succeeds; this is evidence of service operation for at least one client, not proof of global internet reachability. Confirmed AutoRelay addresses are advertised as `<relay address>/p2p/<relay ID>/p2p-circuit/p2p/<local Peer ID>`. Registry validation checks the final Peer ID, and recovery can dial valid relay addresses as hints. The `UsedRelays` snapshot lists relays represented in libp2p's advertised addresses. libp2p filters non-public relay addresses from those advertisements, so loopback tests can have valid reservations without advertised relay addresses.

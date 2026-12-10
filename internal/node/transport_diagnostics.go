@@ -7,15 +7,17 @@ import (
 )
 
 func transportDiagnostics(configured, active []string, stunUnavailable string) []string {
-	configuredTCP, configuredQUIC := 0, 0
-	activeTCP, activeQUIC := 0, 0
-	count := func(addresses []string) (tcp, quic int) {
+	configuredTCP, configuredQUIC, configuredWSS := 0, 0, 0
+	activeTCP, activeQUIC, activeWSS := 0, 0, 0
+	count := func(addresses []string) (tcp, quic, wss int) {
 		for _, raw := range addresses {
 			address, err := multiaddr.NewMultiaddr(raw)
 			if err != nil {
 				continue
 			}
-			if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
+			if isSecureWebsocketAddress(address) {
+				wss++
+			} else if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
 				tcp++
 			}
 			if _, err := address.ValueForProtocol(multiaddr.P_UDP); err == nil {
@@ -24,12 +26,13 @@ func transportDiagnostics(configured, active []string, stunUnavailable string) [
 				}
 			}
 		}
-		return tcp, quic
+		return tcp, quic, wss
 	}
-	configuredTCP, configuredQUIC = count(configured)
-	activeTCP, activeQUIC = count(active)
+	configuredTCP, configuredQUIC, configuredWSS = count(configured)
+	activeTCP, activeQUIC, activeWSS = count(active)
 	lines := []string{
 		fmt.Sprintf("TCP listeners: %d configured · %d active", configuredTCP, activeTCP),
+		fmt.Sprintf("WSS listeners: %d configured · %d active", configuredWSS, activeWSS),
 		fmt.Sprintf("QUIC listeners: %d configured · %d active", configuredQUIC, activeQUIC),
 	}
 	if configuredQUIC > activeQUIC {

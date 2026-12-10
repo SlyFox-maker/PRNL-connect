@@ -5,7 +5,7 @@
 - `lab/` is development tooling. The application and production Core must not import it.
 - Keep portable experiment descriptions in `models.py`; Linux namespace and router work belongs in `linux_backend.py`.
 - Use only the existing PRNL `scripts/research_harness.py` Automation CLI/IPC paths for Core tests. The namespace launcher may wrap only harness-owned `daemon start` processes. Do not parse or rewrite Invite values.
-- Do not add dependencies unless a later task authorizes and audits them. Current code uses the Python standard library and system `ip`, `unshare`, `nsenter`, `nft`, `tc`, and `ping` tools.
+- Do not add dependencies unless a later task authorizes and audits them. Current code uses the Python standard library and system `ip`, `unshare`, `nsenter`, `nft`, `tc`, and `ping` tools. The isolated WSS Relay fixture also uses local `openssl` only to mint an ephemeral task-local test CA/leaf; it performs no external certificate request.
 
 ## Isolation and cleanup
 

@@ -659,6 +659,12 @@ func inviteTransport(address multiaddr.Multiaddr) string {
 	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
 		return "relay-v2"
 	}
+	// NAT.5 adds WSS as a way to reach an existing Relay service. It is not a
+	// direct Invite candidate type; keeping it out avoids describing a WSS path
+	// as ordinary direct TCP in the current signed candidate schema.
+	if isSecureWebsocketAddress(address) {
+		return ""
+	}
 	if _, err := address.ValueForProtocol(multiaddr.P_QUIC_V1); err == nil {
 		if _, udpErr := address.ValueForProtocol(multiaddr.P_UDP); udpErr == nil {
 			return "quic-v1"
