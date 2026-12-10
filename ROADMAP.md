@@ -53,4 +53,4 @@ These branches remain separate from Connectivity Core `main` and have not been r
 - **v0.12 — Android.**
 - **v1.0 — Production release:** only after security, compatibility, platform, operational, and approved field gates are defined and passed. No date or release claim is implied.
 
-Roadmap entries are not implementation authorization. NAT.3 is the only active connectivity implementation stage; NAT.4 and Data Plane remain unauthorized.
+Roadmap entries are not implementation authorization. NAT.3 is complete; NAT.4 and Data Plane remain unauthorized. Future stages define their objective, invariants, minimum risk-based checks and completion criteria before work; use current-version checks by default and preserve Grand Challenge obligations without expanding each stage into that matrix.
