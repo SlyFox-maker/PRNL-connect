@@ -162,7 +162,7 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** this NAT.3 corrective report and its associated code checkpoint; the first WAN occurrence is recorded there as an IPC/command failure.
 - **Experimental status:** observed in an authorized WAN run; targeted local API regression PASS after the fix. The WAN invite outcome is reported independently.
 
-## Active corrective investigation
+## NAT.3 corrective findings
 
 ### PRNL-REG-NAT3-V4-001 — v4 Direct Genesis did not reuse the proven v3 dial strategy
 
@@ -174,7 +174,19 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Invariant:** no-coordinator Invite v4 retains ordinary Direct Genesis. Do not relax identity confirmation, authentication, signed proof, candidate validation, consent, deadlines, resource limits, or Relay fallback.
 - **Regression tests:** `TestInteractiveV4RetriesDirectGenesisAfterTransientDialDenial`, `TestInteractiveV4ConnectivityAttemptsReserveProofAndRelay`, and v4 no-coordinator proof/cancellation tests.
 - **Related revisions/reports:** original lifecycle `b36acc8009795cbb48b540d573813e450124599f`; [`nat-3-distributed-coordination-plan.md`](nat-3-distributed-coordination-plan.md), [`reports/nat-3-final-integration-wan-validation.md`](reports/nat-3-final-integration-wan-validation.md), current corrective diff.
-- **Experimental status:** old-code WAN symptoms and the source-level dial-strategy defect were reproduced. The current correction executed five bounded attempts per side in one v4 WAN direction but still did not establish an authenticated connection; matched current-code v3 controls and reverse v4 direction remain pending. The earlier strategy difference does not yet explain the post-fix WAN failure, which remains unresolved.
+- **Experimental status:** the source-level strategy regression was fixed before current checkpoint `7fe1cf599dde251e7a7750be43190b9bd0415a0e`. On that checkpoint, fresh v4 Direct Genesis passed both Invite directions on the authorized Arch↔Ubuntu pair with expected Peer ID, target proof, Direct QUIC IPv4, Control, bidirectional Ping, and acknowledged Chat. A previous single reverse-direction timeout on checkpoint `3387078` was not reproduced. This is a two-run observation, not a general NAT success rate. No independent WAN coordinator/Relay endpoint was available, so distributed failover over WAN remains `NOT RUN`.
+
+### PRNL-REG-NAT3-V3-002 — Late authenticated connection rewound responder proof state
+
+- **Symptoms:** after the responder had sent the signed session-proof response, a later authenticated transport connection could change its displayed v3 state back to “authenticated transport · awaiting initiator proof,” despite the proof response already being sent.
+- **Reproduction conditions:** complete an accepted v3 session through responder proof response, then call `setV3TransportAuthenticated` for an additional late authenticated connection to the same peer/session.
+- **Root cause:** the transport-authenticated state update unconditionally wrote a pre-proof state instead of preserving the already-advanced responder proof lifecycle state.
+- **Affected components:** Interactive Invite v3 responder lifecycle state in `internal/node`.
+- **Fix:** do not overwrite a responder state after the proof response has been sent; also preserve the initiator's terminal `session authenticated` state. Authentication, proof verification, and wire behavior are unchanged.
+- **Invariant:** adding another authenticated transport cannot rewind session proof lifecycle; responder “response sent” must not be represented as peer receipt or initiator completion.
+- **Regression tests:** extended `TestInteractiveV3ImportConsentConnectionAndOnlineProof` to apply the late authenticated-transport transition and assert that state does not rewind.
+- **Related revisions/reports:** corrective code checkpoint `7fe1cf599dde251e7a7750be43190b9bd0415a0e`; [`reports/nat-3-final-integration-wan-validation.md`](reports/nat-3-final-integration-wan-validation.md).
+- **Experimental status:** targeted test and targeted Race Detector PASS; full Go suite, full `go vet`, and Linux/Windows cross-build PASS on the checkpoint. Current v4 WAN checks also pass both Invite directions. Freeze R2 was not changed and retains its legacy state behavior; that historical behavior remains NAT.8.2 evidence.
 
 ## Update procedure
 

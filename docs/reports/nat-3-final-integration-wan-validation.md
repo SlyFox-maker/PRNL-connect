@@ -1,10 +1,10 @@
 # NAT.3 final Core integration and WAN validation
 
-**Date:** 2026-12-09
+**Date:** 2026-12-10 (corrective addendum appended)
 **Accepted continuation:** `b536741e4102adf1c3d24340c93110834cc1b660`
-**Code/test checkpoint before this report:** `83db4e76a222f5fc32a9e03c4a204b8e591bc6af`
+**Original report checkpoint:** `83db4e76a222f5fc32a9e03c4a204b8e591bc6af` (historical results retained below)
 **Branch:** `feature/nat-3-distributed-coordination`
-**Disposition:** ready for merge review; not merged. NAT.4 was not started.
+**Current code checkpoint:** `7fe1cf599dde251e7a7750be43190b9bd0415a0e`. The v4 outcome in the original report was superseded by two current-code direct v4 passes documented in the corrective addendum. NAT.3 remains unmerged; NAT.4 was not started.
 
 ## Scope and safety
 
@@ -76,3 +76,50 @@ The v4 WAN roles exercised the two authorized devices and the existing direct ch
 The branch contains NAT.3 and the final Core/Host integration regression, with no production behavior change in this validation checkpoint. The local failover contract is covered; WAN v3 compatibility is partial and v4 distributed coordination remains unvalidated without an independent coordinator. The feature branch is prepared for merge review but is not merged. `main`, Freeze R2 source/tags, and Data Plane checkpoints remain unchanged. NAT.4 remains not started.
 
 Required follow-up remains in the Grand Challenge: reproduce and explain failed v3 directions under matched baselines; provide an independent third WAN coordinator/Relay point for v4; validate v4 alternate-coordinator Recovery and in-flight cancellation; extend heterogeneous NAT fixtures; and investigate the one-off headless process-exit anomaly. Do not infer physical NAT behavior from the approximate lab model.
+
+## Corrective addendum — current v4 directions and v3 proof-state fix
+
+**Date:** 2026-12-10 (America/Mexico_City)
+**Code checkpoint:** `7fe1cf599dde251e7a7750be43190b9bd0415a0e`
+**Branch/ref:** `feature/nat-3-distributed-coordination`; local and origin SHA matched at this code checkpoint before documentation updates.
+**Scope:** finish NAT.3 v4 Invite direction checks and resolve/report observed defects. Per the user's latest steering, no further mixed-version matrix, Relay validation, or NAT research was run.
+
+### Confirmed v3 responder state defect and correction
+
+A late additional authenticated transport could unconditionally replace the responder's already-advanced proof state with a pre-proof “awaiting initiator proof” state. This was a lifecycle/diagnostic state regression; it did not relax or replace proof verification. The fix preserves responder `proof response sent · peer receipt unknown` and initiator `session authenticated` states when the transport-authenticated callback runs again. Regression coverage extends `TestInteractiveV3ImportConsentConnectionAndOnlineProof` to apply that late transition and assert no rewind.
+
+Validation on the code checkpoint:
+
+```text
+GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -p 1 ./internal/node -run '^TestInteractiveV3ImportConsentConnectionAndOnlineProof$' -count=1  PASS
+GOMAXPROCS=1 GOMEMLIMIT=384MiB go test -race -p 1 ./internal/node -run '^TestInteractiveV3ImportConsentConnectionAndOnlineProof$' -count=1  PASS
+GOMAXPROCS=1 GOMEMLIMIT=512MiB go test -p 1 ./... -count=1  PASS
+GOMAXPROCS=1 GOMEMLIMIT=512MiB go vet -p 1 ./...  PASS
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p 1 -trimpath -buildvcs=true ./cmd/pornaul  PASS
+```
+
+The Windows cross-build reports embedded `vcs.revision=7fe1cf599dde251e7a7750be43190b9bd0415a0e` and `vcs.modified=false`; physical Windows runtime is `NOT RUN`. The Windows binary SHA-256 is `0a6d62e72ff4262eb8a2bc54e6b7f27a607fbf106fdaf73d8077362722e5cb5a`.
+
+Freeze R2 was not modified and retains its legacy responder state transition; the old code behavior remains a Grand Challenge observation. No additional mixed-version run was performed after the user stopped that matrix.
+
+### Current-code NAT.3 v4 direct WAN results
+
+Both authorized devices used fresh short task-owned profiles, standard binaries built for the exact checkpoint, External STUN Auto with Russian providers denied, port mapping disabled, and the existing Relay Auto policy. No coordinator or Relay path was involved. Each was a direct two-device Genesis run, not a distributed-coordinator WAN test.
+
+| Invite direction | Result | Evidence |
+|---|---|---|
+| Arch Mexico → Ubuntu Russia | `PASS` | Expected full Peer IDs were confirmed at identity prompts; initiator reached `session authenticated`; responder reported `proof response sent · peer receipt unknown` (correct responder semantics). Direct QUIC IPv4; Control ready. Ping passed both ways (~262.7 ms / ~261.7 ms); acknowledged Chat delivered both ways. |
+| Ubuntu Russia → Arch Mexico | `PASS` | Expected full Peer IDs confirmed; initiator `session authenticated`; responder `proof response sent · peer receipt unknown`. Direct QUIC IPv4; Control ready. Ping passed both ways (~270.0 ms / ~264.6 ms); acknowledged Chat delivered both ways. |
+
+Both runs used two bounded candidate attempts on the inviter and three and four attempts respectively on the responders. Candidate counts were three per side. These two successful runs do not establish a general success rate or explain NAT behavior outside this device pair. A prior single reverse-direction timeout on checkpoint `3387078` was not reproduced in these current runs; it is not attributed to NAT/ISP without evidence.
+
+| Standard Linux runtime | SHA-256 | Build/source evidence |
+|---|---|---|
+| Arch local | `0f17e9227624fcbde788c0da6bd0daaaefebdbee15d6c492ebb0d72253ac49b1` | revision `7fe1cf599dde251e7a7750be43190b9bd0415a0e`, `vcs.modified=false` |
+| Ubuntu remote | `878d698ef0793b624c9ac495c0e40c4bb9a6188e8c7c57351e368ee1f98e28d5` | native build from exact revision `7fe1cf599dde251e7a7750be43190b9bd0415a0e`, `vcs.modified=false` |
+
+The task-owned Core processes were stopped using the Automation CLI. Available OOM counters remained zero; no panic/fatal matches appeared in available logs. An earlier local foreground Core was lost when its IDE shell exited; this was classified as `daemon_unavailable`/process setup, not a connectivity failure. No unrelated process or profile was touched. No v4 Recovery, WAN coordinator failover, Relay path, or third-party WAN point was tested. No WAN, SSH, or external probes were run beyond the authorized PRNL Core traffic and approved non-Russian External STUN.
+
+### Current disposition
+
+Current-code v4 Direct Genesis is `PASS` in both Invite directions on the tested pair. Multi-coordinator WAN failover remains `NOT RUN`. The previously recorded mixed-version results remain partial and historical; this report does not claim mixed-version compatibility is closed. The feature branch remains unmerged, Freeze R2 and its tag remain unchanged, Data Plane refs remain untouched, and NAT.4 is not started.
