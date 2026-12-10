@@ -76,6 +76,18 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** `4b452c8`, `df64f58e8c53206c6f7d1fd54f1bccbfb190de4a`; [`connectivity-core-final-validation-freeze.md`](connectivity-core-final-validation-freeze.md), [`asymmetric-genesis-validation.md`](asymmetric-genesis-validation.md).
 - **Experimental status:** normalization tests PASS; physical Windows runtime is a separate evidence class.
 
+### PRNL-REG-CLI-CONNECT-INPUT-001 — File-based connect tokens were classified as peer dials
+
+- **Symptoms:** `connect --input FILE --confirm-peer <Peer-ID>` exited with code 2 before IPC, while the equivalent positional-token command followed the Invite lifecycle.
+- **Reproduction conditions:** use the documented Automation CLI file input for a signed v3 Invite or Accept and explicitly confirm its participant identity. The authorized remote run reproduced the argument error without importing the token or attempting a dial; the local regression test failed on the same path before the fix.
+- **Root cause:** `runAutomationCLI` mapped `connect` before reading `--input`. With no positional URL, `mapAutomationCommand` selected the ordinary peer-connect command, so invitation input and identity-confirmation options were rejected before token reading.
+- **Affected components:** `cmd/pornaul/local_control.go` Automation CLI command resolution and token framing.
+- **Fix:** classify `connect --input FILE|-` as the existing `invite.connect` lifecycle; preserve token file/stdin handling and the same signed Peer ID confirmation checks.
+- **Invariant:** file/stdin input must avoid placing signed Invite/Accept values in process arguments or logs; no token is imported and no dial occurs before exact identity confirmation.
+- **Regression tests:** `TestInteractiveInviteV3AutomationCLIAndIPCWorkflow` and `TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL` exercise file-based identity prompts, confirmation, token output, and proof.
+- **Related revisions/reports:** reproduced on parent checkpoint `f22e0bc6d94dd6b9614a7cf3d768870f1827c8ae`; the fixing checkpoint and NAT.3 corrective WAN report record the follow-up revision.
+- **Experimental status:** local v3/v4 CLI and IPC regressions PASS after the fix; the authorized WAN path must be repeated with the rebuilt checkpoint.
+
 ### PRNL-REG-NAT2-001 — Early cancellation interrupted Identify and Relay setup
 
 - **Symptoms:** Relay Chat, v3 over Relay, alternate Relay Recovery, and forced-Relay checks failed after low-level connection notification.
@@ -162,7 +174,7 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Invariant:** no-coordinator Invite v4 retains ordinary Direct Genesis. Do not relax identity confirmation, authentication, signed proof, candidate validation, consent, deadlines, resource limits, or Relay fallback.
 - **Regression tests:** `TestInteractiveV4RetriesDirectGenesisAfterTransientDialDenial`, `TestInteractiveV4ConnectivityAttemptsReserveProofAndRelay`, and v4 no-coordinator proof/cancellation tests.
 - **Related revisions/reports:** original lifecycle `b36acc8009795cbb48b540d573813e450124599f`; [`nat-3-distributed-coordination-plan.md`](nat-3-distributed-coordination-plan.md), [`reports/nat-3-final-integration-wan-validation.md`](reports/nat-3-final-integration-wan-validation.md), current corrective diff.
-- **Experimental status:** old-code WAN symptoms and local regression reproduced. Corrected WAN matrix remains pending; update this item before closing the stage.
+- **Experimental status:** old-code WAN symptoms and the source-level dial-strategy defect were reproduced. The current correction executed five bounded attempts per side in one v4 WAN direction but still did not establish an authenticated connection; matched current-code v3 controls and reverse v4 direction remain pending. The earlier strategy difference does not yet explain the post-fix WAN failure, which remains unresolved.
 
 ## Update procedure
 

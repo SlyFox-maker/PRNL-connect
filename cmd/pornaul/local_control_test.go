@@ -313,6 +313,85 @@ func TestInteractiveInviteV3AutomationCLIAndIPCWorkflow(t *testing.T) {
 	if !a.Connected(idB) {
 		t.Fatal("cancelling a pending v3 session closed an independent authenticated connection")
 	}
+	// The proof responder has an existing one-request-per-peer-per-second
+	// throttle. Let that security interval elapse before this separate flow.
+	time.Sleep(1100 * time.Millisecond)
+
+	// The unified connect command must keep its v3 identity-confirmation path
+	// when the signed token is supplied through the supported file interface.
+	fourthInvite := filepath.Join(outputDir, "fourth-invite-v3.txt")
+	fourthInviteInput := filepath.Join(outputDir, "fourth-invite-v3-input.txt")
+	fourthAccept := filepath.Join(outputDir, "fourth-accept-v3.txt")
+	fourthAcceptInput := filepath.Join(outputDir, "fourth-accept-v3-input.txt")
+	runCLI("v3-cli-a", "invite", "create", "v3", "--output", fourthInvite)
+	fourthInviteURI, err := readAutomationInput(fourthInvite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expectInputIdentityPrompt := func(profile, token, inputPath, expectedPeer string) {
+		t.Helper()
+		if err := os.WriteFile(inputPath, []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdoutFile, err := os.CreateTemp(outputDir, "v3-identity-prompt-*.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := stdoutFile.Name()
+		old := os.Stdout
+		os.Stdout = stdoutFile
+		runErr := runAutomationCLI(ctx, []string{"--profile", profile, "connect", "--input", inputPath, "--json"})
+		os.Stdout = old
+		if closeErr := stdoutFile.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		var exitErr *automationExitError
+		if !errors.As(runErr, &exitErr) || exitErr.code != 4 {
+			t.Fatalf("file-based connect without --confirm-peer did not stop for identity consent: %v", runErr)
+		}
+		encoded, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Code string         `json:"code"`
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(encoded, &response); err != nil {
+			t.Fatalf("file-based identity prompt is not structured JSON: %v", err)
+		}
+		if response.Code != "identity_confirmation_required" || response.Data["peer_id"] != expectedPeer || strings.Contains(string(encoded), token) {
+			t.Fatalf("file-based v3 connect identity prompt mismatch: code=%q peer_match=%t token_leaked=%t", response.Code, response.Data["peer_id"] == expectedPeer, strings.Contains(string(encoded), token))
+		}
+	}
+
+	expectInputIdentityPrompt("v3-cli-b", fourthInviteURI, fourthInviteInput, idA.String())
+	if err := runAutomationCLI(ctx, []string{"--profile", "v3-cli-b", "connect", "--input", fourthInviteInput, "--confirm-peer", idA.String(), "--output", fourthAccept, "--json"}); err != nil {
+		t.Fatalf("file-based v3 Invite connect with explicit identity confirmation: %v", err)
+	}
+	fourthAcceptURI, err := readAutomationInput(fourthAccept, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectInputIdentityPrompt("v3-cli-a", fourthAcceptURI, fourthAcceptInput, idB.String())
+	if err := runAutomationCLI(ctx, []string{"--profile", "v3-cli-a", "connect", "--input", fourthAcceptInput, "--confirm-peer", idB.String(), "--json"}); err != nil {
+		t.Fatalf("file-based v3 Accept connect with explicit identity confirmation: %v", err)
+	}
+	fourth, err := invite.ParseInteractiveAcceptV3URI(fourthAcceptURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofCtx, stopProofWait := context.WithTimeout(ctx, 15*time.Second)
+	defer stopProofWait()
+	if err := waitForCLISession(proofCtx, a, fourth.SessionID, "session authenticated"); err != nil {
+		for _, session := range a.Snapshot().InteractiveSessions {
+			if session.ID == fourth.SessionID {
+				t.Fatalf("file-based v3 connect lifecycle did not complete proof: %v; state=%q attempts=%d transport=%q connected=%t", err, session.State, session.Attempts, session.Transport, a.Connected(idB))
+			}
+		}
+		t.Fatalf("file-based v3 connect lifecycle did not retain its session: %v", err)
+	}
 }
 
 func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
@@ -384,7 +463,9 @@ func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 	os.Stdout = sink
 	outputDir := t.TempDir()
 	invitePath := filepath.Join(outputDir, "invite-v4.txt")
+	inviteInputPath := filepath.Join(outputDir, "connect-invite-v4.txt")
 	acceptPath := filepath.Join(outputDir, "accept-v4.txt")
+	acceptInputPath := filepath.Join(outputDir, "connect-accept-v4.txt")
 	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-a", "invite", "v4", "--output", invitePath, "--json"}); err != nil {
 		t.Fatalf("invite v4: %v", err)
 	}
@@ -402,6 +483,10 @@ func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 
 	expectIdentityPrompt := func(profile, token, expectedPeer string) {
 		t.Helper()
+		inputPath := filepath.Join(outputDir, strings.ReplaceAll(profile, "-", "_")+"-identity-prompt.txt")
+		if err := os.WriteFile(inputPath, []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		stdoutFile, err := os.CreateTemp(outputDir, "identity-prompt-*.json")
 		if err != nil {
 			t.Fatal(err)
@@ -409,7 +494,7 @@ func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 		path := stdoutFile.Name()
 		old := os.Stdout
 		os.Stdout = stdoutFile
-		runErr := runAutomationCLI(ctx, []string{"--profile", profile, "connect", token, "--json"})
+		runErr := runAutomationCLI(ctx, []string{"--profile", profile, "connect", "--input", inputPath, "--json"})
 		os.Stdout = old
 		if closeErr := stdoutFile.Close(); closeErr != nil {
 			t.Fatal(closeErr)
@@ -431,12 +516,15 @@ func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 			t.Fatalf("identity prompt is not structured JSON: %v", err)
 		}
 		if response.Code != "identity_confirmation_required" || response.Data["peer_id"] != expectedPeer || strings.Contains(string(encoded), token) {
-			t.Fatalf("connect did not expose only the reviewed full Peer ID: %s", encoded)
+			t.Fatalf("connect identity prompt mismatch: code=%q peer_match=%t token_leaked=%t", response.Code, response.Data["peer_id"] == expectedPeer, strings.Contains(string(encoded), token))
 		}
 	}
 
 	expectIdentityPrompt("v4-cli-b", inviteURI, idA.String())
-	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-b", "connect", inviteURI, "--confirm-peer", idA.String(), "--output", acceptPath, "--json"}); err != nil {
+	if err := os.WriteFile(inviteInputPath, []byte(inviteURI+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-b", "connect", "--input", inviteInputPath, "--confirm-peer", idA.String(), "--output", acceptPath, "--json"}); err != nil {
 		t.Fatalf("connect Invite with explicit same-command identity confirmation: %v", err)
 	}
 	acceptURI, err := readAutomationInput(acceptPath, nil)
@@ -453,7 +541,10 @@ func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 			t.Fatalf("identity prompt consumed dial budget before explicit confirmation: %+v", sessions[len(sessions)-1])
 		}
 	}
-	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-a", "connect", acceptURI, "--confirm-peer", idB.String(), "--json"}); err != nil {
+	if err := os.WriteFile(acceptInputPath, []byte(acceptURI+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAutomationCLI(ctx, []string{"--profile", "v4-cli-a", "connect", "--input", acceptInputPath, "--confirm-peer", idB.String(), "--json"}); err != nil {
 		t.Fatalf("connect Accept with explicit same-command identity confirmation: %v", err)
 	}
 	if err := waitForCLISession(ctx, a, accept.SessionID, "session authenticated"); err != nil {

@@ -814,9 +814,17 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 	if err != nil {
 		return &automationExitError{code: 2, err: err}
 	}
-	requestCommand, positional, err := mapAutomationCommand(command, commandArgs)
-	if err != nil {
-		return &automationExitError{code: 2, err: err}
+	var requestCommand string
+	var positional []string
+	if command == "connect" && len(commandArgs) == 0 && options.input != "" {
+		// A token supplied through --input is still a connect URL. Resolve it
+		// as the Invite/Accept path before validating identity confirmation.
+		requestCommand = "invite.connect"
+	} else {
+		requestCommand, positional, err = mapAutomationCommand(command, commandArgs)
+		if err != nil {
+			return &automationExitError{code: 2, err: err}
+		}
 	}
 	request := localapi.Request{Command: requestCommand, Args: positional, TimeoutMS: int(options.timeout / time.Millisecond)}
 	if options.messageSet && requestCommand != "chat.send" {
