@@ -302,6 +302,23 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["distinct_wan_udp_source_ports"], 1)
         self.assertNotIn("8.8.8.21", repr(result))
 
+    def test_empty_packet_capture_is_inconclusive_not_pass(self):
+        header = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "empty.pcap"
+            path.write_bytes(header)
+            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0")
+        self.assertEqual(result["status"], "INCONCLUSIVE")
+        self.assertEqual(result["reason"], "capture_empty")
+
+    def test_incomplete_packet_capture_does_not_fail_process_cleanup(self):
+        network = NamespaceLab.__new__(NamespaceLab)
+        network.packet_captures = {"owned-capture": object()}
+        network.workers = {}
+        network.holders = {}
+        with mock.patch.object(network, "stop_packet_captures", return_value={"status": "INCONCLUSIVE"}):
+            self.assertTrue(network.cleanup())
+
     def test_packet_capture_distinguishes_peer_tcp_simultaneous_open_from_syn_ack(self):
         ethernet = (b"\x00" * 12) + b"\x08\x00"
 
@@ -327,6 +344,34 @@ class ExperimentModelTests(unittest.TestCase):
             result = _summarize_pcap(path, {"8.8.8.21"}, "wan0", {"8.8.8.21"}, {"8.8.8.22"})
         self.assertEqual(result["tcp_peer_syn_outbound_packets"], 1)
         self.assertEqual(result["tcp_peer_syn_ack_inbound_packets"], 1)
+        self.assertNotIn("8.8.8.22", repr(result))
+
+    def test_packet_capture_identifies_ice_checks_without_exposing_addresses(self):
+        ethernet = (b"\x00" * 12) + b"\x08\x00"
+        stun_message = struct.pack("!HHI", 0x0001, 0, 0x2112A442) + (b"\x01" * 12)
+
+        def udp_packet(source_port, payload=stun_message):
+            udp = struct.pack("!HHHH", source_port, 51001, 8 + len(payload), 0) + payload
+            ip_header = bytearray(20)
+            ip_header[0] = 0x45
+            ip_header[2:4] = (20 + len(udp)).to_bytes(2, "big")
+            ip_header[8] = 64
+            ip_header[9] = 17
+            ip_header[12:16] = bytes((8, 8, 8, 21))
+            ip_header[16:20] = bytes((8, 8, 8, 22))
+            return ethernet + bytes(ip_header) + udp
+
+        header = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
+        records = b"".join(
+            struct.pack("<IIII", 0, index, len(packet), len(packet)) + packet
+            for index, packet in enumerate((udp_packet(41001), udp_packet(50001),
+                                            udp_packet(41001, b"not-stun")))
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ice.pcap"
+            path.write_bytes(header + records)
+            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0", peer_addresses={"8.8.8.22"})
+        self.assertEqual(result["udp_ice_check_packets"], 2)
         self.assertNotIn("8.8.8.22", repr(result))
 
     def test_packet_capture_counts_only_wss_service_handshake_without_addresses(self):

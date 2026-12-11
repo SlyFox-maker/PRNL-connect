@@ -51,6 +51,9 @@ func TestNodeSharesQUICSocketForSTUNAndChangesPolicy(t *testing.T) {
 	target := local.(*net.UDPAddr)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if err := n.waitForInitialNetworkBaseline(ctx); err != nil {
+		t.Fatalf("wait for initial network baseline: %v", err)
+	}
 	if _, _, err := n.stun.Probe(ctx, 0, target); err != nil {
 		t.Fatalf("STUN over the shared libp2p QUIC socket failed: %v", err)
 	}

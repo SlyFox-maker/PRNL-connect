@@ -36,7 +36,7 @@ class LabError(RuntimeError):
         self.code = code
 
 
-def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str, int, int, int, int] | None:
+def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str, int, int, int, int, bool] | None:
     """Decode bounded packet fields; never retain payload or raw endpoint data in reports."""
     offset = 0
     ether_type = 0
@@ -79,12 +79,17 @@ def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str,
 
     if protocol == 17 and len(packet) >= transport_offset + 8:
         source_port, destination_port = struct.unpack_from("!HH", packet, transport_offset)
-        return source, destination, protocol, source_port, destination_port, 0
+        payload_offset = transport_offset + 8
+        stun_length = int.from_bytes(packet[payload_offset + 2:payload_offset + 4], "big") if len(packet) >= payload_offset + 20 else -1
+        is_stun = (stun_length >= 0 and stun_length % 4 == 0
+                   and packet[payload_offset + 4:payload_offset + 8] == b"\x21\x12\xa4\x42"
+                   and payload_offset + 20 + stun_length <= len(packet))
+        return source, destination, protocol, source_port, destination_port, 0, is_stun
     if protocol == 6 and len(packet) >= transport_offset + 20:
         source_port, destination_port = struct.unpack_from("!HH", packet, transport_offset)
         tcp_flags = packet[transport_offset + 13]
-        return source, destination, protocol, source_port, destination_port, tcp_flags
-    return source, destination, protocol, 0, 0, 0
+        return source, destination, protocol, source_port, destination_port, tcp_flags, False
+    return source, destination, protocol, 0, 0, 0, False
 
 
 def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
@@ -108,7 +113,7 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
         return {"status": "INCONCLUSIVE", "reason": "capture_format_unsupported"}
     link_type = struct.unpack_from(endian + "I", raw, 20)[0]
     counts = {"packets": 0, "ipv4_packets": 0, "ipv6_packets": 0,
-              "udp_packets": 0, "tcp_packets": 0, "udp_stun_packets": 0,
+              "udp_packets": 0, "tcp_packets": 0, "udp_stun_packets": 0, "udp_ice_check_packets": 0,
               "udp_application_packets": 0, "udp_outbound_packets": 0,
               "udp_inbound_packets": 0, "tcp_outbound_packets": 0,
               "tcp_inbound_packets": 0, "tcp_syn_outbound_packets": 0,
@@ -131,7 +136,7 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
         decoded = _decode_captured_transport(packet, link_type)
         if decoded is None:
             continue
-        source, destination, protocol, source_port, destination_port, tcp_flags = decoded
+        source, destination, protocol, source_port, destination_port, tcp_flags, is_stun = decoded
         counts["packets"] += 1
         counts["ipv6_packets" if ":" in source else "ipv4_packets"] += 1
         outgoing = source in outbound_addresses
@@ -140,6 +145,9 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
             counts["udp_packets"] += 1
             if source_port == 3478 or destination_port == 3478:
                 counts["udp_stun_packets"] += 1
+            if is_stun:
+                if source_port != 3478 and destination_port != 3478:
+                    counts["udp_ice_check_packets"] += 1
             else:
                 counts["udp_application_packets"] += 1
             if outgoing:
@@ -190,11 +198,14 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
                         counts["tcp_peer_syn_ack_inbound_packets"] += 1
     counts["distinct_wan_udp_source_ports"] = len(udp_source_ports) if interface == "wan0" else 0
     counts["distinct_wan_udp_targets"] = len(udp_targets) if interface == "wan0" else 0
-    counts["status"] = "PASS"
+    counts["status"] = "INCONCLUSIVE" if counts["packets"] == 0 else "PASS"
+    if counts["packets"] == 0:
+        counts["reason"] = "capture_empty"
     return counts
 
 
-def _summarize_conntrack(text: str) -> dict[str, Any]:
+def _summarize_conntrack(text: str, *, observed_candidate_port: int | None = None,
+                         peer_public_ip: str | None = None) -> dict[str, Any]:
     if len(text.encode("utf-8", errors="replace")) > 256 * 1024:
         return {"status": "INCONCLUSIVE", "reason": "conntrack_snapshot_oversized"}
     udp_entries = tcp_entries = udp_unreplied = udp_assured = 0
@@ -208,6 +219,7 @@ def _summarize_conntrack(text: str) -> dict[str, Any]:
     tcp_external_ports: set[str] = set()
     tcp_mapping_ports_by_socket: dict[tuple[str, str, str], set[str]] = {}
     tcp_remotes_by_socket: dict[tuple[str, str, str], set[tuple[str, str]]] = {}
+    candidate_peer_tuples = candidate_port_matches = candidate_port_mismatches = 0
     for line in text.splitlines():
         fields = line.split()
         if len(fields) < 8 or fields[2] not in {"udp", "tcp"}:
@@ -246,6 +258,13 @@ def _summarize_conntrack(text: str) -> dict[str, Any]:
         mapped_port = destination_port[1]
         udp_external_ports.add(mapped_port)
         mapping_ports_by_socket.setdefault(local_socket, set()).add(mapped_port)
+        if (observed_candidate_port is not None and peer_public_ip is not None
+                and destination[0] == peer_public_ip and int(destination_port[0]) != 3478):
+            candidate_peer_tuples += 1
+            if int(mapped_port) == observed_candidate_port:
+                candidate_port_matches += 1
+            else:
+                candidate_port_mismatches += 1
     return {
         "status": "PASS",
         "udp_entries": udp_entries,
@@ -257,6 +276,9 @@ def _summarize_conntrack(text: str) -> dict[str, Any]:
         "distinct_udp_external_mapping_ports": len(udp_external_ports),
         "local_sockets_with_multiple_external_ports": sum(
             1 for ports in mapping_ports_by_socket.values() if len(ports) > 1),
+        "peer_candidate_mapping_tuples": candidate_peer_tuples,
+        "peer_candidate_mapping_port_matches": candidate_port_matches,
+        "peer_candidate_mapping_port_mismatches": candidate_port_mismatches,
         "tcp_unreplied_entries": tcp_unreplied,
         "tcp_assured_entries": tcp_assured,
         "distinct_tcp_local_sockets": len(tcp_sockets),
@@ -929,6 +951,103 @@ table inet prnl_lab_filter {
                 continue
             self._start_local_stun_observer(endpoint, bind_ip, 3478)
 
+    def install_ice_mapping_mismatch(self) -> dict[str, Any]:
+        """Create a bounded test-only destination-port-dependent UDP mapping mismatch.
+
+        STUN observations to the opposite endpoint's port 3478 retain the
+        internal source port. Peer ICE checks to the same public IP but a
+        different UDP port are translated into a disjoint public range. This
+        is a controlled mapping-mismatch fixture, not a complete NAT-class
+        implementation or claim of exact APDM/APDF behavior.
+        """
+        if set(self.nat_routers) != {"peer-a", "peer-b"}:
+            raise LabError("ICE mapping mismatch requires two NAT endpoints", "ice_mapping_profile_unsupported")
+        for endpoint, remote in (("peer-a", "peer-b"), ("peer-b", "peer-a")):
+            router = self.nat_routers[endpoint][-1]
+            local_public = self.endpoint_public_ips[endpoint]
+            remote_public = self.endpoint_public_ips[remote]
+            rules = (
+                "table ip prnl_lab_ice_mismatch {\n"
+                " chain postrouting {\n"
+                "  type nat hook postrouting priority -101; policy accept;\n"
+                f'  oifname "wan0" ip daddr {remote_public} udp dport != 3478 '
+                f'counter snat to {local_public}:50000-50127 persistent\n'
+                " }\n"
+                "}\n"
+            )
+            self._ns(router, ["nft", "-f", "-"], input_text=rules)
+            listed = self._ns(router, ["nft", "list", "chain", "ip", "prnl_lab_ice_mismatch", "postrouting"])
+            if f"ip daddr {remote_public}" not in listed or "snat to" not in listed:
+                raise LabError("destination-dependent ICE mapping rule was not installed",
+                               "ice_mapping_profile_unverified")
+        return {"status": "VERIFIED", "mapping_profile": "peer-destination-port-dependent",
+                "observer_udp_port_exempt": True, "peer_check_source_port_range_disjoint": True,
+                "mapping_filtering_fidelity": "APPROXIMATED",
+                "full_nat_class_emulation": False, "raw_addresses_retained": False}
+
+    def install_ice_stable_mapping(self) -> dict[str, Any]:
+        """Use one outbound source-port-preserving mapping per lab ICE socket.
+
+        No inbound mapping or port-forward is installed. This fixture models
+        endpoint-independent mapping for the selected sockets; packet capture
+        must still confirm that the STUN-observed port matches peer checks.
+        """
+        if set(self.nat_routers) != {"peer-a", "peer-b"}:
+            raise LabError("stable ICE mapping requires two NAT endpoints", "ice_mapping_profile_unsupported")
+        for endpoint, source_port in (("peer-a", 41101), ("peer-b", 41102)):
+            router = self.nat_routers[endpoint][-1]
+            local_public = self.endpoint_public_ips[endpoint]
+            rules = (
+                "table ip prnl_lab_ice_stable {\n"
+                " chain postrouting {\n"
+                "  type nat hook postrouting priority -101; policy accept;\n"
+                f'  oifname "wan0" ip saddr {self.endpoint_ips[endpoint]} '
+                f'udp sport {source_port} counter snat to {local_public}:{source_port} persistent\n'
+                " }\n"
+                "}\n"
+            )
+            self._ns(router, ["nft", "-f", "-"], input_text=rules)
+            listed = self._ns(router, ["nft", "list", "chain", "ip", "prnl_lab_ice_stable", "postrouting"])
+            if f"udp sport {source_port}" not in listed or "snat to" not in listed:
+                raise LabError("stable outbound ICE mapping rule was not installed",
+                               "ice_mapping_profile_unverified")
+        return {"status": "VERIFIED", "mapping_profile": "outbound-udp-source-port-preserving",
+                "inbound_static_mapping": False, "mapping_filtering_fidelity": "APPROXIMATED",
+                "port_preservation_requires_packet_confirmation": True,
+                "full_nat_class_emulation": False, "raw_addresses_retained": False}
+
+    def snapshot_ice_stable_mapping(self) -> dict[str, Any]:
+        if set(self.nat_routers) != {"peer-a", "peer-b"}:
+            return {"status": "NOT_APPLICABLE"}
+        sides = {}
+        for endpoint in ("peer-a", "peer-b"):
+            router = self.nat_routers[endpoint][-1]
+            try:
+                listed = self._ns(router, ["nft", "list", "chain", "ip", "prnl_lab_ice_stable", "postrouting"])
+            except LabError:
+                return {"status": "NOT_CONFIGURED", "rule_hits_by_side": sides,
+                        "raw_addresses_retained": False}
+            hits = [int(value) for value in re.findall(r"counter packets ([0-9]+)", listed)]
+            sides[endpoint[-1]] = max(hits, default=0)
+        return {"status": "PASS" if all(value > 0 for value in sides.values()) else "INCONCLUSIVE",
+                "rule_hits_by_side": sides, "raw_addresses_retained": False}
+
+    def snapshot_ice_mapping_mismatch(self) -> dict[str, Any]:
+        if set(self.nat_routers) != {"peer-a", "peer-b"}:
+            return {"status": "NOT_APPLICABLE"}
+        sides = {}
+        for endpoint in ("peer-a", "peer-b"):
+            router = self.nat_routers[endpoint][-1]
+            try:
+                listed = self._ns(router, ["nft", "list", "chain", "ip", "prnl_lab_ice_mismatch", "postrouting"])
+            except LabError:
+                return {"status": "NOT_CONFIGURED", "mapping_rule_hits_by_side": sides,
+                        "raw_addresses_retained": False}
+            hits = [int(value) for value in re.findall(r"counter packets ([0-9]+)", listed)]
+            sides[endpoint[-1]] = max(hits, default=0)
+        return {"status": "PASS" if all(value > 0 for value in sides.values()) else "INCONCLUSIVE",
+                "mapping_rule_hits_by_side": sides, "raw_addresses_retained": False}
+
     def verify_static_port_forwards(self, topology_name: str) -> dict[str, Any]:
         topology = TOPOLOGIES[topology_name]
         side = topology.static_port_forward_side
@@ -1095,7 +1214,7 @@ table inet prnl_lab_filter {
                 "capture_count": len(summaries), "captures": summaries,
                 "raw_packets_retained": False}
 
-    def capture_conntrack_summaries(self) -> dict[str, Any]:
+    def capture_conntrack_summaries(self, *, observed_candidate_ports: dict[str, int] | None = None) -> dict[str, Any]:
         routers = sorted(name for name in self.holders if name.startswith("r"))
         if not routers:
             return {"status": "NOT_APPLICABLE", "router_count": 0, "routers": []}
@@ -1120,7 +1239,15 @@ table inet prnl_lab_filter {
                     elif len(snapshot.get("snapshot", "").encode("utf-8")) > 256 * 1024:
                         summary = {"status": "INCONCLUSIVE", "reason": "conntrack_snapshot_oversized"}
                     else:
-                        summary = _summarize_conntrack(snapshot["snapshot"])
+                        candidate_port = None
+                        remote_public_ip = None
+                        if observed_candidate_ports and router == self.nat_routers.get(f"peer-{side.lower()}", [None])[-1]:
+                            candidate_port = observed_candidate_ports.get(side.casefold())
+                            remote_side = "peer-b" if side == "A" else "peer-a"
+                            remote_public_ip = self.endpoint_public_ips.get(remote_side)
+                        summary = _summarize_conntrack(
+                            snapshot["snapshot"], observed_candidate_port=candidate_port,
+                            peer_public_ip=remote_public_ip)
             except (LabError, OSError, ValueError, json.JSONDecodeError, KeyError):
                 summary = {"status": "UNAVAILABLE", "reason": "conntrack_snapshot_read_failed"}
             results.append({"side": side, "layer": layer, **summary})
@@ -1141,8 +1268,9 @@ table inet prnl_lab_filter {
     def cleanup(self) -> bool:
         clean = True
         if getattr(self, "packet_captures", None):
-            capture_result = self.stop_packet_captures()
-            clean = capture_result["status"] in {"PASS", "NOT_RUN"}
+            # Packet evidence may be incomplete without affecting whether
+            # task-owned namespace/process cleanup itself succeeded.
+            self.stop_packet_captures()
         for name, process in reversed(list(self.workers.items())):
             if process.poll() is None:
                 try:

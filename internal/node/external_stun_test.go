@@ -268,6 +268,9 @@ func TestExternalSTUNUsesSharedQUICSocketAndKeepsObservationUnverified(t *testin
 	endpoint := server.LocalAddr().(*net.UDPAddr).String()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if err := n.waitForInitialNetworkBaseline(ctx); err != nil {
+		t.Fatalf("wait for initial network baseline: %v", err)
+	}
 	err = n.performExternalSTUNWithProviders(ctx, ExternalSTUNPolicy{Mode: "manual"}, []externalSTUNProvider{{address: endpoint}, {address: endpoint}})
 	if err != nil {
 		t.Fatalf("one-shot external STUN probe: %v", err)
@@ -444,6 +447,11 @@ func startExternalSTUNTestNode(t *testing.T) *Node {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	t.Cleanup(cancel)
+	if err := n.waitForInitialNetworkBaseline(ctx); err != nil {
+		t.Fatalf("wait for initial network baseline: %v", err)
+	}
 	return n
 }
 

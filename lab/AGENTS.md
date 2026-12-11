@@ -4,7 +4,7 @@
 
 - `lab/` is development tooling. The application and production Core must not import it.
 - Keep portable experiment descriptions in `models.py`; Linux namespace and router work belongs in `linux_backend.py`.
-- Use only the existing PRNL `scripts/research_harness.py` Automation CLI/IPC paths for Core tests. The namespace launcher may wrap only harness-owned `daemon start` processes. Do not parse or rewrite Invite values.
+- Use the existing PRNL `scripts/research_harness.py` Automation CLI/IPC paths for application/Core Invite tests. The namespace launcher may wrap only harness-owned `daemon start` processes. Do not parse or rewrite Invite values. The scoped `ice-engine-run` exception is test-binary-only: it runs only `TestLabICEPeer` on two real `Node` Hosts to validate the NAT.6.2 path-check engine over each Host's existing dispatcher socket. It exchanges ephemeral ICE parameters through a private task file, does not create an Invite/Accept or application connection, and is not a production signaling interface. Keep it confined to the existing isolated namespace backend and bounded candidate allowlist.
 - Do not add dependencies unless a later task authorizes and audits them. Current code uses the Python standard library and system `ip`, `unshare`, `nsenter`, `nft`, `tc`, and `ping` tools. The isolated WSS Relay fixture uses the production Peer-ID-bound ephemeral certificate path and does not create or inject a CA.
 
 ## Isolation and cleanup

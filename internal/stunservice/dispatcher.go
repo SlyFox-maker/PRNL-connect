@@ -18,6 +18,7 @@ const (
 	prnlQueueSize       = 64
 	iceQueueSize        = 32
 	iceUsernameMaxBytes = 512
+	iceTransactionTTL   = 30 * time.Second
 )
 
 var (
@@ -45,14 +46,16 @@ type transactionKey struct {
 }
 
 type iceSessionKey struct {
-	socket   int
-	username string
+	socket int
+	ufrag  string
 }
 
 type transactionRoute struct {
 	endpoint       *packetEndpoint
 	generation     uint64
 	registrationID uint64
+	expiresAt      time.Time
+	automatic      bool
 	stopContext    func() bool
 	onInvalidated  func(error)
 }
@@ -135,15 +138,16 @@ func (d *Dispatcher) PRNLSockets() []net.PacketConn {
 	return result
 }
 
-// OpenICESession registers one bounded ICE endpoint. ICE Binding requests are
-// routed only when their exact USERNAME matches this live session; responses
-// require a separately registered transaction ID. Credentials are supplied by
-// the future ICE engine and are not generated or persisted by this dispatcher.
-func (d *Dispatcher) OpenICESession(ctx context.Context, socket int, networkGeneration uint64, username string) (*ICESession, error) {
+// OpenICESession registers one bounded ICE endpoint for a local ICE username
+// fragment. Incoming Binding Requests are routed by the first fragment in the
+// RFC 8445 USERNAME; Pion validates the complete username and MESSAGE-INTEGRITY.
+// Outbound Binding Request transactions are registered automatically by the
+// endpoint before they are written to the shared socket.
+func (d *Dispatcher) OpenICESession(ctx context.Context, socket int, networkGeneration uint64, localUfrag string) (*ICESession, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if socket < 0 || socket >= len(d.raw) || !validICEUsername(username) {
+	if socket < 0 || socket >= len(d.raw) || !validICEUfrag(localUfrag) {
 		return nil, errors.New("invalid ICE session parameters")
 	}
 	if err := ctx.Err(); err != nil {
@@ -162,13 +166,13 @@ func (d *Dispatcher) OpenICESession(ctx context.Context, socket int, networkGene
 		d.mu.Unlock()
 		return nil, errors.New("too many concurrent ICE sessions")
 	}
-	key := iceSessionKey{socket: socket, username: username}
+	key := iceSessionKey{socket: socket, ufrag: localUfrag}
 	if _, exists := d.iceByUser[key]; exists {
 		d.mu.Unlock()
-		return nil, errors.New("ICE session username is already registered")
+		return nil, errors.New("ICE local username fragment is already registered")
 	}
 	d.nextID++
-	endpoint := newPacketEndpoint(d, socket, dispatchICE, username, networkGeneration, iceQueueSize)
+	endpoint := newPacketEndpoint(d, socket, dispatchICE, localUfrag, networkGeneration, iceQueueSize)
 	id := d.nextID
 	d.sessions[id] = endpoint
 	d.iceByUser[key] = endpoint
@@ -256,6 +260,7 @@ func (d *Dispatcher) registerTransaction(ctx context.Context, endpoint *packetEn
 		d.mu.Unlock()
 		return nil, ErrStaleNetworkGeneration
 	}
+	d.pruneExpiredTransactionsLocked(time.Now())
 	if len(d.transactions) >= maxDispatchPending {
 		d.mu.Unlock()
 		return nil, errors.New("too many shared UDP transactions")
@@ -295,6 +300,14 @@ func (d *Dispatcher) unregisterTransaction(key transactionKey, registrationID ui
 	d.mu.Unlock()
 }
 
+func (d *Dispatcher) pruneExpiredTransactionsLocked(now time.Time) {
+	for key, route := range d.transactions {
+		if route.automatic && !route.expiresAt.IsZero() && !now.Before(route.expiresAt) {
+			delete(d.transactions, key)
+		}
+	}
+}
+
 func (d *Dispatcher) closeSession(id uint64, endpoint *packetEndpoint) {
 	d.mu.Lock()
 	if current := d.sessions[id]; current != endpoint {
@@ -306,7 +319,7 @@ func (d *Dispatcher) closeSession(id uint64, endpoint *packetEndpoint) {
 		stop()
 		delete(d.sessionStops, id)
 	}
-	key := iceSessionKey{socket: endpoint.socket, username: endpoint.username}
+	key := iceSessionKey{socket: endpoint.socket, ufrag: endpoint.username}
 	delete(d.iceByUser, key)
 	var invalidated []func(error)
 	for tx, route := range d.transactions {
@@ -336,7 +349,7 @@ func (d *Dispatcher) closeEndpoint(endpoint *packetEndpoint) {
 				stop()
 				delete(d.sessionStops, id)
 			}
-			delete(d.iceByUser, iceSessionKey{socket: endpoint.socket, username: endpoint.username})
+			delete(d.iceByUser, iceSessionKey{socket: endpoint.socket, ufrag: endpoint.username})
 		}
 	}
 	for key, route := range d.transactions {
@@ -383,18 +396,24 @@ func (d *Dispatcher) readLoop(socket int) {
 			continue
 		}
 		var endpoint *packetEndpoint
+		var stopTransaction func() bool
 		d.mu.Lock()
 		if d.closed {
 			d.mu.Unlock()
 			return
 		}
 		generation := d.generation
+		d.pruneExpiredTransactionsLocked(time.Now())
 		key := transactionKey{socket: socket, id: message.TransactionID}
 		switch message.Type {
 		case stun.BindingSuccess, stun.BindingError:
 			route, exists := d.transactions[key]
 			if exists && route.generation == generation && !route.endpoint.isClosed() {
 				endpoint = route.endpoint
+				if route.automatic {
+					delete(d.transactions, key)
+					stopTransaction = route.stopContext
+				}
 			} else if exists {
 				d.stats.StaleDropped++
 			} else {
@@ -403,8 +422,9 @@ func (d *Dispatcher) readLoop(socket int) {
 		case stun.BindingRequest:
 			username, hasUsername, validUsername := stunUsername(message)
 			if hasUsername {
-				iceKey := iceSessionKey{socket: socket, username: username}
-				if validUsername {
+				localUfrag, validPair := iceLocalUfrag(username)
+				iceKey := iceSessionKey{socket: socket, ufrag: localUfrag}
+				if validUsername && validPair {
 					candidate := d.iceByUser[iceKey]
 					if candidate != nil && candidate.generation == generation && !candidate.isClosed() {
 						endpoint = candidate
@@ -431,6 +451,9 @@ func (d *Dispatcher) readLoop(socket int) {
 			}
 		}
 		d.mu.Unlock()
+		if stopTransaction != nil {
+			stopTransaction()
+		}
 		if endpoint == nil {
 			continue
 		}
@@ -465,10 +488,22 @@ func stunUsername(message *stun.Message) (string, bool, bool) {
 		return "", true, false
 	}
 	var username stun.Username
-	if err := username.GetFrom(message); err != nil || len(username) == 0 || !validICEUsername(string(username)) {
+	if err := username.GetFrom(message); err != nil || !validICEUsername(string(username)) {
 		return "", true, false
 	}
 	return string(username), true, true
+}
+
+func validICEUfrag(ufrag string) bool {
+	if len(ufrag) == 0 || len(ufrag) > iceUsernameMaxBytes {
+		return false
+	}
+	for i := 0; i < len(ufrag); i++ {
+		if ufrag[i] < 0x21 || ufrag[i] > 0x7e || ufrag[i] == ':' {
+			return false
+		}
+	}
+	return true
 }
 
 func validICEUsername(username string) bool {
@@ -481,6 +516,60 @@ func validICEUsername(username string) bool {
 		}
 	}
 	return true
+}
+
+func iceLocalUfrag(username string) (string, bool) {
+	if len(username) > iceUsernameMaxBytes {
+		return "", false
+	}
+	separator := -1
+	for i := 0; i < len(username); i++ {
+		if username[i] == ':' {
+			if separator >= 0 {
+				return "", false
+			}
+			separator = i
+		} else if username[i] < 0x21 || username[i] > 0x7e {
+			return "", false
+		}
+	}
+	if separator <= 0 || separator == len(username)-1 {
+		return "", false
+	}
+	return username[:separator], true
+}
+
+func (d *Dispatcher) registerICERequest(endpoint *packetEndpoint, id [stun.TransactionIDSize]byte) (func(), error) {
+	key := transactionKey{socket: endpoint.socket, id: id}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || endpoint.isClosed() {
+		return nil, ErrDispatcherClosed
+	}
+	if endpoint.generation != d.generation {
+		return nil, ErrStaleNetworkGeneration
+	}
+	now := time.Now()
+	d.pruneExpiredTransactionsLocked(now)
+	if existing, ok := d.transactions[key]; ok {
+		if existing.automatic && existing.endpoint == endpoint && existing.generation == d.generation {
+			existing.expiresAt = now.Add(iceTransactionTTL)
+			d.transactions[key] = existing
+			return func() {}, nil
+		}
+		return nil, errors.New("STUN transaction ID is already registered on this socket")
+	}
+	if len(d.transactions) >= maxDispatchPending {
+		return nil, errors.New("too many shared UDP transactions")
+	}
+	d.nextID++
+	registrationID := d.nextID
+	d.transactions[key] = transactionRoute{endpoint: endpoint, generation: d.generation,
+		registrationID: registrationID, expiresAt: now.Add(iceTransactionTTL), automatic: true}
+	var once sync.Once
+	return func() {
+		once.Do(func() { d.unregisterTransaction(key, registrationID) })
+	}, nil
 }
 
 func cloneUDPAddr(addr *net.UDPAddr) *net.UDPAddr {
@@ -539,8 +628,25 @@ func (s *ICESession) RegisterTransaction(ctx context.Context, id [stun.Transacti
 }
 
 func (s *ICESession) ReadFrom(p []byte) (int, net.Addr, error) { return s.endpoint.ReadFrom(p) }
+func (s *ICESession) Done() <-chan struct{}                    { return s.endpoint.done }
 func (s *ICESession) WriteTo(p []byte, addr net.Addr) (int, error) {
-	return s.endpoint.WriteTo(p, addr)
+	message := stun.NewWithOptions(stun.WithStrict(true))
+	if len(p) < 20 || len(p) > MaxPacketSize || stun.Decode(p, message) != nil {
+		return 0, errors.New("invalid ICE STUN packet")
+	}
+	var unregister func()
+	if message.Type == stun.BindingRequest {
+		var err error
+		unregister, err = s.dispatcher.registerICERequest(s.endpoint, message.TransactionID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	n, err := s.endpoint.WriteTo(p, addr)
+	if err != nil && unregister != nil {
+		unregister()
+	}
+	return n, err
 }
 func (s *ICESession) Close() error {
 	if s.stopContext != nil {

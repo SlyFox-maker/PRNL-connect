@@ -216,6 +216,31 @@ The command checks three clean temporary profiles, the coordinator's Relay servi
 
 The backend requires Linux, Python 3, `unshare`, `nsenter`, `ip`, `nft`, `tc`, and `ping`. Rootless user/network namespaces must be permitted. It records MemAvailable, free swap, memory PSI, and the OOM-kill counter. It blocks below 256 MiB available RAM, below 512 MiB when free swap is under 1 GiB, when full memory PSI avg10 is at least 5%, or below 5 GiB free task temporary space. The previous fixed 1 GiB RAM threshold is not used. Runs remain sequential, GOMAXPROCS=1/GOMEMLIMIT=384MiB, at most three live Core processes and ten namespaces; stop only task-owned lab processes if pressure becomes critical. It never escalates privilege or changes system settings.
 
+## NAT.6.2 shared-socket ICE engine checks
+
+`ice-engine-run` is a narrowly scoped test-only integration for the NAT.6.2 ICE path engine. It compiles/uses the `internal/node` test binary and runs only `TestLabICEPeer` inside two task-owned endpoint namespaces. Each peer starts a real `Node` Host, verifies that the NAT.6.1 dispatcher endpoint and libp2p QUIC socket share the expected local endpoint, and runs pinned Pion ICE over a dispatcher-managed logical queue. A private 0600 file in a 0700 run directory carries ephemeral ICE parameters between peers; this is not production Invite/Accept signaling and it cannot prove libp2p authentication, PRNL session proof, or application connectivity. The lab allowlists only the other task namespace's synthetic public address. The command never enables Relay or TURN.
+
+Examples (run serially with a task-owned test binary):
+
+```sh
+python3 -B -m lab.cli ice-engine-run \
+  --test-binary /var/tmp/prnl-nat62-iceengine/node-v2.test \
+  --topology public-nat --seed 20261223 --controlling-side a
+python3 -B -m lab.cli ice-engine-run \
+  --test-binary /var/tmp/prnl-nat62-iceengine/node-v2.test \
+  --topology nat-public --seed 20261223 --controlling-side b
+python3 -B -m lab.cli ice-engine-run \
+  --test-binary /var/tmp/prnl-nat62-iceengine/node-v2.test \
+  --topology nat-nat --mapping-profile stable-port-preserving \
+  --seed 20261223 --controlling-side a
+python3 -B -m lab.cli ice-engine-run \
+  --test-binary /var/tmp/prnl-nat62-iceengine/node-v2.test \
+  --topology nat-nat --mapping-profile destination-port-mismatch \
+  --seed 20261221 --controlling-side a
+```
+
+The stable fixture checks that each source socket's advertised observer port matches the peer-destination conntrack mapping. The mismatch fixture independently checks that those ports differ on both routers. Both are bounded Linux nftables/conntrack approximations, not full NAT conformance profiles. The default kernel NAPT case is also approximate. A passing nomination is an ICE path-check PASS only; do not call it Direct PRNL connectivity. A failed nominated pair under a verified mapping mismatch is not automatically a production defect. The NAT.6.2 report contains the tested matrix, standalone Pion comparison, and evidence limitations.
+
 ## NATlab and Patchbay references
 
 [NATlab](https://github.com/danderson/natlab) exposes packet-level NAT dimensions including mapping reuse, IP pooling, port assignment, mapping refresh/timers, filtering, and hairpin source behavior. Its approach motivates keeping mapping and filtering independent and testing packets instead of trusting a router preset. This project does not copy its implementation or add it as a dependency.

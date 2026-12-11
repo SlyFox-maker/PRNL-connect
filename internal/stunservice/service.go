@@ -127,11 +127,12 @@ func (s *Service) SetMode(mode Mode) error {
 
 func (s *Service) Mode() Mode { s.mu.RLock(); defer s.mu.RUnlock(); return s.mode }
 
-// OpenICESession reserves a bounded per-session endpoint for future ICE
-// connectivity checks. Each response transaction must be registered before
-// sending; the dispatcher never forwards unsolicited responses.
-func (s *Service) OpenICESession(ctx context.Context, socket int, networkGeneration uint64, username string) (*ICESession, error) {
-	return s.dispatcher.OpenICESession(ctx, socket, networkGeneration, username)
+// OpenICESession reserves a bounded per-session endpoint for one local ICE
+// username fragment and shared socket generation. Outbound Binding Request
+// transaction IDs are registered before writes; unsolicited responses remain
+// blocked by the dispatcher.
+func (s *Service) OpenICESession(ctx context.Context, socket int, networkGeneration uint64, localUfrag string) (*ICESession, error) {
+	return s.dispatcher.OpenICESession(ctx, socket, networkGeneration, localUfrag)
 }
 
 // SetNetworkGeneration invalidates pending transactions and ICE sessions from
@@ -139,6 +140,9 @@ func (s *Service) OpenICESession(ctx context.Context, socket int, networkGenerat
 func (s *Service) SetNetworkGeneration(generation uint64) {
 	s.dispatcher.SetNetworkGeneration(generation)
 }
+
+// NetworkGeneration returns the active generation bound to the dispatcher.
+func (s *Service) NetworkGeneration() uint64 { return s.dispatcher.NetworkGeneration() }
 
 func (s *Service) DispatcherStats() DispatcherStats { return s.dispatcher.Stats() }
 

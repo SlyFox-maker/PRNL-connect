@@ -1055,6 +1055,215 @@ def _isolated_calibrate() -> int:
         return 0 if code in {"disk_space_low", "isolation_not_active"} else 1
 
 
+def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
+    resources_ok, resource_reason, resources = _resources_allowed()
+    if not resources_ok:
+        _print({"status": UNSUPPORTED, "reason": resource_reason, "resources": resources,
+                "scope": "ICE_CHECKS_ONLY", "external_network_access": False,
+                "host_network_namespace_modified": False})
+        return 0
+    test_binary = Path(args.test_binary).expanduser().resolve(strict=False)
+    if (not test_binary.is_file() or test_binary.is_symlink()
+            or test_binary.stat().st_uid != os.geteuid()
+            or not os.access(test_binary, os.X_OK)):
+        _print({"status": UNSUPPORTED, "reason_code": "task_owned_test_binary_unavailable",
+                "scope": "ICE_CHECKS_ONLY", "external_network_access": False,
+                "host_network_namespace_modified": False})
+        return 0
+
+    run_root = Path(tempfile.mkdtemp(prefix="prnl-ice-lab-", dir="/var/tmp"))
+    os.chmod(run_root, 0o700)
+    network: NamespaceLab | None = None
+    logs = []
+    results: dict[str, dict[str, Any]] = {}
+    topology: dict[str, Any] = {}
+    capture_result: dict[str, Any] = {"status": "NOT_RUN"}
+    conntrack: dict[str, Any] = {"status": "NOT_RUN"}
+    mapping_evidence: dict[str, Any] = {"status": "NOT_APPLICABLE"}
+    process_status = "PASS"
+    cleanup_pass = True
+    try:
+        network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
+        topology = network.build_topology(args.topology)
+        if args.mapping_profile == "destination-port-mismatch":
+            mapping_evidence = network.install_ice_mapping_mismatch()
+            topology["mapping_profile"] = "peer-destination-port-dependent"
+            topology["mapping_filtering_fidelity"] = APPROXIMATED
+        elif args.mapping_profile == "stable-port-preserving":
+            mapping_evidence = network.install_ice_stable_mapping()
+            topology["mapping_profile"] = "outbound-udp-source-port-preserving"
+            topology["mapping_filtering_fidelity"] = APPROXIMATED
+        else:
+            topology["mapping_profile"] = "kernel-stateful-napt"
+            topology["mapping_filtering_fidelity"] = APPROXIMATED if network.nat_routers else "NOT_APPLICABLE"
+        topology["socket_under_test"] = "libp2p-quic-shared-nonquic-view"
+        topology["signaling"] = "private-test-only-file-exchange"
+        topology["production_invite_signaling"] = False
+        if network.nat_routers:
+            topology["packet_capture"] = network.start_packet_captures(run_root)
+
+        controlling = args.controlling_side
+        processes: dict[str, subprocess.Popen[bytes]] = {}
+        for side, remote_side in (("a", "b"), ("b", "a")):
+            namespace = f"peer-{side}"
+            local_ip = network.endpoint_ips[namespace]
+            public_ip = network.endpoint_public_ips[namespace]
+            remote_ip = network.endpoint_public_ips[f"peer-{remote_side}"]
+            env = os.environ.copy()
+            env.update({
+                "PRNL_LAB_INNER": "1",
+                "PRNL_LAB_ICE_DIR": str(run_root),
+                "PRNL_LAB_ICE_SIDE": side,
+                "PRNL_LAB_ICE_LOCAL_IP": local_ip,
+                "PRNL_LAB_ICE_PUBLIC_IP": public_ip,
+                "PRNL_LAB_ICE_REMOTE_IP": remote_ip,
+                "PRNL_LAB_ICE_OBSERVER_IP": remote_ip,
+                "PRNL_LAB_ICE_PORT": "41101" if side == "a" else "41102",
+                "PRNL_LAB_ICE_ROLE": "controlling" if side == controlling else "controlled",
+                "GOMAXPROCS": "1",
+                "GOMEMLIMIT": "384MiB",
+            })
+            log = (run_root / f"peer-{side}.log").open("wb")
+            logs.append(log)
+            command = ["nsenter", f"--net=/proc/{network.holders[namespace].pid}/ns/net", "--",
+                       "env", *[f"{key}={value}" for key, value in env.items()
+                                if key.startswith("PRNL_LAB_") or key in {"GOMAXPROCS", "GOMEMLIMIT"}],
+                       str(test_binary), "-test.run=^TestLabICEPeer$", "-test.count=1"]
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                       start_new_session=True)
+            network.workers[f"ice-peer-{side}"] = process
+            processes[side] = process
+
+        deadline = time.monotonic() + args.timeout
+        timed_out = False
+        for process in processes.values():
+            remaining = max(0.1, deadline - time.monotonic())
+            try:
+                process.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                break
+        if timed_out:
+            for process in processes.values():
+                if process.poll() is None:
+                    process.send_signal(signal.SIGTERM)
+            for process in processes.values():
+                if process.poll() is None:
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=2)
+            process_status = "TIMEOUT"
+        for log in logs:
+            log.flush()
+
+        for side in ("a", "b"):
+            result_path = run_root / f"result-{side}.json"
+            if result_path.is_file() and not result_path.is_symlink() and result_path.stat().st_size <= 16 * 1024:
+                try:
+                    value = json.loads(result_path.read_text(encoding="ascii"))
+                    if isinstance(value, dict):
+                        results[side] = value
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    pass
+        if process_status != "TIMEOUT":
+            if len(results) != 2:
+                process_status = "INCONCLUSIVE"
+            elif all(item.get("status") == "PASS" for item in results.values()):
+                process_status = "PASS"
+            elif any(item.get("status") == "INCONCLUSIVE" for item in results.values()):
+                process_status = "INCONCLUSIVE"
+            else:
+                process_status = "FAIL"
+
+        candidate_ports = {
+            side: int(item.get("local_candidates", {}).get("srflx_port", 0))
+            for side, item in results.items()
+            if isinstance(item.get("local_candidates"), dict)
+            and int(item["local_candidates"].get("srflx_port", 0)) in range(1, 65536)
+        }
+        conntrack = (network.capture_conntrack_summaries(observed_candidate_ports=candidate_ports)
+                     if network.nat_routers else {"status": "NOT_APPLICABLE"})
+        capture_result = network.stop_packet_captures()
+        if args.mapping_profile == "destination-port-mismatch":
+            mapping_evidence = network.snapshot_ice_mapping_mismatch()
+            mismatch_by_side = {
+                side: any(item.get("side", "").casefold() == side
+                          and item.get("peer_candidate_mapping_tuples", 0) > 0
+                          and item.get("peer_candidate_mapping_port_mismatches", 0)
+                          == item.get("peer_candidate_mapping_tuples", 0)
+                          for item in conntrack.get("routers", []))
+                for side in ("a", "b")
+            }
+            mapping_evidence["peer_check_source_port_mismatch_verified_by_conntrack"] = mismatch_by_side
+            if not all(mismatch_by_side.values()):
+                mapping_evidence["status"] = "INCONCLUSIVE"
+        if process_status == "PASS" and args.mapping_profile == "destination-port-mismatch" and mapping_evidence.get("status") != "PASS":
+            process_status = "INCONCLUSIVE"
+        if args.mapping_profile == "stable-port-preserving":
+            mapping_evidence = network.snapshot_ice_stable_mapping()
+            matches_by_side = {
+                side: any(item.get("side", "").casefold() == side
+                          and item.get("peer_candidate_mapping_tuples", 0) > 0
+                          and item.get("peer_candidate_mapping_port_matches", 0)
+                          == item.get("peer_candidate_mapping_tuples", 0)
+                          for item in conntrack.get("routers", []))
+                for side in ("a", "b")
+            }
+            mapping_evidence["candidate_port_preservation_verified_by_conntrack"] = matches_by_side
+            if not all(matches_by_side.values()):
+                mapping_evidence["status"] = "INCONCLUSIVE"
+            if process_status == "PASS" and mapping_evidence.get("status") != "PASS":
+                process_status = "INCONCLUSIVE"
+    except (LabError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        code = exc.code if isinstance(exc, LabError) else type(exc).__name__.casefold()
+        process_status = UNSUPPORTED if code.startswith("unsupported") else "INCONCLUSIVE"
+        topology = {"setup_status": process_status, "reason_code": code}
+    finally:
+        for log in logs:
+            try:
+                log.close()
+            except OSError:
+                pass
+        cleanup_pass = network.cleanup() if network else True
+        shutil.rmtree(run_root, ignore_errors=True)
+    if not cleanup_pass:
+        process_status = "FAIL"
+    sanitized_peers = {}
+    for side, item in results.items():
+        candidates = item.get("local_candidates", {})
+        dispatcher = item.get("dispatcher", {})
+        sanitized_peers[side] = {
+            "status": item.get("status", "INCONCLUSIVE"),
+            "failure": item.get("failure", "unknown"),
+            "shared_quic_socket": bool(item.get("shared_quic_socket")),
+            "candidate_counts": {key: int(candidates.get(key, 0)) for key in ("total", "host", "srflx", "prflx", "relay")},
+            "nominated_types": [item.get("nominated_local_type", ""), item.get("nominated_remote_type", "")],
+            "selected_candidate_addresses_validated": bool(item.get("local_candidate_address_matches_expected"))
+                                                     and bool(item.get("remote_candidate_address_matches_allowlist")),
+            "role": item.get("role", "unknown"),
+            "gather_elapsed_ms": int(item.get("gather_elapsed_ms", 0)),
+            "check_elapsed_ms": int(item.get("check_elapsed_ms", 0)),
+            "dispatcher_counters": dispatcher if isinstance(dispatcher, dict) else {},
+        }
+    result = {
+        "status": process_status,
+        "scope": "ICE_CHECKS_ONLY",
+        "topology": topology,
+        "peer_results": sanitized_peers,
+        "packet_evidence": capture_result,
+        "conntrack_evidence": conntrack,
+        "mapping_evidence": mapping_evidence,
+        "cleanup": "PASS" if cleanup_pass else "FAIL",
+        "external_network_access": False,
+        "host_network_namespace_modified": False,
+        "resources": resources,
+    }
+    _print(result)
+    return 0 if process_status in {"PASS", "INCONCLUSIVE", UNSUPPORTED} else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1101,6 +1310,19 @@ def main() -> int:
                      help="two-Core Invite v3 run with TCP-only listeners and no UDP socket")
     run.add_argument("--keep-artifacts", action="store_true",
                      help="retain this task-owned run directory for diagnosis; remove it manually after review")
+    ice_run = sub.add_parser("ice-engine-run", help="run the test-only ICE engine over each Core's shared QUIC UDP socket")
+    ice_run.add_argument("--test-binary", required=True,
+                         help="task-owned executable produced by go test -c ./internal/node")
+    ice_run.add_argument("--topology", choices=("public-public", "nat-public", "public-nat", "nat-nat"), required=True)
+    ice_run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving",
+                                                         "destination-port-mismatch"),
+                         default="kernel-napt-approx")
+    ice_run.add_argument("--controlling-side", choices=("a", "b"), default="a")
+    ice_run.add_argument("--seed", type=int, default=1)
+    ice_run.add_argument("--delay-ms", type=int, default=0)
+    ice_run.add_argument("--loss-percent", type=float, default=0.0)
+    ice_run.add_argument("--timeout", type=int, default=35,
+                         help="whole-run timeout in seconds, 10..40")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())
@@ -1116,6 +1338,14 @@ def main() -> int:
         parser.error("delay must be 0..2000 ms and loss must be 0..50 percent")
     if args.seed < 0 or args.seed > 2**63 - 1:
         parser.error("seed must be between 0 and 2^63-1")
+    if args.command == "ice-engine-run":
+        if args.timeout < 10 or args.timeout > 40:
+            parser.error("ICE engine run timeout must be 10..40 seconds")
+        if args.mapping_profile in {"destination-port-mismatch", "stable-port-preserving"} and args.topology != "nat-nat":
+            parser.error("stable and destination-dependent mapping profiles require nat-nat")
+        if not os.environ.get("PRNL_LAB_INNER"):
+            _reexec_isolated([args.command, *sys.argv[2:]])
+        return _isolated_ice_engine_run(args)
     if args.command == "run" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
     if args.command == "run" and args.coordinator_direct_control and (

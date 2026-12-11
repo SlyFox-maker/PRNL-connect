@@ -30,7 +30,7 @@ func TestDispatcherRoutesRegisteredTransactionsAndICEUsername(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 
-	ice, err := dispatcher.OpenICESession(context.Background(), 0, 7, "remoteUfrag:localUfrag")
+	ice, err := dispatcher.OpenICESession(context.Background(), 0, 7, "localUfrag")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +47,17 @@ func TestDispatcherRoutesRegisteredTransactionsAndICEUsername(t *testing.T) {
 	}
 	_ = client.SetReadDeadline(time.Now().Add(time.Second))
 	var outboundBuf [MaxPacketSize]byte
-	if _, source, err := client.ReadFromUDP(outboundBuf[:]); err != nil {
+	if n, source, err := client.ReadFromUDP(outboundBuf[:]); err != nil {
 		t.Fatalf("read shared-socket write: %v", err)
 	} else if !sameUDP(source, raw.LocalAddr()) {
 		t.Fatalf("outgoing ICE datagram changed local socket identity: got %s, want %s", source, raw.LocalAddr())
+	} else {
+		request := stun.New()
+		if err := stun.Decode(outboundBuf[:n], request); err != nil {
+			t.Fatalf("decode outgoing ICE request: %v", err)
+		}
+		writeToDispatcher(t, client, raw.LocalAddr(), makeBindingSuccess(t, request.TransactionID))
+		assertRead(t, ice, client.LocalAddr())
 	}
 
 	transaction := stun.NewTransactionID()
@@ -71,8 +78,11 @@ func TestDispatcherRoutesRegisteredTransactionsAndICEUsername(t *testing.T) {
 	}
 	_ = ice.SetReadDeadline(time.Time{})
 
-	writeToDispatcher(t, client, raw.LocalAddr(), makeBindingRequest(t, "remoteUfrag:localUfrag"))
+	writeToDispatcher(t, client, raw.LocalAddr(), makeBindingRequest(t, "localUfrag:remoteUfrag"))
 	assertRead(t, ice, client.LocalAddr())
+	writeToDispatcher(t, client, raw.LocalAddr(), makeBindingRequest(t, "localUfrag:otherRemote"))
+	assertRead(t, ice, client.LocalAddr())
+	writeToDispatcher(t, client, raw.LocalAddr(), makeBindingRequest(t, "localUfrag:"))
 	writeToDispatcher(t, client, raw.LocalAddr(), makeBindingRequest(t, "unknown:session"))
 	writeToDispatcher(t, client, raw.LocalAddr(), makeBindingRequest(t, ""))
 	assertRead(t, dispatcher.PRNLSockets()[0], client.LocalAddr())
@@ -82,7 +92,7 @@ func TestDispatcherRoutesRegisteredTransactionsAndICEUsername(t *testing.T) {
 	for time.Now().Before(deadline) {
 		stats := dispatcher.Stats()
 		if stats.UnknownDropped >= 2 && stats.MalformedDropped >= 1 {
-			if stats.ICERouted < 2 || stats.PRNLRouted < 1 {
+			if stats.ICERouted < 3 || stats.PRNLRouted < 1 {
 				t.Fatalf("unexpected routing counters: %+v", stats)
 			}
 			return
@@ -109,11 +119,11 @@ func TestDispatcherScopesDuplicateTransactionIDsBySocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dispatcher.Close() })
-	iceA, err := dispatcher.OpenICESession(context.Background(), 0, 5, "remoteA:localA")
+	iceA, err := dispatcher.OpenICESession(context.Background(), 0, 5, "localA")
 	if err != nil {
 		t.Fatal(err)
 	}
-	iceB, err := dispatcher.OpenICESession(context.Background(), 1, 5, "remoteB:localB")
+	iceB, err := dispatcher.OpenICESession(context.Background(), 1, 5, "localB")
 	if err != nil {
 		_ = iceA.Close()
 		t.Fatal(err)
@@ -160,7 +170,7 @@ func TestDispatcherBoundsQueuesAndInvalidatesNetworkGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	ice, err := dispatcher.OpenICESession(context.Background(), 0, 3, "remote:local")
+	ice, err := dispatcher.OpenICESession(context.Background(), 0, 3, "local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,10 +196,10 @@ func TestDispatcherBoundsQueuesAndInvalidatesNetworkGeneration(t *testing.T) {
 	if _, _, err := ice.ReadFrom(buf[:]); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("old-generation ICE session remained usable: %v", err)
 	}
-	if _, err := dispatcher.OpenICESession(context.Background(), 0, 3, "stale:session"); !errors.Is(err, ErrStaleNetworkGeneration) {
+	if _, err := dispatcher.OpenICESession(context.Background(), 0, 3, "stale"); !errors.Is(err, ErrStaleNetworkGeneration) {
 		t.Fatalf("stale generation was accepted: %v", err)
 	}
-	if _, err := dispatcher.OpenICESession(context.Background(), 0, 4, "new:session"); err != nil {
+	if _, err := dispatcher.OpenICESession(context.Background(), 0, 4, "new"); err != nil {
 		t.Fatalf("current generation was rejected: %v", err)
 	}
 }
@@ -207,7 +217,7 @@ func TestDispatcherLimitsSessionsAndTransactionRegistrations(t *testing.T) {
 	t.Cleanup(func() { _ = dispatcher.Close() })
 	sessions := make([]*ICESession, 0, maxICESessions)
 	for i := 0; i < maxICESessions; i++ {
-		session, err := dispatcher.OpenICESession(context.Background(), 0, 1, fmt.Sprintf("remote-%d:local-%d", i, i))
+		session, err := dispatcher.OpenICESession(context.Background(), 0, 1, fmt.Sprintf("local-%d", i))
 		if err != nil {
 			t.Fatalf("open bounded session %d: %v", i, err)
 		}
@@ -242,7 +252,7 @@ func TestDispatcherConcurrentCancellationGenerationAndShutdown(t *testing.T) {
 	}
 	sessions := make([]*ICESession, 4)
 	for i := range sessions {
-		sessions[i], err = dispatcher.OpenICESession(context.Background(), 0, 9, fmt.Sprintf("peer-%d:local-%d", i, i))
+		sessions[i], err = dispatcher.OpenICESession(context.Background(), 0, 9, fmt.Sprintf("local-%d", i))
 		if err != nil {
 			_ = dispatcher.Close()
 			t.Fatal(err)
@@ -273,7 +283,7 @@ func TestDispatcherConcurrentCancellationGenerationAndShutdown(t *testing.T) {
 	for _, session := range sessions {
 		_ = session.Close()
 	}
-	if _, err := dispatcher.OpenICESession(context.Background(), 0, 14, "closed:session"); !errors.Is(err, ErrDispatcherClosed) {
+	if _, err := dispatcher.OpenICESession(context.Background(), 0, 14, "closed"); !errors.Is(err, ErrDispatcherClosed) {
 		t.Fatalf("closed dispatcher accepted a session: %v", err)
 	}
 }
@@ -316,7 +326,7 @@ func TestICESessionAndTransactionContextCancellationReleaseState(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = dispatcher.Close() })
 	sessionCtx, cancelSession := context.WithCancel(context.Background())
-	session, err := dispatcher.OpenICESession(sessionCtx, 0, 2, "remote:local")
+	session, err := dispatcher.OpenICESession(sessionCtx, 0, 2, "local")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +363,7 @@ func TestICESessionAndTransactionContextCancellationReleaseState(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if _, err := dispatcher.OpenICESession(context.Background(), 0, 2, "remote:local"); err != nil {
+	if _, err := dispatcher.OpenICESession(context.Background(), 0, 2, "local"); err != nil {
 		t.Fatalf("cancelled session did not release its username registration: %v", err)
 	}
 }
