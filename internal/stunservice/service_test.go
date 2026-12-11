@@ -175,6 +175,91 @@ func TestProbeRejectsWrongTransactionIDAndWrongResponseSource(t *testing.T) {
 	}
 }
 
+func TestPRNLResponsePendingIsScopedToSharedSocket(t *testing.T) {
+	first, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		_ = first.Close()
+		t.Fatal(err)
+	}
+	svc, err := NewForGeneration(context.Background(), []net.PacketConn{first, second}, ModeDisabled, 1)
+	if err != nil {
+		_ = first.Close()
+		_ = second.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	transaction := stun.NewTransactionID()
+	firstResult := make(chan pendingResult, 1)
+	secondResult := make(chan pendingResult, 1)
+	svc.mu.Lock()
+	svc.pending[pendingKey{socket: 0, id: transaction}] = firstResult
+	svc.pending[pendingKey{socket: 1, id: transaction}] = secondResult
+	svc.mu.Unlock()
+	message := stun.New()
+	message.Type = stun.BindingSuccess
+	message.TransactionID = transaction
+	svc.handleResponse(1, second.LocalAddr(), message)
+
+	select {
+	case <-secondResult:
+	default:
+		t.Fatal("response was not delivered to its socket-scoped transaction")
+	}
+	select {
+	case <-firstResult:
+		t.Fatal("response crossed into a pending transaction on another socket")
+	default:
+	}
+}
+
+func TestProbeIsInvalidatedByNetworkGenerationChange(t *testing.T) {
+	shared, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		_ = shared.Close()
+		t.Fatal(err)
+	}
+	svc, err := NewForGeneration(context.Background(), []net.PacketConn{shared}, ModeDisabled, 4)
+	if err != nil {
+		_ = shared.Close()
+		_ = provider.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = svc.Close()
+		_ = provider.Close()
+	})
+	probeDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _, err := svc.Probe(ctx, 0, provider.LocalAddr().(*net.UDPAddr))
+		probeDone <- err
+	}()
+	buffer := make([]byte, 128)
+	_ = provider.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := provider.ReadFromUDP(buffer); err != nil {
+		t.Fatalf("probe did not send before network change: %v", err)
+	}
+	svc.SetNetworkGeneration(5)
+	select {
+	case err := <-probeDone:
+		if !errors.Is(err, ErrNetworkGenerationChanged) {
+			t.Fatalf("pending probe was not invalidated by network generation: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending probe remained alive after network generation changed")
+	}
+}
+
 func TestDisabledModeDoesNotAnswer(t *testing.T) {
 	packet, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

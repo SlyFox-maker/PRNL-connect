@@ -1,4 +1,4 @@
-// Package stunservice implements bounded STUN Binding over caller-owned UDP packet sockets.
+// Package stunservice implements bounded STUN Binding over shared libp2p UDP sockets.
 package stunservice
 
 import (
@@ -45,28 +45,41 @@ type pendingResult struct {
 	err  error
 }
 
+type pendingKey struct {
+	socket int
+	id     [stun.TransactionIDSize]byte
+}
+
 type bucket struct {
 	tokens float64
 	last   time.Time
 }
 
 // Service multiplexes STUN with libp2p QUIC through the supplied shared sockets.
-// The sockets remain owned by the caller and must support one reader each.
+// Each supplied socket must be a caller-provided shared non-QUIC view. New
+// transfers its lifecycle to a dispatcher with one raw reader per socket.
 type Service struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	socks     []net.PacketConn
-	mu        sync.RWMutex
-	mode      Mode
-	pending   map[[stun.TransactionIDSize]byte]chan pendingResult
-	counters  Counters
-	global    bucket
-	peers     map[string]bucket
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	ctx        context.Context
+	cancel     context.CancelFunc
+	socks      []net.PacketConn
+	dispatcher *Dispatcher
+	mu         sync.RWMutex
+	mode       Mode
+	pending    map[pendingKey]chan pendingResult
+	counters   Counters
+	global     bucket
+	peers      map[string]bucket
+	wg         sync.WaitGroup
+	closeOnce  sync.Once
 }
 
 func New(parent context.Context, sockets []net.PacketConn, mode Mode) (*Service, error) {
+	return NewForGeneration(parent, sockets, mode, 0)
+}
+
+// NewForGeneration creates the shared receive dispatcher and the PRNL STUN
+// service endpoints for one current network generation.
+func NewForGeneration(parent context.Context, sockets []net.PacketConn, mode Mode, networkGeneration uint64) (*Service, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -84,12 +97,16 @@ func New(parent context.Context, sockets []net.PacketConn, mode Mode) (*Service,
 			return nil, errors.New("nil STUN packet socket")
 		}
 	}
+	dispatcher, err := NewDispatcher(parent, sockets, networkGeneration)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &Service{ctx: ctx, cancel: cancel, socks: append([]net.PacketConn(nil), sockets...), mode: mode,
-		pending: make(map[[stun.TransactionIDSize]byte]chan pendingResult), peers: make(map[string]bucket), global: bucket{tokens: 100, last: time.Now()}}
-	for _, conn := range s.socks {
+	s := &Service{ctx: ctx, cancel: cancel, socks: dispatcher.PRNLSockets(), dispatcher: dispatcher, mode: mode,
+		pending: make(map[pendingKey]chan pendingResult), peers: make(map[string]bucket), global: bucket{tokens: 100, last: time.Now()}}
+	for socket := range s.socks {
 		s.wg.Add(1)
-		go s.readLoop(conn)
+		go s.readLoop(socket)
 	}
 	return s, nil
 }
@@ -109,6 +126,21 @@ func (s *Service) SetMode(mode Mode) error {
 }
 
 func (s *Service) Mode() Mode { s.mu.RLock(); defer s.mu.RUnlock(); return s.mode }
+
+// OpenICESession reserves a bounded per-session endpoint for future ICE
+// connectivity checks. Each response transaction must be registered before
+// sending; the dispatcher never forwards unsolicited responses.
+func (s *Service) OpenICESession(ctx context.Context, socket int, networkGeneration uint64, username string) (*ICESession, error) {
+	return s.dispatcher.OpenICESession(ctx, socket, networkGeneration, username)
+}
+
+// SetNetworkGeneration invalidates pending transactions and ICE sessions from
+// the previous local network epoch.
+func (s *Service) SetNetworkGeneration(generation uint64) {
+	s.dispatcher.SetNetworkGeneration(generation)
+}
+
+func (s *Service) DispatcherStats() DispatcherStats { return s.dispatcher.Stats() }
 
 // LocalAddr returns the bound address of a shared listener, if present.
 func (s *Service) LocalAddr(socket int) (net.Addr, error) {
@@ -133,15 +165,35 @@ func (s *Service) Probe(ctx context.Context, socket int, target *net.UDPAddr) (*
 	}
 	msg := stun.MustBuild(stun.TransactionID, stun.BindingRequest)
 	ch := make(chan pendingResult, 1)
+	key := pendingKey{socket: socket, id: msg.TransactionID}
 	s.mu.Lock()
 	if len(s.pending) >= maxPending {
 		s.mu.Unlock()
 		return nil, 0, errors.New("too many pending STUN probes")
 	}
-	s.pending[msg.TransactionID] = ch
+	s.pending[key] = ch
 	s.counters.Probes++
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.pending, msg.TransactionID); s.mu.Unlock() }()
+	generation := s.dispatcher.NetworkGeneration()
+	unregister, err := s.dispatcher.registerPRNLTransaction(ctx, socket, msg.TransactionID, func(err error) {
+		select {
+		case ch <- pendingResult{err: err}:
+		default:
+		}
+	})
+	if err != nil {
+		s.mu.Lock()
+		delete(s.pending, key)
+		s.counters.Failures++
+		s.mu.Unlock()
+		return nil, 0, err
+	}
+	defer func() {
+		unregister()
+		s.mu.Lock()
+		delete(s.pending, key)
+		s.mu.Unlock()
+	}()
 	started := time.Now()
 	if _, err := s.socks[socket].WriteTo(msg.Raw, target); err != nil {
 		s.bumpFailure()
@@ -152,6 +204,10 @@ func (s *Service) Probe(ctx context.Context, socket int, target *net.UDPAddr) (*
 		if result.err != nil {
 			s.bumpFailure()
 			return nil, 0, result.err
+		}
+		if s.dispatcher.NetworkGeneration() != generation {
+			s.bumpFailure()
+			return nil, 0, ErrNetworkGenerationChanged
 		}
 		if !sameUDP(result.addr, target) {
 			s.bumpFailure()
@@ -179,8 +235,9 @@ func (s *Service) Probe(ctx context.Context, socket int, target *net.UDPAddr) (*
 
 func (s *Service) bumpFailure() { s.mu.Lock(); s.counters.Failures++; s.mu.Unlock() }
 
-func (s *Service) readLoop(conn net.PacketConn) {
+func (s *Service) readLoop(socket int) {
 	defer s.wg.Done()
+	conn := s.socks[socket]
 	buf := make([]byte, MaxPacketSize+1)
 	for {
 		n, addr, err := conn.ReadFrom(buf)
@@ -203,8 +260,8 @@ func (s *Service) readLoop(conn net.PacketConn) {
 		switch msg.Type {
 		case stun.BindingRequest:
 			s.handleRequest(conn, addr, msg)
-		case stun.BindingSuccess:
-			s.handleResponse(addr, msg)
+		case stun.BindingSuccess, stun.BindingError:
+			s.handleResponse(socket, addr, msg)
 		}
 	}
 }
@@ -280,9 +337,9 @@ func (s *Service) allowLocked(ip string, now time.Time) bool {
 	return true
 }
 
-func (s *Service) handleResponse(addr net.Addr, msg *stun.Message) {
+func (s *Service) handleResponse(socket int, addr net.Addr, msg *stun.Message) {
 	s.mu.RLock()
-	ch := s.pending[msg.TransactionID]
+	ch := s.pending[pendingKey{socket: socket, id: msg.TransactionID}]
 	s.mu.RUnlock()
 	if ch == nil {
 		return
@@ -306,6 +363,7 @@ func (s *Service) Close() error {
 		for _, conn := range s.socks {
 			_ = conn.Close()
 		}
+		_ = s.dispatcher.Close()
 		s.wg.Wait()
 	})
 	return nil

@@ -765,7 +765,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		if stunMode == "auto" && len(n.reachability.snapshot(time.Now()).PublicAddresses) > 0 {
 			serviceMode = stunservice.ModeAuto
 		}
-		service, serviceErr := stunservice.New(ctx, sockets, serviceMode)
+		service, serviceErr := stunservice.NewForGeneration(ctx, sockets, serviceMode, n.currentNetworkGeneration(time.Now()))
 		if serviceErr != nil {
 			for _, socket := range sockets {
 				_ = socket.Close()

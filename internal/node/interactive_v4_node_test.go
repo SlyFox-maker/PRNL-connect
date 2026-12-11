@@ -2,7 +2,10 @@ package node
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +14,84 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 )
+
+func TestSharedQUICAndPRNLSTUNDispatchConcurrentlyWithoutPacketTheft(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	options := Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		RelayDiagnostic: true, STUNMode: "enabled", RelayMode: "disabled", DisableHolePunching: true, Version: "0.5.17.5.2"}
+	a, err := StartWithOptions(ctx, keyA, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	b, err := StartWithOptions(ctx, keyB, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	inviteURI, session, err := a.CreateInteractiveInviteV4(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, _, err := b.AcceptInteractiveInviteV4(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteSTUN, err := b.stun.LocalAddr(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, ok := remoteSTUN.(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("shared socket did not preserve UDP local endpoint: %T", remoteSTUN)
+	}
+
+	const concurrentProbes = 8
+	probeResults := make(chan error, concurrentProbes)
+	var probes sync.WaitGroup
+	for i := 0; i < concurrentProbes; i++ {
+		probes.Add(1)
+		go func(index int) {
+			defer probes.Done()
+			probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
+			defer probeCancel()
+			mapped, _, err := a.stun.Probe(probeCtx, 0, provider)
+			if err == nil && (mapped.Port < 1 || len(mapped.IP) == 0) {
+				err = fmt.Errorf("probe %d returned invalid mapped endpoint", index)
+			}
+			probeResults <- err
+		}(i)
+	}
+	connectDone := make(chan error, 1)
+	go func() {
+		_, err := a.ConnectInteractiveInviteV4(ctx, acceptURI, idB)
+		connectDone <- err
+	}()
+	for i := 0; i < concurrentProbes; i++ {
+		if err := <-probeResults; err != nil {
+			t.Errorf("concurrent PRNL STUN probe: %v", err)
+		}
+	}
+	probes.Wait()
+	if err := <-connectDone; err != nil {
+		t.Fatalf("authenticated Invite v4 connection during STUN traffic: %v", err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		return a.interactiveSession(session.ID).State == "session authenticated" && a.Connected(idB) && b.Connected(idA)
+	}); err != nil {
+		t.Fatalf("QUIC connection did not retain authenticated target proof: state=%+v: %v", a.interactiveSession(session.ID), err)
+	}
+	if _, err := a.Ping(ctx, idB); err != nil {
+		t.Fatalf("Control/Ping after concurrent QUIC and STUN: %v", err)
+	}
+	if counts := a.stun.Counters(); counts.Probes != concurrentProbes || counts.Failures != 0 {
+		t.Fatalf("PRNL STUN probe results were lost or duplicated: %+v", counts)
+	}
+}
 
 type v4TransientDialGate struct {
 	recoveryAddressPolicy
