@@ -2,6 +2,12 @@
 
 This document defines the permanent validation workflow for Connectivity Core, NAT traversal, transport selection, Recovery, and Genesis development. It is process guidance only: it does not authorize NAT.2 or later work, production implementation, field testing, merge, push, or release. Stage scope and explicit user approval still govern each task.
 
+## Research-driven NAT methods
+
+Before implementing or integrating a new NAT traversal method, record the relevant standards/RFCs, peer-reviewed research, and existing maintained implementations with exact versions and applicable limitations in [`NAT_PROBLEM_KNOWLEDGE_BASE.md`](NAT_PROBLEM_KNOWLEDGE_BASE.md). Prefer an established implementation over reimplementing a protocol. Reproduce the motivating behavior or mark the lab model `UNSUPPORTED`/`APPROXIMATED` with its technical limit; a paper, RFC, or unit test alone is not evidence that a NAT topology is supported.
+
+For every new method that reaches the Connectivity Core, define its relevant lab scenarios and baseline before integration. After integration, run the same topology/model, directions, and scenario composition with comparable seeds and report the baseline and changed behavior side by side. Keep the matrix and any weights fixed while evaluating a stated target; never remove, reweight, or replace difficult scenarios to improve a percentage. Record the exact checkpoint and classify final paths separately: cold Genesis, STUN-assisted, coordinator-assisted, Relay-assisted Direct (Relay used during introduction/upgrade, final target path Direct), and final Relayed connectivity. These assistance labels may overlap; do not double-count them as independent attempts or collapse final path into the assistance method.
+
 ## Small implementation checkpoints
 
 For each small change that can affect network behavior:

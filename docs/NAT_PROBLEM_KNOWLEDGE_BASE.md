@@ -1,0 +1,72 @@
+# NAT Problem Knowledge Base
+
+This file tracks reproducible network problems and the evidence needed to distinguish them. It complements [`REGRESSION_KNOWLEDGE_BASE.md`](REGRESSION_KNOWLEDGE_BASE.md): this file records topology and traversal evidence, while the regression database records confirmed implementation defects and invariants. A lab problem is not automatically a product defect or a claim about real routers.
+
+## Research references
+
+- [RFC 8445 — Interactive Connectivity Establishment (ICE)](https://www.rfc-editor.org/rfc/rfc8445): normative ICE roles, candidate pairs, checks, triggered checks, peer-reflexive candidates, and nomination.
+- [RFC 8489 — Session Traversal Utilities for NAT (STUN)](https://www.rfc-editor.org/rfc/rfc8489): STUN transaction framing and integrity mechanisms. Basic STUN mapping observations alone do not classify NAT behavior or prove reachability.
+- Bryan Ford, Pyda Srisuresh, Dan Kegel, [“Peer-to-Peer Communication Across Network Address Translators”](https://www.usenix.org/conference/2005-usenix-annual-technical-conference/peer-peer-communication-across-network-address), USENIX ATC 2005: hole-punching behavior and limits across NATs.
+- [Pion ICE](https://github.com/pion/ice): the project already has Pion ICE v4.0.10 in its resolved dependency graph. NAT.6 work must inspect and use that exact pinned version unless a separately approved dependency change is made; current upstream documentation or releases are not proof of the pinned API's behavior.
+
+## Required evidence record
+
+Each new entry uses a stable ID and records:
+
+- **Status:** `REPRODUCED`, `PARTIALLY REPRODUCED`, `NOT REPRODUCED`, `UNSUPPORTED`, or `OPEN`.
+- **Observed problem and scope:** exact scenario, roles/direction, transport, and whether the result is a lab observation, Core outcome, or field evidence.
+- **Topology evidence:** mapping/filtering model and independent verification; mark approximations and unsupported behavior.
+- **Reproduction:** source checkpoint, scenario/seed, fresh or warm state, attempt budget, and the shortest useful command/report link.
+- **Evidence:** candidates, selected/nominated pair where applicable, packet/socket tuples, mapping/conntrack facts, authenticated result, timing, and failure category. Preserve failures and passes.
+- **Interpretation boundary:** established facts, unresolved hypotheses, and claims the evidence does not support.
+- **Baseline and next discriminator:** comparable prior behavior and the smallest next experiment that separates remaining hypotheses.
+- **Related implementation/regressions:** pinned library/version, affected PRNL components, regression entry/report links, if applicable.
+
+Do not convert one NAT outcome into a global NAT classification. Do not call setup failure a network failure. Use `UNSUPPORTED` when the backend cannot produce the required policy or packet evidence.
+
+## Current problem records
+
+### NAT-PROB-001 — Cold UDP candidate mapping mismatch in the Linux NAPT lab
+
+- **Status:** `REPRODUCED` in one approximate isolated topology; not generalized to real NATs.
+- **Observed problem:** On one-layer-per-side Level 2 Linux nftables/conntrack NAPT runs, a peer's UDP mapping observed by the local STUN observer differed from its peer-destination mapping. Packets sent to the advertised observer endpoint reached the virtual NAT WAN interface but not the Core LAN socket. PRNL Core and raw UDP controls timed out before endpoint delivery.
+- **Reproduction/evidence:** NAT.6.0, seed `20261213`; clean A→B and B→A runs with fresh namespaces/state, no coordinator, Relay, TURN, static forwarding, or external access. Captures covered endpoint sockets and NAT LAN/WAN interfaces. See [`reports/nat-6-0-cold-genesis-root-cause.md`](reports/nat-6-0-cold-genesis-root-cause.md).
+- **Interpretation boundary:** Confirms the proximate forwarding/mapping mismatch in this Linux model. It does not prove a specific APDM/APDF hardware NAT class or explain every failed topology.
+- **Next discriminator:** Compare stable and destination-dependent mappings with independently packet-verified model controls, then run the same fixed topology with a controlled ICE checklist on the shared PRNL socket.
+
+### NAT-PROB-002 — Standalone Pion ICE was intermittent on the same approximate Level 2 topology
+
+- **Status:** `PARTIALLY REPRODUCED`.
+- **Observed problem:** Standalone Pion ICE v4.0.10, using its own UDP sockets and no TURN/Relay, nominated srflx↔srflx pairs and exchanged data bidirectionally in 2 of 3 fully evidenced fresh-state runs; the third timed out before endpoint delivery.
+- **Evidence:** Seeds `20261221`, `20261223`, `20261224`; endpoint and NAT LAN/WAN captures, candidate-to-observer comparisons, conntrack tuples, route checks, selected-pair/check statistics, and bidirectional payload. The successful runs retained advertised external ports for observer and peer flows; the failed run changed A's peer-flow mapping and checks did not reach A's LAN socket. No peer-reflexive candidate appeared. See the [NAT.6.0 report](reports/nat-6-0-cold-genesis-root-cause.md).
+- **Interpretation boundary:** This is a small sample from an approximate Linux model, not an ICE success rate, not PRNL authentication, and not proof that triggered checks alone caused success. Timing and conntrack state remain entangled.
+- **Next discriminator:** Compare the exact pinned Pion implementation on the existing dispatcher against the standalone baseline while capturing both endpoint sockets and both NATs. Preserve the same topology and seeds; separately identify unsupported policy models.
+
+### NAT-PROB-003 — Cold Direct Genesis timed out on tested NAT↔NAT lab cells
+
+- **Status:** `REPRODUCED` in the listed approximate lab cells; coordinator assistance did not establish target Direct.
+- **Observed problem:** The NAT.5 preliminary benchmark passed Public↔Public and Public↔NAT, but cold NAT↔NAT Levels 2, 5, 6, and 7 timed out within the bounded budget. At Level 2, both no-coordinator and authenticated-coordinator cases timed out. A later targeted Level 2 run confirmed coordinator grant authorization/receipt, still without target Direct.
+- **Reproduction/evidence:** Exact conditions, per-orientation results, candidate counts and model status are in [`reports/nat-5-direct-connectivity-benchmark.md`](reports/nat-5-direct-connectivity-benchmark.md). The Linux NAPT model is approximate; exact restrictive filtering and shared-CGNAT allocator cases are unsupported for Core.
+- **Interpretation boundary:** This records tested topology outcomes only. It does not show that authenticated coordination is ineffective generally, and it does not classify actual participant NATs.
+- **Next discriminator:** Use a fixed, packet-verified mapping matrix; separately compare cold Genesis, STUN-assisted, coordinator-assisted, Relay-assisted Direct, and final Relayed outcomes.
+
+### NAT-PROB-004 — Requested asymmetric cold Genesis result not reproduced
+
+- **Status:** `NOT REPRODUCED` in LAB.3.3's bounded search.
+- **Observed problem:** The field-derived target was A→B failure with B→A authenticated Direct success between two independent NATs. Symmetric retries were not treated as proof of the directional case; no artificial Peer-ID deny was used.
+- **Evidence and scope:** Tested combinations, seeds, cold/warm state handling, and backend exclusions are in [`lab-3-3-asymmetric-cold-genesis.md`](lab-3-3-asymmetric-cold-genesis.md). Real user NAT behavior remains unknown.
+- **Next discriminator:** Revisit only with a more capable independently verified heterogeneous/stateful NAT model or new field packet evidence.
+
+### NAT-PROB-005 — TCP DCUtR failed before target LAN delivery in an approximate lab
+
+- **Status:** `OPEN`; root cause not established.
+- **Observed problem:** Some v4 Relay-assisted TCP DCUtR runs showed target SYNs reset at the receiving Linux NAT WAN boundary before reaching the target LAN. A separate earlier run completed SYN/SYN-ACK/ACK and then reset before authenticated Direct TCP.
+- **Evidence:** [`reports/nat-4-tcp-hole-punching.md`](reports/nat-4-tcp-hole-punching.md) and the corresponding NAT.4 root-cause report. Raw simultaneous-open passed only for its synchronized tuple in the approximate fixture.
+- **Interpretation boundary:** Do not classify the first result as confirmed NAT filtering or the second as a confirmed production defect. These are separate pre-handshake and post-handshake observations.
+- **Next discriminator:** Grand Challenge packet/conntrack capture correlating per-flow LAN/WAN socket tuples; keep the two failure windows separate.
+
+## Frozen Grand Challenge accounting
+
+Before measuring the preliminary 60–80% authenticated-Direct target, publish the eligible scenario matrix, model-confidence labels, denominator, roles/directions, and scoring weights. Keep them unchanged across baseline and comparison checkpoints. Report raw counts and per-scenario evidence; the target is aspirational and unmeasured until that fixed matrix is run.
+
+For each run, retain separate fields for cold/warm Genesis state, STUN assistance, coordinator assistance, Relay assistance, and final path. In particular distinguish Relay-assisted Direct (Relay helped introduction or upgrade, but target connection ended Direct) from final Relayed connectivity. Do not combine either into authenticated Direct without the authenticated target path and valid Invite proof.
