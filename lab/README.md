@@ -241,6 +241,20 @@ python3 -B -m lab.cli ice-engine-run \
 
 The stable fixture checks that each source socket's advertised observer port matches the peer-destination conntrack mapping. The mismatch fixture independently checks that those ports differ on both routers. Both are bounded Linux nftables/conntrack approximations, not full NAT conformance profiles. The default kernel NAPT case is also approximate. A passing nomination is an ICE path-check PASS only; do not call it Direct PRNL connectivity. A failed nominated pair under a verified mapping mismatch is not automatically a production defect. The NAT.6.2 report contains the tested matrix, standalone Pion comparison, and evidence limitations.
 
+For full Core Invite v4/v5 NAT↔NAT runs, the same `--mapping-profile stable-port-preserving` now installs an outbound-only UDP SNAT rule that accommodates dynamically selected Core listener ports. Use it only with `--topology nat-nat --capture-packets`; Relay, port mapping, static forwarding, and DCUtR remain off in this two-Core fixture. The backend independently checks that filtering stays stateful and no DNAT/inbound exception exists. The local STUN observation is compared with the dynamic shared QUIC listener, and conntrack correlates that candidate port with peer-destination flows. The full-Core profile is a verified mapping result only when both sides' candidate/flow correlation and both sides' LAN/WAN captures pass. Raw tuples and packet captures are discarded; the JSON result contains only counts and match booleans. This profile does not make Linux conntrack an exact router emulator. The first NAT.6.3 v4 run with the profile timed out and left candidate-to-peer-flow correlation inconclusive; the required v5 comparison series is still pending.
+
+Example bounded Core scenario:
+
+```sh
+python3 -B -m lab.cli run \
+  --topology nat-nat --mapping-profile stable-port-preserving \
+  --binary lab/artifacts/pornaul-lab --commit 1233f889ba8ba87503e49d34b3839d424532dbb2 \
+  --seed 20261223 --results /var/tmp/prnl-run.jsonl \
+  --invite-protocol v5 --direction a-to-b --capture-packets
+```
+
+Run each Invite direction as a separate process invocation so each gets fresh namespaces, NAT state, profiles, and identities. A timeout, setup refusal, or inconclusive mapping result is not a valid stable-mapping pass.
+
 ## NATlab and Patchbay references
 
 [NATlab](https://github.com/danderson/natlab) exposes packet-level NAT dimensions including mapping reuse, IP pooling, port assignment, mapping refresh/timers, filtering, and hairpin source behavior. Its approach motivates keeping mapping and filtering independent and testing packets instead of trusting a router preset. This project does not copy its implementation or add it as a dependency.

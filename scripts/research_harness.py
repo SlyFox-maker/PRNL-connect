@@ -3409,6 +3409,17 @@ def observe_lab_stun(h: ResearchHarness, profile: str, started: float, stage: st
     socket_generation = int(field(observation, "SocketGeneration", 0) or 0) if observation else 0
     observed_generation = int(field(observation, "NetworkGeneration", 0) or 0) if observation else 0
     socket_id_present = bool(field(observation, "SocketID", "")) if observation else False
+    listener_ports = set()
+    for address in field(snapshot, "listeningaddresses", []) or []:
+        address_match = re.search(r"/udp/([0-9]{1,5})/quic-v1(?:/|$)", str(address))
+        if address_match:
+            try:
+                port = int(address_match.group(1))
+            except ValueError:
+                continue
+            if 1 <= port <= 65535:
+                listener_ports.add(port)
+    mapped_port_matches_listener = mapped_port in listener_ports
     matched = (observation is not None and mapped_ip == expected_ip and 1 <= mapped_port <= 65535
                and provider_ip == observer_ip and socket_id_present and socket_generation == 1
                and network_generation > 0 and observed_generation == network_generation)
@@ -3431,10 +3442,17 @@ def observe_lab_stun(h: ResearchHarness, profile: str, started: float, stage: st
                             "skip_reason": stun_state["skip_reason"],
                             "mapped_endpoint_matches_fixture": mapped_ip == expected_ip,
                             "shared_socket_provenance_present": socket_id_present,
-                            "network_generation_matches": observed_generation == network_generation})
+                            "network_generation_matches": observed_generation == network_generation,
+                            "mapped_port_matches_shared_quic_listener": mapped_port_matches_listener})
+    if os.environ.get("PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION") == "1" and not mapped_port_matches_listener:
+        raise HarnessError("the mapped UDP source port differs from the live shared QUIC listener",
+                           "lab_source_port_preservation_failed",
+                           {"listener_port_match": False, "raw_addresses_and_ports_redacted": True})
     result = {"source": "isolated-local-STUN-observer",
               "provider_is_configured_observer": True,
               "mapped_ip_matches_fixture": True, "mapped_udp_port_observed": True,
+              "mapped_udp_port": mapped_port,
+              "mapped_port_matches_shared_quic_listener": mapped_port_matches_listener,
               "observation_status": "observed-unverified",
               "shared_socket_provenance_present": True,
               "network_generation_matches": True,

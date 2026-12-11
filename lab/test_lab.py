@@ -15,7 +15,8 @@ from pathlib import Path
 from unittest import mock
 
 from lab import cli as lab_cli
-from lab.cli import _summarize, _summarize_dial_traces, _topology_probe_target
+from lab.cli import (_stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
+                     _topology_probe_target)
 from lab.core_launcher import namespace_command
 from lab.linux_backend import NamespaceLab, _summarize_conntrack, _summarize_pcap
 from lab.local_stun_observer import MAGIC_COOKIE, response_for
@@ -418,7 +419,85 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["udp_assured_entries"], 1)
         self.assertEqual(result["distinct_udp_external_mapping_ports"], 2)
         self.assertEqual(result["local_sockets_with_multiple_external_ports"], 1)
+        self.assertEqual(result["udp_entries_with_source_port_preserved"], 0)
+        self.assertEqual(result["udp_entries_with_source_port_remapped"], 2)
         self.assertNotIn("10.64.1.2", repr(result))
+
+    def test_conntrack_summary_counts_source_port_preservation_without_retaining_tuples(self):
+        snapshot = "\n".join((
+            "ipv4 2 udp 17 29 src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=3478 "
+            "src=8.8.8.22 dst=8.8.8.21 sport=3478 dport=51000 [ASSURED]",
+            "ipv4 2 udp 17 29 src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=51001 "
+            "src=8.8.8.22 dst=8.8.8.21 sport=51001 dport=51000 [ASSURED]",
+        ))
+        result = _summarize_conntrack(snapshot, peer_public_ip="8.8.8.22")
+        self.assertEqual(result["udp_entries_with_source_port_preserved"], 2)
+        self.assertEqual(result["udp_entries_with_source_port_remapped"], 0)
+        self.assertEqual(result["peer_candidate_mapping_tuples"], 1)
+        self.assertNotIn("8.8.8.22", repr(result))
+
+    def test_core_stable_mapping_profile_has_no_fixed_port_or_inbound_rule(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_ips = {"peer-a": "10.64.11.2", "peer-b": "10.64.12.2"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+        scripts = {}
+
+        def fake_ns(router, args, *, input_text=None, timeout=5.0):
+            if args[:3] == ["nft", "-f", "-"]:
+                scripts[router] = input_text
+                return ""
+            if args[1:4] == ["list", "table", "ip"] and args[-1] == "prnl_lab_ice_stable":
+                return "table ip prnl_lab_ice_stable { chain postrouting { ip protocol udp counter packets 2 bytes 20 snat to 8.8.8.21 persistent } }"
+            if args[1:4] == ["list", "table", "ip"] and args[-1] == "prnl_lab_nat":
+                return "table ip prnl_lab_nat { chain postrouting { masquerade } }"
+            if args[-2:] == ["prnl_lab_filter", "forward"]:
+                return ('chain forward { policy drop; ct state established,related accept; '
+                        'iifname "lan0" oifname "wan0" accept; }')
+            raise AssertionError(args)
+
+        lab._ns = fake_ns
+        result = lab.install_ice_stable_mapping()
+        self.assertEqual(result["status"], "CONFIGURED")
+        self.assertTrue(result["inbound_static_mapping"] is False)
+        self.assertTrue(all("ip protocol udp counter snat to" in script for script in scripts.values()))
+        self.assertTrue(all("sport" not in script and "dport" not in script and "dnat" not in script
+                            for script in scripts.values()))
+        self.assertEqual(lab.snapshot_ice_stable_mapping()["status"], "PASS")
+
+    def test_stable_mapping_run_evidence_requires_both_peers_and_sanitizes_details(self):
+        records = [
+            {"stage": "v5.v5.local_stun.a", "status": "PASS",
+             "mapped_port_matches_shared_quic_listener": True, "mapped_udp_port": 41001},
+            {"stage": "v5.v5.local_stun.b", "status": "PASS",
+             "mapped_port_matches_shared_quic_listener": True, "mapped_udp_port": 41002},
+            {"stage": "v5.v5.invite", "status": "PASS",
+             "candidate_sources": {"external-stun": 1}, "candidate_transports": {"quic-v1": 1}},
+            {"stage": "v5.v5.accept", "status": "PASS",
+             "candidate_sources": {"external-stun": 1}, "candidate_transports": {"quic-v1": 1}},
+        ]
+        routers = [
+            {"side": "A", "status": "PASS", "udp_entries": 2,
+             "udp_entries_with_source_port_preserved": 1,
+             "udp_entries_with_source_port_remapped": 1,
+             "peer_candidate_mapping_tuples": 1,
+             "peer_candidate_mapping_port_matches": 1,
+             "peer_candidate_mapping_port_mismatches": 0},
+            {"side": "B", "status": "PASS", "udp_entries": 2,
+             "udp_entries_with_source_port_preserved": 2,
+             "udp_entries_with_source_port_remapped": 0,
+             "peer_candidate_mapping_tuples": 1,
+             "peer_candidate_mapping_port_matches": 1,
+             "peer_candidate_mapping_port_mismatches": 0},
+        ]
+        captures = [{"side": side, "interface": interface, "status": "PASS", "udp_packets": 4}
+                    for side in ("A", "B") for interface in ("lan0", "wan0")]
+        result = _stable_mapping_run_evidence(records, {"routers": routers}, {"captures": captures})
+        self.assertEqual(result["status"], "PASS")
+        self.assertIn("STUN-candidate-port-to-peer-flow-conntrack",
+                      result["candidate_mapping_correlation"])
+        self.assertNotIn("8.8.8.", repr(result))
+        self.assertNotIn("mapped_udp_port", repr(result))
 
     def test_conntrack_summary_reports_tcp_mapping_and_listener_port_reuse_without_tuples(self):
         snapshot = "\n".join((
