@@ -37,7 +37,7 @@ class LabError(RuntimeError):
         self.code = code
 
 
-def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str, int, int, int, int, bool] | None:
+def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str, int, int, int, int, bool, int | None] | None:
     """Decode bounded packet fields; never retain payload or raw endpoint data in reports."""
     offset = 0
     ether_type = 0
@@ -85,12 +85,13 @@ def _decode_captured_transport(packet: bytes, link_type: int) -> tuple[str, str,
         is_stun = (stun_length >= 0 and stun_length % 4 == 0
                    and packet[payload_offset + 4:payload_offset + 8] == b"\x21\x12\xa4\x42"
                    and payload_offset + 20 + stun_length <= len(packet))
-        return source, destination, protocol, source_port, destination_port, 0, is_stun
+        stun_type = int.from_bytes(packet[payload_offset:payload_offset + 2], "big") if is_stun else None
+        return source, destination, protocol, source_port, destination_port, 0, is_stun, stun_type
     if protocol == 6 and len(packet) >= transport_offset + 20:
         source_port, destination_port = struct.unpack_from("!HH", packet, transport_offset)
         tcp_flags = packet[transport_offset + 13]
-        return source, destination, protocol, source_port, destination_port, tcp_flags, False
-    return source, destination, protocol, 0, 0, 0, False
+        return source, destination, protocol, source_port, destination_port, tcp_flags, False, None
+    return source, destination, protocol, 0, 0, 0, False, None
 
 
 def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
@@ -142,6 +143,7 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
               "udp_peer_candidate_tuple_inbound_destination_address_matches": 0,
               "udp_peer_candidate_tuple_inbound_destination_port_matches": 0,
               "udp_peer_candidate_tuple_inbound_exact": 0,
+              "_first_peer_binding_request_epoch_us": None,
               "tcp_outbound_packets": 0,
               "tcp_inbound_packets": 0, "tcp_syn_outbound_packets": 0,
               "tcp_syn_inbound_packets": 0, "tcp_syn_ack_outbound_packets": 0,
@@ -154,7 +156,7 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
     udp_targets: set[tuple[str, int]] = set()
     offset = 24
     while offset + 16 <= len(raw):
-        _, _, captured_length, _ = struct.unpack_from(endian + "IIII", raw, offset)
+        timestamp_seconds, timestamp_fraction, captured_length, _ = struct.unpack_from(endian + "IIII", raw, offset)
         offset += 16
         if captured_length > 65536 or offset + captured_length > len(raw):
             return {"status": "INCONCLUSIVE", "reason": "capture_record_invalid"}
@@ -163,7 +165,7 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
         decoded = _decode_captured_transport(packet, link_type)
         if decoded is None:
             continue
-        source, destination, protocol, source_port, destination_port, tcp_flags, is_stun = decoded
+        source, destination, protocol, source_port, destination_port, tcp_flags, is_stun, stun_type = decoded
         counts["packets"] += 1
         counts["ipv6_packets" if ":" in source else "ipv4_packets"] += 1
         outgoing = source in outbound_addresses
@@ -183,6 +185,14 @@ def _summarize_pcap(path: Path, outbound_addresses: set[str], interface: str,
                         source_port_match)
                     if source_address_match and source_port_match:
                         counts["udp_peer_candidate_tuple_outbound_exact"] += 1
+                    if interface == "wan0" and stun_type == 0x0001:
+                        fraction_us = (timestamp_fraction // 1000
+                                       if raw[:4] in {b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d"}
+                                       else timestamp_fraction)
+                        event_us = timestamp_seconds * 1_000_000 + fraction_us
+                        first = counts["_first_peer_binding_request_epoch_us"]
+                        counts["_first_peer_binding_request_epoch_us"] = (
+                            event_us if first is None else min(first, event_us))
                 if (source in peer_addresses and source_port == peer_candidate_port
                         and destination_port != STUN_OBSERVER_PORT):
                     counts["udp_peer_candidate_tuple_inbound_packets"] += 1
@@ -1401,6 +1411,99 @@ table inet prnl_lab_filter {
             raise LabError("dynamic ICE source mapping or stateful filtering failed verification",
                            "ice_mapping_profile_unverified")
 
+    def install_ice_peer_flow_observers(self, endpoint: str, source_port: int,
+                                        remote_port: int) -> None:
+        """Add counter-only exact-tuple meters at forward and pre-SNAT hooks."""
+        if (endpoint not in {"peer-a", "peer-b"} or endpoint not in self.nat_routers
+                or len(self.nat_routers[endpoint]) != 1
+                or not 1 <= source_port <= 65535 or not 1 <= remote_port <= 65535):
+            raise LabError("ICE peer-flow observer inputs are outside the isolated fixture",
+                           "ice_peer_flow_observer_invalid")
+        side = endpoint[-1]
+        remote = "peer-b" if side == "a" else "peer-a"
+        router = self.nat_routers[endpoint][-1]
+        inside_ip = self.endpoint_ips[endpoint]
+        public_ip = self.endpoint_public_ips[endpoint]
+        remote_ip = self.endpoint_public_ips[remote]
+
+        forward = self._ns(router, ["nft", "-a", "list", "chain", "inet",
+                                    "prnl_lab_filter", "forward"])
+        allow_handle = None
+        for line in forward.splitlines():
+            if 'iifname "lan0" oifname "wan0" accept' in line:
+                handle = re.search(r"\bhandle ([0-9]+)\b", line)
+                if handle:
+                    allow_handle = handle.group(1)
+                    break
+        if allow_handle is None:
+            raise LabError("ICE forward observer could not locate the existing allow rule",
+                           "ice_peer_flow_observer_invalid")
+        self._ns(router, ["nft", "insert", "rule", "inet", "prnl_lab_filter", "forward",
+                         "position", allow_handle, "iifname", "lan0", "oifname", "wan0",
+                         "ip", "saddr", inside_ip, "ip", "daddr", remote_ip,
+                         "ip", "protocol", "udp", "udp", "sport", str(source_port),
+                         "udp", "dport", str(remote_port), "counter", "comment",
+                         "prnl-ice-peer-forward-observer"])
+        verified_forward = self._ns(router, ["nft", "list", "chain", "inet",
+                                             "prnl_lab_filter", "forward"])
+        if not any("prnl-ice-peer-forward-observer" in line
+                   and f"ip saddr {inside_ip}" in line and f"ip daddr {remote_ip}" in line
+                   and f"udp sport {source_port}" in line and f"udp dport {remote_port}" in line
+                   and " counter " in line for line in verified_forward.splitlines()):
+            raise LabError("ICE forward tuple observer did not verify", "ice_peer_flow_observer_invalid")
+
+        postrouting = self._ns(router, ["nft", "-a", "list", "chain", "ip",
+                                        "prnl_lab_ice_stable", "postrouting"])
+        snat_handle = None
+        for line in postrouting.splitlines():
+            if f"snat to {public_ip}:{source_port}" in line:
+                handle = re.search(r"\bhandle ([0-9]+)\b", line)
+                if handle:
+                    snat_handle = handle.group(1)
+                    break
+        if snat_handle is None:
+            raise LabError("ICE pre-SNAT observer could not locate the existing source mapping",
+                           "ice_peer_flow_observer_invalid")
+        self._ns(router, ["nft", "insert", "rule", "ip", "prnl_lab_ice_stable", "postrouting",
+                         "position", snat_handle, "oifname", "wan0", "ip", "saddr", inside_ip,
+                         "ip", "daddr", remote_ip, "ip", "protocol", "udp", "udp", "sport",
+                         str(source_port), "udp", "dport", str(remote_port), "counter", "comment",
+                         "prnl-ice-peer-presnat-observer"])
+        verified_postrouting = self._ns(router, ["nft", "list", "chain", "ip",
+                                                 "prnl_lab_ice_stable", "postrouting"])
+        if not any("prnl-ice-peer-presnat-observer" in line
+                   and f"ip saddr {inside_ip}" in line and f"ip daddr {remote_ip}" in line
+                   and f"udp sport {source_port}" in line and f"udp dport {remote_port}" in line
+                   and " counter " in line and "snat to" not in line
+                   for line in verified_postrouting.splitlines()):
+            raise LabError("ICE pre-SNAT tuple observer did not verify", "ice_peer_flow_observer_invalid")
+
+    def snapshot_ice_peer_flow_observers(self) -> dict[str, Any]:
+        """Return exact-tuple forward and pre-SNAT counts without packet data."""
+        if set(self.nat_routers) != {"peer-a", "peer-b"}:
+            return {"status": "NOT_APPLICABLE", "forward_packets_by_side": {},
+                    "presnat_packets_by_side": {}, "raw_addresses_retained": False}
+        counts = {"forward_packets_by_side": {}, "presnat_packets_by_side": {}}
+        observers = (
+            ("forward", ["nft", "list", "chain", "inet", "prnl_lab_filter", "forward"],
+             "prnl-ice-peer-forward-observer", "forward_packets_by_side"),
+            ("postrouting", ["nft", "list", "chain", "ip", "prnl_lab_ice_stable", "postrouting"],
+             "prnl-ice-peer-presnat-observer", "presnat_packets_by_side"),
+        )
+        for endpoint, side in (("peer-a", "a"), ("peer-b", "b")):
+            router = self.nat_routers[endpoint][-1]
+            for _name, command, marker, field in observers:
+                try:
+                    output = self._ns(router, command)
+                except LabError:
+                    return {"status": "UNAVAILABLE", **counts, "raw_addresses_retained": False}
+                matches = [int(value) for line in output.splitlines() if marker in line
+                           for value in re.findall(r"counter packets ([0-9]+) bytes [0-9]+", line)]
+                if len(matches) != 1:
+                    return {"status": "INCONCLUSIVE", **counts, "raw_addresses_retained": False}
+                counts[field][side] = matches[0]
+        return {"status": "PASS", **counts, "raw_addresses_retained": False}
+
     def snapshot_ice_stable_mapping(self, *, fixed_listener_ports: dict[str, int] | None = None) -> dict[str, Any]:
         if set(self.nat_routers) != {"peer-a", "peer-b"}:
             return {"status": "NOT_APPLICABLE"}
@@ -1585,7 +1688,7 @@ table inet prnl_lab_filter {
                     path = directory / f"{key}.pcap"
                     command = ["nsenter", f"--net=/proc/{pid}/ns/net", "--", tcpdump,
                                "-n", "-U", "-s", "256", "-c", str(MAX_CAPTURE_PACKETS),
-                               "-i", interface, "-w", str(path), "udp or tcp"]
+                               "-i", interface, "-w", str(path), "arp or udp or tcp"]
                     process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                                start_new_session=True)
@@ -1616,7 +1719,9 @@ table inet prnl_lab_filter {
             raise
 
     def stop_packet_captures(self, *, observed_candidate_ports: dict[str, int] | None = None,
-                             peer_candidate_ports: dict[str, int] | None = None) -> dict[str, Any]:
+                             peer_candidate_ports: dict[str, int] | None = None,
+                             include_first_ice_order: bool = False,
+                             retain_pcap_dir: Path | None = None) -> dict[str, Any]:
         captures = self.packet_captures
         if not captures:
             return {"status": "NOT_RUN", "capture_count": 0}
@@ -1650,12 +1755,27 @@ table inet prnl_lab_filter {
                                       item.get("service_addresses"), item.get("service_ports"))
             if process.returncode not in {0, -signal.SIGINT} or summary.get("status") != "PASS":
                 clean = False
+            if retain_pcap_dir is not None:
+                destination = retain_pcap_dir / f"{key}.pcap"
+                try:
+                    if (retain_pcap_dir.is_symlink() or retain_pcap_dir.stat().st_uid != os.geteuid()
+                            or retain_pcap_dir.stat().st_mode & 0o077
+                            or destination.exists() or destination.is_symlink()):
+                        raise OSError("retention directory or destination failed ownership checks")
+                    shutil.copyfile(item["path"], destination)
+                    os.chmod(destination, 0o600)
+                except OSError:
+                    clean = False
             summaries.append({"side": item["side"], "layer": item["layer"],
                               "interface": item["interface"], **summary})
             captures.pop(key, None)
-        return {"status": "PASS" if clean else "INCONCLUSIVE",
-                "capture_count": len(summaries), "captures": summaries,
-                "raw_packets_retained": False}
+        if not include_first_ice_order:
+            for summary in summaries:
+                summary.pop("_first_peer_binding_request_epoch_us", None)
+        result = {"status": "PASS" if clean else "INCONCLUSIVE",
+                  "capture_count": len(summaries), "captures": summaries,
+                  "raw_packets_retained": retain_pcap_dir is not None}
+        return result
 
     def capture_conntrack_summaries(self, *, observed_candidate_ports: dict[str, int] | None = None,
                                     peer_candidate_ports: dict[str, int] | None = None,

@@ -15,9 +15,10 @@ from pathlib import Path
 from unittest import mock
 
 from lab import cli as lab_cli
-from lab.cli import (_fixed_mapping_egress_summary, _stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
+from lab.cli import (_first_peer_binding_request_order, _fixed_mapping_egress_summary,
+                     _stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
                      _topology_probe_target, _prepare_dynamic_ice_listener_mappings,
-                     _read_dynamic_ice_gather)
+                     _read_dynamic_ice_gather, _sanitized_ice_worker_diagnostics)
 from lab.core_launcher import namespace_command
 from lab.linux_backend import (LabError, NamespaceLab, _summarize_conntrack, _summarize_pcap,
                                stable_udp_egress_rule)
@@ -99,6 +100,13 @@ class ExperimentModelTests(unittest.TestCase):
     def test_responder_first_ice_controller_requires_deferred_stable_mapping(self):
         argv = ["lab.cli", "ice-engine-run", "--test-binary", "/tmp/lab-test",
                 "--topology", "nat-nat", "--responder-first"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
+            lab_cli.main()
+        self.assertEqual(result.exception.code, 2)
+
+    def test_ice_check_start_order_requires_deferred_stable_mapping(self):
+        argv = ["lab.cli", "ice-engine-run", "--test-binary", "/tmp/lab-test",
+                "--topology", "nat-nat", "--check-start-order", "a-first"]
         with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
             lab_cli.main()
         self.assertEqual(result.exception.code, 2)
@@ -443,6 +451,48 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertNotIn("8.8.8.21", repr(result))
         self.assertNotIn("8.8.8.22", repr(result))
 
+    def test_packet_capture_records_only_first_candidate_binding_request_time(self):
+        ethernet = (b"\x00" * 12) + b"\x08\x00"
+        request = struct.pack("!HHI", 0x0001, 0, 0x2112A442) + (b"\x01" * 12)
+        success = struct.pack("!HHI", 0x0101, 0, 0x2112A442) + (b"\x02" * 12)
+
+        def packet(payload):
+            udp = struct.pack("!HHHH", 50001, 51002, 8 + len(payload), 0) + payload
+            ip_header = bytearray(20)
+            ip_header[0] = 0x45
+            ip_header[2:4] = (20 + len(udp)).to_bytes(2, "big")
+            ip_header[8] = 64
+            ip_header[9] = 17
+            ip_header[12:16] = bytes((8, 8, 8, 21))
+            ip_header[16:20] = bytes((8, 8, 8, 22))
+            return ethernet + bytes(ip_header) + udp
+
+        records = b"".join(
+            struct.pack("<IIII", 100, fraction, len(value), len(value)) + value
+            for fraction, value in ((50, packet(success)), (100, packet(request)))
+        )
+        header = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "first-check.pcap"
+            path.write_bytes(header + records)
+            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0", peer_addresses={"8.8.8.22"},
+                                     peer_candidate_port=51002, observed_candidate_port=50001)
+        self.assertEqual(result["_first_peer_binding_request_epoch_us"], 100000100)
+        self.assertNotIn("8.8.8.22", repr(result))
+
+    def test_first_binding_order_is_relative_and_strips_raw_timestamps(self):
+        captures = [
+            {"side": "A", "interface": "wan0", "_first_peer_binding_request_epoch_us": 20_250_000},
+            {"side": "B", "interface": "wan0", "_first_peer_binding_request_epoch_us": 20_100_000},
+            {"side": "A", "interface": "lan0", "_first_peer_binding_request_epoch_us": None},
+        ]
+        result = _first_peer_binding_request_order(captures)
+        self.assertEqual(result, {
+            "status": "PASS", "first_side": "B", "second_side": "A",
+            "first_to_second_delta_us": 150_000, "observed_sides": ["B", "A"],
+        })
+        self.assertNotIn("_first_peer_binding_request_epoch_us", repr(captures))
+
     def test_packet_capture_counts_only_wss_service_handshake_without_addresses(self):
         ethernet = (b"\x00" * 12) + b"\x08\x00"
 
@@ -729,6 +779,63 @@ class ExperimentModelTests(unittest.TestCase):
         with self.assertRaises(LabError):
             stable_udp_egress_rule("10.64.11.2", "8.8.8.21", 0)
 
+    def test_ice_peer_flow_observers_are_exact_and_counter_only(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r1"], "peer-b": ["r2"]}
+        lab.endpoint_ips = {"peer-a": "10.64.34.2", "peer-b": "10.64.35.2"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+        responses = iter((
+            'iifname "lan0" oifname "wan0" accept # handle 10',
+            "",
+            'iifname "lan0" oifname "wan0" ip saddr 10.64.34.2 ip daddr 8.8.8.22 '
+            'ip protocol udp udp sport 41101 udp dport 41102 counter packets 0 bytes 0 '
+            'comment "prnl-ice-peer-forward-observer" # handle 11',
+            'oifname "wan0" ip saddr 10.64.34.2 ip protocol udp udp sport 41101 '
+            'counter packets 0 bytes 0 snat to 8.8.8.21:41101 # handle 20',
+            "",
+            'oifname "wan0" ip saddr 10.64.34.2 ip daddr 8.8.8.22 ip protocol udp '
+            'udp sport 41101 udp dport 41102 counter packets 0 bytes 0 '
+            'comment "prnl-ice-peer-presnat-observer" # handle 21',
+        ))
+        calls = []
+
+        def fake_ns(router, argv, **_kwargs):
+            calls.append((router, argv))
+            return next(responses)
+
+        with mock.patch.object(lab, "_ns", side_effect=fake_ns):
+            lab.install_ice_peer_flow_observers("peer-a", 41101, 41102)
+
+        inserted = [argv for _router, argv in calls if argv[1:3] == ["insert", "rule"]]
+        self.assertEqual(len(inserted), 2)
+        for argv in inserted:
+            self.assertIn("counter", argv)
+            self.assertIn("comment", argv)
+            self.assertNotIn("accept", argv)
+            self.assertNotIn("drop", argv)
+        self.assertIn("10.64.34.2", inserted[0])
+        self.assertIn("8.8.8.22", inserted[0])
+        self.assertIn("41101", inserted[0])
+        self.assertIn("41102", inserted[0])
+        self.assertIn("prnl-ice-peer-forward-observer", inserted[0])
+        self.assertIn("prnl-ice-peer-presnat-observer", inserted[1])
+
+    def test_ice_peer_flow_observer_snapshot_returns_only_counts(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r1"], "peer-b": ["r2"]}
+        outputs = iter((
+            'counter packets 16 bytes 1024 comment "prnl-ice-peer-forward-observer"',
+            'counter packets 16 bytes 1024 comment "prnl-ice-peer-presnat-observer"',
+            'counter packets 0 bytes 0 comment "prnl-ice-peer-forward-observer"',
+            'counter packets 0 bytes 0 comment "prnl-ice-peer-presnat-observer"',
+        ))
+        with mock.patch.object(lab, "_ns", side_effect=lambda *_a, **_kw: next(outputs)):
+            result = lab.snapshot_ice_peer_flow_observers()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["forward_packets_by_side"], {"a": 16, "b": 0})
+        self.assertEqual(result["presnat_packets_by_side"], {"a": 16, "b": 0})
+        self.assertNotIn("8.8.8.", repr(result))
+
     def test_dynamic_ice_gather_requires_socket_matched_srflx_candidate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -752,6 +859,23 @@ class ExperimentModelTests(unittest.TestCase):
             }), encoding="ascii")
             with self.assertRaises(LabError):
                 _read_dynamic_ice_gather(gather, params, "8.8.8.21")
+
+    def test_ice_worker_diagnostics_allowlist_status_and_failure_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "result-a.json").write_text(json.dumps({
+                "status": "FAIL",
+                "failure": "worker_core_host_start",
+                "candidate": "192.0.2.1:41000",
+            }), encoding="ascii")
+            result = _sanitized_ice_worker_diagnostics(
+                root, {"a": SimpleNamespace(poll=lambda: 1), "b": SimpleNamespace(poll=lambda: None)})
+            self.assertEqual(result["a"], {
+                "process_state": "exited", "exit_code": 1,
+                "reported_status": "FAIL", "failure_code": "worker_core_host_start",
+            })
+            self.assertEqual(result["b"], {"process_state": "running"})
+            self.assertNotIn("192.0.2.1", repr(result))
 
     def test_ice_controller_snapshots_conntrack_before_mapping_release(self):
         with tempfile.TemporaryDirectory() as directory:

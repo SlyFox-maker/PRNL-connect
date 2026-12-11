@@ -44,6 +44,27 @@ func TestLabICEPeer(t *testing.T) {
 	if err := os.Chmod(directory, 0o700); err != nil {
 		t.Fatal("secure task-owned ICE exchange directory")
 	}
+	workerStage := "identity_generation"
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		resultPath := filepath.Join(directory, "result-"+side+".json")
+		if _, err := os.Lstat(resultPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		result := labICEResult{Status: "FAIL", Failure: "worker_" + workerStage}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return
+		}
+		file, err := os.OpenFile(resultPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return
+		}
+		_, _ = file.Write(data)
+		_ = file.Close()
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -52,6 +73,7 @@ func TestLabICEPeer(t *testing.T) {
 		t.Fatal("generate ephemeral lab identity")
 	}
 	listen := fmt.Sprintf("/ip4/%s/udp/%d/quic-v1", localIP, port)
+	workerStage = "core_host_start"
 	node, err := StartWithOptions(ctx, key, Options{
 		ListenAddresses: []string{listen}, STUNMode: "disabled",
 		ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"},
@@ -61,9 +83,11 @@ func TestLabICEPeer(t *testing.T) {
 		t.Fatal("start task-owned Core Host")
 	}
 	defer func() { _ = node.Close() }()
+	workerStage = "network_readiness"
 	if err := node.waitForInitialNetworkBaseline(ctx); err != nil {
 		t.Fatal("wait for Core network readiness")
 	}
+	workerStage = "shared_socket_validation"
 	shared, err := node.stun.LocalAddr(0)
 	if err != nil {
 		t.Fatal("read shared QUIC socket")
@@ -74,6 +98,7 @@ func TestLabICEPeer(t *testing.T) {
 		t.Fatalf("Core STUN dispatcher is not attached to the requested shared QUIC socket")
 	}
 	if os.Getenv("PRNL_LAB_ICE_PRECHECK_STUN") == "1" {
+		workerStage = "precheck_stun"
 		mapped, _, probeErr := node.stun.Probe(ctx, 0, &net.UDPAddr{IP: remoteObserver, Port: 3478})
 		precheck := struct {
 			ProbeSucceeded                    bool
@@ -98,6 +123,7 @@ func TestLabICEPeer(t *testing.T) {
 	} else if os.Getenv("PRNL_LAB_ICE_ROLE") != "controlled" {
 		t.Fatal("test-only ICE role is invalid")
 	}
+	workerStage = "ice_engine_create"
 	engine, err := iceconnectivity.New(ctx, iceconnectivity.Config{
 		Service: node.stun, Socket: 0, NetworkGeneration: node.stun.NetworkGeneration(),
 		STUNServers: []string{"stun:" + remoteObserver.String() + ":3478"},
@@ -114,6 +140,7 @@ func TestLabICEPeer(t *testing.T) {
 	}
 	defer func() { _ = engine.Close() }()
 
+	workerStage = "ice_gather"
 	started := time.Now()
 	local, err := engine.Gather(ctx)
 	if err != nil {
@@ -127,6 +154,7 @@ func TestLabICEPeer(t *testing.T) {
 			SocketShared: true, GatherElapsedMS: time.Since(started).Milliseconds()})
 		return
 	}
+	workerStage = "parameter_exchange"
 	gatheredAt := time.Now()
 	candidateSummary := summarizeLabICECandidates(local.Candidates)
 	gatherStatus := struct {
@@ -169,11 +197,36 @@ func TestLabICEPeer(t *testing.T) {
 			return
 		}
 	}
+	if os.Getenv("PRNL_LAB_ICE_CHECK_BARRIER") == "1" {
+		workerStage = "check_rendezvous"
+		if err := writeLabICEJSON(filepath.Join(directory, "checks-ready-"+side+".json"), struct {
+			Ready bool
+		}{Ready: true}); err != nil {
+			t.Fatal("write pre-check readiness event")
+		}
+		var release struct {
+			Ready       bool   `json:"ready"`
+			FirstSide   string `json:"first_side"`
+			OffsetDelay int    `json:"offset_delay_ms"`
+		}
+		if err := waitLabICEJSON(ctx, filepath.Join(directory, "checks-release.json"), &release); err != nil ||
+			!release.Ready || (release.FirstSide != "" && release.FirstSide != "a" && release.FirstSide != "b") ||
+			release.OffsetDelay < 0 || release.OffsetDelay > 200 {
+			writeLabICEResult(t, directory, side, labICEResult{Status: "INCONCLUSIVE",
+				Failure: "check_release_barrier_invalid", SocketShared: true,
+				LocalCandidates: summarizeLabICECandidates(local.Candidates)})
+			return
+		}
+		if release.FirstSide != "" && side != release.FirstSide && release.OffsetDelay > 0 {
+			time.Sleep(time.Duration(release.OffsetDelay) * time.Millisecond)
+		}
+	}
 	responderFirst := os.Getenv("PRNL_LAB_ICE_RESPONDER_FIRST") == "1"
 	if responderFirst && os.Getenv("PRNL_LAB_ICE_RELEASE_BARRIER") != "1" {
 		t.Fatal("responder-first ICE ordering requires the pre-check laboratory barrier")
 	}
 	checkingAt := time.Now()
+	workerStage = "connectivity_check"
 	var result *iceconnectivity.Result
 	var connectErr error
 	type connectOutcome struct {

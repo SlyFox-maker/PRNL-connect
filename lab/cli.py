@@ -713,6 +713,30 @@ def _stable_mapping_run_evidence(records: list[dict[str, Any]], conntrack: dict[
     }
 
 
+def _first_peer_binding_request_order(captures: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare only the earliest candidate-address Binding Request per NAT side."""
+    by_side: dict[str, int] = {}
+    for capture in captures:
+        timestamp = capture.pop("_first_peer_binding_request_epoch_us", None)
+        if capture.get("interface") != "wan0" or capture.get("side") not in {"A", "B"}:
+            continue
+        if isinstance(timestamp, int):
+            side = str(capture["side"])
+            by_side[side] = min(by_side.get(side, timestamp), timestamp)
+    if not by_side:
+        return {"status": "INCONCLUSIVE", "observed_sides": []}
+    ordered = sorted(by_side.items(), key=lambda item: item[1])
+    if len(ordered) != 2:
+        return {"status": "INCONCLUSIVE", "first_side": ordered[0][0], "observed_sides": [ordered[0][0]]}
+    return {
+        "status": "PASS",
+        "first_side": ordered[0][0],
+        "second_side": ordered[1][0],
+        "first_to_second_delta_us": max(0, ordered[1][1] - ordered[0][1]),
+        "observed_sides": [item[0] for item in ordered],
+    }
+
+
 def _summarize_dial_traces(work_dir: Path) -> dict[str, Any]:
     """Return bounded sanitized facts from lab-only per-Core JSONL traces."""
     config = work_dir / "config"
@@ -1452,6 +1476,36 @@ def _prepare_dynamic_ice_listener_mappings(network: NamespaceLab, run_root: Path
     }
 
 
+def _sanitized_ice_worker_diagnostics(run_root: Path, processes: dict[str, Any]) -> dict[str, Any]:
+    """Expose only exit state and bounded test result codes, never candidate or log data."""
+    diagnostics: dict[str, Any] = {}
+    for side in ("a", "b"):
+        process = processes.get(side)
+        exit_code = process.poll() if process is not None else None
+        item: dict[str, Any] = {
+            "process_state": "not_started" if process is None else "running" if exit_code is None else "exited",
+        }
+        if isinstance(exit_code, int):
+            item["exit_code"] = exit_code
+        path = run_root / f"result-{side}.json"
+        if (path.is_file() and not path.is_symlink() and path.stat().st_uid == os.geteuid()
+                and path.stat().st_size <= 16 * 1024):
+            try:
+                value = json.loads(path.read_text(encoding="ascii"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                value = None
+            if isinstance(value, dict):
+                status = value.get("status")
+                if status in {"PASS", "FAIL", "INCONCLUSIVE", "TIMEOUT"}:
+                    item["reported_status"] = status
+                failure = value.get("failure")
+                if (isinstance(failure, str) and 1 <= len(failure) <= 64 and failure.isascii()
+                        and failure.replace("_", "").isalnum()):
+                    item["failure_code"] = failure
+        diagnostics[side] = item
+    return diagnostics
+
+
 def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
     resources_ok, resource_reason, resources = _resources_allowed()
     if not resources_ok:
@@ -1470,10 +1524,31 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
 
     run_root = Path(tempfile.mkdtemp(prefix="prnl-ice-lab-", dir="/var/tmp"))
     os.chmod(run_root, 0o700)
+    retain_pcap_dir: Path | None = None
+    if args.retain_pcaps_to:
+        requested = Path(args.retain_pcaps_to).expanduser()
+        resolved = requested.resolve(strict=False)
+        temp_root = Path("/var/tmp").resolve()
+        if (not requested.is_absolute() or requested.is_symlink() or resolved == temp_root
+                or not resolved.is_relative_to(temp_root) or not resolved.parent.is_dir()
+                or resolved.parent.stat().st_uid != os.geteuid()
+                or resolved.parent.stat().st_mode & 0o077):
+            shutil.rmtree(run_root, ignore_errors=True)
+            raise LabError("retained PCAPs require a new directory under a private task-owned /var/tmp parent",
+                           "pcap_retention_path_invalid")
+        try:
+            resolved.mkdir(mode=0o700, parents=False, exist_ok=False)
+            os.chmod(resolved, 0o700)
+            retain_pcap_dir = resolved
+        except OSError as exc:
+            shutil.rmtree(run_root, ignore_errors=True)
+            raise LabError("task-owned PCAP retention directory could not be created",
+                           "pcap_retention_path_invalid") from exc
     network: NamespaceLab | None = None
     logs = []
     results: dict[str, dict[str, Any]] = {}
     topology: dict[str, Any] = {}
+    processes: dict[str, subprocess.Popen[bytes]] = {}
     capture_result: dict[str, Any] = {"status": "NOT_RUN"}
     conntrack: dict[str, Any] = {"status": "NOT_RUN"}
     mapping_evidence: dict[str, Any] = {"status": "NOT_APPLICABLE"}
@@ -1501,7 +1576,6 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
             topology["packet_capture"] = network.start_packet_captures(run_root)
 
         controlling = args.controlling_side
-        processes: dict[str, subprocess.Popen[bytes]] = {}
         for side, remote_side in (("a", "b"), ("b", "a")):
             namespace = f"peer-{side}"
             local_ip = network.endpoint_ips[namespace]
@@ -1529,6 +1603,8 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                 env["PRNL_LAB_ICE_PRECHECK_STUN"] = "1"
             if args.responder_first:
                 env["PRNL_LAB_ICE_RESPONDER_FIRST"] = "1"
+            if args.check_start_order:
+                env["PRNL_LAB_ICE_CHECK_BARRIER"] = "1"
             log = (run_root / f"peer-{side}.log").open("wb")
             logs.append(log)
             command = ["nsenter", f"--net=/proc/{network.holders[namespace].pid}/ns/net", "--",
@@ -1547,6 +1623,49 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
             if args.mapping_after_gather:
                 topology["pre_first_ice_check_conntrack"] = topology["post_gather_mapping_evidence"].get(
                     "pre_first_check_conntrack")
+            if args.retain_pcaps_to:
+                for side, endpoint in (("a", "peer-a"), ("b", "peer-b")):
+                    remote = "peer-b" if side == "a" else "peer-a"
+                    network.install_ice_peer_flow_observers(
+                        endpoint, LAB_ICE_FIXED_QUIC_PORTS[side], LAB_ICE_FIXED_QUIC_PORTS[remote[-1]])
+                topology["peer_flow_observer_setup"] = "exact_counter_only_forward_and_presnat"
+                topology["peer_flow_observer_baseline"] = network.snapshot_ice_peer_flow_observers()
+                topology["wan_egress_before_checks"] = network.snapshot_ice_nat62_egress_state()
+
+        if args.check_start_order:
+            ready_paths = {side: run_root / f"checks-ready-{side}.json" for side in ("a", "b")}
+            readiness_deadline = time.monotonic() + min(max(args.timeout - 5, 3), 8)
+            while time.monotonic() < readiness_deadline:
+                if any(process.poll() is not None for process in processes.values()):
+                    raise LabError("ICE worker exited before the pre-check rendezvous", "ice_worker_before_check_barrier")
+                ready = True
+                for path in ready_paths.values():
+                    try:
+                        if (not path.is_file() or path.is_symlink() or path.stat().st_size > 1024
+                                or json.loads(path.read_text(encoding="ascii")).get("Ready") is not True):
+                            ready = False
+                            break
+                    except (OSError, UnicodeError, json.JSONDecodeError):
+                        ready = False
+                        break
+                if ready:
+                    break
+                time.sleep(0.01)
+            else:
+                raise LabError("ICE workers did not reach the pre-check rendezvous", "ice_check_barrier_timeout")
+            release = {"ready": True, "first_side": args.check_start_order.removesuffix("-first"),
+                       "offset_delay_ms": 200 if args.check_start_order != "simultaneous" else 0}
+            if args.check_start_order == "simultaneous":
+                release["first_side"] = ""
+            release_path = run_root / "checks-release.json"
+            fd = os.open(release_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, json.dumps(release, separators=(",", ":")).encode("ascii"))
+            finally:
+                os.close(fd)
+            topology["pre_check_rendezvous"] = "both_workers_ready_before_release"
+            topology["directed_check_start_order"] = args.check_start_order
+            topology["directed_check_start_offset_ms"] = release["offset_delay_ms"]
 
         deadline = time.monotonic() + args.timeout
         timed_out = False
@@ -1581,6 +1700,9 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                         results[side] = value
                 except (OSError, UnicodeError, json.JSONDecodeError):
                     pass
+        if args.retain_pcaps_to:
+            topology["peer_flow_observer_after_checks"] = network.snapshot_ice_peer_flow_observers()
+            topology["wan_egress_after_checks"] = network.snapshot_ice_nat62_egress_state()
         if args.pre_ice_stun:
             precheck: dict[str, Any] = {"status": "PASS", "by_side": {},
                                         "raw_mapping_data_retained": False}
@@ -1624,7 +1746,15 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                                                          peer_candidate_ports=candidate_ports)
                      if network.nat_routers else {"status": "NOT_APPLICABLE"})
         capture_result = network.stop_packet_captures(observed_candidate_ports=candidate_ports,
-                                                      peer_candidate_ports=candidate_ports)
+                                                      peer_candidate_ports=candidate_ports,
+                                                      include_first_ice_order=bool(args.check_start_order),
+                                                      retain_pcap_dir=retain_pcap_dir)
+        if retain_pcap_dir is not None:
+            capture_result["task_local_pcaps_retained"] = sum(
+                1 for path in retain_pcap_dir.glob("*.pcap") if path.is_file() and not path.is_symlink())
+        if args.check_start_order:
+            capture_result["first_peer_binding_request_order"] = _first_peer_binding_request_order(
+                capture_result.get("captures", []))
         if args.mapping_profile == "destination-port-mismatch":
             mapping_evidence = network.snapshot_ice_mapping_mismatch()
             mismatch_by_side = {
@@ -1659,6 +1789,12 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
         code = exc.code if isinstance(exc, LabError) else type(exc).__name__.casefold()
         process_status = UNSUPPORTED if code.startswith("unsupported") else "INCONCLUSIVE"
         topology = {"setup_status": process_status, "reason_code": code}
+        if code == "dynamic_ice_gather_failed":
+            topology["worker_diagnostics"] = _sanitized_ice_worker_diagnostics(run_root, processes)
+            if network and retain_pcap_dir is not None and network.packet_captures:
+                capture_result = network.stop_packet_captures(retain_pcap_dir=retain_pcap_dir)
+                capture_result["task_local_pcaps_retained"] = sum(
+                    1 for path in retain_pcap_dir.glob("*.pcap") if path.is_file() and not path.is_symlink())
     finally:
         for log in logs:
             try:
@@ -1667,6 +1803,8 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                 pass
         cleanup_pass = network.cleanup() if network else True
         shutil.rmtree(run_root, ignore_errors=True)
+        if retain_pcap_dir is not None and retain_pcap_dir.is_dir() and not any(retain_pcap_dir.iterdir()):
+            retain_pcap_dir.rmdir()
     if not cleanup_pass:
         process_status = "FAIL"
     sanitized_peers = {}
@@ -1780,6 +1918,9 @@ def main() -> int:
                          help="test-only: add the Core-like PRNL STUN observation before ICE gathering")
     ice_run.add_argument("--responder-first", action="store_true",
                          help="test-only: start controlled ICE checks before releasing the controlling peer")
+    ice_run.add_argument("--check-start-order", choices=("simultaneous", "a-first", "b-first"),
+                         help="test-only: rendezvous both ICE workers, then release simultaneously or with one fixed 200 ms side offset")
+    ice_run.add_argument("--retain-pcaps-to", help="test-only: retain router PCAPs only in a new private task-owned /var/tmp directory")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())
@@ -1804,6 +1945,13 @@ def main() -> int:
         if args.responder_first and (not args.mapping_after_gather or args.dynamic_listeners
                                      or args.mapping_profile != "stable-port-preserving"):
             parser.error("responder-first ordering requires fixed listeners and stable mapping-after-gather")
+        if args.check_start_order and (not args.mapping_after_gather or args.dynamic_listeners
+                                       or args.mapping_profile != "stable-port-preserving"
+                                       or args.responder_first or args.pre_ice_stun):
+            parser.error("controlled check-start ordering requires fixed listeners, stable mapping-after-gather, and no responder-first mode")
+        if args.retain_pcaps_to and (args.check_start_order != "a-first" or not args.mapping_after_gather
+                                     or args.dynamic_listeners or args.mapping_profile != "stable-port-preserving"):
+            parser.error("PCAP retention is restricted to the bounded A-first stable-mapping diagnostic")
         if args.mapping_profile in {"destination-port-mismatch", "stable-port-preserving"} and args.topology != "nat-nat":
             parser.error("stable and destination-dependent mapping profiles require nat-nat")
         if (args.dynamic_listeners or args.mapping_after_gather) and args.mapping_profile != "stable-port-preserving":
