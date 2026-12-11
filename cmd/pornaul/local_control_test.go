@@ -80,6 +80,9 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 		{[]string{"session", "cancel", "v3", "session"}, "session.v3.cancel", []string{"session"}},
 		{[]string{"invite", "v4"}, "invite.v4.create", nil},
 		{[]string{"invite", "create", "v4"}, "invite.v4.create", nil},
+		{[]string{"invite", "v5"}, "invite.v5.create", nil},
+		{[]string{"invite", "create", "v5"}, "invite.v5.create", nil},
+		{[]string{"connect", "prnlconnect://session/v5/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v5/invite/payload"}},
 		{[]string{"connect", "prnlconnect://session/v4/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v4/invite/payload"}},
 	}
 	for _, tc := range cases {
@@ -96,6 +99,9 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 	}
 	if !automationCommandReturnsToken("invite.v4.create") || !automationCommandConsumesToken("invite.connect") || !automationCommandReturnsToken("invite.connect") {
 		t.Fatal("v4 Invite/connect CLI token input or output classification is incorrect")
+	}
+	if !automationCommandReturnsToken("invite.v5.create") {
+		t.Fatal("v5 Invite creation must return its token through the protected output flow")
 	}
 	options, args, err := parseAutomationOptions([]string{"connect", "prnlconnect://session/v4/accept/payload", "--confirm-peer", confirmedPeer})
 	if err != nil || options.confirmPeer != confirmedPeer || strings.Join(args, " ") != "connect prnlconnect://session/v4/accept/payload" {
@@ -552,6 +558,162 @@ func TestInteractiveInviteV4AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 	}
 	if !a.Connected(idB) || !b.Connected(idA) {
 		t.Fatal("v4 CLI workflow did not establish an authenticated connection at both nodes")
+	}
+}
+
+func TestInteractiveInviteV5AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	userConfig, err := os.MkdirTemp("", "p-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	t.Setenv("XDG_CONFIG_HOME", userConfig)
+	t.Setenv("APPDATA", userConfig)
+	keyA, idA := cliNodeKey(t)
+	keyB, idB := cliNodeKey(t)
+	startCore := func(keyIndex int) *node.Node {
+		t.Helper()
+		key := keyA
+		if keyIndex == 1 {
+			key = keyB
+		}
+		core, err := node.StartWithOptions(ctx, key, node.Options{
+			ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, RelayMode: "disabled", STUNMode: "disabled", PortMappingMode: "disabled",
+			DisableHolePunching: true, Version: version,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		return core
+	}
+	a, b := startCore(0), startCore(1)
+	var servers []*localapi.Server
+	var serveWG sync.WaitGroup
+	serverCtx, stopServers := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		stopServers()
+		for _, server := range servers {
+			_ = server.Close()
+		}
+		serveWG.Wait()
+	})
+	for name, core := range map[string]*node.Node{"v5-cli-a": a, "v5-cli-b": b} {
+		profileDir, err := config.ProfileDir(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := localapi.Listen(profileDir, automationHandler(core, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, server)
+		serveWG.Add(1)
+		go func(server *localapi.Server) { defer serveWG.Done(); _ = server.Serve(serverCtx) }(server)
+	}
+	sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	defer func() { os.Stdout = oldStdout; _ = sink.Close() }()
+	os.Stdout = sink
+	out := t.TempDir()
+	inviteFile, acceptFile := filepath.Join(out, "invite-v5.txt"), filepath.Join(out, "accept-v5.txt")
+	if err := runAutomationCLI(ctx, []string{"--profile", "v5-cli-a", "invite", "v5", "--output", inviteFile, "--json"}); err != nil {
+		t.Fatalf("invite v5 CLI: %v", err)
+	}
+	inviteURI, err := readAutomationInput(inviteFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := invite.ParseInteractiveInviteV5URI(inviteURI)
+	if err != nil || value.Initiator != idA.String() {
+		t.Fatalf("invite v5 did not produce a signed envelope for the Core identity: %v", err)
+	}
+	if !value.ICE.Available || len(value.ICE.Candidates) == 0 {
+		t.Fatal("loopback integration fixture did not expose the shared-socket ICE candidate")
+	}
+	if len(a.Snapshot().InteractiveSessions) == 0 || a.Snapshot().InteractiveSessions[0].PeerID != "" {
+		t.Fatal("v5 Invite unexpectedly pins or preselects its recipient")
+	}
+	// The CLI's first pass is a consent review only; it must not accept, dial,
+	// or emit the full Invite (which contains ephemeral ICE credentials).
+	input := filepath.Join(out, "invite-input.txt")
+	if err := os.WriteFile(input, []byte(inviteURI+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	responseFile, err := os.CreateTemp(out, "identity-review-*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	responsePath := responseFile.Name()
+	old := os.Stdout
+	os.Stdout = responseFile
+	runErr := runAutomationCLI(ctx, []string{"--profile", "v5-cli-b", "connect", "--input", input, "--json"})
+	os.Stdout = old
+	if closeErr := responseFile.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	var exitErr *automationExitError
+	if !errors.As(runErr, &exitErr) || exitErr.code != 4 {
+		t.Fatalf("v5 Invite did not require identity consent: %v", runErr)
+	}
+	encoded, err := os.ReadFile(responsePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prompt struct {
+		Code string         `json:"code"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(encoded, &prompt); err != nil {
+		t.Fatal(err)
+	}
+	if prompt.Code != "identity_confirmation_required" || prompt.Data["peer_id"] != idA.String() || strings.Contains(string(encoded), inviteURI) || strings.Contains(string(encoded), value.ICE.Password) {
+		t.Fatal("v5 CLI consent response leaked its token or omitted the signed identity")
+	}
+	if b.Connected(idA) {
+		t.Fatal("v5 identity prompt dialed before explicit confirmation")
+	}
+	if err := runAutomationCLI(ctx, []string{"--profile", "v5-cli-b", "connect", "--input", input,
+		"--confirm-peer", idA.String(), "--output", acceptFile, "--json"}); err != nil {
+		t.Fatalf("connect v5 Invite with explicit identity confirmation: %v", err)
+	}
+	acceptURI, err := readAutomationInput(acceptFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept, err := invite.ParseInteractiveAcceptV5URI(acceptURI)
+	if err != nil || accept.Initiator != idA.String() || accept.Responder != idB.String() || accept.InviteDigest != invite.InteractiveV5Digest(inviteURI) {
+		t.Fatalf("v5 Accept was not signed and bound to exact Invite identities: %v", err)
+	}
+	acceptInput := filepath.Join(out, "accept-input.txt")
+	if err := os.WriteFile(acceptInput, []byte(acceptURI+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAutomationCLI(ctx, []string{"--profile", "v5-cli-a", "connect", "--input", acceptInput,
+		"--confirm-peer", idB.String(), "--json"}); err != nil {
+		t.Fatalf("connect v5 Accept with explicit responder confirmation: %v", err)
+	}
+	if err := waitForCLISession(ctx, a, accept.SessionID, "session authenticated"); err != nil {
+		t.Fatalf("Automation CLI/IPC v5 proof did not complete: %v", err)
+	}
+	if !a.Connected(idB) || !b.Connected(idA) {
+		t.Fatal("v5 CLI did not establish both authenticated connection views")
+	}
+	var completed invite.InteractiveSession
+	for _, session := range a.Snapshot().InteractiveSessions {
+		if session.ID == accept.SessionID {
+			completed = session
+			break
+		}
+	}
+	if !completed.ICENominated || !completed.ICEQUICPathMatched || completed.Transport == "" {
+		t.Fatalf("v5 session did not report nominated ICE-to-QUIC endpoint evidence: %+v", completed)
 	}
 }
 

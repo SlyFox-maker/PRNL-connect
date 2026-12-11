@@ -49,7 +49,7 @@ func TestAutomationHelpDoesNotRequireRunningProfile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run(%q): %v", args, err)
 			}
-			for _, expected := range []string{"Automation CLI", "status, peers, connections", "invite create|accept|confirm|connect|update", "invite v4", "connect <URL>", "--confirm-peer <id>", "--output FILE"} {
+			for _, expected := range []string{"Automation CLI", "status, peers, connections", "invite create|accept|confirm|connect|update", "invite v4", "invite v5", "connect <URL>", "--confirm-peer <id>", "--output FILE"} {
 				if !strings.Contains(output, expected) {
 					t.Errorf("automation help does not contain %q", expected)
 				}

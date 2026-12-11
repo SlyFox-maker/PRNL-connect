@@ -110,19 +110,20 @@ type externalSTUNProvider struct {
 }
 
 type externalSTUNState struct {
-	mu            sync.Mutex
-	policy        ExternalSTUNPolicy
-	observations  map[string]ExternalSTUNObservation
-	providerNext  map[string]time.Time
-	providerOK    map[string]time.Time
-	nextAttempt   time.Time
-	lastResult    string
-	lastError     string
-	lastAt        time.Time
-	requests      uint64
-	fallbackCause string
-	inFlight      chan struct{}
-	cancel        context.CancelFunc
+	mu             sync.Mutex
+	policy         ExternalSTUNPolicy
+	observations   map[string]ExternalSTUNObservation
+	providerNext   map[string]time.Time
+	providerOK     map[string]time.Time
+	nextAttempt    time.Time
+	iceNextAttempt time.Time
+	lastResult     string
+	lastError      string
+	lastAt         time.Time
+	requests       uint64
+	fallbackCause  string
+	inFlight       chan struct{}
+	cancel         context.CancelFunc
 }
 
 func newExternalSTUNState(policy ExternalSTUNPolicy) (*externalSTUNState, error) {
@@ -235,6 +236,7 @@ func (s *externalSTUNState) wait() {
 func (s *externalSTUNState) invalidateNetwork() {
 	s.mu.Lock()
 	s.nextAttempt = time.Time{}
+	s.iceNextAttempt = time.Time{}
 	s.providerNext = make(map[string]time.Time)
 	s.providerOK = make(map[string]time.Time)
 	cancel := s.cancel
@@ -242,6 +244,23 @@ func (s *externalSTUNState) invalidateNetwork() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// reserveICEGather bounds Pion's use of an already-approved STUN provider.
+// The ICE engine sends its own bounded Binding transactions, so the operation
+// shares the external-STUN policy and has a separate per-node cooldown.
+func (s *externalSTUNState) reserveICEGather(now time.Time) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.policy.Mode == "disabled" || s.inFlight != nil || now.Before(s.iceNextAttempt) {
+		return false
+	}
+	s.iceNextAttempt = now.Add(externalSTUNBackoff)
+	s.requests++
+	return true
 }
 
 func (n *Node) SetExternalSTUNPolicy(ctx context.Context, policy ExternalSTUNPolicy) error {

@@ -125,6 +125,29 @@ type interactiveInviteV4FakeCore struct {
 	connectedTo      []peer.ID
 }
 
+type interactiveInviteV5FakeCore struct {
+	*fakeCore
+	createdToken     string
+	acceptToken      string
+	inviteSession    invite.InteractiveSession
+	acceptSession    invite.InteractiveSession
+	connectedSession invite.InteractiveSession
+	acceptedBy       []peer.ID
+	connectedTo      []peer.ID
+}
+
+func (f *interactiveInviteV5FakeCore) CreateInteractiveInviteV5(context.Context) (string, invite.InteractiveSession, error) {
+	return f.createdToken, f.inviteSession, nil
+}
+func (f *interactiveInviteV5FakeCore) AcceptInteractiveInviteV5(_ context.Context, _ string, id peer.ID) (string, invite.InteractiveSession, error) {
+	f.acceptedBy = append(f.acceptedBy, id)
+	return f.acceptToken, f.acceptSession, nil
+}
+func (f *interactiveInviteV5FakeCore) ConnectInteractiveInviteV5(_ context.Context, _ string, id peer.ID) (invite.InteractiveSession, error) {
+	f.connectedTo = append(f.connectedTo, id)
+	return f.connectedSession, nil
+}
+
 func (f *interactiveInviteV4FakeCore) CreateInteractiveInviteV4(context.Context) (string, invite.InteractiveSession, error) {
 	return f.createdToken, f.inviteSession, nil
 }
@@ -1593,6 +1616,123 @@ func TestInteractiveInviteV4TUIUsesSimpleUnpinnedConnectFlow(t *testing.T) {
 	if !ok || connected.err != nil || connected.operation != "interactive-v4-connect" || !slices.Equal(core.connectedTo, []peer.ID{responderID}) {
 		t.Fatalf("v4 Accept did not pass the confirmed responder into Core: %#v peers=%v", connected, core.connectedTo)
 	}
+}
+
+func TestInteractiveInviteV5TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T) {
+	inviteURI, acceptURI, inviterID, responderID := makeInteractiveV5PairForTUI(t)
+	core := &interactiveInviteV5FakeCore{
+		fakeCore: testCore(testPeerID(t)), createdToken: inviteURI, acceptToken: acceptURI,
+		inviteSession:    invite.InteractiveSession{ID: "v5-session", ProtocolVersion: invite.InteractiveSessionV5Schema, Direction: "initiator", State: "awaiting v5 Accept", ICEStatus: "local ICE ready", ICECandidateCount: 1, ExpiresAt: time.Now().Add(time.Minute)},
+		acceptSession:    invite.InteractiveSession{ID: "v5-session", ProtocolVersion: invite.InteractiveSessionV5Schema, PeerID: inviterID.String(), Direction: "responder", State: "waiting for v5 initiator", ExpiresAt: time.Now().Add(time.Minute)},
+		connectedSession: invite.InteractiveSession{ID: "v5-session", ProtocolVersion: invite.InteractiveSessionV5Schema, PeerID: responderID.String(), Direction: "initiator", State: "bounded connectivity checks", ExpiresAt: time.Now().Add(time.Minute)},
+	}
+
+	creator := newModel(context.Background(), core, "test")
+	create := issueCommandForTUI(t, &creator, "invite v5")
+	if create == nil {
+		t.Fatal("invite v5 did not schedule real v5 Invite creation")
+	}
+	created, ok := create().(inviteCreateResultMsg)
+	if !ok || created.err != nil || created.operation != "interactive-v5-created" || created.token != inviteURI {
+		t.Fatalf("invite v5 did not return the Core-created v5 envelope: %#v", created)
+	}
+	parsed, err := invite.ParseInteractiveInviteV5URI(created.token)
+	if err != nil || parsed.Initiator != inviterID.String() {
+		t.Fatalf("invite v5 command returned an invalid or non-v5 Invite: %v", err)
+	}
+
+	responder := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &responder, "connect "+inviteURI); cmd != nil || responder.pendingInvitationReview == nil || responder.pendingInvitationReview.kind != "v5-invite" {
+		t.Fatal("connect <URL> did not detect v5 Invite and require consent")
+	}
+	if parsed.ICE.Available {
+		t.Fatal("fixture must not expose ICE credentials in the consent review")
+	}
+	if len(core.acceptedBy) != 0 {
+		t.Fatal("v5 Invite was accepted before explicit consent")
+	}
+	acceptCmd := sendKey(&responder, press('y', "y"))
+	if acceptCmd == nil {
+		t.Fatal("explicit v5 consent did not start the accept operation")
+	}
+	accepted, ok := acceptCmd().(inviteCreateResultMsg)
+	if !ok || accepted.err != nil || accepted.operation != "interactive-v5-accepted" || accepted.token != acceptURI || !slices.Equal(core.acceptedBy, []peer.ID{inviterID}) {
+		t.Fatalf("explicit v5 Invite consent did not produce the signed Accept: %#v", accepted)
+	}
+
+	initiator := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &initiator, "connect "+acceptURI); cmd != nil || initiator.pendingInvitationReview == nil || initiator.pendingInvitationReview.kind != "v5-accept" {
+		t.Fatal("connect <URL> did not detect v5 Accept and require responder identity confirmation")
+	}
+	if !strings.Contains(strings.Join(initiator.renderInteractiveV3PendingReview(180), "\n"), responderID.String()) || len(core.connectedTo) != 0 {
+		t.Fatal("v5 Accept review omitted the full responder identity or began dialing early")
+	}
+	connectCmd := sendKey(&initiator, press('y', "y"))
+	if connectCmd == nil {
+		t.Fatal("explicit v5 responder confirmation did not start connection")
+	}
+	connected, ok := connectCmd().(interactiveSessionResultMsg)
+	if !ok || connected.err != nil || connected.operation != "interactive-v5-connect" || !slices.Equal(core.connectedTo, []peer.ID{responderID}) {
+		t.Fatalf("confirmed v5 responder was not passed to Core: %#v", connected)
+	}
+}
+
+func makeInteractiveV5PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {
+	t.Helper()
+	inviterKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviterID, err = peer.IDFromPrivateKey(inviterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderID, err = peer.IDFromPrivateKey(responderKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := invite.InteractiveCandidateStateV3{NetworkID: invite.InteractiveNetworkID, Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{}, ProxyProtocols: []string{}, Candidates: []invite.InteractiveCandidateV3{}}
+	coreInvite, err := invite.NewInteractiveInviteV4(inviterKey, sessionID, challenge, state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreInviteURI, err := invite.FormatInteractiveInviteV4URI(coreInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v5Invite, err := invite.NewInteractiveInviteV5(inviterKey, coreInviteURI, invite.InteractiveICEParametersV5{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err = invite.FormatInteractiveInviteV5URI(v5Invite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAccept, err := invite.NewInteractiveAcceptV4(responderKey, coreInvite, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAcceptURI, err := invite.FormatInteractiveAcceptV4URI(coreAccept, coreInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v5Accept, err := invite.NewInteractiveAcceptV5(responderKey, inviteURI, coreAcceptURI, invite.InteractiveICEParametersV5{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, err = invite.FormatInteractiveAcceptV5URI(v5Accept, inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inviteURI, acceptURI, inviterID, responderID
 }
 
 func makeInteractiveV4PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {

@@ -166,6 +166,12 @@ type InteractiveSession struct {
 	CandidateSequence   uint64    `json:"candidate_sequence,omitempty"`
 	UpdatedAt           time.Time `json:"updated_at"`
 	Transport           string    `json:"transport,omitempty"`
+	ICEStatus           string    `json:"ice_status,omitempty"`
+	ICECandidateCount   int       `json:"ice_candidate_count,omitempty"`
+	ICENominated        bool      `json:"ice_nominated,omitempty"`
+	ICEPairLocalType    string    `json:"ice_pair_local_type,omitempty"`
+	ICEPairRemoteType   string    `json:"ice_pair_remote_type,omitempty"`
+	ICEQUICPathMatched  bool      `json:"ice_quic_path_matched,omitempty"`
 	FailureStage        string    `json:"failure_stage,omitempty"`
 	NativeDialBackoff   bool      `json:"native_dial_backoff,omitempty"`
 	ChecksRunning       bool      `json:"checks_running"`

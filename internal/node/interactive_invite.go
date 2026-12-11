@@ -15,6 +15,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/iceconnectivity"
 	"github.com/pornaul/pornaul/internal/invite"
 )
 
@@ -38,6 +39,7 @@ type interactiveSessionEntry struct {
 	acceptV2                   *invite.InteractiveAcceptV2
 	v3                         *interactiveV3Session
 	v4                         *interactiveV4Session
+	v5                         *interactiveV5Session
 	localV2State               *invite.InteractiveCandidateState
 	remoteV2State              *invite.InteractiveCandidateState
 	localV2Sequence            uint64
@@ -53,6 +55,27 @@ type interactiveSessionEntry struct {
 	acceptURI                  string
 	confirmURI                 string
 	cancel                     context.CancelFunc
+}
+
+// interactiveV5Session owns only short-lived, volatile ICE material layered
+// over the existing v4 transcript. Its timer clears credentials and closes
+// the logical dispatcher endpoint independently of the longer Invite TTL.
+type interactiveV5Session struct {
+	inviteDigest          string
+	acceptDigest          string
+	acceptURI             string
+	localICE              invite.InteractiveICEParametersV5
+	remoteICE             invite.InteractiveICEParametersV5
+	engine                *iceconnectivity.Session
+	expiryTimer           *time.Timer
+	deadlineElapsed       time.Duration
+	remoteDeadlineElapsed time.Duration
+	networkGeneration     uint64
+	socketGeneration      uint64
+	socketID              string
+	socketIndex           int
+	target                peer.ID
+	status                string
 }
 
 // interactiveV3Session stores only ephemeral, process-local protocol state.
@@ -776,9 +799,22 @@ func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
 	}
 	now := time.Now()
 	var invalidated []invite.InteractiveSession
+	var staleV5 []string
 	n.interactiveMu.Lock()
-	for _, entry := range n.interactiveSessions {
+	for id, entry := range n.interactiveSessions {
 		if interactiveTerminal(entry.view.State) || n.sessionExpiredLocked(entry, now) {
+			continue
+		}
+		if entry.v5 != nil && entry.v5.networkGeneration != 0 && entry.v5.networkGeneration != networkGeneration {
+			if entry.cancel != nil {
+				entry.cancel()
+				entry.cancel = nil
+			}
+			entry.view.State = "waiting for fresh candidates"
+			entry.view.UpdatedAt = now
+			entry.view.LastError = "local network generation changed; create a fresh v5 Invite"
+			invalidated = append(invalidated, entry.view)
+			staleV5 = append(staleV5, id)
 			continue
 		}
 		if entry.v3 != nil {
@@ -838,6 +874,9 @@ func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
 		invalidated = append(invalidated, entry.view)
 	}
 	n.interactiveMu.Unlock()
+	for _, id := range staleV5 {
+		n.expireInteractiveV5ICE(id, "network generation changed")
+	}
 	for _, session := range invalidated {
 		n.emitInteractive("interactive-candidates-stale", session, errors.New(session.LastError))
 	}

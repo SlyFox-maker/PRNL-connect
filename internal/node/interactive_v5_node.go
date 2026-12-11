@@ -1,0 +1,668 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
+	ice "github.com/pion/ice/v4"
+	"github.com/pornaul/pornaul/internal/coordination"
+	"github.com/pornaul/pornaul/internal/iceconnectivity"
+	"github.com/pornaul/pornaul/internal/invite"
+)
+
+// CreateInteractiveInviteV5 adds bounded ICE evidence around a normal signed
+// v4 Invite. If ICE gathering is unavailable, v5 carries an unavailable marker
+// and the unchanged v4 connectivity paths remain available.
+func (n *Node) CreateInteractiveInviteV5(ctx context.Context) (string, invite.InteractiveSession, error) {
+	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
+		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	coreURI, view, err := n.CreateInteractiveInviteV4(ctx)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	core, err := invite.ParseInteractiveInviteV4URI(coreURI)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	local, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV5ICE(ctx, view.ID, "controlling", core.State)
+	if gatherErr != nil {
+		local = invite.InteractiveICEParametersV5{}
+	}
+	value, err := invite.NewInteractiveInviteV5(n.host.Peerstore().PrivKey(n.host.ID()), coreURI, local)
+	if err != nil {
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return "", invite.InteractiveSession{}, err
+	}
+	uri, err := invite.FormatInteractiveInviteV5URI(value)
+	if err != nil {
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return "", invite.InteractiveSession{}, err
+	}
+	if err := n.attachInteractiveV5Local(view.ID, invite.InteractiveV5Digest(uri), local, engine, socketIndex, socketID, socketGeneration, networkGeneration); err != nil {
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return "", invite.InteractiveSession{}, err
+	}
+	if gatherErr != nil {
+		n.setInteractiveV5ICEStatus(view.ID, "unavailable · v4 fallback", gatherErr)
+	}
+	return uri, n.interactiveSession(view.ID), nil
+}
+
+// AcceptInteractiveInviteV5 preserves v4's identity confirmation and consent
+// transcript, then signs the responder's short-lived ICE offer.
+func (n *Node) AcceptInteractiveInviteV5(ctx context.Context, raw string, confirmedInitiator peer.ID) (string, invite.InteractiveSession, error) {
+	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
+		return "", invite.InteractiveSession{}, errors.New("node is not running")
+	}
+	value, err := invite.ParseInteractiveInviteV5URI(raw)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	if confirmedInitiator == "" || confirmedInitiator.String() != value.Initiator {
+		return "", invite.InteractiveSession{}, errors.New("the full v5 Invite signer Peer ID must be explicitly confirmed")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	if existing := n.interactiveV5Accept(value.SessionID, raw); existing != "" {
+		return existing, n.interactiveSession(value.SessionID), nil
+	}
+	coreURI, view, err := n.acceptInteractiveInviteV4(ctx, value.CoreInviteURI, confirmedInitiator, false)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	coreAccept, err := invite.ParseInteractiveAcceptV4URI(coreURI)
+	if err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	local, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV5ICE(ctx, view.ID, "controlled", coreAccept.State)
+	if gatherErr != nil {
+		local = invite.InteractiveICEParametersV5{}
+	}
+	answer, err := invite.NewInteractiveAcceptV5(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreURI, local)
+	if err != nil {
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return "", invite.InteractiveSession{}, err
+	}
+	uri, err := invite.FormatInteractiveAcceptV5URI(answer, raw)
+	if err != nil {
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return "", invite.InteractiveSession{}, err
+	}
+	if err := n.attachInteractiveV5Local(view.ID, invite.InteractiveV5Digest(raw), local, engine, socketIndex, socketID, socketGeneration, networkGeneration); err != nil {
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return "", invite.InteractiveSession{}, err
+	}
+	if err := n.attachInteractiveV5Remote(view.ID, invite.InteractiveV5Digest(raw), invite.InteractiveV5Digest(uri), uri, value.Initiator, value.ICE); err != nil {
+		n.expireInteractiveV5ICE(view.ID, "remote ICE offer rejected")
+		return "", invite.InteractiveSession{}, err
+	}
+	if gatherErr != nil {
+		n.setInteractiveV5ICEStatus(view.ID, "unavailable · v4 fallback", gatherErr)
+	}
+	if err := n.startInteractiveV4Checks(view.ID); err != nil {
+		return "", invite.InteractiveSession{}, err
+	}
+	return uri, n.interactiveSession(view.ID), nil
+}
+
+// ConnectInteractiveInviteV5 confirms the responder identity, validates the
+// signed extension against the exact local Invite, and then starts the shared
+// v4 checks worker with ICE first and existing fallbacks unchanged.
+func (n *Node) ConnectInteractiveInviteV5(ctx context.Context, raw string, confirmedResponder peer.ID) (invite.InteractiveSession, error) {
+	if n == nil || n.ctx == nil || n.ctx.Err() != nil || ctx == nil {
+		return invite.InteractiveSession{}, errors.New("node and bounded connection context are required")
+	}
+	answer, err := invite.ParseInteractiveAcceptV5URI(raw)
+	if err != nil {
+		return invite.InteractiveSession{}, err
+	}
+	if confirmedResponder == "" || confirmedResponder.String() != answer.Responder {
+		return invite.InteractiveSession{}, errors.New("the full v5 responder Peer ID must be explicitly confirmed")
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[answer.SessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5 == nil || entry.view.Direction != "initiator" {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveSession{}, errors.New("no active local v5 Invite matches this Accept")
+	}
+	coreInvite := *entry.v4.invite
+	inviteDigest := entry.v5.inviteDigest
+	if inviteDigest != answer.InviteDigest {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveSession{}, fmt.Errorf("%w: v5 Accept references another exact Invite", invite.ErrReplayDetected)
+	}
+	n.interactiveMu.Unlock()
+	if err := invite.VerifyInteractiveAcceptV5ForInvite(answer, inviteDigest, coreInvite); err != nil {
+		return invite.InteractiveSession{}, err
+	}
+	view, err := n.connectInteractiveInviteV4(ctx, answer.CoreAcceptURI, confirmedResponder, false)
+	if err != nil {
+		return view, err
+	}
+	if view.State == "session authenticated" {
+		return view, nil
+	}
+	if err := n.attachInteractiveV5Remote(answer.SessionID, inviteDigest, invite.InteractiveV5Digest(raw), raw, answer.Responder, answer.ICE); err != nil {
+		return view, err
+	}
+	if err := n.startInteractiveV4Checks(answer.SessionID); err != nil {
+		return view, err
+	}
+	return n.interactiveSession(answer.SessionID), nil
+}
+
+func (n *Node) interactiveV5Accept(sessionID, exactInvite string) string {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil || entry.v5.inviteDigest != invite.InteractiveV5Digest(exactInvite) {
+		return ""
+	}
+	return entry.v5.acceptURI
+}
+
+func cloneInteractiveICE(value invite.InteractiveICEParametersV5) invite.InteractiveICEParametersV5 {
+	value.Candidates = append([]string(nil), value.Candidates...)
+	return value
+}
+
+func (n *Node) hasInteractiveV5(sessionID string) bool {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	return entry != nil && entry.v5 != nil
+}
+
+func (n *Node) attachInteractiveV5Local(sessionID, inviteDigest string, local invite.InteractiveICEParametersV5, engine *iceconnectivity.Session, socketIndex int, socketID string, socketGeneration, networkGeneration uint64) error {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil {
+		n.interactiveMu.Unlock()
+		return errors.New("v5 local state has no active v4 transcript")
+	}
+	if entry.v5 == nil {
+		entry.v5 = &interactiveV5Session{}
+	}
+	state := entry.v5
+	if state.inviteDigest != "" && state.inviteDigest != inviteDigest {
+		n.interactiveMu.Unlock()
+		return fmt.Errorf("%w: v5 session is already bound to another Invite", invite.ErrReplayDetected)
+	}
+	if state.engine != nil && engine != nil && state.engine != engine {
+		n.interactiveMu.Unlock()
+		return errors.New("v5 session already owns an ICE engine")
+	}
+	if engine != nil && (n.stun == nil || networkGeneration == 0 || n.currentNetworkGeneration(n.wallNow()) != networkGeneration ||
+		n.stun.NetworkGeneration() != networkGeneration || socketID != n.stunSocketID(socketIndex) || socketGeneration != 1) {
+		n.interactiveMu.Unlock()
+		return errors.New("v5 ICE engine no longer matches the active shared-socket generation")
+	}
+	state.inviteDigest = inviteDigest
+	state.localICE = cloneInteractiveICE(local)
+	if engine != nil {
+		state.engine = engine
+		state.socketIndex = socketIndex
+		state.socketID = socketID
+		state.socketGeneration = socketGeneration
+		state.networkGeneration = networkGeneration
+		state.deadlineElapsed = n.monotonicElapsed() + time.Duration(local.TTLMillis)*time.Millisecond
+		if state.expiryTimer != nil {
+			state.expiryTimer.Stop()
+		}
+		state.expiryTimer = time.AfterFunc(time.Duration(local.TTLMillis)*time.Millisecond, func() {
+			n.expireInteractiveV5ICE(sessionID, "ICE credentials expired")
+		})
+	}
+	if local.Available {
+		state.status = "local ICE ready"
+	} else {
+		state.status = "unavailable · v4 fallback"
+	}
+	entry.view.ProtocolVersion = invite.InteractiveSessionV5Schema
+	entry.view.ICEStatus = state.status
+	entry.view.ICECandidateCount = len(state.localICE.Candidates)
+	entry.view.UpdatedAt = n.wallNow()
+	n.interactiveMu.Unlock()
+	return nil
+}
+
+func (n *Node) attachInteractiveV5Remote(sessionID, inviteDigest, acceptDigest, acceptURI, target string, remote invite.InteractiveICEParametersV5) error {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5 == nil || inviteDigest == "" || entry.v5.inviteDigest != inviteDigest {
+		return errors.New("v5 remote state does not match the active session")
+	}
+	if entry.v5.acceptDigest != "" && entry.v5.acceptDigest != acceptDigest {
+		return fmt.Errorf("%w: v5 session already accepted a different responder", invite.ErrReplayDetected)
+	}
+	if entry.v5.target != "" && entry.v5.target.String() != target {
+		return errors.New("v5 target identity changed within the session")
+	}
+	id, err := peer.Decode(target)
+	if err != nil || id == n.host.ID() {
+		return errors.New("v5 target Peer ID is invalid")
+	}
+	if entry.view.Direction == "responder" && entry.v4.invite.Initiator != target {
+		return errors.New("v5 target does not match the signed inviter identity")
+	}
+	if entry.view.Direction == "initiator" && (entry.v4.accept == nil || entry.v4.accept.Responder != target) {
+		return errors.New("v5 target does not match the signed responder identity")
+	}
+	entry.v5.acceptDigest = acceptDigest
+	entry.v5.acceptURI = acceptURI
+	entry.v5.target = id
+	entry.v5.remoteICE = cloneInteractiveICE(remote)
+	if remote.Available {
+		entry.v5.remoteDeadlineElapsed = n.monotonicElapsed() + time.Duration(remote.TTLMillis)*time.Millisecond
+	} else {
+		entry.v5.remoteDeadlineElapsed = 0
+	}
+	if entry.v5.localICE.Available && entry.v5.remoteICE.Available && entry.v5.engine != nil {
+		entry.v5.status = "ready"
+	} else {
+		entry.v5.status = "unavailable · v4 fallback"
+	}
+	entry.view.ICEStatus = entry.v5.status
+	entry.view.UpdatedAt = n.wallNow()
+	return nil
+}
+
+func (n *Node) gatherInteractiveV5ICE(ctx context.Context, sessionID, role string, coreState invite.InteractiveCandidateStateV3) (invite.InteractiveICEParametersV5, *iceconnectivity.Session, int, string, uint64, uint64, error) {
+	if n == nil || n.stun == nil || len(n.stunLocalSockets) == 0 {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("shared QUIC UDP socket is unavailable")
+	}
+	if ctx == nil {
+		ctx = n.ctx
+	}
+	if err := n.waitForInitialNetworkBaseline(ctx); err != nil {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, err
+	}
+	allowed := make(map[string]struct{}, len(coreState.Candidates))
+	families := make(map[int]bool)
+	for _, candidate := range coreState.Candidates {
+		address, err := ma.NewMultiaddr(candidate.Multiaddr)
+		if err != nil || candidate.Transport != "quic-v1" {
+			continue
+		}
+		base := stripInteractiveV5Transport(address)
+		allowed[base.String()] = struct{}{}
+		if _, err := base.ValueForProtocol(ma.P_IP4); err == nil {
+			families[4] = true
+		} else if _, err := base.ValueForProtocol(ma.P_IP6); err == nil {
+			families[6] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("v4 Invite has no eligible QUIC endpoint for ICE")
+	}
+	index := -1
+	for i := range n.stunLocalSockets {
+		local, err := n.stun.LocalAddr(i)
+		if err == nil && families[packetConnFamily(local)] {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("no shared QUIC socket matches an eligible candidate family")
+	}
+	iceRole := iceconnectivity.RoleControlled
+	if role == "controlling" {
+		iceRole = iceconnectivity.RoleControlling
+	} else if role != "controlled" {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("ICE role is invalid")
+	}
+	generation := n.currentNetworkGeneration(n.wallNow())
+	if generation == 0 {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("network generation is unavailable")
+	}
+	engine, err := iceconnectivity.New(n.ctx, iceconnectivity.Config{
+		Service: n.stun, Socket: index, NetworkGeneration: generation, STUNServers: n.interactiveV5STUNServers(), Role: iceRole,
+		ValidateRemoteCandidate: func(candidate ice.Candidate) error {
+			n.interactiveMu.Lock()
+			entry := n.interactiveSessions[sessionID]
+			var target peer.ID
+			if entry != nil && entry.v5 != nil {
+				target = entry.v5.target
+			}
+			n.interactiveMu.Unlock()
+			if target == "" || target == n.host.ID() {
+				return errors.New("ICE target identity has not been confirmed")
+			}
+			return validateInteractiveV5Candidate(candidate, target, n.coordinationCandidatePolicy())
+		},
+	})
+	if err != nil {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, err
+	}
+	gatherCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	params, err := engine.Gather(gatherCtx)
+	if err != nil {
+		_ = engine.Close()
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, err
+	}
+	if n.currentNetworkGeneration(n.wallNow()) != generation || n.stun.NetworkGeneration() != generation {
+		_ = engine.Close()
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("network generation changed during ICE gathering")
+	}
+	filtered := make([]string, 0, len(params.Candidates))
+	for _, encoded := range params.Candidates {
+		candidate, err := ice.UnmarshalCandidate(encoded)
+		if err != nil || candidate == nil || !candidate.NetworkType().IsUDP() || candidate.Component() != 1 ||
+			(candidate.Type() != ice.CandidateTypeHost && candidate.Type() != ice.CandidateTypeServerReflexive) {
+			continue
+		}
+		address, err := interactiveV5CandidateAddress(candidate)
+		if err != nil {
+			continue
+		}
+		if _, ok := allowed[stripInteractiveV5Transport(address).String()]; !ok {
+			continue
+		}
+		source := coordination.SourceLocal
+		if candidate.Type() == ice.CandidateTypeServerReflexive {
+			source = coordination.SourceSTUN
+		}
+		metadata, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, source, 50, n.stunSocketID(index), 1, n.coordinationCandidatePolicy())
+		if err != nil {
+			continue
+		}
+		metadata.TTLMillis = uint32(invite.InteractiveSessionV5ICEMaxTTL / time.Millisecond)
+		if err := coordination.ValidateCandidateWithPolicy(metadata, n.host.ID(), n.coordinationCandidatePolicy()); err != nil {
+			continue
+		}
+		filtered = append(filtered, candidate.Marshal())
+		if len(filtered) == invite.InteractiveSessionV5MaxICECandidates {
+			break
+		}
+	}
+	if len(filtered) == 0 {
+		_ = engine.Close()
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("ICE produced no candidate allowed by the signed v4 endpoint set")
+	}
+	params.Role = iceRole
+	params.Candidates = filtered
+	local := invite.InteractiveICEParametersV5{Available: true, UsernameFragment: params.UsernameFragment, Password: params.Password,
+		Candidates: filtered, Role: role, NetworkGeneration: generation, SocketGeneration: 1,
+		TTLMillis: uint32(invite.InteractiveSessionV5ICEMaxTTL / time.Millisecond)}
+	return local, engine, index, n.stunSocketID(index), 1, generation, nil
+}
+
+func (n *Node) interactiveV5STUNServers() []string {
+	if n == nil || n.externalSTUN == nil {
+		return nil
+	}
+	now := n.wallNow()
+	generation := n.currentNetworkGeneration(now)
+	snapshot := n.externalSTUN.snapshot(now, generation)
+	if snapshot.Policy.Mode == "disabled" || snapshot.InFlight {
+		return nil
+	}
+	providers := runtimeExternalSTUNProviders(n.labSTUNProvider, snapshot.Policy, snapshot.Policy.Mode == "manual")
+	for _, observation := range snapshot.Observations {
+		if observation.Status != "observed · unverified" || observation.SocketGeneration != 1 || observation.NetworkGeneration != generation ||
+			now.Sub(observation.Checked) < 0 || now.Sub(observation.Checked) > externalSTUNCandidateTTL {
+			continue
+		}
+		for _, provider := range providers {
+			if externalSTUNEndpointKey(observation.Provider) == externalSTUNEndpointKey(provider.address) {
+				if !n.externalSTUN.reserveICEGather(now) {
+					return nil
+				}
+				return []string{"stun:" + provider.address}
+			}
+		}
+	}
+	return nil
+}
+
+func (n *Node) expireInteractiveV5ICE(sessionID, reason string) {
+	if n == nil {
+		return
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil {
+		n.interactiveMu.Unlock()
+		return
+	}
+	state := entry.v5
+	engine, timer := state.engine, state.expiryTimer
+	state.engine, state.expiryTimer = nil, nil
+	state.localICE, state.remoteICE = invite.InteractiveICEParametersV5{}, invite.InteractiveICEParametersV5{}
+	if entry.view.ICEQUICPathMatched {
+		state.status = "completed · ICE credentials cleared"
+	} else if entry.view.ICENominated {
+		state.status = "completed · nominated path retained"
+	} else {
+		state.status = "expired · v4 fallback"
+	}
+	entry.view.ICEStatus = state.status
+	entry.view.ICECandidateCount = 0
+	entry.view.UpdatedAt = n.wallNow()
+	n.interactiveMu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	if engine != nil {
+		_ = engine.Close()
+	}
+	_ = reason // Never emit ICE credentials or endpoints with lifecycle reasons.
+}
+
+func (n *Node) setInteractiveV5ICEStatus(sessionID, status string, err error) {
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil {
+		if entry.v5 == nil {
+			entry.v5 = &interactiveV5Session{}
+		}
+		entry.v5.status = status
+		entry.view.ICEStatus = status
+		if err != nil {
+			entry.view.LastError = "ICE unavailable; retaining existing connectivity fallbacks"
+		}
+		entry.view.UpdatedAt = n.wallNow()
+	}
+	n.interactiveMu.Unlock()
+}
+
+func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target peer.ID) error {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil {
+		n.interactiveMu.Unlock()
+		return errors.New("v5 ICE state is unavailable")
+	}
+	state := entry.v5
+	engine, remote := state.engine, cloneInteractiveICE(state.remoteICE)
+	socketIndex, socketID, socketGeneration, generation, expires, remoteExpires := state.socketIndex, state.socketID, state.socketGeneration, state.networkGeneration, state.deadlineElapsed, state.remoteDeadlineElapsed
+	ready := state.localICE.Available && remote.Available && engine != nil && state.target == target
+	n.interactiveMu.Unlock()
+	if !ready {
+		return errors.New("signed ICE parameters or local ICE engine are unavailable")
+	}
+	if n.currentNetworkGeneration(n.wallNow()) != generation || n.stun == nil || n.stun.NetworkGeneration() != generation || socketGeneration != 1 || socketID != n.stunSocketID(socketIndex) {
+		n.expireInteractiveV5ICE(sessionID, "network or socket generation changed")
+		return errors.New("ICE network or shared-socket generation changed")
+	}
+	remaining := expires - n.monotonicElapsed()
+	if remoteExpires < expires {
+		remaining = remoteExpires - n.monotonicElapsed()
+	}
+	if remaining <= 0 {
+		n.expireInteractiveV5ICE(sessionID, "ICE offer expired")
+		return errors.New("ICE candidate evidence expired")
+	}
+	if _, err := n.incrementInteractiveV4DialAttempt(sessionID); err != nil {
+		return err
+	}
+	n.setInteractiveV5ICEStatus(sessionID, "checking", nil)
+	checkCtx, cancel := context.WithTimeout(ctx, min(remaining, 20*time.Second))
+	defer cancel()
+	result, err := engine.Connect(checkCtx, iceconnectivity.Parameters{UsernameFragment: remote.UsernameFragment, Password: remote.Password,
+		Candidates: remote.Candidates, Role: interactiveV5Role(remote.Role)})
+	if err != nil {
+		n.setInteractiveV5ICEStatus(sessionID, "failed · v4 fallback", err)
+		return fmt.Errorf("ICE connectivity checks failed: %w", err)
+	}
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v5 != nil {
+		entry.view.ICENominated = true
+		entry.view.ICEPairLocalType = result.Pair.LocalType.String()
+		entry.view.ICEPairRemoteType = result.Pair.RemoteType.String()
+		entry.v5.status = "nominated · QUIC pending"
+		entry.view.ICEStatus = entry.v5.status
+		entry.view.UpdatedAt = n.wallNow()
+	}
+	n.interactiveMu.Unlock()
+	if n.currentNetworkGeneration(n.wallNow()) != generation || n.stun.NetworkGeneration() != generation {
+		n.expireInteractiveV5ICE(sessionID, "network generation changed after nomination")
+		return errors.New("network generation changed after ICE nomination")
+	}
+	remoteCandidate, err := ice.UnmarshalCandidate(result.Pair.Remote)
+	if err != nil || remoteCandidate == nil {
+		return errors.New("ICE nominated an invalid QUIC endpoint")
+	}
+	if err := validateInteractiveV5Candidate(remoteCandidate, target, n.coordinationCandidatePolicy()); err != nil {
+		return fmt.Errorf("nominated ICE endpoint no longer passes PRNL candidate policy: %w", err)
+	}
+	address, err := interactiveV5CandidateAddress(remoteCandidate)
+	if err != nil {
+		return err
+	}
+	address = address.Encapsulate(ma.StringCast("/p2p/" + target.String()))
+	select {
+	case n.dialSem <- struct{}{}:
+		defer func() { <-n.dialSem }()
+	case <-checkCtx.Done():
+		return checkCtx.Err()
+	}
+	dialCtx := network.WithForceDirectDial(checkCtx, "pornaul ICE nominated QUIC Genesis")
+	dialCtx = network.WithSimultaneousConnect(dialCtx, n.host.ID().String() < target.String(), "pornaul ICE nominated QUIC Genesis")
+	if err := n.connectInteractiveDirectHost(dialCtx, peer.AddrInfo{ID: target, Addrs: []ma.Multiaddr{address}}, "interactive-v5-ice"); err != nil {
+		return fmt.Errorf("QUIC dial to nominated ICE endpoint failed: %w", err)
+	}
+	matched := n.interactiveV5QUICPathMatches(target, remoteCandidate, socketID, socketGeneration)
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v5 != nil {
+		entry.view.ICEQUICPathMatched = matched
+		if matched {
+			entry.v5.status = "QUIC path matched"
+			entry.view.ICEStatus = entry.v5.status
+		}
+		entry.view.UpdatedAt = n.wallNow()
+	}
+	n.interactiveMu.Unlock()
+	if !matched {
+		return errors.New("QUIC connection did not match the nominated endpoint and shared socket")
+	}
+	return nil
+}
+
+func interactiveV5Role(value string) iceconnectivity.Role {
+	if value == "controlling" {
+		return iceconnectivity.RoleControlling
+	}
+	return iceconnectivity.RoleControlled
+}
+
+func validateInteractiveV5Candidate(candidate ice.Candidate, target peer.ID, policy coordination.CandidatePolicy) error {
+	address, err := interactiveV5CandidateAddress(candidate)
+	if err != nil {
+		return err
+	}
+	source := coordination.SourceLocal
+	if candidate.Type() == ice.CandidateTypeServerReflexive || candidate.Type() == ice.CandidateTypePeerReflexive {
+		source = coordination.SourceSTUN
+	}
+	metadata, err := coordination.AddressCandidateWithPolicy(target, address, source, 50, "ice-remote", 1, policy)
+	if err != nil {
+		return err
+	}
+	metadata.TTLMillis = uint32(invite.InteractiveSessionV5ICEMaxTTL / time.Millisecond)
+	return coordination.ValidateCandidateWithPolicy(metadata, target, policy)
+}
+
+func interactiveV5CandidateAddress(candidate ice.Candidate) (ma.Multiaddr, error) {
+	if candidate == nil || !candidate.NetworkType().IsUDP() || candidate.Component() != 1 || candidate.Port() < 1 || candidate.Port() > 65535 {
+		return nil, errors.New("ICE candidate is not a usable UDP endpoint")
+	}
+	address, err := netip.ParseAddr(candidate.Address())
+	if err != nil || address.IsUnspecified() || address.IsMulticast() || address.Is4In6() {
+		return nil, errors.New("ICE candidate is not a concrete IP endpoint")
+	}
+	protocol := "ip6"
+	if address.Is4() {
+		protocol = "ip4"
+	}
+	return ma.NewMultiaddr(fmt.Sprintf("/%s/%s/udp/%d/quic-v1", protocol, address.String(), candidate.Port()))
+}
+
+func stripInteractiveV5Transport(address ma.Multiaddr) ma.Multiaddr {
+	if address == nil {
+		return nil
+	}
+	if id, err := address.ValueForProtocol(ma.P_P2P); err == nil {
+		address = address.Decapsulate(ma.StringCast("/p2p/" + id))
+	}
+	if _, err := address.ValueForProtocol(ma.P_QUIC_V1); err == nil {
+		address = address.Decapsulate(ma.StringCast("/quic-v1"))
+	}
+	return address
+}
+
+func (n *Node) interactiveV5QUICPathMatches(target peer.ID, nominated ice.Candidate, socketID string, socketGeneration uint64) bool {
+	if n == nil || nominated == nil || n.host == nil {
+		return false
+	}
+	for _, connection := range n.host.Network().ConnsToPeer(target) {
+		remote := connection.RemoteMultiaddr()
+		if connection.Stat().Limited || transportFor(remote) != "libp2p-quic-v1" || !interactiveV5AddressMatchesCandidate(remote, nominated) {
+			continue
+		}
+		actualID, actualGeneration, _ := n.connectionSocketEvidence(connection.LocalMultiaddr())
+		if actualID == socketID && actualGeneration == socketGeneration {
+			return true
+		}
+	}
+	return false
+}
+
+func interactiveV5AddressMatchesCandidate(address ma.Multiaddr, candidate ice.Candidate) bool {
+	if address == nil || candidate == nil {
+		return false
+	}
+	ip := ""
+	if value, err := address.ValueForProtocol(ma.P_IP4); err == nil {
+		ip = value
+	} else if value, err := address.ValueForProtocol(ma.P_IP6); err == nil {
+		ip = value
+	}
+	port, err := address.ValueForProtocol(ma.P_UDP)
+	return err == nil && ip == candidate.Address() && port == fmt.Sprint(candidate.Port())
+}

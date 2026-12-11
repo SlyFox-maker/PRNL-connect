@@ -1578,7 +1578,16 @@ func (n *Node) Close() error {
 		}
 		n.interactiveMu.Lock()
 		n.interactiveClosing = true
+		var interactiveV5IDs []string
+		for id, entry := range n.interactiveSessions {
+			if entry.v5 != nil {
+				interactiveV5IDs = append(interactiveV5IDs, id)
+			}
+		}
 		n.interactiveMu.Unlock()
+		for _, id := range interactiveV5IDs {
+			n.expireInteractiveV5ICE(id, "node shutdown")
+		}
 		n.workers.Wait()
 		if n.lanDiscovery != nil {
 			if err := n.lanDiscovery.Close(); err != nil {

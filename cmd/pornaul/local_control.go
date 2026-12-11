@@ -186,6 +186,15 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 				return failure("invite_v4_create_failed", err)
 			}
 			return ok(interactiveV4Result(session, map[string]any{"token": token}))
+		case "invite.v5.create":
+			if len(args) != 0 {
+				return failure("usage", errors.New("invite v5 does not accept arguments"))
+			}
+			token, session, err := core.CreateInteractiveInviteV5(ctx)
+			if err != nil {
+				return failure("invite_v5_create_failed", err)
+			}
+			return ok(interactiveV5Result(session, map[string]any{"token": token}))
 		case "invite.v3.create":
 			if len(args) > 1 {
 				return failure("usage", errors.New("invite create v3 accepts at most one expected responder Peer ID"))
@@ -322,6 +331,52 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 		case "invite.connect":
 			if request.Input == "" {
 				return failure("usage", errors.New("invite connect requires an Accept or Confirm token"))
+			}
+			if kind := invite.InteractiveInviteV5URIType(request.Input); kind != "" {
+				switch kind {
+				case "invite":
+					value, err := invite.ParseInteractiveInviteV5URI(request.Input)
+					if err != nil {
+						return failure("invite_v5_invalid", err)
+					}
+					confirmed, err := confirmedPeerArgument(args)
+					if err != nil {
+						response := failure("identity_confirmation_required", err)
+						response.Data = map[string]any{"protocol_version": invite.InteractiveSessionV5Schema, "peer_id": value.Initiator, "identity_confirmation_required": true}
+						return response
+					}
+					if confirmed.String() != value.Initiator {
+						return failure("identity_confirmation_mismatch", errors.New("confirmed Peer ID does not match the signed v5 Invite initiator"))
+					}
+					token, session, err := core.AcceptInteractiveInviteV5(ctx, request.Input, confirmed)
+					if err != nil {
+						response := failure("invite_v5_accept_failed", err)
+						if token != "" {
+							response.Data = interactiveV5Result(session, map[string]any{"token": token})
+						}
+						return response
+					}
+					return ok(interactiveV5Result(session, map[string]any{"token": token}))
+				case "accept":
+					value, err := invite.ParseInteractiveAcceptV5URI(request.Input)
+					if err != nil {
+						return failure("invite_v5_invalid", err)
+					}
+					confirmed, err := confirmedPeerArgument(args)
+					if err != nil {
+						response := failure("identity_confirmation_required", err)
+						response.Data = map[string]any{"protocol_version": invite.InteractiveSessionV5Schema, "peer_id": value.Responder, "identity_confirmation_required": true}
+						return response
+					}
+					if confirmed.String() != value.Responder {
+						return failure("identity_confirmation_mismatch", errors.New("confirmed Peer ID does not match the signed v5 Accept responder"))
+					}
+					session, err := core.ConnectInteractiveInviteV5(ctx, request.Input, confirmed)
+					if err != nil {
+						return transportFailure("invite_v5_connect_failed", err)
+					}
+					return ok(interactiveV5Result(session, nil))
+				}
 			}
 			if kind := invite.InteractiveInviteV4URIType(request.Input); kind != "" {
 				switch kind {
@@ -712,6 +767,16 @@ func interactiveV4Result(session invite.InteractiveSession, extra map[string]any
 	return result
 }
 
+func interactiveV5Result(session invite.InteractiveSession, extra map[string]any) map[string]any {
+	result := interactiveV4Result(session, extra)
+	result["protocol_version"] = invite.InteractiveSessionV5Schema
+	result["ice_status"] = session.ICEStatus
+	result["ice_candidate_count"] = session.ICECandidateCount
+	result["ice_nominated"] = session.ICENominated
+	result["ice_quic_path_matched"] = session.ICEQUICPathMatched
+	return result
+}
+
 func confirmedPeerArgument(args []string) (peer.ID, error) {
 	if len(args) != 1 {
 		return "", errors.New("review the full participant Peer ID, then repeat the same connect command with --confirm-peer <full-peer-id>")
@@ -1038,11 +1103,14 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 func mapAutomationCommand(command string, args []string) (string, []string, error) {
 	if command == "invite" {
 		if len(args) == 0 {
-			return "", nil, errors.New("usage: invite v4|create|import|accept|import-accept|confirm-responder|decline|connect|update")
+			return "", nil, errors.New("usage: invite v4|v5|create|import|accept|import-accept|confirm-responder|decline|connect|update")
 		}
 		verb, rest := args[0], args[1:]
 		switch verb {
 		case "create":
+			if len(rest) == 1 && strings.EqualFold(rest[0], "v5") {
+				return "invite.v5.create", nil, nil
+			}
 			if len(rest) == 1 && strings.EqualFold(rest[0], "v4") {
 				return "invite.v4.create", nil, nil
 			}
@@ -1055,6 +1123,11 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 				return "", nil, errors.New("usage: invite v4")
 			}
 			return "invite.v4.create", nil, nil
+		case "v5":
+			if len(rest) != 0 {
+				return "", nil, errors.New("usage: invite v5")
+			}
+			return "invite.v5.create", nil, nil
 		case "import":
 			if len(rest) == 1 && strings.EqualFold(rest[0], "v3") {
 				return "invite.v3.import-invite", nil, nil
@@ -1201,7 +1274,7 @@ func automationCommandConsumesToken(command string) bool {
 func automationCommandReturnsToken(command string) bool {
 	switch command {
 	case "invite.create", "invite.accept", "invite.confirm", "invite.connect", "invite.update",
-		"invite.v3.create", "invite.v3.accept", "invite.v3.update-create", "invite.v4.create":
+		"invite.v3.create", "invite.v3.accept", "invite.v3.update-create", "invite.v4.create", "invite.v5.create":
 		return true
 	default:
 		return false

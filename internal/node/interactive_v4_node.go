@@ -127,6 +127,10 @@ func controlSupportsV4Coordination(state control.State) bool {
 // signs the recipient identity and automatically arms the bounded reverse
 // path and coordinator wait lifecycle.
 func (n *Node) AcceptInteractiveInviteV4(ctx context.Context, raw string, confirmedInitiator peer.ID) (string, invite.InteractiveSession, error) {
+	return n.acceptInteractiveInviteV4(ctx, raw, confirmedInitiator, true)
+}
+
+func (n *Node) acceptInteractiveInviteV4(ctx context.Context, raw string, confirmedInitiator peer.ID, startChecks bool) (string, invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
 		return "", invite.InteractiveSession{}, errors.New("node is not running")
 	}
@@ -156,7 +160,9 @@ func (n *Node) AcceptInteractiveInviteV4(ctx context.Context, raw string, confir
 		if existing.v4.accept != nil {
 			token, view := existing.acceptURI, n.sessionViewLocked(existing, n.wallNow())
 			n.interactiveMu.Unlock()
-			_ = n.startInteractiveV4Checks(value.SessionID)
+			if startChecks {
+				_ = n.startInteractiveV4Checks(value.SessionID)
+			}
 			return token, view, nil
 		}
 		n.interactiveMu.Unlock()
@@ -197,7 +203,7 @@ func (n *Node) AcceptInteractiveInviteV4(ctx context.Context, raw string, confir
 	}
 	if existing := n.interactiveSessions[value.SessionID]; existing != nil {
 		n.interactiveMu.Unlock()
-		return n.AcceptInteractiveInviteV4(ctx, raw, confirmedInitiator)
+		return n.acceptInteractiveInviteV4(ctx, raw, confirmedInitiator, startChecks)
 	}
 	if err := n.checkInteractiveCapacityLocked(value.Initiator, now); err != nil {
 		n.interactiveMu.Unlock()
@@ -209,8 +215,10 @@ func (n *Node) AcceptInteractiveInviteV4(ctx context.Context, raw string, confir
 	view = n.sessionViewLocked(entry, now)
 	n.interactiveMu.Unlock()
 	n.emitInteractive("interactive-v4-invite-accepted", view, nil)
-	if err := n.startInteractiveV4Checks(value.SessionID); err != nil {
-		n.finishInteractiveV4(value.SessionID, "waiting for v4 initiator", err)
+	if startChecks {
+		if err := n.startInteractiveV4Checks(value.SessionID); err != nil {
+			n.finishInteractiveV4(value.SessionID, "waiting for v4 initiator", err)
+		}
 	}
 	return uri, n.interactiveSession(value.SessionID), nil
 }
@@ -218,6 +226,10 @@ func (n *Node) AcceptInteractiveInviteV4(ctx context.Context, raw string, confir
 // ConnectInteractiveInviteV4 accepts a signed Accept only after the exact
 // responder Peer ID has been shown to and confirmed by the local user.
 func (n *Node) ConnectInteractiveInviteV4(ctx context.Context, raw string, confirmedResponder peer.ID) (invite.InteractiveSession, error) {
+	return n.connectInteractiveInviteV4(ctx, raw, confirmedResponder, true)
+}
+
+func (n *Node) connectInteractiveInviteV4(ctx context.Context, raw string, confirmedResponder peer.ID, startChecks bool) (invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil || ctx == nil {
 		return invite.InteractiveSession{}, errors.New("node and bounded connection context are required")
 	}
@@ -246,8 +258,10 @@ func (n *Node) ConnectInteractiveInviteV4(ctx context.Context, raw string, confi
 		if view.State == "session authenticated" {
 			return view, nil
 		}
-		if err := n.startInteractiveV4Checks(acceptValue.SessionID); err != nil {
-			return view, err
+		if startChecks {
+			if err := n.startInteractiveV4Checks(acceptValue.SessionID); err != nil {
+				return view, err
+			}
 		}
 		return n.interactiveSession(acceptValue.SessionID), nil
 	}
@@ -274,8 +288,10 @@ func (n *Node) ConnectInteractiveInviteV4(ctx context.Context, raw string, confi
 	view := n.sessionViewLocked(entry, n.wallNow())
 	n.interactiveMu.Unlock()
 	n.emitInteractive("interactive-v4-responder-confirmed", view, nil)
-	if err := n.startInteractiveV4Checks(acceptValue.SessionID); err != nil {
-		return view, err
+	if startChecks {
+		if err := n.startInteractiveV4Checks(acceptValue.SessionID); err != nil {
+			return view, err
+		}
 	}
 	return n.interactiveSession(acceptValue.SessionID), nil
 }
@@ -401,6 +417,7 @@ func (n *Node) startInteractiveV4Checks(sessionID string) error {
 func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiator bool, ctx context.Context, cancel context.CancelFunc, stopCancel func() bool, runID uint64) {
 	defer n.workers.Done()
 	defer func() {
+		n.expireInteractiveV5ICE(sessionID, "session checks completed")
 		stopCancel()
 		cancel()
 		n.interactiveMu.Lock()
@@ -428,7 +445,24 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		return
 	}
 	remoteInvite := !initiator
-	lastErr := n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+	var lastErr error
+	if n.hasInteractiveV5(sessionID) {
+		lastErr = n.runInteractiveV5ICE(ctx, sessionID, target)
+		if n.Connected(target) {
+			if initiator {
+				if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
+					n.finishInteractiveV4(sessionID, "proof failed", proofErr)
+				}
+			} else {
+				n.waitInteractiveV4Responder(ctx, sessionID, target)
+				n.finishInteractiveV4Wait(sessionID, initiator, ctx)
+			}
+			return
+		}
+	}
+	if ctx.Err() == nil && !n.Connected(target) {
+		lastErr = n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+	}
 	if n.Connected(target) {
 		if initiator {
 			if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {

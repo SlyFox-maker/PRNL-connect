@@ -177,6 +177,8 @@ Commands:
   wait peer-connected <peer-id>
   invite create|accept|confirm|connect|update
   invite v4             create a real unpinned Interactive Invite v4
+  invite v5             create a real unpinned ICE-assisted Interactive Invite v5
+  invite v5             create a real unpinned ICE-assisted Interactive Invite v5
   connect <URL>         detect Invite or Accept; repeat with --confirm-peer after reviewing the full ID
   invite create v3 [expected-peer-id]
   invite import v3 --input FILE|-
@@ -194,10 +196,11 @@ Commands:
 Node commands use the named profile through local IPC. Daemon start restores an existing profile.
 Invitation input must contain one complete value on one line. Use --output FILE
 to create a token file without replacing an existing file, or --output - for
-explicit raw output. Interactive Invite v3 and v4 JSON responses redact token
-values unless an output destination is selected. For v4, a connect request
+explicit raw output. Interactive Invite v3, v4, and v5 JSON responses redact token
+values unless an output destination is selected. For v4/v5, a connect request
 without --confirm-peer returns the full signed participant ID and performs no
-acceptance or dial; repeat the same connect command with that exact ID. Legacy v3
+acceptance or dial; repeat the same connect command with that exact ID. ICE in v5
+does not replace libp2p authentication or Invite proof. Legacy v3
 responder identities retain their existing explicit confirmation flow.
 Chat is one-to-one, in-memory for the current Core process, and Delivered means a
 remote Chat Protocol acknowledgement. Use chat history only when message contents

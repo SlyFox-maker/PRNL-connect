@@ -34,7 +34,7 @@ if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 from lab.models import LAB_STATIC_QUIC_FORWARD_PORT
 
-MAX_INVITE_BYTES = 32 * 1024
+MAX_INVITE_BYTES = 64 * 1024
 MAX_WAN_ATTEMPTS = 3
 MAX_WAN_V3_ATTEMPTS = 2
 WAN_V3_QUIC_PORT = 49172
@@ -498,12 +498,30 @@ def application_version(executable: Path) -> str:
     return "unknown"
 
 
+def _decode_session_uri_payload(token: str) -> dict[str, Any]:
+    payload = token.rsplit("/", 1)[-1]
+    padding = "=" * ((4 - len(payload) % 4) % 4)
+    value = json.loads(base64.urlsafe_b64decode(payload + padding))
+    if not isinstance(value, dict):
+        raise HarnessError("signed invitation payload is not an object", "invite_payload_invalid")
+    return value
+
+
 def token_candidate_summary(path: Path) -> dict[str, Any]:
     """Decode Invite candidates/coordinator count without returning addresses or Peer IDs."""
     token = path.read_bytes().rstrip(b"\n").decode("ascii")
-    payload = token.rsplit("/", 1)[-1]
-    padding = "=" * ((4 - len(payload) % 4) % 4)
-    document = json.loads(base64.urlsafe_b64decode(payload + padding))
+    document = _decode_session_uri_payload(token)
+    ice_candidate_count = 0
+    if document.get("type") in {"invite-v5", "accept-v5"}:
+        outer = document
+        wrapped_key = "core_invite_uri" if outer.get("type") == "invite-v5" else "core_accept_uri"
+        wrapped = outer.get(wrapped_key)
+        if not isinstance(wrapped, str):
+            raise HarnessError("v5 message omitted its signed core envelope", "invite_payload_invalid")
+        document = _decode_session_uri_payload(wrapped)
+        ice = outer.get("ice", {})
+        candidates = ice.get("candidates", []) if isinstance(ice, dict) else []
+        ice_candidate_count = min(16, len(candidates)) if isinstance(candidates, list) else 0
     state = field(document, "state", {})
     candidates = field(state, "candidates", []) or []
     coordinators = field(document, "coordinators", []) or []
@@ -513,6 +531,7 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
             value = str(field(candidate, name, "unknown"))
             counts[group][value] = counts[group].get(value, 0) + 1
     return {"candidate_count": len(candidates), "coordinator_count": len(coordinators),
+            "ice_candidate_count": ice_candidate_count,
             "candidate_sources": counts["source"],
             "candidate_transports": counts["transport"], "candidate_families": counts["family"]}
 
@@ -780,8 +799,8 @@ class ResearchHarness:
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", external_mode]
             if wss_relay:
-                if profile != "v4-relay-coordinator" or self.tcp_only:
-                    raise HarnessError("WSS is limited to the isolated v4 coordinator profile",
+                if not profile.endswith("-relay-coordinator") or self.tcp_only:
+                    raise HarnessError("WSS is limited to the isolated unpinned coordinator profile",
                                        "invalid_wss_relay_profile")
                 listen = ["/ip4/0.0.0.0/tcp/443/wss"]
         elif mode == "gateway":
@@ -1783,33 +1802,38 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
             raise HarnessError("one or more v3 harness-owned Core processes did not stop cleanly", "cleanup_failed")
 
 
-def v4_session(h: ResearchHarness, profile: str, session_id: str) -> dict[str, Any]:
+def v4_session(h: ResearchHarness, profile: str, session_id: str, protocol_version: int = 4) -> dict[str, Any]:
     response = h.cli(profile, ["session", "status"], timeout=8)
     for item in field(response, "data", []) or []:
-        if field(item, "protocol_version", 0) == 4 and field(item, "id", "") == session_id:
+        if field(item, "protocol_version", 0) == protocol_version and field(item, "id", "") == session_id:
             return item
-    raise HarnessError("Interactive Invite v4 session is absent from structured IPC status", "v4_session_missing")
+    raise HarnessError(f"Interactive Invite v{protocol_version} session is absent from structured IPC status",
+                       f"v{protocol_version}_session_missing")
 
 
 def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                          session_profile: str, session_id: str, expected_peer: str,
-                         timeout: float = 45.0) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+                         timeout: float = 45.0, protocol_version: int = 4) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     deadline = time.monotonic() + timeout
     terminal_failures = {"unreachable", "proof failed", "connectivity budget exhausted", "cancelled", "expired"}
     while time.monotonic() < deadline:
         sa = field(h.cli(a, ["status"], timeout=4), "data", {})
         sb = field(h.cli(b, ["status"], timeout=4), "data", {})
-        session = v4_session(h, session_profile, session_id)
+        session = v4_session(h, session_profile, session_id, protocol_version)
         state = str(field(session, "state", "unknown"))
         if state in terminal_failures:
             core_session = session
             last_error = str(field(core_session, "last_error", ""))
-            raise HarnessError("Interactive Invite v4 ended before authenticated target proof",
-                               "v4_session_failed", {
+            raise HarnessError(f"Interactive Invite v{protocol_version} ended before authenticated target proof",
+                               f"v{protocol_version}_session_failed", {
                                    "session_state": state[:40],
                                    "candidate_count": max(0, min(32, int(field(core_session, "candidate_count", 0) or 0))),
                                    "attempts": max(0, min(32, int(field(core_session, "attempts", 0) or 0))),
                                    "failure_stage": str(field(core_session, "failure_stage", "unknown"))[:40],
+                                   "ice_status": str(field(core_session, "ice_status", "not_reported"))[:64],
+                                   "ice_candidate_count": max(0, min(16, int(field(core_session, "ice_candidate_count", 0) or 0))),
+                                   "ice_nominated": bool(field(core_session, "ice_nominated", False)),
+                                   "ice_quic_path_matched": bool(field(core_session, "ice_quic_path_matched", False)),
                                    "last_error": safe_error("unknown", last_error) if last_error else None,
                                })
         if (state == "session authenticated" and field(session, "peer_id", "") == expected_peer
@@ -1824,6 +1848,10 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
         "candidate_count": max(0, min(32, int(field(session, "candidate_count", 0) or 0))),
         "attempts": max(0, min(32, int(field(session, "attempts", 0) or 0))),
         "failure_stage": str(field(session, "failure_stage", "unknown"))[:40],
+        "ice_status": str(field(session, "ice_status", "not_reported"))[:64],
+        "ice_candidate_count": max(0, min(16, int(field(session, "ice_candidate_count", 0) or 0))),
+        "ice_nominated": bool(field(session, "ice_nominated", False)),
+        "ice_quic_path_matched": bool(field(session, "ice_quic_path_matched", False)),
         "transport_authenticated": bool(field(session, "transport", "")),
         "target_connected_a": is_connected(sa, bid),
         "target_connected_b": is_connected(sb, aid),
@@ -1831,8 +1859,8 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
         "target_paths_b": active_paths(sb, aid)[:4],
         "last_error": safe_error("unknown", last_error) if last_error else None,
     }
-    raise HarnessError("authenticated v4 target connection, Control, and proof did not complete within the bound",
-                       "v4_connectivity_timeout", diagnostic)
+    raise HarnessError(f"authenticated v{protocol_version} target connection, Control, and proof did not complete within the bound",
+                       f"v{protocol_version}_connectivity_timeout", diagnostic)
 
 
 def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: bool) -> bool:
@@ -1842,8 +1870,12 @@ def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: b
 def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
                 core_start_order: str = "a-first", coordinator_peer: str = "",
                 bootstrap_address: str = "", coordinator_direct_control: bool = False,
-                wss_relay: bool = False) -> dict[str, Any]:
-    """Run Invite v4 over two isolated Cores, optionally with a third coordinator/Relay Core."""
+                wss_relay: bool = False, protocol: str = "v4") -> dict[str, Any]:
+    """Run unpinned Interactive Invite v4 or v5 through isolated Core CLI/IPC."""
+    if protocol not in {"v4", "v5"}:
+        raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
+    stage = protocol
+    protocol_version = int(protocol[1:])
     if direction not in {"a-to-b", "b-to-a"}:
         raise HarnessError("v4 direction is outside the allowlist", "invalid_connection_direction")
     if core_start_order not in {"a-first", "b-first"}:
@@ -1858,7 +1890,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
     relay_reservations_required = _v4_relay_reservations_required(
         relay_fixture, coordinator_direct_control)
     suffix = direction
-    profile_prefix = f"v4-relay-{suffix}" if relay_fixture else f"v4-{suffix}"
+    profile_prefix = f"{stage}-relay-{suffix}" if relay_fixture else f"{stage}-{suffix}"
     a, b = f"{profile_prefix}-a", f"{profile_prefix}-b"
     started = time.monotonic()
     try:
@@ -1866,7 +1898,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         previous_b = profile_state_summary(h.config_root, b)
         if any(state["profile_directory_present"] or state["identity_file_present"]
                or state["registry_file_valid"] for state in (previous_a, previous_b)):
-            raise HarnessError("v4 cold Genesis requires fresh temporary profiles", "cold_genesis_state_not_clean")
+            raise HarnessError(f"{stage} cold Genesis requires fresh temporary profiles", "cold_genesis_state_not_clean")
         initiator, responder = (a, b) if direction == "a-to-b" else (b, a)
         start_order = (a, b) if core_start_order == "a-first" else (b, a)
         bootstrap_options = ["-bootstrap-peer", bootstrap_address] if relay_fixture else []
@@ -1888,7 +1920,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary v4 profiles did not create independent identities", "identity_check_failed")
         invite_creator_id, responder_id = (aid, bid) if direction == "a-to-b" else (bid, aid)
-        h.emit(f"{scenario}.v4.readiness", "PASS", started,
+        h.emit(f"{scenario}.{stage}.readiness", "PASS", started,
                profile_count=3 if relay_fixture else 2,
                max_parallel_cores=3 if relay_fixture else 2,
                temporary_profiles=True, cold_genesis=True,
@@ -1921,7 +1953,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 if not is_connected(snapshot, coordinator_peer):
                     raise HarnessError("participant lost its coordinator connection before Invite",
                                        "coordinator_connection_missing")
-            h.emit(f"{scenario}.v4.coordinator-links", "PASS", started,
+        h.emit(f"{scenario}.{stage}.coordinator-links", "PASS", started,
                    authenticated_participant_links=2, v2_opt_in_capability_verified=True,
                    relay_reservations_required=relay_reservations_required,
                    relay_reservations_verified=(True if relay_reservations_required else None),
@@ -1934,55 +1966,57 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         if h.core_mode == "lab":
             for profile in (a, b):
                 if h.lab_observer(profile) is not None:
-                    observe_lab_stun(h, profile, started, f"{scenario}.v4.local_stun.{profile[-1]}")
+                    observe_lab_stun(h, profile, started, f"{scenario}.{stage}.local_stun.{profile[-1]}")
 
-        invite_path = h.config_root / f"{suffix}.v4-invite"
-        accept_path = h.config_root / f"{suffix}.v4-accept"
-        created = h.cli(initiator, ["invite", "v4", "--output", str(invite_path)], timeout=20)
-        invite_meta = validate_token_file(invite_path, "prnlconnect://session/v4/invite/")
+        invite_path = h.config_root / f"{suffix}.{stage}-invite"
+        accept_path = h.config_root / f"{suffix}.{stage}-accept"
+        created = h.cli(initiator, ["invite", protocol, "--output", str(invite_path)], timeout=30)
+        invite_meta = validate_token_file(invite_path, f"prnlconnect://session/{protocol}/invite/")
         invite_candidates = token_candidate_summary(invite_path)
         invite_session = field(field(created, "data", {}), "session", {}) or {}
         session_id = str(field(invite_session, "id", ""))
         if not session_id or field(invite_session, "peer_id", ""):
-            raise HarnessError("v4 Invite did not create an unpinned local session", "v4_invite_contract_invalid")
+            raise HarnessError(f"{stage} Invite did not create an unpinned local session", f"{stage}_invite_contract_invalid")
         if relay_fixture and invite_candidates["coordinator_count"] < 1:
             raise HarnessError("v4 Invite omitted the explicitly opted-in connected coordinator",
                                "v4_coordinator_entry_missing")
         invite_uri = invite_path.read_text(encoding="ascii").rstrip("\n")
-        h.emit(f"{scenario}.v4.invite", "PASS", started, invite_bytes=invite_meta["bytes"],
+        h.emit(f"{scenario}.{stage}.invite", "PASS", started, invite_bytes=invite_meta["bytes"],
                invite_sha256=invite_meta["sha256"], candidate_count=invite_candidates["candidate_count"],
                candidate_sources=invite_candidates["candidate_sources"],
                candidate_transports=invite_candidates["candidate_transports"],
                candidate_families=invite_candidates["candidate_families"],
+               ice_candidate_count=invite_candidates["ice_candidate_count"],
                coordinator_count=invite_candidates["coordinator_count"],
                recipient_preselected=False, invite_values_and_peer_ids_redacted=True)
 
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
                                     "--output", str(accept_path)], timeout=30)
-        accept_meta = validate_token_file(accept_path, "prnlconnect://session/v4/accept/")
+        accept_meta = validate_token_file(accept_path, f"prnlconnect://session/{protocol}/accept/")
         accept_candidates = token_candidate_summary(accept_path)
         responder_session = field(field(accepted, "data", {}), "session", {}) or {}
         if (field(responder_session, "id", "") != session_id
                 or field(responder_session, "peer_id", "") != invite_creator_id):
-            raise HarnessError("v4 Accept did not preserve the confirmed identity and Invite session",
-                               "v4_accept_binding_invalid")
+            raise HarnessError(f"{stage} Accept did not preserve the confirmed identity and Invite session",
+                               f"{stage}_accept_binding_invalid")
         accept_uri = accept_path.read_text(encoding="ascii").rstrip("\n")
-        h.emit(f"{scenario}.v4.accept", "PASS", started, accept_bytes=accept_meta["bytes"],
+        h.emit(f"{scenario}.{stage}.accept", "PASS", started, accept_bytes=accept_meta["bytes"],
                accept_sha256=accept_meta["sha256"], explicit_identity_confirmation=True,
                candidate_count=accept_candidates["candidate_count"],
                candidate_sources=accept_candidates["candidate_sources"],
                candidate_transports=accept_candidates["candidate_transports"],
                candidate_families=accept_candidates["candidate_families"],
+               ice_candidate_count=accept_candidates["ice_candidate_count"],
                accept_values_and_peer_ids_redacted=True)
 
         connectivity_started = time.monotonic()
         connected = h.cli(initiator, ["connect", accept_uri, "--confirm-peer", responder_id], timeout=30)
         initial = field(field(connected, "data", {}), "session", {}) or {}
         if field(initial, "id", "") != session_id:
-            raise HarnessError("v4 connect did not remain bound to the local Invite", "v4_session_mismatch")
+            raise HarnessError(f"{stage} connect did not remain bound to the local Invite", f"{stage}_session_mismatch")
         try:
             sa, sb, session = wait_v4_connectivity(h, a, b, aid, bid, initiator, session_id,
-                                                   responder_id, timeout)
+                                                   responder_id, timeout, protocol_version)
         except HarnessError as exc:
             if relay_fixture:
                 diagnostic = dict(exc.diagnostic or {})
@@ -2031,20 +2065,20 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                            if relay_reservations_required else None)
         valid_paths = {"direct", "relayed", "direct + relayed"}
         if path_a["connection_type"].casefold() not in valid_paths or path_b["connection_type"].casefold() not in valid_paths:
-            raise HarnessError("v4 did not expose an authenticated Direct or Relay target path", "v4_path_not_confirmed")
+            raise HarnessError(f"{stage} did not expose an authenticated Direct or Relay target path", f"{stage}_path_not_confirmed")
         if wss_relay and (path_a["connection_type"].casefold() != "relayed"
                           or path_b["connection_type"].casefold() != "relayed"
                           or direct_tcp_a or direct_tcp_b or not relay_target_path_preserved):
-            raise HarnessError("v4 target path was not exclusively authenticated through the WSS-backed Relay",
+            raise HarnessError(f"{stage} target path was not exclusively authenticated through the WSS-backed Relay",
                                "wss_relay_target_path_unconfirmed")
         if not relay_reservations_required and (path_a["connection_type"].casefold() != "direct"
                                                 or path_b["connection_type"].casefold() != "direct"):
-            raise HarnessError("v4 direct-path control did not establish an authenticated Direct path",
-                               "v4_path_not_direct")
+            raise HarnessError(f"{stage} direct-path control did not establish an authenticated Direct path",
+                               f"{stage}_path_not_direct")
         ping_a = h.cli(a, ["ping", bid], timeout=15)
         ping_b = h.cli(b, ["ping", aid], timeout=15)
-        chat_a = run_chat_check(h, a, b, aid, bid, f"{scenario}-v4-chat-ab")
-        chat_b = run_chat_check(h, b, a, bid, aid, f"{scenario}-v4-chat-ba")
+        chat_a = run_chat_check(h, a, b, aid, bid, f"{scenario}-{stage}-chat-ab")
+        chat_b = run_chat_check(h, b, a, bid, aid, f"{scenario}-{stage}-chat-ba")
         coordinator_grant_flow = "NOT_APPLICABLE"
         if relay_fixture:
             inviter_events, responder_events = event_kinds(h, initiator), event_kinds(h, responder)
@@ -2055,15 +2089,16 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                                       "INCONCLUSIVE")
             grant_status = "PASS" if coordinator_grant_flow == "PASS" else (
                 "NOT_RUN" if coordinator_grant_flow == "NOT_TRIGGERED" else "INCONCLUSIVE")
-            h.emit(f"{scenario}.v4.coordinator-grant", grant_status, started,
+            h.emit(f"{scenario}.{stage}.coordinator-grant", grant_status, started,
                    inviter_authorization_accepted=grant_authorized,
                    responder_grant_received=grant_received,
                    event_values_and_peer_ids_redacted=True)
         elapsed = max(0, round((time.monotonic() - connectivity_started) * 1000))
-        h.emit(f"{scenario}.v4.authentication", "PASS", started,
+        responder_proof_session = v4_session(h, responder, session_id, protocol_version)
+        h.emit(f"{scenario}.{stage}.authentication", "PASS", started,
                authenticated_expected_peer=True, transport_authenticated=True, proof_complete=True,
                session_proof="PASS", initiator_session_state=str(field(session, "state", "unknown")),
-               responder_proof_response_state=str(field(v4_session(h, responder, session_id), "state", "unknown")),
+               responder_proof_response_state=str(field(responder_proof_session, "state", "unknown")),
                path_a=path_a, path_b=path_b, actual_connection_dialer=actual_dialer,
                all_authenticated_paths_a=paths_a, all_authenticated_paths_b=paths_b,
                direct_tcp_path_a=direct_tcp_a, direct_tcp_path_b=direct_tcp_b,
@@ -2088,8 +2123,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                coordinator_paths_b=coordinator_paths_by_profile.get(b, []),
                relay_reservations_before=relay_before,
                relay_preserved_after_connect=relay_preserved if relay_fixture else None,
+               ice_status=str(field(session, "ice_status", "not reported")),
+               ice_nominated=bool(field(session, "ice_nominated", False)),
+               ice_quic_path_matched=bool(field(session, "ice_quic_path_matched", False)),
+               ice_candidate_count=max(0, min(16, int(field(session, "ice_candidate_count", 0) or 0))),
                raw_peer_ids_and_addresses_redacted=True)
-        h.emit(f"{scenario}.v4.chat", "PASS", started, bidirectional=True, acknowledged=True,
+        h.emit(f"{scenario}.{stage}.chat", "PASS", started, bidirectional=True, acknowledged=True,
                payload_bytes_each_direction=[chat_a["payload_bytes"], chat_b["payload_bytes"]],
                sha256_verified=True)
         return {"status": "PASS", "direction": direction, "transport_a": path_a["transport"],
@@ -2105,15 +2144,19 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
     finally:
         clean_a = h.stop_core(a)
         clean_b = h.stop_core(b)
-        h.emit(f"{scenario}.v4.cleanup.{direction}", "PASS" if clean_a and clean_b else "FAIL", started,
+        h.emit(f"{scenario}.{stage}.cleanup.{direction}", "PASS" if clean_a and clean_b else "FAIL", started,
                temporary_profiles_only=True, core_a_stopped=clean_a, core_b_stopped=clean_b)
         if not (clean_a and clean_b):
-            raise HarnessError("one or more v4 harness-owned Core processes did not stop cleanly", "cleanup_failed")
+            raise HarnessError(f"one or more {stage} harness-owned Core processes did not stop cleanly", "cleanup_failed")
 
 
 def local_v4_suite(args: argparse.Namespace) -> int:
+    protocol = getattr(args, "invite_protocol", "v4")
+    if protocol not in {"v4", "v5"}:
+        raise HarnessError("local interactive suite is outside the allowlist", "invalid_invite_protocol")
+    stage = protocol
     owned_root = not args.work_dir
-    run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp("prnl-v4-")
+    run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp(f"prnl-{stage}-")
     run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_root = run_root / "config"
     binary = Path(args.binary).resolve()
@@ -2126,13 +2169,13 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
            config_isolated=True, max_parallel_cores=3 if args.three_core_relay else 2,
-           invite_protocol="v4-unpinned",
+           invite_protocol=f"{stage}-unpinned",
            resources=local_resource_summary(binary.parent))
     outcomes: list[dict[str, Any]] = []
     failed = False
     directions = (args.direction,) if args.direction else ("a-to-b", "b-to-a")
     wss_relay = bool(getattr(args, "wss_relay", False))
-    coordinator = "v4-relay-coordinator"
+    coordinator = f"{stage}-relay-coordinator"
     coordinator_started = False
     coordinator_peer = ""
     bootstrap_address = ""
@@ -2146,7 +2189,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                    "lab_mode_required")
             previous = profile_state_summary(config_root, coordinator)
             if previous["profile_directory_present"] or previous["identity_file_present"] or previous["registry_file_valid"]:
-                raise HarnessError("v4 coordinator fixture requires fresh temporary profile state",
+                raise HarnessError(f"{stage} coordinator fixture requires fresh temporary profile state",
                                    "cold_genesis_state_not_clean")
             h.start_core(coordinator, mode="lab", trace_profile="coordinator", trace_role="coordinator",
                          extra_options=["-bootstrap", "-relay-mode", "enabled", "-coordination-service"],
@@ -2155,7 +2198,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             coordinator_snapshot = h.wait_ready(coordinator)
             coordinator_peer = peer_id(coordinator_snapshot)
             if not coordinator_peer:
-                raise HarnessError("temporary v4 coordinator did not expose its local Peer ID",
+                raise HarnessError(f"temporary {stage} coordinator did not expose its local Peer ID",
                                    "coordinator_identity_missing")
             external_mode = "manual" if h.lab_observer(coordinator) is not None else "disabled"
             verify_startup_config(coordinator_snapshot, external_mode, relay_mode="enabled",
@@ -2163,40 +2206,40 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                   required_transports=("wss",) if wss_relay else ("tcp", "quic"))
             bootstrap_address = (bootstrap_wss_address(coordinator_snapshot, coordinator_peer)
                                  if wss_relay else bootstrap_tcp_address(coordinator_snapshot, coordinator_peer))
-            h.emit("coordinator.v4.readiness", "PASS", started, explicit_coordination_opt_in=True,
+            h.emit(f"coordinator.{stage}.readiness", "PASS", started, explicit_coordination_opt_in=True,
                    relay_service_enabled=True, bootstrap_role_declared=True, isolated_public_ix=True,
                    listener_transport="WSS_ONLY" if wss_relay else "TCP_AND_QUIC",
                    participant_entry_transport="WSS" if wss_relay else "TCP",
                    peer_id_and_address_redacted=True)
         for direction in directions:
             try:
-                outcomes.append(run_v4_pair(h, "v4", direction, args.connect_timeout,
+                outcomes.append(run_v4_pair(h, stage, direction, args.connect_timeout,
                                             core_start_order=args.core_start_order,
                                             coordinator_peer=coordinator_peer,
                                             bootstrap_address=bootstrap_address,
                                             coordinator_direct_control=args.coordinator_direct_control,
-                                            wss_relay=wss_relay))
+                                            wss_relay=wss_relay, protocol=protocol))
             except HarnessError as exc:
                 failed = True
                 status = ("TIMEOUT" if "timeout" in exc.code else
-                          "FAIL" if exc.code in {"v4_session_failed", "v4_path_not_direct",
+                          "FAIL" if exc.code in {f"{stage}_session_failed", f"{stage}_path_not_direct",
                                                  "cleanup_failed", "cli_output_file_rejected"} else
                           "INCONCLUSIVE")
-                h.emit(f"v4.{direction}.connectivity", status, started,
+                h.emit(f"{stage}.{direction}.connectivity", status, started,
                        reason_code=exc.code, failure_facts=exc.diagnostic or safe_error(exc.code, str(exc)),
                        application_status="SKIPPED")
                 outcomes.append({"status": status, "direction": direction, "reason_code": exc.code})
     except Exception as exc:
         failed = True
         frames = traceback.extract_tb(exc.__traceback__)[-3:]
-        h.emit("local-v4.failure", "FAIL", started, error_type=type(exc).__name__,
+        h.emit(f"local-{stage}.failure", "FAIL", started, error_type=type(exc).__name__,
                exception_site=[{"file": Path(frame.filename).name, "function": frame.name,
                                 "line": frame.lineno} for frame in frames],
                error=safe_error("harness_internal_error", str(exc)))
     finally:
         if coordinator_started:
             clean = h.stop_core(coordinator)
-            h.emit("coordinator.v4.cleanup", "PASS" if clean else "FAIL", started,
+            h.emit(f"coordinator.{stage}.cleanup", "PASS" if clean else "FAIL", started,
                    temporary_profile_only=True, core_stopped=clean)
             if not clean:
                 failed = True
@@ -2218,7 +2261,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     if not args.keep and owned_root and not live:
         shutil.rmtree(run_root, ignore_errors=True)
         removed = not run_root.exists()
-    h.emit("local-v4", final, started, protocol="unpinned-interactive-invite-v4",
+    h.emit(f"local-{stage}", final, started, protocol=f"unpinned-interactive-invite-{stage}",
            scenarios=outcomes, config_root_removed_after_run=removed,
            config_root_owned_by_caller=not owned_root, leftover_process_count=len(live),
            bounded_scenarios=len(outcomes), wss_relay_underlay=wss_relay)
@@ -4375,7 +4418,8 @@ def main() -> int:
     local_v3.add_argument("--run-id", help="caller-supplied sanitized run identifier for reproducible result grouping")
     local_v3.add_argument("--keep", action="store_true")
     local_v3.set_defaults(func=local_v3_suite)
-    local_v4 = subs.add_parser("local-v4", help="run bounded unpinned Interactive Invite v4 CLI/IPC scenarios")
+    local_v4 = subs.add_parser("local-v4", help="run bounded unpinned Interactive Invite v4/v5 CLI/IPC scenarios")
+    local_v4.add_argument("--invite-protocol", choices=("v4", "v5"), default="v4")
     local_v4.add_argument("--binary", required=True)
     local_v4.add_argument("--results", required=True)
     local_v4.add_argument("--work-dir")

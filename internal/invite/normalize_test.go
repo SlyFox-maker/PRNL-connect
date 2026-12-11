@@ -15,6 +15,7 @@ func TestNormalizeInvitationTextRemovesOnlyFormattingWhitespaceInEncodedParts(t 
 		{name: "interactive v1 invite", uri: "prnlconnect://session/v1/invite/eyJ2IjoxfQ"},
 		{name: "interactive v2 accept", uri: "prnlconnect://session/v2/accept/eyJ2IjoxfQ"},
 		{name: "interactive v3 update", uri: "prnlconnect://session/v3/candidate-update/eyJ2IjoxfQ"},
+		{name: "interactive v5 invite", uri: "prnlconnect://session/v5/invite/eyJ2IjoxfQ"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

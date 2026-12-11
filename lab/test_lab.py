@@ -34,6 +34,7 @@ from scripts.research_harness import (
     bootstrap_tcp_address,
     bootstrap_wss_address,
     v4_coordinator_grant_observation,
+    token_candidate_summary,
     verify_startup_config,
 )
 
@@ -587,6 +588,39 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertNotIn("--invite-pinning", command)
         self.assertNotIn("--three-core-relay", command)
 
+    def test_v5_harness_run_uses_existing_unpinned_runner(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                 "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
+                                 direction="a-to-b", invite_protocol="v5")
+        command = popen.call_args.args[0]
+        self.assertIn("local-v4", command)
+        self.assertEqual(command[command.index("--invite-protocol") + 1], "v5")
+        self.assertNotIn("--invite-pinning", command)
+
+    def test_v5_candidate_summary_is_redacted_and_unwraps_signed_v4_core(self):
+        core = {"state": {"candidates": [{"source": "stun", "transport": "quic-v1", "family": "ipv4"}]},
+                "coordinators": [{"peer_id": "private-peer-id"}]}
+        core_payload = base64.urlsafe_b64encode(json.dumps(core, separators=(",", ":")).encode()).decode().rstrip("=")
+        outer = {"type": "invite-v5", "core_invite_uri": f"prnlconnect://session/v4/invite/{core_payload}",
+                 "ice": {"candidates": ["candidate:1 1 udp 1 203.0.113.8 50000 typ srflx"]}}
+        payload = base64.urlsafe_b64encode(json.dumps(outer, separators=(",", ":")).encode()).decode().rstrip("=")
+        token = f"prnlconnect://session/v5/invite/{payload}"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invite.txt"
+            path.write_text(token + "\n", encoding="ascii")
+            summary = token_candidate_summary(path)
+        self.assertEqual(summary["candidate_count"], 1)
+        self.assertEqual(summary["coordinator_count"], 1)
+        self.assertEqual(summary["ice_candidate_count"], 1)
+        encoded = json.dumps(summary)
+        self.assertNotIn("203.0.113.8", encoded)
+        self.assertNotIn("private-peer-id", encoded)
+
     def test_v4_harness_run_can_enable_three_core_coordinator_fixture(self):
         process = mock.Mock()
         process.communicate.return_value = (b"", b"")
@@ -696,6 +730,22 @@ class ExperimentModelTests(unittest.TestCase):
                                            ("v4-b-to-a-b", "10.64.2.2")):
             self.assertEqual(value[profile]["listen_ip"], expected_endpoint)
 
+    def test_two_core_namespace_map_covers_both_v5_directions(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.holders = {name: SimpleNamespace(pid=index + 20)
+                       for index, name in enumerate(("peer-a", "peer-b", "coordinator"))}
+        lab.endpoint_ips = {"peer-a": "10.64.1.2", "peer-b": "10.64.2.2", "coordinator": "8.8.8.10"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22", "coordinator": "8.8.8.10"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "core-namespaces.json"
+            lab_cli._write_profile_seed_map(lab, Path(directory), invite_protocol="v5")
+            value = json.loads(path.read_text(encoding="ascii"))
+        for profile, expected_endpoint in (("v5-a-to-b-a", "10.64.1.2"),
+                                           ("v5-a-to-b-b", "10.64.2.2"),
+                                           ("v5-b-to-a-a", "10.64.1.2"),
+                                           ("v5-b-to-a-b", "10.64.2.2")):
+            self.assertEqual(value[profile]["listen_ip"], expected_endpoint)
+
     def test_three_core_v4_namespace_map_covers_both_directions_and_public_coordinator(self):
         lab = NamespaceLab.__new__(NamespaceLab)
         lab.holders = {name: SimpleNamespace(pid=index + 30)
@@ -749,6 +799,21 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["interactive_v4_scenarios"], 1)
         self.assertNotIn("interactive_v3_scenarios", result)
 
+    def test_summary_labels_unpinned_v5_and_ice_evidence(self):
+        records = [
+            {"stage": "a-to-b.v5.authentication", "status": "PASS", "proof_complete": True,
+             "connectivity_duration_ms": 27, "control_synced_both_directions": True,
+             "ping_both_directions": True, "ice_nominated": True, "ice_quic_path_matched": True,
+             "ice_candidate_count": 2, "path_a": {"connection_type": "Direct", "transport": "QUIC"}},
+            {"stage": "a-to-b.v5.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "cleanup.v5-a-to-b", "status": "PASS"},
+            {"stage": "local-v5", "status": "PASS", "config_root_removed_after_run": True},
+        ]
+        result = _summarize(records)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["interactive_v5_scenarios"], 1)
+        self.assertNotIn("interactive_v3_scenarios", result)
+
     def test_v4_summary_separates_coordinator_entry_from_grant_execution(self):
         records = [
             {"stage": "coordinator.v4.readiness", "status": "PASS"},
@@ -790,6 +855,8 @@ class ExperimentModelTests(unittest.TestCase):
             {"stage": "a-to-b.v4.accept", "status": "PASS"},
             {"stage": "a-to-b.connectivity", "status": "TIMEOUT", "reason_code": "v4_connectivity_timeout",
              "failure_facts": {"candidate_count": 2, "attempts": 5,
+                               "ice_status": "checking", "ice_candidate_count": 2,
+                               "ice_nominated": False, "ice_quic_path_matched": False,
                                "coordinator_grant_events": observation}},
             {"stage": "local-v4", "status": "TIMEOUT"},
         ]
@@ -797,6 +864,10 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["status"], "TIMEOUT")
         self.assertEqual(result["coordinator_enabled_scenario"], "PASS")
         self.assertEqual(result["coordinator_grant_flow"], "AUTHORIZED_AND_RECEIVED")
+        self.assertEqual(result["failure_facts"][0]["ice_status"], "checking")
+        self.assertEqual(result["failure_facts"][0]["ice_candidate_count"], 2)
+        self.assertFalse(result["failure_facts"][0]["ice_nominated"])
+        self.assertFalse(result["failure_facts"][0]["ice_quic_path_matched"])
 
         records[3]["failure_facts"]["coordinator_grant_events"] = {
             **observation,
