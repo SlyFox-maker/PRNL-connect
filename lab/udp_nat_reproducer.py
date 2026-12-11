@@ -297,24 +297,39 @@ def _wait_ready(processes: dict[str, subprocess.Popen[str]], ready_paths: dict[s
     raise LabError("ordinary UDP sockets did not reach readiness", "udp_worker_readiness_timeout")
 
 
-def _run_workers(network: NamespaceLab, directory: Path, pattern: dict[str, Any]) -> dict[str, Any]:
+def _run_workers(network: NamespaceLab, directory: Path, pattern: dict[str, Any], *,
+                 mapped_ports: dict[str, int] | None = None,
+                 delivery_check: bool = False) -> dict[str, Any]:
     release = directory / "release.json"
     ready_paths = {side: directory / f"ready-{side}.json" for side in ("a", "b")}
+    phase_ready_paths = {side: directory / f"phase-ready-{side}.json" for side in ("a", "b")}
+    phase_release = directory / "phase-release.json"
     processes: dict[str, subprocess.Popen[str]] = {}
     output = {}
     try:
         for side, endpoint, remote in (("a", "peer-a", "peer-b"), ("b", "peer-b", "peer-a")):
             holder = network.holders[endpoint]
+            target_port = (mapped_ports or {}).get(remote[-1], PORTS[remote[-1]])
             command = ["nsenter", f"--net=/proc/{holder.pid}/ns/net", "--", sys.executable, "-B",
                        str(_WORKER), "--side", side, "--local-ip", network.endpoint_ips[endpoint],
                        "--local-port", str(PORTS[side]), "--remote-ip", network.endpoint_public_ips[remote],
-                       "--remote-port", str(PORTS[remote[-1]]), "--offset-ms",
+                       "--remote-port", str(target_port), "--offset-ms",
                        str(pattern["offset_ms"][side]), "--send", "yes" if pattern["send"][side] else "no",
                        "--ready", str(ready_paths[side]), "--release", str(release)]
+            if delivery_check:
+                command.extend(("--delivery-check", "--phase-ready", str(phase_ready_paths[side]),
+                                "--phase-release", str(phase_release)))
             processes[side] = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         _wait_ready(processes, ready_paths)
         _write_release(release, time.monotonic_ns() + 250_000_000)
+        if delivery_check:
+            _wait_ready(processes, phase_ready_paths, timeout=2)
+            fd = os.open(phase_release, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, b'{}')
+            finally:
+                os.close(fd)
         for side, process in processes.items():
             stdout, _stderr = process.communicate(timeout=3)
             if process.returncode != 0 or len(stdout.encode("utf-8")) > 2048:
@@ -484,3 +499,182 @@ def _available_tracepoints() -> dict[str, Any]:
             continue
     return {"status": "UNAVAILABLE", "reason_code": "tracefs_events_not_readable",
             "events_enabled_or_changed": False}
+
+
+def run_stable_eim_reference(seed: int = 20261223) -> dict[str, Any]:
+    """Validate transparent EIM/APDF behavior with ordinary UDP, before Core tests."""
+    resources = resource_summary()
+    allowed, reason = resource_budget_allowed(resources)
+    if not allowed:
+        return {"status": "NOT_RUN", "reason_code": "resource_guard", "reason": reason,
+                "resources": resources, "external_network_access": False,
+                "host_network_namespace_modified": False}
+    root = Path(tempfile.mkdtemp(prefix="prnl-eim-reference-", dir="/var/tmp"))
+    os.chmod(root, 0o700)
+    cases: list[dict[str, Any]] = []
+    failure: dict[str, Any] | None = None
+    patterns = (
+        {"name": "simultaneous", "offset_ms": {"a": 0, "b": 0}, "send": {"a": True, "b": True}},
+        {"name": "a-first-200ms", "offset_ms": {"a": 0, "b": 200}, "send": {"a": True, "b": True}},
+        {"name": "b-first-200ms", "offset_ms": {"a": 200, "b": 0}, "send": {"a": True, "b": True}},
+        {"name": "no-previous-peer-inbound", "offset_ms": {"a": 200, "b": 0},
+         "send": {"a": False, "b": True}},
+    )
+    try:
+        for index, pattern in enumerate(patterns):
+            allowed, reason = resource_budget_allowed(resource_summary())
+            if not allowed:
+                failure = {"status": "NOT_RUN", "reason_code": "resource_guard", "reason": reason}
+                break
+            network: NamespaceLab | None = None
+            capture_started = False
+            try:
+                case_dir = root / f"case-{index}"
+                case_dir.mkdir(mode=0o700)
+                network = NamespaceLab(seed=seed)
+                network.build_topology("nat-nat")
+                network.add_public_device("coordinator", "8.8.8.10/24")
+                network._start_local_stun_observer("coordinator", "8.8.8.10", 3478)
+                status_paths: dict[str, Path] = {}
+                for side, endpoint, remote in (("a", "peer-a", "peer-b"), ("b", "peer-b", "peer-a")):
+                    status_paths[side] = network.start_stable_eim_reference(
+                        endpoint, {network.endpoint_public_ips[remote], "8.8.8.10"}, case_dir,
+                        seed=seed + index * 4 + (1 if side == "a" else 2))
+                network.start_packet_captures(root)
+                capture_started = True
+
+                # The same internal IP:port probes two distinct destination IPs.
+                mapping_observations: dict[str, list[dict[str, Any]]] = {"a": [], "b": []}
+                for side, endpoint, remote in (("a", "peer-a", "peer-b"), ("b", "peer-b", "peer-a")):
+                    for target in (remote, "coordinator"):
+                        observed = network.probe_endpoint_mapping(
+                            endpoint, target, seed=seed + index * 10 + len(mapping_observations[side]) + 1,
+                            source_port=PORTS[side], reference_status_path=status_paths[side])
+                        mapping_observations[side].append({
+                            "status": observed.get("status", "INCONCLUSIVE"),
+                            "mapped_endpoint_matches_expected": (
+                                observed.get("mapped_endpoint_matches_expected_lab_endpoint") is True),
+                            "port_matches_reference_socket": (
+                                observed.get("mapped_port_matches_reference") is True),
+                        })
+
+                mapped_ports: dict[str, int] = {}
+                for side, endpoint in (("a", "peer-a"), ("b", "peer-b")):
+                    status = network.stable_eim_reference_status(endpoint, status_paths[side])
+                    if status.get("status") != "RUNNING":
+                        reason_code = status.get("reason_code", "stable_eim_worker_unavailable")
+                        if not isinstance(reason_code, str) or not reason_code.replace("_", "").isalnum():
+                            reason_code = "stable_eim_worker_unavailable"
+                        raise LabError("EIM reference worker status was not live", reason_code[:64])
+                    entries = [item for item in status.get("mappings", [])
+                               if item.get("local_port") == PORTS[side]]
+                    if len(entries) != 1:
+                        raise LabError("EIM reference mapping was not independently observable",
+                                       "stable_eim_mapping_count_unverified")
+                    mapped_ports[side] = int(entries[0]["mapped_port"])
+                if mapped_ports["a"] == mapped_ports["b"]:
+                    raise LabError("separate allocators selected reciprocal peer tuple ports",
+                                   "stable_eim_reciprocal_tuple_collision")
+
+                workers = _run_workers(network, case_dir, pattern, mapped_ports=mapped_ports,
+                                       delivery_check=True)
+                time.sleep(0.3)
+                final = {side: network.stable_eim_reference_status(f"peer-{side}", status_paths[side])
+                         for side in ("a", "b")}
+                capture = network.stop_packet_captures(
+                    observed_candidate_ports=mapped_ports, peer_candidate_ports=mapped_ports)
+                capture_started = False
+                for pcap in root.glob("*.pcap"):
+                    pcap.unlink(missing_ok=True)
+
+                eim_valid = all(
+                    len(mapping_observations[side]) == 2
+                    and all(row["status"] == "PASS" and row["mapped_endpoint_matches_expected"]
+                            and row["port_matches_reference_socket"] for row in mapping_observations[side])
+                    for side in ("a", "b"))
+                phase2_delivery = all(row.get("inbound_phase2") is True for row in workers.values())
+                filtered = sum(int(final[side].get("inbound_filtered", 0) or 0) for side in ("a", "b")) > 0
+                no_dnat = all(
+                    "dnat to" not in network._ns(network.nat_routers[f"peer-{side}"][-1],
+                                                 ["nft", "list", "table", "ip", "prnl_lab_nat"])
+                    for side in ("a", "b"))
+                filters = all(
+                    "policy drop" in network._ns(network.nat_routers[f"peer-{side}"][-1],
+                                                  ["nft", "list", "chain", "inet",
+                                                   "prnl_lab_filter", "forward"])
+                    and "ct state established,related accept" in network._ns(
+                        network.nat_routers[f"peer-{side}"][-1],
+                        ["nft", "list", "chain", "inet", "prnl_lab_filter", "forward"])
+                    for side in ("a", "b"))
+                negative_control = pattern["name"] == "no-previous-peer-inbound"
+                negative_control_drop = (negative_control
+                                         and not workers["a"].get("inbound_phase2")
+                                         and int(final["a"].get("inbound_filtered", 0) or 0) > 0)
+                # A simultaneous pair may authorize both exact tuples before
+                # either inbound packet is processed, so no APDF drop is
+                # expected in that cell. Delayed first packets and the explicit
+                # negative control provide the filtering evidence.
+                filter_evidence = (negative_control_drop if negative_control else
+                                   filtered if pattern["name"] != "simultaneous" else True)
+                success = (eim_valid and filter_evidence and no_dnat and filters
+                           and (negative_control or phase2_delivery))
+                compact = [{"side": item.get("side"), "interface": item.get("interface"),
+                            "status": item.get("status"),
+                            "peer_tuple_out": item.get("udp_peer_candidate_tuple_outbound_exact", 0),
+                            "peer_tuple_in": item.get("udp_peer_candidate_tuple_inbound_exact", 0)}
+                           for item in capture.get("captures", [])]
+                cases.append({
+                    "sequence": pattern["name"], "seed": seed + index,
+                    "status": "PASS" if success else "FAIL", "fresh_nat_state": True,
+                    "mapping_model": "EIM_VERIFIED_SAME_INTERNAL_TUPLE_TO_TWO_DESTINATION_IPS",
+                    "filtering_model": "APDF_VERIFIED_BY_EXACT_DESTINATION_STATE",
+                    "port_preservation": False, "forced_single_port_snat": False,
+                    "mapped_ports_equal_across_peers": False,
+                    "mapping_observations": mapping_observations,
+                    "phase1_delivery": {side: workers[side].get("inbound_phase1", False)
+                                        for side in ("a", "b")},
+                    "phase2_bidirectional_delivery": phase2_delivery,
+                    "unsolicited_peer_packet_filtered": filtered,
+                    "static_inbound_mapping": not no_dnat,
+                    "stateful_filter_policy_preserved": filters,
+                    "packet_capture": {"status": capture.get("status", "INCONCLUSIVE"),
+                                       "capture_count": capture.get("capture_count", 0),
+                                       "interfaces": compact, "raw_packets_retained": False},
+                    "worker_counters": {side: {key: final[side].get(key, 0) for key in
+                                                ("mapping_created", "outbound_packets", "inbound_allowed",
+                                                 "inbound_filtered", "malformed_packets", "resource_drops")}
+                                         for side in ("a", "b")},
+                    "external_network_access": False,
+                })
+            except (LabError, OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError) as exc:
+                failure = {"status": "INCONCLUSIVE",
+                           "reason_code": getattr(exc, "code", type(exc).__name__.casefold())}
+                break
+            finally:
+                if network is not None:
+                    if capture_started:
+                        try:
+                            network.stop_packet_captures()
+                        except (LabError, OSError):
+                            pass
+                    try:
+                        cleaned = network.cleanup()
+                    except BaseException:
+                        cleaned = False
+                    links_cleaned = _delete_outer_lab_links(network)
+                    if cases and cases[-1].get("sequence") == pattern["name"]:
+                        cases[-1]["namespace_cleanup"] = "PASS" if cleaned else "FAIL"
+                        cases[-1]["outer_link_cleanup"] = "PASS" if links_cleaned else "FAIL"
+                if 'case_dir' in locals():
+                    shutil.rmtree(case_dir, ignore_errors=True)
+        overall = ("PASS" if len(cases) == len(patterns) and failure is None
+                   and all(item.get("status") == "PASS" and item.get("namespace_cleanup") == "PASS"
+                           and item.get("outer_link_cleanup") == "PASS" for item in cases)
+                   else failure.get("status", "FAIL") if failure else "FAIL")
+        return {"status": overall, "scope": "TRANSPARENT_TEST_ONLY_IPV4_UDP_EIM_APDF",
+                "sequence_results": cases, "failure": failure,
+                "raw_addresses_or_payload_retained": False,
+                "external_network_access": False, "host_network_namespace_modified": False,
+                "resource_snapshot": resource_summary()}
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

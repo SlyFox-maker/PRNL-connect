@@ -359,11 +359,18 @@ def peer_evidence_summary(profile: dict[str, Any], target_peer: str) -> dict[str
 
 
 def verify_lab_binary(binary: Path) -> None:
-    expected = (Path(__file__).resolve().parents[1] / "lab" / "artifacts" / "pornaul-lab").resolve()
-    if binary.resolve() != expected or not binary.is_file() or not os.access(binary, os.X_OK):
+    artifact_dir = (Path(__file__).resolve().parents[1] / "lab" / "artifacts").resolve()
+    requested = Path(binary).expanduser()
+    if requested.is_symlink():
+        raise HarnessError("Core NAT experiments reject symlinked laboratory binaries", "lab_binary_required")
+    resolved = requested.resolve(strict=False)
+    if (resolved.parent != artifact_dir
+            or not (resolved.name == "pornaul-lab" or resolved.name.startswith("pornaul-lab-"))
+            or not resolved.is_file() or resolved.stat().st_uid != os.geteuid()
+            or not os.access(resolved, os.X_OK)):
         raise HarnessError("Core NAT experiments require lab/artifacts/pornaul-lab", "lab_binary_required")
     try:
-        completed = subprocess.run([str(binary), "--help"], stdin=subprocess.DEVNULL,
+        completed = subprocess.run([str(resolved), "--help"], stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    timeout=5, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -377,7 +384,8 @@ def validate_lab_operation(core_mode: str, binary_name: str, args: list[str],
     if core_mode != "lab":
         return
     if args[:1] == ["stun"] and args[1:2] == ["external"]:
-        if (args != ["stun", "external"] or binary_name != "pornaul-lab"
+        is_lab_binary = (binary_name == "pornaul-lab" or binary_name.startswith("pornaul-lab-"))
+        if (args != ["stun", "external"] or not is_lab_binary
                 or not profile or not profile.get("observer_ip")):
             raise HarnessError("External STUN is blocked unless the isolated local observer is configured",
                                "lab_operation_blocked")

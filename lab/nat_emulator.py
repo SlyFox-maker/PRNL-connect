@@ -48,7 +48,7 @@ class NATConfig:
             raise ValueError("invalid filtering model")
         if not 0.05 <= self.lifetime_seconds <= MAX_LIFETIME_SECONDS:
             raise ValueError("mapping lifetime must be 0.05..3600 seconds")
-        if self.allocation not in {"preserve", "sequential", "random"}:
+        if self.allocation not in {"preserve", "sequential", "seeded-sequential", "random"}:
             raise ValueError("invalid port allocation model")
         if not 1024 <= self.port_first <= self.port_last <= 65535:
             raise ValueError("invalid mapped port range")
@@ -62,6 +62,15 @@ class NATConfig:
             address = ipaddress.ip_address(value)
             if not address.is_loopback or address.version != 4:
                 raise ValueError("emulator addresses must be synthetic IPv4 loopback values")
+
+
+def stable_eim_apdf_reference_config(*, external_ip: str, ingress_port: int,
+                                     seed: int) -> NATConfig:
+    """Return the named, non-port-preserving RFC EIM/APDF lab reference profile."""
+    return NATConfig(mapping="endpoint-independent", filtering="address-port-dependent",
+                     lifetime_seconds=120.0, allocation="seeded-sequential", port_first=43000,
+                     port_last=43127, seed=seed, external_ip=external_ip,
+                     ingress_port=ingress_port)
 
 
 @dataclass
@@ -104,6 +113,8 @@ class UDPNATEmulator:
         self._ports: dict[int, MappingEntry] = {}
         self._stopping = threading.Event()
         self._next_port = config.port_first
+        if config.allocation == "seeded-sequential":
+            self._next_port += config.seed % (config.port_last - config.port_first + 1)
         self._rng = random.Random(config.seed)
         self.counters = {"outbound": 0, "inbound_allowed": 0, "inbound_filtered": 0,
                          "expired": 0, "hairpin_forwarded": 0, "hairpin_dropped": 0,
@@ -137,7 +148,7 @@ class UDPNATEmulator:
         candidates: list[int] = []
         if config.allocation == "preserve" and config.port_first <= preferred <= config.port_last:
             candidates.append(preferred)
-        if config.allocation == "sequential":
+        if config.allocation in {"sequential", "seeded-sequential"}:
             candidates.extend(config.port_first + ((self._next_port - config.port_first + i) % width)
                               for i in range(width))
         elif config.allocation == "random":
@@ -157,7 +168,7 @@ class UDPNATEmulator:
                 if sock is not None:
                     sock.close()
                 continue
-            if config.allocation == "sequential":
+            if config.allocation in {"sequential", "seeded-sequential"}:
                 self._next_port = config.port_first + ((port - config.port_first + 1) % width)
             return port, sock
         raise RuntimeError("mapped UDP port pool is exhausted")

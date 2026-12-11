@@ -41,7 +41,8 @@ def decode_binding_response(packet: bytes, transaction: bytes) -> tuple[str, int
 
 def probe(source_ip: str, target_ip: str, expected_mapped_ip: str, *,
           source_port: int = 3478, target_port: int = 3478,
-          seed: int = 1, timeout: float = 2.0) -> dict[str, Any]:
+          seed: int = 1, timeout: float = 2.0,
+          include_mapped_port: bool = False) -> dict[str, Any]:
     parent = os.environ.get("PRNL_LAB_PARENT_NETNS_INO", "")
     if not os.environ.get("PRNL_LAB_INNER") or not parent:
         raise RuntimeError("probe must run inside the task-owned network namespace")
@@ -84,7 +85,7 @@ def probe(source_ip: str, target_ip: str, expected_mapped_ip: str, *,
     mapped = decode_binding_response(packet, transaction)
     source_matches = response_source == (str(target), target_port)
     mapping_matches_expected = mapped is not None and mapped[0] == str(expected) and mapped[1] > 0
-    return {
+    result = {
         "status": "PASS" if source_matches and mapping_matches_expected else "FAIL",
         "response": "RECEIVED" if mapped else "INVALID",
         "provider_source_matches_target": source_matches,
@@ -93,6 +94,9 @@ def probe(source_ip: str, target_ip: str, expected_mapped_ip: str, *,
         "duration_ms": max(0, round((time.monotonic() - started) * 1000)),
         "external_network_access": False,
     }
+    if include_mapped_port:
+        result["mapped_port"] = mapped[1] if mapped is not None else 0
+    return result
 
 
 def main() -> int:
@@ -104,11 +108,14 @@ def main() -> int:
     parser.add_argument("--target-port", type=int, default=3478)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--include-mapped-port", action="store_true",
+                        help="test-only isolated caller may compare the tuple with its reference mapper")
     args = parser.parse_args()
     try:
         result = probe(args.source_ip, args.target_ip, args.expected_mapped_ip,
                        source_port=args.source_port, target_port=args.target_port,
-                       seed=args.seed, timeout=args.timeout)
+                       seed=args.seed, timeout=args.timeout,
+                       include_mapped_port=args.include_mapped_port)
     except (RuntimeError, ValueError, OSError) as exc:
         print(json.dumps({"status": "FAIL", "reason_code": type(exc).__name__.casefold(),
                           "external_network_access": False}, sort_keys=True, separators=(",", ":")))

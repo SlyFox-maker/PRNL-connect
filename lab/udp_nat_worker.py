@@ -27,6 +27,10 @@ def main() -> int:
     parser.add_argument("--remote-port", type=int, required=True)
     parser.add_argument("--offset-ms", type=int, choices=(0, 200), required=True)
     parser.add_argument("--send", choices=("yes", "no"), required=True)
+    parser.add_argument("--delivery-check", action="store_true",
+                        help="send a second permitted-path probe and report bounded peer deliveries")
+    parser.add_argument("--phase-ready", type=Path)
+    parser.add_argument("--phase-release", type=Path)
     parser.add_argument("--ready", type=Path, required=True)
     parser.add_argument("--release", type=Path, required=True)
     args = parser.parse_args()
@@ -59,16 +63,53 @@ def main() -> int:
         sent_at_ns = None
         sent_bytes = 0
         send_errno = None
+        inbound_phase1 = False
+        inbound_phase2 = False
         if args.send == "yes":
             try:
-                sent_bytes = sock.sendto(b"lab-udp-reproducer", (args.remote_ip, args.remote_port))
+                sent_bytes = sock.sendto(b"lab-udp-reproducer-phase1", (args.remote_ip, args.remote_port))
                 sent_at_ns = time.monotonic_ns()
             except OSError as exc:
                 send_errno = exc.errno
-        time.sleep(0.25)
+        if args.delivery_check:
+            sock.settimeout(0.25)
+            try:
+                packet, source = sock.recvfrom(256)
+                inbound_phase1 = packet == b"lab-udp-reproducer-phase1" and source == (
+                    args.remote_ip, args.remote_port)
+            except socket.timeout:
+                pass
+            if args.phase_ready is None or args.phase_release is None:
+                print(json.dumps({"side": args.side, "status": "FAIL",
+                                  "reason": "phase_barrier_missing"}, separators=(",", ":")))
+                return 2
+            _write_private(args.phase_ready, {"ready": True, "side": args.side})
+            phase_deadline = time.monotonic() + 5
+            while not args.phase_release.is_file():
+                if time.monotonic() >= phase_deadline:
+                    print(json.dumps({"side": args.side, "status": "FAIL",
+                                      "reason": "phase_release_timeout"}, separators=(",", ":")))
+                    return 2
+                time.sleep(0.002)
+            if args.send == "yes" and send_errno is None:
+                try:
+                    sock.sendto(b"lab-udp-reproducer-phase2", (args.remote_ip, args.remote_port))
+                except OSError as exc:
+                    send_errno = exc.errno
+            sock.settimeout(0.35)
+            try:
+                packet, source = sock.recvfrom(256)
+                inbound_phase2 = packet == b"lab-udp-reproducer-phase2" and source == (
+                    args.remote_ip, args.remote_port)
+            except socket.timeout:
+                pass
+        else:
+            time.sleep(0.25)
         print(json.dumps({"side": args.side, "status": "PASS" if send_errno is None else "FAIL",
                           "send_requested": args.send == "yes", "send_errno": send_errno,
-                          "bytes_sent": sent_bytes, "sent_at_ns": sent_at_ns}, separators=(",", ":")))
+                          "bytes_sent": sent_bytes, "sent_at_ns": sent_at_ns,
+                          "inbound_phase1": inbound_phase1, "inbound_phase2": inbound_phase2},
+                         separators=(",", ":")))
         return 0 if send_errno is None else 2
     finally:
         sock.close()

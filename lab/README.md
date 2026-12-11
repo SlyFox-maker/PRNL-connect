@@ -241,7 +241,22 @@ python3 -B -m lab.cli ice-engine-run \
 
 The stable fixture checks that each source socket's advertised observer port matches the peer-destination conntrack mapping. The mismatch fixture independently checks that those ports differ on both routers. Both are bounded Linux nftables/conntrack approximations, not full NAT conformance profiles. The default kernel NAPT case is also approximate. A passing nomination is an ICE path-check PASS only; do not call it Direct PRNL connectivity. A failed nominated pair under a verified mapping mismatch is not automatically a production defect. The NAT.6.2 report contains the tested matrix, standalone Pion comparison, and evidence limitations.
 
-For full Core Invite v4/v5 NAT↔NAT runs, the same `--mapping-profile stable-port-preserving` now installs an outbound-only UDP SNAT rule that accommodates dynamically selected Core listener ports. Use it only with `--topology nat-nat --capture-packets`; Relay, port mapping, static forwarding, and DCUtR remain off in this two-Core fixture. The backend independently checks that filtering stays stateful and no DNAT/inbound exception exists. The local STUN observation is compared with the dynamic shared QUIC listener, and conntrack correlates that candidate port with peer-destination flows. The full-Core profile is a verified mapping result only when both sides' candidate/flow correlation and both sides' LAN/WAN captures pass. Raw tuples and packet captures are discarded; the JSON result contains only counts and match booleans. This profile does not make Linux conntrack an exact router emulator. The first NAT.6.3 v4 run with the profile timed out and left candidate-to-peer-flow correlation inconclusive; the required v5 comparison series is still pending.
+### NAT.6.3 transparent stable EIM/APDF reference
+
+`stable-eim-apdf-reference` is separate from both `stable-port-preserving` and the Linux conntrack NAPT profiles. It uses a test-only transparent IPv4/UDP TUN worker with one external UDP socket per internal endpoint, a seeded non-port-preserving external port pool, EIM across destinations, and APDF exact-remote-tuple filtering. It adds no DNAT, static mapping, port-forward, inbound firewall exception, or Relay. Local fixed listener ports are only a test variable; they do not force the external mapping to preserve those ports. Do not describe this profile as a full RFC-conformance or physical-router model.
+
+The calibrated controller checks it with ordinary UDP before Core runs:
+
+```sh
+python3 -B -m lab.cli calibrate
+python3 -B -m lab.cli stable-eim-udp-check --seed 20261223
+```
+
+The validation covers simultaneous, A-first, B-first, and no-prior-peer-inbound sequences in fresh NAT state, captures both LAN/WAN sides, compares observer and peer mappings, and verifies exact APDF behavior. The NAT.6.3 run passed all four sequences. `ice-engine-run --mapping-profile stable-eim-apdf-reference` then passed with each controlling role; full `run --invite-protocol v5 --mapping-profile stable-eim-apdf-reference` passed fixed and dynamic local listeners in both Invite directions. The detailed results and seeds are in [`../docs/reports/nat-6-3-stable-eim-reference.md`](../docs/reports/nat-6-3-stable-eim-reference.md).
+
+The older forced-one-port Linux SNAT reproducer remains available through `udp-nat-repro`; it tests a distinct constrained conntrack collision case and is not an EIM control. Do not use either model's outcome as a classification of user NAT behavior.
+
+For full Core Invite v4/v5 NAT↔NAT runs, the older `--mapping-profile stable-port-preserving` installs outbound-only UDP SNAT rules accommodating dynamically selected Core listener ports. Use it only with `--topology nat-nat --capture-packets`; Relay, port mapping, static forwarding, and DCUtR remain off in this two-Core fixture. The backend independently checks that filtering stays stateful and no DNAT/inbound exception exists. The local STUN observation is compared with the dynamic shared QUIC listener, and conntrack correlates that candidate port with peer-destination flows. This remains an approximate Linux conntrack profile, not the EIM reference or an exact router emulator. The historical first v4 run timed out with one-sided candidate-flow evidence; later fixed/dynamic v5 results on the separate EIM/APDF reference are recorded in the NAT.6.3 closure report.
 
 Example bounded Core scenario:
 

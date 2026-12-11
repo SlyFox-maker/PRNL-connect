@@ -29,7 +29,8 @@ from lab.linux_backend import (
 )
 from lab.models import (APPROXIMATED, LAB_ICE_FIXED_QUIC_PORTS, SUPPORTED, TOPOLOGIES,
                         UNSUPPORTED, capability_matrix, experiment_id)
-from lab.udp_nat_reproducer import run as run_udp_nat_reproducer
+from lab.udp_nat_reproducer import (run as run_udp_nat_reproducer,
+                                    run_stable_eim_reference as run_stable_eim_udp_reference)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,6 +88,81 @@ def _install_prebound_ice_listener_mappings(network: NamespaceLab) -> dict[str, 
         network.install_ice_stable_socket_mapping(f"peer-{side}", LAB_ICE_FIXED_QUIC_PORTS[side])
     return {"status": "VERIFIED", "listener_ports": dict(LAB_ICE_FIXED_QUIC_PORTS),
             "egress_only": True, "inbound_exception": False}
+
+
+def _start_stable_eim_reference_workers(network: NamespaceLab, directory: Path,
+                                        seed: int) -> dict[str, Path]:
+    """Start the test-only EIM/APDF mapper for one peer IP per NAT side."""
+    paths: dict[str, Path] = {}
+    for index, side in enumerate(("a", "b")):
+        endpoint = f"peer-{side}"
+        remote = "peer-b" if side == "a" else "peer-a"
+        paths[side] = network.start_stable_eim_reference(
+            endpoint, {network.endpoint_public_ips[remote]}, directory,
+            seed=seed + index + 1)
+    return paths
+
+
+def _candidate_ports_from_records(records: list[dict[str, Any]]) -> dict[str, int]:
+    ports: dict[str, int] = {}
+    for record in records:
+        stage = str(record.get("stage", ""))
+        for side in ("a", "b"):
+            if stage.endswith(f".local_stun.{side}"):
+                port = record.get("mapped_udp_port")
+                if isinstance(port, int) and 1 <= port <= 65535:
+                    ports[side] = port
+    return ports
+
+
+def _stable_eim_reference_evidence(network: NamespaceLab, status_paths: dict[str, Path],
+                                   candidate_ports: dict[str, int],
+                                   packet_evidence: dict[str, Any]) -> dict[str, Any]:
+    """Compare gathered candidates with live mapper sockets using sanitized facts."""
+    by_side: dict[str, dict[str, Any]] = {}
+    capture_counts = {"a": {"peer_out_exact": 0, "peer_in_exact": 0},
+                      "b": {"peer_out_exact": 0, "peer_in_exact": 0}}
+    for capture in packet_evidence.get("captures", []):
+        side = str(capture.get("side", "")).casefold()
+        if side not in capture_counts or capture.get("interface") != "wan0":
+            continue
+        capture_counts[side]["peer_out_exact"] += int(
+            capture.get("udp_peer_candidate_tuple_outbound_exact", 0) or 0)
+        capture_counts[side]["peer_in_exact"] += int(
+            capture.get("udp_peer_candidate_tuple_inbound_exact", 0) or 0)
+    for side in ("a", "b"):
+        endpoint = f"peer-{side}"
+        status = network.stable_eim_reference_status(endpoint, status_paths[side])
+        entries = status.get("mappings", []) if isinstance(status.get("mappings"), list) else []
+        candidate_port = candidate_ports.get(side)
+        candidate_matches = (isinstance(candidate_port, int) and any(
+            isinstance(row, dict) and row.get("mapped_port") == candidate_port for row in entries))
+        by_side[side] = {
+            "worker_live": status.get("status") == "RUNNING",
+            "candidate_matches_reference_mapping": candidate_matches,
+            "active_mapping_count": int(status.get("active_mappings", 0) or 0),
+            "outbound_packets": int(status.get("outbound_packets", 0) or 0),
+            "inbound_allowed": int(status.get("inbound_allowed", 0) or 0),
+            "inbound_injected": int(status.get("inbound_injected", 0) or 0),
+            "inbound_filtered": int(status.get("inbound_filtered", 0) or 0),
+            **capture_counts[side],
+        }
+    passed = all(row["worker_live"] and row["candidate_matches_reference_mapping"]
+                 for row in by_side.values())
+    return {
+        "status": "PASS" if passed else "INCONCLUSIVE",
+        "mapping_model": "EIM",
+        "filtering_model": "APDF_EXACT_REMOTE_IP_AND_PORT",
+        "port_preservation": False,
+        "forced_single_port_snat": False,
+        "static_inbound_mapping": False,
+        "stateful_filtering_preserved": True,
+        "candidate_port_matches_live_mapping_by_side": {
+            side: bool(row["candidate_matches_reference_mapping"]) for side, row in by_side.items()},
+        "peer_tuple_capture_counts_by_side": capture_counts,
+        "reference_runtime_by_side": by_side,
+        "raw_addresses_or_candidate_ports_retained": False,
+    }
 
 
 def _coordinator_direct_control(topology: str, requested: bool = False) -> bool:
@@ -994,7 +1070,10 @@ def _isolated_run(args: argparse.Namespace) -> int:
         if args.invite_protocol in {"v4", "v5"}:
             experiment_conditions["invite_protocol"] = f"{args.invite_protocol}-unpinned"
         if args.mapping_profile != "kernel-napt-approx":
-            if args.fixed_listener_ports:
+            if args.mapping_profile == "stable-eim-apdf-reference":
+                mapping_label = ("stable-eim-apdf-fixed-local-listeners" if args.fixed_listener_ports
+                                 else "stable-eim-apdf-dynamic-local-listeners")
+            elif args.fixed_listener_ports:
                 mapping_label = "nat62-fixed-listener-preinstalled-snat"
             elif args.fixed_listener_ports_after_observation:
                 mapping_label = "nat62-fixed-listener-post-observation-snat"
@@ -1026,10 +1105,22 @@ def _isolated_run(args: argparse.Namespace) -> int:
         fixed_egress_baseline: dict[str, Any] = {"status": "NOT_RUN"}
         conntrack_evidence: dict[str, Any] = {"status": "NOT_RUN", "routers": []}
         packet_evidence: dict[str, Any] = {"status": "NOT_RUN", "captures": []}
+        stable_eim_status_paths: dict[str, Path] = {}
+        observed_candidate_ports: dict[str, int] = {}
         try:
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
             topology_result = network.build_topology(args.topology)
-            if args.mapping_profile == "stable-port-preserving":
+            if args.mapping_profile == "stable-eim-apdf-reference":
+                stable_eim_status_paths = _start_stable_eim_reference_workers(
+                    network, run_root, args.seed)
+                topology_result["mapping_profile"] = "stable-eim-apdf-reference"
+                topology_result["mapping_model"] = "EIM"
+                topology_result["filtering_model"] = "APDF"
+                topology_result["mapping_filtering_fidelity"] = "PACKET_VERIFIED_TRANSPARENT_USERSPACE_EIM_APDF"
+                topology_result["stable_eim_reference_workers"] = "READY"
+                topology_result["static_inbound_mapping"] = False
+                topology_result["forced_single_port_snat"] = False
+            elif args.mapping_profile == "stable-port-preserving":
                 topology_result["stable_mapping_configuration"] = (
                     network.install_ice_nat62_fixed_mapping() if args.fixed_listener_ports
                     else network.install_ice_stable_mapping())
@@ -1068,7 +1159,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if args.capture_packets:
                 topology_result["packet_capture"] = network.start_packet_captures(
                     run_root, service_address="8.8.8.10" if args.wss_relay else "")
-            if fixed_listener_ports:
+            if fixed_listener_ports and args.mapping_profile == "stable-port-preserving":
                 fixed_egress_baseline = network.snapshot_ice_nat62_egress_state()
             namespace_map = _write_profile_seed_map(network, run_root,
                                                     enable_stun=(_needs_local_stun_observer(args.topology)
@@ -1101,7 +1192,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   wss_relay=args.wss_relay,
                                                   require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
                                                                           and not args.fixed_listener_ports),
-                                                  require_preinstalled_stable_mapping=args.fixed_listener_ports,
+                                                  require_preinstalled_stable_mapping=(
+                                                      args.fixed_listener_ports
+                                                      and args.mapping_profile == "stable-port-preserving"),
                                                   v5_check_start_barrier=args.v5_check_start_barrier,
                                                   keep_artifacts=args.keep_artifacts)
             summary = _summarize(records)
@@ -1126,22 +1219,18 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 except (LabError, OSError):
                     topology_result["peer_direct_guard_runtime"] = {"status": "INCONCLUSIVE"}
             if network and args.capture_packets and topology_result:
-                observed_candidate_ports = {}
-                if args.mapping_profile == "stable-port-preserving":
-                    for record in records:
-                        stage = str(record.get("stage", ""))
-                        for side in ("a", "b"):
-                            if (stage.endswith(f".local_stun.{side}")
-                                    and isinstance(record.get("mapped_udp_port"), int)):
-                                observed_candidate_ports[side] = int(record["mapped_udp_port"])
+                if args.mapping_profile in {"stable-port-preserving", "stable-eim-apdf-reference"}:
+                    observed_candidate_ports = _candidate_ports_from_records(records)
                 conntrack_evidence = network.capture_conntrack_summaries(
                     observed_candidate_ports=(observed_candidate_ports
-                                              if args.mapping_profile == "stable-port-preserving" else None),
+                                              if args.mapping_profile in {"stable-port-preserving",
+                                                                          "stable-eim-apdf-reference"} else None),
                     peer_candidate_ports=(observed_candidate_ports
-                                          if args.mapping_profile == "stable-port-preserving" else None),
+                                          if args.mapping_profile in {"stable-port-preserving",
+                                                                      "stable-eim-apdf-reference"} else None),
                     peer_flow_evidence=args.mapping_profile == "stable-port-preserving")
                 topology_result["conntrack_evidence"] = conntrack_evidence
-                if args.fixed_listener_ports:
+                if args.fixed_listener_ports and args.mapping_profile == "stable-port-preserving":
                     topology_result["peer_candidate_forward_counters"] = (
                         network.snapshot_ice_nat62_peer_forward_counters())
                     topology_result["peer_candidate_postrouting_counters"] = (
@@ -1152,7 +1241,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 observed_candidate_ports=observed_candidate_ports,
                 peer_candidate_ports=observed_candidate_ports)
                                if network else {"status": "NOT_RUN", "captures": []})
-            if network and fixed_listener_ports:
+            if (network and fixed_listener_ports
+                    and args.mapping_profile == "stable-port-preserving"):
                 egress_final = network.snapshot_ice_nat62_egress_state()
                 topology_result["fixed_mapping_egress"] = _fixed_mapping_egress_summary(
                     fixed_egress_baseline, egress_final)
@@ -1177,6 +1267,13 @@ def _isolated_run(args: argparse.Namespace) -> int:
                         if summary.get("status") == "PASS":
                             summary["status"] = "INCONCLUSIVE"
                             summary["stable_mapping_evidence"] = "INCONCLUSIVE"
+                if network and args.mapping_profile == "stable-eim-apdf-reference":
+                    reference_evidence = _stable_eim_reference_evidence(
+                        network, stable_eim_status_paths, observed_candidate_ports, packet_evidence)
+                    topology_result["stable_eim_reference_evidence"] = reference_evidence
+                    if reference_evidence.get("status") != "PASS" and summary.get("status") == "PASS":
+                        summary["status"] = "INCONCLUSIVE"
+                        summary["stable_eim_reference_evidence"] = "INCONCLUSIVE"
                 if args.wss_relay:
                     topology_result["wss_relay_packet_evidence"] = _wss_relay_packet_evidence(topology_result)
             cleanup_pass = network.cleanup() if network else True
@@ -1230,9 +1327,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "task_owned_run_directory": str(run_root) if args.keep_artifacts else "REMOVED",
             "external_stun": ("DISABLED" if args.tcp_only else
                               "MANUAL_LOCAL_OBSERVER" if _needs_local_stun_observer(args.topology) else "DISABLED"),
-            "mapping_filtering_fidelity": ("KERNEL_NFT_CONNTRACK_APPROXIMATED"
-                                            if topology_result.get("router_count", 0)
-                                            else "NOT_APPLICABLE"),
+            "mapping_filtering_fidelity": (
+                "PACKET_VERIFIED_TRANSPARENT_USERSPACE_EIM_APDF"
+                if args.mapping_profile == "stable-eim-apdf-reference" else
+                "KERNEL_NFT_CONNTRACK_APPROXIMATED"
+                if topology_result.get("router_count", 0) else "NOT_APPLICABLE"),
             "gateway_probes": "DISABLED",
             "coordinator": "ENABLED" if args.coordinator_relay else "NONE",
             "relay": "ENABLED_ON_LOCAL_COORDINATOR" if args.coordinator_relay else "DISABLED",
@@ -1381,17 +1480,28 @@ def _isolated_calibrate() -> int:
         suite = unittest.defaultTestLoader.loadTestsFromName("lab.test_nat_emulator")
         output = io.StringIO()
         result = unittest.TextTestRunner(stream=output, verbosity=0).run(suite)
-        failed = [test.id().rsplit(".", 1)[-1] for test, _ in result.failures + result.errors]
+        failed_rows = result.failures + result.errors
+        failed = [test.id().rsplit(".", 1)[-1] for test, _ in failed_rows]
+        safe_failures = []
+        for test, error_text in failed_rows:
+            detail = error_text.splitlines()[-1] if error_text.splitlines() else "assertion_failed"
+            detail = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<ip>", detail)
+            detail = re.sub(r"\b\d{4,5}\b", "<port>", detail)[:180]
+            safe_failures.append({"test": test.id().rsplit(".", 1)[-1],
+                                  "reason": detail or "assertion_failed"})
         _print({
             "status": "PASS" if result.wasSuccessful() else "FAIL",
             "calibration": "real UDP datagrams via lab-only emulator",
             "mapping_models": ["endpoint-independent", "address-dependent", "address-port-dependent"],
             "filtering_models": ["endpoint-independent", "address-dependent", "address-port-dependent"],
-            "port_allocation": ["preserve", "sequential", "seeded-random"],
-            "mapping_lifetime": "VERIFIED" if result.wasSuccessful() else "FAIL",
-            "hairpinning": "VERIFIED" if result.wasSuccessful() else "FAIL",
+            "port_allocation": ["preserve", "sequential", "seeded-sequential", "seeded-random"],
+            "mapping_lifetime": ("FAIL" if "test_mapping_lifetime_expires_and_new_packet_gets_a_new_mapping" in failed
+                                 else "PASS"),
+            "hairpinning": ("FAIL" if "test_hairpin_enabled_and_disabled_are_packet_verified" in failed
+                            else "PASS"),
             "packet_vectors": result.testsRun,
             "failed_vectors": failed,
+            "failure_diagnostics": safe_failures,
             "maximum_mappings": 256,
             "transparent_system_nat": False,
             "production_runtime": False,
@@ -1561,12 +1671,25 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
     capture_result: dict[str, Any] = {"status": "NOT_RUN"}
     conntrack: dict[str, Any] = {"status": "NOT_RUN"}
     mapping_evidence: dict[str, Any] = {"status": "NOT_APPLICABLE"}
+    stable_eim_status_paths: dict[str, Path] = {}
     process_status = "PASS"
     cleanup_pass = True
     try:
         network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
         topology = network.build_topology(args.topology)
-        if args.mapping_profile == "destination-port-mismatch":
+        if args.mapping_profile == "stable-eim-apdf-reference":
+            if args.topology != "nat-nat":
+                raise LabError("stable EIM/APDF ICE control requires the validated NAT-NAT topology",
+                               "stable_eim_reference_unsupported")
+            stable_eim_status_paths = _start_stable_eim_reference_workers(
+                network, run_root, args.seed)
+            topology["mapping_profile"] = "stable-eim-apdf-reference"
+            topology["mapping_model"] = "EIM"
+            topology["filtering_model"] = "APDF"
+            topology["mapping_filtering_fidelity"] = "PACKET_VERIFIED_TRANSPARENT_USERSPACE_EIM_APDF"
+            topology["static_inbound_mapping"] = False
+            topology["forced_single_port_snat"] = False
+        elif args.mapping_profile == "destination-port-mismatch":
             mapping_evidence = network.install_ice_mapping_mismatch()
             topology["mapping_profile"] = "peer-destination-port-dependent"
             topology["mapping_filtering_fidelity"] = APPROXIMATED
@@ -1608,7 +1731,8 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                 "GOMAXPROCS": "1",
                 "GOMEMLIMIT": "384MiB",
             })
-            mapping_after_gather = args.dynamic_listeners or args.mapping_after_gather
+            mapping_after_gather = ((args.dynamic_listeners or args.mapping_after_gather)
+                                    and args.mapping_profile != "stable-eim-apdf-reference")
             if mapping_after_gather:
                 env["PRNL_LAB_ICE_RELEASE_BARRIER"] = "1"
             if args.pre_ice_stun:
@@ -1629,12 +1753,16 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
             processes[side] = process
 
         if args.dynamic_listeners or args.mapping_after_gather:
-            topology["post_gather_mapping_evidence"] = _prepare_dynamic_ice_listener_mappings(
-                network, run_root, processes, args.timeout,
-                dynamic_listeners=args.dynamic_listeners)
-            if args.mapping_after_gather:
-                topology["pre_first_ice_check_conntrack"] = topology["post_gather_mapping_evidence"].get(
-                    "pre_first_check_conntrack")
+            if args.mapping_profile == "stable-eim-apdf-reference":
+                topology["listener_binding"] = "dynamic_udp_zero" if args.dynamic_listeners else "fixed_test_port"
+                topology["mapping_activation"] = "automatic_on_first_outbound_datagram"
+            else:
+                topology["post_gather_mapping_evidence"] = _prepare_dynamic_ice_listener_mappings(
+                    network, run_root, processes, args.timeout,
+                    dynamic_listeners=args.dynamic_listeners)
+                if args.mapping_after_gather:
+                    topology["pre_first_ice_check_conntrack"] = topology["post_gather_mapping_evidence"].get(
+                        "pre_first_check_conntrack")
             if args.retain_pcaps_to:
                 for side, endpoint in (("a", "peer-a"), ("b", "peer-b")):
                     remote = "peer-b" if side == "a" else "peer-a"
@@ -1797,6 +1925,11 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                 mapping_evidence["status"] = "INCONCLUSIVE"
             if process_status == "PASS" and mapping_evidence.get("status") != "PASS":
                 process_status = "INCONCLUSIVE"
+        if args.mapping_profile == "stable-eim-apdf-reference":
+            mapping_evidence = _stable_eim_reference_evidence(
+                network, stable_eim_status_paths, candidate_ports, capture_result)
+            if process_status == "PASS" and mapping_evidence.get("status") != "PASS":
+                process_status = "INCONCLUSIVE"
     except (LabError, OSError, subprocess.SubprocessError, ValueError) as exc:
         code = exc.code if isinstance(exc, LabError) else type(exc).__name__.casefold()
         process_status = UNSUPPORTED if code.startswith("unsupported") else "INCONCLUSIVE"
@@ -1876,11 +2009,12 @@ def main() -> int:
     run.add_argument("--connect-timeout", type=int, default=20)
     run.add_argument("--invite-protocol", choices=("v3", "v4", "v5"), default="v3",
                      help="use Interactive Invite v3, unpinned v4, or ICE-assisted unpinned v5")
-    run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving"),
+    run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving",
+                                                   "stable-eim-apdf-reference"),
                      default="kernel-napt-approx",
-                     help="test-only outbound source-port-preserving NAT profile for cold Core NAT-NAT runs")
+                     help="test-only NAT model; stable-eim-apdf-reference is transparent, non-port-preserving EIM/APDF")
     run.add_argument("--fixed-listener-ports", action="store_true",
-                     help="NAT.6.2 control: fixed QUIC UDP ports 41101/41102 with preinstalled egress-only SNAT")
+                     help="bind local QUIC UDP ports 41101/41102; EIM/APDF independently allocates external ports")
     run.add_argument("--fixed-listener-ports-after-observation", action="store_true",
                      help="NAT.6.2 exact timing: fixed QUIC listener ports; install port-preserving egress SNAT after STUN observation")
     run.add_argument("--v5-check-start-barrier", action="store_true",
@@ -1914,7 +2048,8 @@ def main() -> int:
                          help="task-owned executable produced by go test -c ./internal/node")
     ice_run.add_argument("--topology", choices=("public-public", "nat-public", "public-nat", "nat-nat"), required=True)
     ice_run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving",
-                                                         "destination-port-mismatch"),
+                                                         "destination-port-mismatch",
+                                                         "stable-eim-apdf-reference"),
                          default="kernel-napt-approx")
     ice_run.add_argument("--controlling-side", choices=("a", "b"), default="a")
     ice_run.add_argument("--seed", type=int, default=1)
@@ -1923,7 +2058,7 @@ def main() -> int:
     ice_run.add_argument("--timeout", type=int, default=35,
                          help="whole-run timeout in seconds, 10..40")
     ice_run.add_argument("--dynamic-listeners", action="store_true",
-                         help="bind normal UDP/0 listeners and install exact egress SNAT after both shared-socket STUN gathers")
+                         help="bind UDP/0 listeners; stable EIM/APDF maps automatically on its first outbound datagram")
     ice_run.add_argument("--mapping-after-gather", action="store_true",
                          help="keep fixed test listener ports but defer exact egress SNAT until both shared-socket STUN gathers")
     ice_run.add_argument("--pre-ice-stun", action="store_true",
@@ -1937,8 +2072,11 @@ def main() -> int:
                                help="run bounded plain-UDP timing controls in fresh isolated NAT namespaces")
     udp_repro.add_argument("--seed", type=int, default=20261223,
                            help="reuse one topology seed while rebuilding fresh NAT state for each sequence")
+    eim_udp = sub.add_parser("stable-eim-udp-check",
+                             help="validate the isolated transparent EIM/APDF reference with ordinary UDP")
+    eim_udp.add_argument("--seed", type=int, default=20261223)
     ice_run.add_argument("--fixed-listener-ports", action="store_true",
-                         help="bind ICE test sockets to the fixed NAT.6.2 ports and preinstall exact egress-only SNAT")
+                         help="bind ICE test sockets to local UDP ports 41101/41102 (EIM still selects external ports)")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())
@@ -1958,6 +2096,14 @@ def main() -> int:
         result = run_udp_nat_reproducer(seed=args.seed)
         _print(result)
         return 0 if result.get("status") == "COMPLETED" else 1
+    if args.command == "stable-eim-udp-check":
+        if args.seed < 0 or args.seed > 2**63 - 1:
+            parser.error("seed must be between 0 and 2^63-1")
+        if not os.environ.get("PRNL_LAB_INNER"):
+            _reexec_isolated([args.command, *sys.argv[2:]])
+        result = run_stable_eim_udp_reference(seed=args.seed)
+        _print(result)
+        return 0 if result.get("status") in {"PASS", "UNSUPPORTED", "NOT_RUN"} else 1
     if args.delay_ms < 0 or args.delay_ms > 2000 or args.loss_percent < 0 or args.loss_percent > 50:
         parser.error("delay must be 0..2000 ms and loss must be 0..50 percent")
     if args.seed < 0 or args.seed > 2**63 - 1:
@@ -1966,9 +2112,10 @@ def main() -> int:
         if args.timeout < 10 or args.timeout > 40:
             parser.error("ICE engine run timeout must be 10..40 seconds")
         if args.fixed_listener_ports and (args.topology != "nat-nat"
-                                          or args.mapping_profile != "stable-port-preserving"
+                                          or args.mapping_profile not in {"stable-port-preserving",
+                                                                          "stable-eim-apdf-reference"}
                                           or args.dynamic_listeners or args.mapping_after_gather):
-            parser.error("fixed ICE listener ports require stable NAT-NAT mapping and cannot use deferred mapping")
+            parser.error("fixed ICE listener ports require a supported stable NAT-NAT model")
         if args.pre_ice_stun and (not (args.mapping_after_gather or args.fixed_listener_ports)
                                   or args.dynamic_listeners
                                   or args.mapping_profile != "stable-port-preserving"):
@@ -1984,10 +2131,17 @@ def main() -> int:
                                      or not (args.mapping_after_gather or args.fixed_listener_ports)
                                      or args.dynamic_listeners or args.mapping_profile != "stable-port-preserving"):
             parser.error("PCAP retention is restricted to the bounded A-first stable-mapping diagnostic")
-        if args.mapping_profile in {"destination-port-mismatch", "stable-port-preserving"} and args.topology != "nat-nat":
+        if args.mapping_profile in {"destination-port-mismatch", "stable-port-preserving",
+                                    "stable-eim-apdf-reference"} and args.topology != "nat-nat":
             parser.error("stable and destination-dependent mapping profiles require nat-nat")
-        if (args.dynamic_listeners or args.mapping_after_gather or args.fixed_listener_ports) and args.mapping_profile != "stable-port-preserving":
-            parser.error("deferred mapping requires the stable-port-preserving NAT-NAT fixture")
+        if args.mapping_after_gather and args.mapping_profile != "stable-port-preserving":
+            parser.error("post-gather mapping is specific to the port-preserving control fixture")
+        if args.dynamic_listeners and args.mapping_profile not in {"stable-port-preserving",
+                                                                   "stable-eim-apdf-reference"}:
+            parser.error("dynamic ICE listeners require a validated NAT-NAT mapping fixture")
+        if args.mapping_profile == "stable-eim-apdf-reference" and (
+                args.mapping_after_gather or args.pre_ice_stun or args.responder_first or args.retain_pcaps_to):
+            parser.error("stable EIM/APDF uses its shared socket mapping automatically and cannot use legacy mapping hooks")
         if not os.environ.get("PRNL_LAB_INNER"):
             _reexec_isolated([args.command, *sys.argv[2:]])
         return _isolated_ice_engine_run(args)
@@ -1998,12 +2152,19 @@ def main() -> int:
             or not args.capture_packets or args.coordinator_relay or args.wss_relay
             or args.tcp_only or TOPOLOGIES[args.topology].static_port_forward_side):
         parser.error("stable-port-preserving requires cold two-Core nat-nat Invite v4/v5, packet capture, no Relay, and no static forward")
+    if args.command == "run" and args.mapping_profile == "stable-eim-apdf-reference" and (
+            args.topology != "nat-nat" or args.invite_protocol != "v5"
+            or not args.capture_packets or args.coordinator_relay or args.wss_relay
+            or args.tcp_only or args.fixed_listener_ports_after_observation
+            or TOPOLOGIES[args.topology].static_port_forward_side):
+        parser.error("stable-eim-apdf-reference requires cold NAT-NAT Invite v5, packet capture, no coordinator/Relay, and no static forward")
     if args.command == "run" and args.fixed_listener_ports and (
-            args.mapping_profile != "stable-port-preserving" or args.topology != "nat-nat"
+            args.mapping_profile not in {"stable-port-preserving", "stable-eim-apdf-reference"}
+            or args.topology != "nat-nat"
             or args.invite_protocol not in {"v4", "v5"} or not args.capture_packets
             or args.coordinator_relay or args.wss_relay or args.tcp_only
             or TOPOLOGIES[args.topology].static_port_forward_side):
-        parser.error("fixed listener control requires cold stable-mapping NAT-NAT v4/v5, packet capture, no Relay, and no port-forward")
+        parser.error("fixed listener control requires a supported cold NAT-NAT v4/v5 mapping profile, packet capture, no Relay, and no port-forward")
     if args.command == "run" and args.fixed_listener_ports_after_observation and (
             args.fixed_listener_ports or args.mapping_profile != "stable-port-preserving"
             or args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5"}

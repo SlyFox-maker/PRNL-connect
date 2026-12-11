@@ -792,7 +792,151 @@ table inet prnl_lab_filter {
         self.observer_bindings.discard((bind_ip, port))
         return clean
 
-    def probe_endpoint_mapping(self, source_endpoint: str, target_endpoint: str, *, seed: int) -> dict[str, Any]:
+    def start_stable_eim_reference(self, endpoint: str, remote_ips: set[str],
+                                   directory: Path, *, seed: int) -> Path:
+        """Start the isolated IPv4 UDP EIM/APDF reference for one NAT endpoint."""
+        routers = self.nat_routers.get(endpoint, [])
+        if endpoint not in {"peer-a", "peer-b"} or len(routers) != 1 or len(remote_ips) not in range(1, 9):
+            raise LabError("stable EIM reference requires one NAT layer and a bounded peer allowlist",
+                           "stable_eim_reference_unsupported")
+        if (not directory.is_dir() or directory.is_symlink() or directory.stat().st_uid != os.geteuid()
+                or directory.stat().st_mode & 0o077):
+            raise LabError("stable EIM reference output directory is not task-owned and private",
+                           "stable_eim_reference_path_invalid")
+        for address in remote_ips:
+            try:
+                parsed = ipaddress.ip_address(address)
+            except ValueError as exc:
+                raise LabError("stable EIM reference allowlist is invalid",
+                               "stable_eim_reference_path_invalid") from exc
+            if parsed.version != 4 or str(parsed) != address:
+                raise LabError("stable EIM reference supports only canonical IPv4 addresses",
+                               "stable_eim_reference_path_invalid")
+        worker_name = f"stable-eim-reference:{endpoint}"
+        status_path = directory / f"stable-eim-{endpoint}.json"
+        if worker_name in self.workers or status_path.exists() or status_path.is_symlink():
+            raise LabError("stable EIM reference worker or status path already exists",
+                           "stable_eim_reference_worker_conflict")
+        router = routers[-1]
+        script = Path(__file__).with_name("tun_nat_reference.py")
+        command = ["nsenter", f"--net=/proc/{self.holders[router].pid}/ns/net", "--",
+                   sys.executable, "-B", str(script), "--internal-ip", self.endpoint_ips[endpoint],
+                   "--external-ip", self.endpoint_public_ips[endpoint], "--status-file", str(status_path),
+                   "--tun-name", "prnl-eim", "--seed", str(seed)]
+        for address in sorted(remote_ips):
+            command.extend(("--remote-ip", address))
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+        self.workers[worker_name] = process
+        try:
+            if process.stdout is None:
+                raise LabError("stable EIM reference readiness stream is unavailable",
+                               "stable_eim_reference_start_failed")
+            selector = selectors.DefaultSelector()
+            selector.register(process.stdout, selectors.EVENT_READ)
+            ready = bool(selector.select(timeout=5.0))
+            selector.close()
+            line = process.stdout.readline(512) if ready else b""
+            if line.strip() == b'{"status":"READY"}' and process.poll() is None:
+                return status_path
+            if line.strip() == b'{"status":"READY"}' and process.poll() is not None:
+                line = process.stdout.readline(512)
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1)
+            stderr_text = ""
+            if process.stderr is not None:
+                try:
+                    stderr_text = process.stderr.read(2048).decode("utf-8", errors="replace").casefold()
+                except OSError:
+                    pass
+            reason = "stable_eim_reference_start_failed"
+            try:
+                worker_result = json.loads(line)
+                candidate = worker_result.get("reason_code")
+                if (isinstance(candidate, str) and re.fullmatch(r"[a-z0-9_]{1,64}", candidate)):
+                    reason = candidate
+            except (UnicodeError, json.JSONDecodeError):
+                if not line and "no such file or directory" in stderr_text:
+                    reason = "stable_eim_worker_dependency_missing"
+                elif not line and ("permission denied" in stderr_text or "operation not permitted" in stderr_text):
+                    reason = "stable_eim_worker_permission_denied"
+                elif not line and ("traceback" in stderr_text or "error:" in stderr_text):
+                    reason = "stable_eim_worker_startup_error"
+                elif not line and process.returncode is not None:
+                    reason = "stable_eim_worker_exited_before_ready"
+                else:
+                    reason = "stable_eim_worker_readiness_timeout"
+            raise LabError("stable EIM reference worker did not reach isolated TUN readiness", reason)
+        except BaseException:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2)
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+            self.workers.pop(worker_name, None)
+            raise
+
+    def stable_eim_reference_status(self, endpoint: str, status_path: Path) -> dict[str, Any]:
+        process = self.workers.get(f"stable-eim-reference:{endpoint}")
+        if process is None:
+            return {"status": "UNAVAILABLE", "reason_code": "worker_not_alive"}
+        if process.poll() is not None:
+            stderr_text = ""
+            if process.stderr is not None:
+                try:
+                    stderr_text = process.stderr.read(2048).decode("utf-8", errors="replace")
+                except OSError:
+                    pass
+            if process.stdout is not None:
+                try:
+                    line = process.stdout.readline(512)
+                    failure = json.loads(line) if line else {}
+                    reason = failure.get("reason_code")
+                    if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,64}", reason):
+                        return {"status": "UNAVAILABLE", "reason_code": reason}
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    pass
+            exception = re.findall(r"(?m)^([A-Za-z][A-Za-z0-9_]*(?:Error|Exception)):", stderr_text)
+            frames = re.findall(r"(?m)^\s*File \"[^\"]+\", line [0-9]+, in ([A-Za-z0-9_]+)",
+                                stderr_text)
+            if exception:
+                error_name = re.sub(r"[^a-z0-9_]", "", exception[-1].casefold())[:32]
+                frame = re.sub(r"[^a-z0-9_]", "", frames[-1].casefold())[:32] if frames else "unknown"
+                return {"status": "UNAVAILABLE", "reason_code": f"worker_{error_name}_in_{frame}"}
+            exit_code = process.returncode
+            if isinstance(exit_code, int) and exit_code < 0:
+                return {"status": "UNAVAILABLE", "reason_code": f"worker_signal_{-exit_code}"}
+            if isinstance(exit_code, int):
+                return {"status": "UNAVAILABLE", "reason_code": f"worker_exit_{exit_code}"}
+            return {"status": "UNAVAILABLE", "reason_code": "worker_not_alive"}
+        try:
+            if (status_path.is_symlink() or not status_path.is_file()
+                    or status_path.stat().st_uid != os.geteuid()
+                    or status_path.stat().st_mode & 0o077 or status_path.stat().st_size > 4096):
+                return {"status": "UNAVAILABLE", "reason_code": "status_file_invalid"}
+            value = json.loads(status_path.read_text(encoding="ascii"))
+            if (not isinstance(value, dict) or value.get("status") != "RUNNING"
+                    or value.get("mapping") != "endpoint-independent"
+                    or value.get("filtering") != "address-port-dependent"):
+                return {"status": "INCONCLUSIVE", "reason_code": "worker_status_unverified"}
+            return value
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return {"status": "UNAVAILABLE", "reason_code": "status_read_failed"}
+
+    def probe_endpoint_mapping(self, source_endpoint: str, target_endpoint: str, *, seed: int,
+                               source_port: int = 3478,
+                               reference_status_path: Path | None = None) -> dict[str, Any]:
         source_ip = self.endpoint_ips[source_endpoint]
         target_public_ip = self.endpoint_public_ips[target_endpoint]
         expected_mapped_ip = self.endpoint_public_ips[source_endpoint]
@@ -803,7 +947,9 @@ table inet prnl_lab_filter {
         command = ["nsenter", f"--net=/proc/{self.holders[source_endpoint].pid}/ns/net", "--",
                    sys.executable, "-B", str(script), "--source-ip", source_ip,
                    "--target-ip", target_public_ip, "--expected-mapped-ip", expected_mapped_ip,
-                   "--seed", str(seed)]
+                   "--source-port", str(source_port), "--seed", str(seed)]
+        if reference_status_path is not None:
+            command.append("--include-mapped-port")
         try:
             try:
                 result = subprocess.run(command, stdin=subprocess.DEVNULL, text=True,
@@ -819,7 +965,39 @@ table inet prnl_lab_filter {
                 raise LabError("local STUN probe returned invalid structured output", "local_observer_result_invalid") from exc
             if result.returncode != 0 and response.get("status") not in {"FAIL", "PASS"}:
                 raise LabError("local STUN packet mapping vector returned an invalid status", "local_observer_result_invalid")
-            return response
+            if reference_status_path is None:
+                return response
+            observed_port = response.get("mapped_port")
+            deadline = time.monotonic() + 1.0
+            reference_port = None
+            while time.monotonic() < deadline:
+                status = self.stable_eim_reference_status(source_endpoint, reference_status_path)
+                if status.get("status") != "RUNNING":
+                    reason_code = status.get("reason_code", "stable_eim_worker_unavailable")
+                    if not isinstance(reason_code, str) or not re.fullmatch(r"[a-z0-9_]{1,64}", reason_code):
+                        reason_code = "stable_eim_worker_unavailable"
+                    raise LabError("EIM reference worker stopped during the isolated UDP probe",
+                                   reason_code)
+                for mapping in status.get("mappings", []):
+                    if mapping.get("local_port") == source_port:
+                        reference_port = mapping.get("mapped_port")
+                        break
+                if reference_port is not None:
+                    break
+                time.sleep(0.02)
+            port_matches = (isinstance(observed_port, int) and 1 <= observed_port <= 65535
+                            and observed_port == reference_port)
+            passed = response.get("status") == "PASS" and port_matches
+            return {
+                "status": "PASS" if passed else "FAIL",
+                "response": response.get("response", "unknown"),
+                "provider_source_matches_target": response.get("provider_source_matches_target") is True,
+                "mapped_endpoint_matches_expected_lab_endpoint": (
+                    response.get("mapped_address_matches_expected_lab_endpoint") is True),
+                "mapped_port_matches_reference": port_matches,
+                "duration_ms": response.get("duration_ms"),
+                "external_network_access": False,
+            }
         finally:
             if temporary_observer is not None:
                 if not self._stop_local_stun_observer(temporary_observer, target_public_ip, 3478):
@@ -1856,6 +2034,8 @@ table inet prnl_lab_filter {
                 clean = False
             if process.stdout is not None:
                 process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
             self.workers.pop(name, None)
         for name, process in reversed(list(self.holders.items())):
             if process.poll() is None:

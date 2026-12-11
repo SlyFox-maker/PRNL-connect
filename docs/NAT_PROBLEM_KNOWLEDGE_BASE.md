@@ -6,6 +6,8 @@ This file tracks reproducible network problems and the evidence needed to distin
 
 - [RFC 8445 — Interactive Connectivity Establishment (ICE)](https://www.rfc-editor.org/rfc/rfc8445): normative ICE roles, candidate pairs, checks, triggered checks, peer-reflexive candidates, and nomination.
 - [RFC 8489 — Session Traversal Utilities for NAT (STUN)](https://www.rfc-editor.org/rfc/rfc8489): STUN transaction framing and integrity mechanisms. Basic STUN mapping observations alone do not classify NAT behavior or prove reachability.
+- [RFC 4787 — NAT Behavioral Requirements for Unicast UDP](https://www.rfc-editor.org/rfc/rfc4787): mapping, filtering, port-assignment, and lifetime behavior are distinct properties.
+- [RFC 7857 — Updates to NAT Behavioral Requirements](https://www.rfc-editor.org/rfc/rfc7857): updates selected requirements, including port randomization and preservation guidance; port preservation remains distinct from endpoint-independent mapping.
 - Bryan Ford, Pyda Srisuresh, Dan Kegel, [“Peer-to-Peer Communication Across Network Address Translators”](https://www.usenix.org/conference/2005-usenix-annual-technical-conference/peer-peer-communication-across-network-address), USENIX ATC 2005: hole-punching behavior and limits across NATs.
 - [Pion ICE](https://github.com/pion/ice): the project already has Pion ICE v4.0.10 in its resolved dependency graph. NAT.6 work must inspect and use that exact pinned version unless a separately approved dependency change is made; current upstream documentation or releases are not proof of the pinned API's behavior.
 
@@ -24,7 +26,7 @@ Each new entry uses a stable ID and records:
 
 Do not convert one NAT outcome into a global NAT classification. Do not call setup failure a network failure. Use `UNSUPPORTED` when the backend cannot produce the required policy or packet evidence.
 
-## Current problem records
+## Current problem and model records
 
 ### NAT-PROB-001 — Cold UDP candidate mapping mismatch in the Linux NAPT lab
 
@@ -109,6 +111,15 @@ Do not convert one NAT outcome into a global NAT classification. Do not call set
 - **Interpretation boundary:** This is the best-supported cause of the anomaly under the laboratory's forced one-port mapping: conntrack/NAT tuple uniqueness prevents the symmetric second flow from acquiring the same externally visible tuple. It is expected protection under a deliberately constrained mapping pool, not evidence of a kernel bug, ordinary NAT behavior, a PRNL defect, or the complete cause of full-Core v5 failure. The lab profile is approximate, not a validated commercial NAT model.
 - **Next discriminator:** No further ICE/full Invite run is justified by this result alone. Any deeper kernel attribution requires a separately authorized trace of the exact conntrack confirmation/output/drop decision. The already completed post-localization ICE and Invite results are recorded in the linked NAT.6.3 stage report.
 - **Related evidence:** [`reports/nat-6-3-minimal-kernel-nat-reproducer.md`](reports/nat-6-3-minimal-kernel-nat-reproducer.md), [`reports/nat-6-3-ice-assisted-quic-genesis.md`](reports/nat-6-3-ice-assisted-quic-genesis.md). No production defect is confirmed; no Regression Knowledge Base defect entry is added.
+
+### NAT-MODEL-001 — Stable EIM/APDF reference fixture
+
+- **Status:** `REPRODUCED` as a test-only transparent IPv4/UDP reference; not generalized to Linux conntrack NAT, physical routers, or WAN.
+- **Model:** One external UDP socket/mapping per internal endpoint, reused for different remote destinations (endpoint-independent mapping). External ports come from a separate seeded pool and need not preserve the listener port. Return filtering is address-and-port-dependent: only the exact remote IP/port that the internal endpoint has contacted is allowed. Mapping and filtering are reported separately. The profile has no forced single-port SNAT, port preservation, DNAT, static inbound mapping, Relay, or inbound firewall exception.
+- **Independent reproduction:** Base checkpoint `32cc559feec980a78d25571c6e87c943e4d24d25`; ordinary UDP seeds `20261223`–`20261226` cover simultaneous, A-first, B-first, and no-prior-peer-inbound sequences with fresh NAT state. Packet captures across both LAN/WAN sides and observer results confirmed a stable external mapping for each internal socket across observer and peer destinations. APDF rejected unsolicited peer traffic and admitted return traffic after exact-peer state was opened. Cleanup and host namespace isolation passed.
+- **ICE/Core outcome:** The integrated NAT.6.2 controller nominated in both controlling-role placements (seeds `20601`, `20602`). Full Invite v5 then passed cold NAT↔NAT Direct QUIC in fixed-listener and dynamic-listener modes, both Invite directions (seeds `20704`–`20707), including nomination-to-QUIC path match, expected-peer authentication, Invite proof, Control, bidirectional Ping/Chat, and cleanup. Detailed per-run evidence is in [`reports/nat-6-3-stable-eim-reference.md`](reports/nat-6-3-stable-eim-reference.md).
+- **Interpretation boundary:** This result shows the NAT.6.3 path works when candidate mappings are stable under this explicitly validated EIM/APDF reference. It does not show that all EIM implementations, APDF devices, changing mappings, real NATs, or WAN paths will behave the same way. It is not a measured success rate. The old NAT-PROB-009 forced one-port SNAT collision is retained unchanged and is not a property of this reference model.
+- **Next discriminator:** Keep endpoint-dependent/changing mapping behavior and real-network applicability separate for later authorized work. Do not infer an ICE/Core failure from an unverified NAT fixture.
 
 ## Frozen Grand Challenge accounting
 

@@ -39,8 +39,10 @@ from lab.models import (
     experiment_id,
 )
 from scripts.research_harness import (
+    HarnessError,
     bootstrap_tcp_address,
     bootstrap_wss_address,
+    validate_lab_operation,
     v4_coordinator_grant_observation,
     token_candidate_summary,
     verify_startup_config,
@@ -1757,6 +1759,8 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertIn("-lab-local-stun-provider", result)
         self.assertIn("8.8.8.9:3478", result)
+        versioned_lab_binary = ["/lab/artifacts/pornaul-lab-nat63-eim", *arguments[1:]]
+        self.assertIsNotNone(namespace_command(versioned_lab_binary, "pair-a", mapping))
         self.assertIsNone(namespace_command(
             ["/tmp/pornaul", *arguments[1:]], "pair-a", mapping))
         self.assertIsNone(namespace_command(
@@ -1765,6 +1769,15 @@ class ExperimentModelTests(unittest.TestCase):
             ["/lab/artifacts/pornaul-lab", *arguments[1:4], "-profile", "pair-a",
              "-external-stun-mode", "auto", "-listen", "/ip4/0.0.0.0/tcp/0",
              "-listen", "/ip4/0.0.0.0/udp/0/quic-v1"], "pair-a", mapping))
+
+    def test_lab_operation_guard_accepts_checkpoint_named_lab_binary_only_with_local_observer(self):
+        validate_lab_operation("lab", "pornaul-lab-nat63-eim", ["stun", "external"],
+                               {"observer_ip": "8.8.8.9"})
+        with self.assertRaises(HarnessError):
+            validate_lab_operation("lab", "pornaul", ["stun", "external"],
+                                   {"observer_ip": "8.8.8.9"})
+        with self.assertRaises(HarnessError):
+            validate_lab_operation("lab", "pornaul-lab-nat63-eim", ["stun", "external"], None)
 
     def test_local_stun_observer_reports_the_actual_packet_source(self):
         transaction = bytes(range(12))

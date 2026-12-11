@@ -46,7 +46,10 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
             mapped = ipaddress.ip_address(expected_mapped_ip)
         except (ValueError, TypeError):
             return None
-        if (Path(prepared[0]).name != "pornaul-lab" or observer.version != 4 or mapped.version != 4
+        executable_name = Path(prepared[0]).name
+        is_lab_binary = (executable_name == "pornaul-lab"
+                         or executable_name.startswith("pornaul-lab-"))
+        if (not is_lab_binary or observer.version != 4 or mapped.version != 4
                 or observer not in LAB_IX_NETWORK or mapped not in LAB_IX_NETWORK
                 or external_mode != "manual"
                 or any(argument in {"-lab-local-stun-provider", "--lab-local-stun-provider"}
