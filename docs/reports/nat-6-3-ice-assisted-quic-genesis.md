@@ -56,6 +56,12 @@ The lab now carries the local observer's mapped UDP port as a task-owned diagnos
 
 The bounded follow-up series is **NOT COMPLETE**: no current-Core NAT.6.2 engine comparison was rerun, and no v5 stable-mapping cold run has yet produced verified mapping evidence. Three invocations were refused before namespace setup by sustained full-memory PSI; an earlier setup-only invocation exposed a strict nft display-string check, which was corrected and covered by a regression. These are setup/resource results, not network failures. The latest `pornaul-lab` is test-only, SHA-256 `3fdd6483e5ae15030ddbdccdf4763988c360312500dfae1ca646f0a8a9d6fd3d`, embedded Core revision `1233f889ba8ba87503e49d34b3839d424532dbb2`, build tag `pornaul_lab`, `vcs.modified=true`; it is ignored by Git.
 
+## Final targeted validation at checkpoint `c404b014`
+
+The current resource preflight reported `MemAvailable=728395776` bytes (~695 MiB), free swap `2588647424` bytes (~2.4 GiB), memory PSI `full avg10=10.08%` and `avg60=5.26%`, 13 GiB free on the root filesystem, and `oom_kill=0`. No lab/Core run was started because pressure was above the existing adaptive guard. This is `NOT_RUN / RESOURCE_GUARD`, not a network outcome; no user process or system setting was changed.
+
+The candidate-port-to-peer-flow conntrack correlator has still not been exercised against a Core run. The prior v4 timeout's aggregate remapped peer flow cannot be attributed to the advertised QUIC candidate, so its cause remains unlocalized. The requested stable-mapping v4 / integrated NAT.6.2 ICE / v5 comparison, including three valid v5 cold runs over both Invite directions, remains **INCOMPLETE**. NAT.6.3 remains **IMPLEMENTED / PARTIALLY VALIDATED**. Carry stable mapping evidence, the matched comparison, and v5 repeat runs into NAT.6.4, after its resource guard permits the first focused evidence run. Coordinator-Assisted Direct Root Cause Investigation remains a separate mandatory NAT.6.4 item. No production defect is established.
+
 Raw run records are task-owned and outside Git under `/var/tmp/prnl-nat63/`: `baseline-{public-public,nat-public,public-nat,nat-nat}.jsonl`, `v5-public-public-setupfixed.jsonl`, `v5-nat-public.jsonl`, `v5-public-nat.jsonl`, `v5-nat-nat-default.jsonl`, `v5-nat-nat-diagnostic.jsonl`, and `v5-nat-nat-relay-fallback-retry1.jsonl`. They contain sanitized structured evidence only; report values above omit identities and network endpoints.
 
 ## Validation and execution notes
