@@ -29,6 +29,7 @@ from lab.linux_backend import (
 )
 from lab.models import (APPROXIMATED, LAB_ICE_FIXED_QUIC_PORTS, SUPPORTED, TOPOLOGIES,
                         UNSUPPORTED, capability_matrix, experiment_id)
+from lab.udp_nat_reproducer import run as run_udp_nat_reproducer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +79,14 @@ def _needs_local_stun_observer(topology: str) -> bool:
 def _supports_coordinator_relay_fixture(topology: str) -> bool:
     """Keep the target-NAT case and direct-path-with-coordinator control available."""
     return topology in {"nat-nat", "udp-unavailable", "public-public"}
+
+
+def _install_prebound_ice_listener_mappings(network: NamespaceLab) -> dict[str, Any]:
+    """Install the bounded fixed-port egress-only NAT control before ICE starts."""
+    for side in ("a", "b"):
+        network.install_ice_stable_socket_mapping(f"peer-{side}", LAB_ICE_FIXED_QUIC_PORTS[side])
+    return {"status": "VERIFIED", "listener_ports": dict(LAB_ICE_FIXED_QUIC_PORTS),
+            "egress_only": True, "inbound_exception": False}
 
 
 def _coordinator_direct_control(topology: str, requested: bool = False) -> bool:
@@ -1565,6 +1574,9 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
             mapping_evidence = network.install_ice_stable_mapping()
             topology["mapping_profile"] = "outbound-udp-source-port-preserving"
             topology["mapping_filtering_fidelity"] = APPROXIMATED
+            if args.fixed_listener_ports:
+                topology["preinstalled_fixed_listener_mapping"] = (
+                    _install_prebound_ice_listener_mappings(network))
         else:
             topology["mapping_profile"] = "kernel-stateful-napt"
             topology["mapping_filtering_fidelity"] = APPROXIMATED if network.nat_routers else "NOT_APPLICABLE"
@@ -1921,6 +1933,12 @@ def main() -> int:
     ice_run.add_argument("--check-start-order", choices=("simultaneous", "a-first", "b-first"),
                          help="test-only: rendezvous both ICE workers, then release simultaneously or with one fixed 200 ms side offset")
     ice_run.add_argument("--retain-pcaps-to", help="test-only: retain router PCAPs only in a new private task-owned /var/tmp directory")
+    udp_repro = sub.add_parser("udp-nat-repro",
+                               help="run bounded plain-UDP timing controls in fresh isolated NAT namespaces")
+    udp_repro.add_argument("--seed", type=int, default=20261223,
+                           help="reuse one topology seed while rebuilding fresh NAT state for each sequence")
+    ice_run.add_argument("--fixed-listener-ports", action="store_true",
+                         help="bind ICE test sockets to the fixed NAT.6.2 ports and preinstall exact egress-only SNAT")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())
@@ -1932,6 +1950,14 @@ def main() -> int:
         if not os.environ.get("PRNL_LAB_INNER"):
             _reexec_isolated(["calibrate"])
         return _isolated_calibrate()
+    if args.command == "udp-nat-repro":
+        if args.seed < 0 or args.seed > 2**63 - 1:
+            parser.error("seed must be between 0 and 2^63-1")
+        if not os.environ.get("PRNL_LAB_INNER"):
+            _reexec_isolated([args.command, *sys.argv[2:]])
+        result = run_udp_nat_reproducer(seed=args.seed)
+        _print(result)
+        return 0 if result.get("status") == "COMPLETED" else 1
     if args.delay_ms < 0 or args.delay_ms > 2000 or args.loss_percent < 0 or args.loss_percent > 50:
         parser.error("delay must be 0..2000 ms and loss must be 0..50 percent")
     if args.seed < 0 or args.seed > 2**63 - 1:
@@ -1939,22 +1965,28 @@ def main() -> int:
     if args.command == "ice-engine-run":
         if args.timeout < 10 or args.timeout > 40:
             parser.error("ICE engine run timeout must be 10..40 seconds")
-        if args.pre_ice_stun and (not args.mapping_after_gather or args.dynamic_listeners
+        if args.fixed_listener_ports and (args.topology != "nat-nat"
+                                          or args.mapping_profile != "stable-port-preserving"
+                                          or args.dynamic_listeners or args.mapping_after_gather):
+            parser.error("fixed ICE listener ports require stable NAT-NAT mapping and cannot use deferred mapping")
+        if args.pre_ice_stun and (not (args.mapping_after_gather or args.fixed_listener_ports)
+                                  or args.dynamic_listeners
                                   or args.mapping_profile != "stable-port-preserving"):
-            parser.error("pre-ICE STUN isolation requires fixed listeners and stable mapping-after-gather")
+            parser.error("pre-ICE STUN isolation requires stable mapping with fixed listener ports")
         if args.responder_first and (not args.mapping_after_gather or args.dynamic_listeners
                                      or args.mapping_profile != "stable-port-preserving"):
             parser.error("responder-first ordering requires fixed listeners and stable mapping-after-gather")
-        if args.check_start_order and (not args.mapping_after_gather or args.dynamic_listeners
-                                       or args.mapping_profile != "stable-port-preserving"
+        if args.check_start_order and (not (args.mapping_after_gather or args.fixed_listener_ports)
+                                       or args.dynamic_listeners or args.mapping_profile != "stable-port-preserving"
                                        or args.responder_first or args.pre_ice_stun):
-            parser.error("controlled check-start ordering requires fixed listeners, stable mapping-after-gather, and no responder-first mode")
-        if args.retain_pcaps_to and (args.check_start_order != "a-first" or not args.mapping_after_gather
+            parser.error("controlled check-start ordering requires fixed stable mapping and no responder-first mode")
+        if args.retain_pcaps_to and (args.check_start_order != "a-first"
+                                     or not (args.mapping_after_gather or args.fixed_listener_ports)
                                      or args.dynamic_listeners or args.mapping_profile != "stable-port-preserving"):
             parser.error("PCAP retention is restricted to the bounded A-first stable-mapping diagnostic")
         if args.mapping_profile in {"destination-port-mismatch", "stable-port-preserving"} and args.topology != "nat-nat":
             parser.error("stable and destination-dependent mapping profiles require nat-nat")
-        if (args.dynamic_listeners or args.mapping_after_gather) and args.mapping_profile != "stable-port-preserving":
+        if (args.dynamic_listeners or args.mapping_after_gather or args.fixed_listener_ports) and args.mapping_profile != "stable-port-preserving":
             parser.error("deferred mapping requires the stable-port-preserving NAT-NAT fixture")
         if not os.environ.get("PRNL_LAB_INNER"):
             _reexec_isolated([args.command, *sys.argv[2:]])

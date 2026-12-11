@@ -16,6 +16,7 @@ from unittest import mock
 
 from lab import cli as lab_cli
 from lab.cli import (_first_peer_binding_request_order, _fixed_mapping_egress_summary,
+                     _install_prebound_ice_listener_mappings,
                      _stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
                      _topology_probe_target, _prepare_dynamic_ice_listener_mappings,
                      _read_dynamic_ice_gather, _sanitized_ice_worker_diagnostics)
@@ -24,6 +25,8 @@ from lab.linux_backend import (LabError, NamespaceLab, _summarize_conntrack, _su
                                stable_udp_egress_rule)
 from lab.local_stun_observer import MAGIC_COOKIE, response_for
 from lab.local_stun_probe import decode_binding_response
+from lab.udp_nat_reproducer import (PORTS, SEQUENCES, _delete_outer_lab_links, summarize_nft_trace,
+                                    summarize_udp_conntrack)
 from lab.models import (
     APPROXIMATED,
     LAB_ICE_FIXED_QUIC_PORTS,
@@ -45,6 +48,99 @@ from scripts.research_harness import (
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_plain_udp_conntrack_summary_preserves_symbolic_original_and_reply_tuples(self):
+        aliases = {"A_LAN": "10.64.11.2", "A_WAN": "8.8.8.21",
+                   "B_LAN": "10.64.12.2", "B_WAN": "8.8.8.22"}
+        snapshot = (
+            "ipv4 2 udp 17 29 src=10.64.12.2 dst=8.8.8.21 sport=41102 dport=41101 "
+            "[UNREPLIED] src=8.8.8.21 dst=8.8.8.22 sport=41101 dport=41102 "
+            "[ASSURED] mark=0 zone=0 use=2\n"
+        )
+        result = summarize_udp_conntrack(snapshot, aliases, PORTS, "b")
+        self.assertEqual(result["entry_count"], 1)
+        entry = result["entries"][0]
+        self.assertEqual(entry["original_tuple"], "B_LAN:41102->A_WAN:41101")
+        self.assertEqual(entry["reply_tuple"], "A_WAN:41101->B_WAN:41102")
+        self.assertTrue(entry["source_mapping_present"])
+        self.assertNotIn("10.64.", repr(result))
+        self.assertNotIn("8.8.8.", repr(result))
+
+    def test_plain_udp_conntrack_unreplied_inbound_is_not_a_source_mapping(self):
+        aliases = {"A_LAN": "10.64.11.2", "A_WAN": "8.8.8.21",
+                   "B_LAN": "10.64.12.2", "B_WAN": "8.8.8.22"}
+        snapshot = (
+            "ipv4 2 udp 17 29 src=8.8.8.21 dst=8.8.8.22 sport=41101 dport=41102 "
+            "[UNREPLIED] src=8.8.8.22 dst=8.8.8.21 sport=41102 dport=41101 "
+            "[ASSURED] mark=0 zone=0 use=2\n"
+        )
+        result = summarize_udp_conntrack(snapshot, aliases, PORTS, "b")
+        self.assertEqual(result["entry_count"], 1)
+        self.assertFalse(result["entries"][0]["source_mapping_present"])
+
+    def test_plain_udp_nft_trace_summary_keeps_hook_path_and_strips_addresses(self):
+        trace = (
+            'trace id 7 inet prnl_lab_udp_repro_trace prerouting packet: iif "lan0" '
+            'ip saddr 10.64.12.2 ip daddr 8.8.8.21 udp sport 41102 dport 41101\n'
+            'trace id 7 inet prnl_lab_filter forward rule iifname "lan0" oifname "wan0" accept '
+            '(verdict accept)\n'
+            'trace id 7 ip prnl_lab_ice_stable postrouting rule snat to 8.8.8.22:41102 '
+            '(verdict continue)\n'
+        )
+        result = summarize_nft_trace(trace, "b")
+        self.assertEqual(result["test_flow_count"], 1)
+        self.assertTrue(result["forward_chain_seen"])
+        self.assertTrue(result["snat_chain_seen"])
+        self.assertEqual(result["flows"][0]["ingress"], "lan0")
+        self.assertNotIn("10.64.", repr(result))
+        self.assertNotIn("8.8.8.", repr(result))
+
+    def test_plain_udp_sequence_is_bounded_and_uses_only_the_four_requested_orders(self):
+        self.assertEqual([item["name"] for item in SEQUENCES],
+                         ["simultaneous", "a-first-200ms", "b-first-200ms", "no-previous-inbound"])
+        self.assertEqual(SEQUENCES[-1]["send"], {"a": False, "b": True})
+        self.assertEqual(SEQUENCES[1]["offset_ms"], {"a": 0, "b": 200})
+
+    def test_plain_udp_cleanup_deletes_only_present_task_lab_links(self):
+        class FakeNetwork:
+            host_ifaces = {"lo", "lab-ix", "e1h", "e2h", "w1x", "w2x"}
+            links = {"lo", "lab-ix", "w1x", "w2x"}
+
+            def assert_isolated_fabric(self):
+                self.assert_link_scope()
+
+            def assert_link_scope(self):
+                if not self.links.issubset(self.host_ifaces):
+                    raise LabError("unexpected link")
+
+            def _run(self, argv):
+                if argv == ["ip", "-j", "link", "show"]:
+                    return json.dumps([{"ifname": name} for name in sorted(self.links)])
+                if len(argv) == 4 and argv[:3] == ["ip", "link", "delete"]:
+                    name = argv[3]
+                    if name not in self.links:
+                        raise LabError("link absent")
+                    self.links.remove(name)
+                    return ""
+                raise AssertionError(argv)
+
+        network = FakeNetwork()
+        self.assertTrue(_delete_outer_lab_links(network))
+        self.assertEqual(network.links, {"lo"})
+
+    def test_ice_fixed_listener_mapping_reuses_exact_egress_only_profile(self):
+        class FakeNetwork:
+            calls = []
+
+            def install_ice_stable_socket_mapping(self, endpoint, source_port):
+                self.calls.append((endpoint, source_port))
+
+        network = FakeNetwork()
+        result = _install_prebound_ice_listener_mappings(network)
+        self.assertEqual(network.calls, [("peer-a", PORTS["a"]), ("peer-b", PORTS["b"])])
+        self.assertEqual(result["status"], "VERIFIED")
+        self.assertTrue(result["egress_only"])
+        self.assertFalse(result["inbound_exception"])
+
     def test_v4_tcp_relay_fixture_selects_only_task_local_tcp_entry(self):
         address = bootstrap_tcp_address({
             "listeningaddresses": [

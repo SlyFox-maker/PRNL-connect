@@ -1,0 +1,486 @@
+"""Minimal ordinary-UDP reproducer for the isolated Linux NAT/conntrack anomaly."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from lab.linux_backend import LabError, NamespaceLab, resource_budget_allowed, resource_summary
+
+
+PORTS = {"a": 41101, "b": 41102}
+SEQUENCES = (
+    {"name": "simultaneous", "offset_ms": {"a": 0, "b": 0}, "send": {"a": True, "b": True}},
+    {"name": "a-first-200ms", "offset_ms": {"a": 0, "b": 200}, "send": {"a": True, "b": True}},
+    {"name": "b-first-200ms", "offset_ms": {"a": 200, "b": 0}, "send": {"a": True, "b": True}},
+    {"name": "no-previous-inbound", "offset_ms": {"a": 200, "b": 0}, "send": {"a": False, "b": True}},
+)
+
+_PROC_READER = (
+    "import json,pathlib; paths=(pathlib.Path('/proc/net/nf_conntrack'),"
+    "pathlib.Path('/proc/net/ip_conntrack')); p=next((x for x in paths if x.is_file()),None); "
+    "print(json.dumps({'available':p is not None,'snapshot':"
+    "p.read_text(encoding='ascii',errors='replace')[:262145] if p is not None else ''}))"
+)
+_WORKER = Path(__file__).with_name("udp_nat_worker.py")
+
+
+def summarize_udp_conntrack(snapshot: str, aliases: dict[str, str], ports: dict[str, int],
+                            router_side: str) -> dict[str, Any]:
+    """Return only symbolic tuples for the two test ports; never expose raw addresses."""
+    if len(snapshot.encode("utf-8", errors="replace")) > 256 * 1024:
+        return {"status": "INCONCLUSIVE", "reason_code": "conntrack_snapshot_oversized", "entries": []}
+    inverse = {address: alias for alias, address in aliases.items()}
+    wanted_ports = {str(value) for value in ports.values()}
+    entries = []
+    for line in snapshot.splitlines():
+        fields = line.split()
+        if len(fields) < 8 or fields[2] != "udp":
+            continue
+        values = {key: re.findall(rf"\b{key}=([^\s]+)", line)
+                  for key in ("src", "dst", "sport", "dport")}
+        if any(len(values[key]) < 2 for key in values):
+            continue
+        tuples = [
+            (values["src"][0], values["sport"][0], values["dst"][0], values["dport"][0]),
+            (values["src"][1], values["sport"][1], values["dst"][1], values["dport"][1]),
+        ]
+        if not any(src_port in wanted_ports and dst_port in wanted_ports
+                   and src_ip in inverse and dst_ip in inverse
+                   for src_ip, src_port, dst_ip, dst_port in tuples):
+            continue
+        aliases_by_tuple = []
+        for src_ip, src_port, dst_ip, dst_port in tuples:
+            if src_ip not in inverse or dst_ip not in inverse:
+                aliases_by_tuple = []
+                break
+            aliases_by_tuple.append(
+                f"{inverse[src_ip]}:{src_port}->{inverse[dst_ip]}:{dst_port}")
+        if len(aliases_by_tuple) != 2:
+            continue
+        flags = ("UNREPLIED" if re.search(r"\bUNREPLIED\b", line) else
+                 "ASSURED" if re.search(r"\bASSURED\b", line) else
+                 "REPLIED" if re.search(r"\bSEEN_REPLY\b", line) else "OTHER")
+        original, reply = tuples
+        expected_lan = f"{router_side.upper()}_LAN"
+        expected_public = f"{router_side.upper()}_WAN"
+        source_mapping_present = (
+            inverse.get(original[0]) == expected_lan
+            and inverse.get(reply[2]) == expected_public
+            and original[1] == str(ports[router_side])
+            and reply[3] == str(ports[router_side])
+        )
+        entries.append({"original_tuple": aliases_by_tuple[0], "reply_tuple": aliases_by_tuple[1],
+                        "state": flags, "source_mapping_present": source_mapping_present})
+    return {"status": "PASS", "entry_count": len(entries), "entries": entries,
+            "raw_tuples_retained": False}
+
+
+def summarize_nft_trace(text: str, router_side: str) -> dict[str, Any]:
+    """Reduce nft monitor trace output to hook, direction, ports, and verdict evidence."""
+    if len(text.encode("utf-8", errors="replace")) > 128 * 1024:
+        return {"status": "INCONCLUSIVE", "reason_code": "trace_output_oversized", "flows": []}
+    flow_map: dict[str, dict[str, Any]] = {}
+    event_pattern = re.compile(
+        r"trace id (\S+) (?:ip|inet) (\S+) (\S+) (packet|rule|verdict|policy)(?::|\s)")
+    id_pattern = re.compile(r"trace id (\S+)")
+    for line in text.splitlines()[:512]:
+        match = id_pattern.search(line)
+        if not match:
+            continue
+        trace_id = match.group(1)
+        flow = flow_map.setdefault(trace_id, {"ingress": "unknown", "source_port": None,
+                                               "destination_port": None, "stages": [],
+                                               "verdicts": []})
+        if "packet:" in line:
+            if 'iif "lan0"' in line:
+                flow["ingress"] = "lan0"
+            elif 'iif "wan0"' in line:
+                flow["ingress"] = "wan0"
+            udp = re.search(r"udp sport ([0-9]+) (?:udp )?dport ([0-9]+)", line)
+            if udp and int(udp.group(1)) in PORTS.values() and int(udp.group(2)) in PORTS.values():
+                flow["source_port"] = int(udp.group(1))
+                flow["destination_port"] = int(udp.group(2))
+        event = event_pattern.search(line)
+        if event:
+            table, chain, kind = event.group(2), event.group(3), event.group(4)
+            label = f"{table}.{chain}:{kind}"
+            if label not in flow["stages"] and len(flow["stages"]) < 32:
+                flow["stages"].append(label)
+        verdict = re.search(r"verdict (accept|drop|continue|return)", line)
+        if verdict and len(flow["verdicts"]) < 8:
+            flow["verdicts"].append(verdict.group(1))
+    flows = []
+    for flow in flow_map.values():
+        if flow["source_port"] not in PORTS.values() or flow["destination_port"] not in PORTS.values():
+            continue
+        flows.append(flow)
+    flows = flows[:32]
+    return {"status": "PASS" if text else "UNAVAILABLE",
+            "reason_code": None if text else "no_trace_events",
+            "router_side": router_side.upper(), "trace_count": len(flow_map),
+            "test_flow_count": len(flows),
+            "forward_chain_seen": any(any("prnl_lab_filter.forward" in stage for stage in flow["stages"])
+                                       for flow in flows),
+            "snat_chain_seen": any(any("prnl_lab_ice_stable.postrouting" in stage
+                                        for stage in flow["stages"]) for flow in flows),
+            "drop_verdicts": sum(flow["verdicts"].count("drop") for flow in flows),
+            "flows": flows, "raw_trace_retained": False}
+
+
+def _read_conntrack(network: NamespaceLab) -> dict[str, Any]:
+    aliases = {
+        "A_LAN": network.endpoint_ips["peer-a"],
+        "A_WAN": network.endpoint_public_ips["peer-a"],
+        "B_LAN": network.endpoint_ips["peer-b"],
+        "B_WAN": network.endpoint_public_ips["peer-b"],
+    }
+    result = {}
+    for side, router in (("a", network.nat_routers["peer-a"][-1]),
+                         ("b", network.nat_routers["peer-b"][-1])):
+        try:
+            raw = network._ns(router, [sys.executable, "-B", "-c", _PROC_READER], timeout=5)
+        except LabError:
+            result[side] = {"status": "UNAVAILABLE", "reason_code": "proc_conntrack_read_failed",
+                            "entries": []}
+            continue
+        try:
+            decoded = json.loads(raw)
+        except json.JSONDecodeError:
+            result[side] = {"status": "INCONCLUSIVE", "reason_code": "proc_conntrack_result_invalid",
+                            "entries": []}
+            continue
+        if decoded.get("available") is not True:
+            result[side] = {"status": "UNAVAILABLE", "reason_code": "proc_conntrack_not_exposed",
+                            "entries": []}
+        else:
+            result[side] = summarize_udp_conntrack(str(decoded.get("snapshot", "")), aliases, PORTS, side)
+    return result
+
+
+def _route_summary(network: NamespaceLab) -> dict[str, Any]:
+    results = {}
+    for side, endpoint, remote in (("a", "peer-a", "peer-b"), ("b", "peer-b", "peer-a")):
+        router = network.nat_routers[endpoint][-1]
+        try:
+            endpoint_route = json.loads(network._ns(endpoint, ["ip", "-j", "route", "get",
+                                                               network.endpoint_public_ips[remote]]))
+            router_route = json.loads(network._ns(
+                router, ["ip", "-j", "route", "get", network.endpoint_public_ips[remote],
+                         "from", network.endpoint_ips[endpoint], "iif", "lan0"]))
+            results[side] = {
+                "endpoint_egress_device": endpoint_route[0].get("dev", "unknown"),
+                "endpoint_gateway_present": bool(endpoint_route[0].get("gateway")),
+                "router_egress_device": router_route[0].get("dev", "unknown"),
+                "router_gateway_present": bool(router_route[0].get("gateway")),
+                "router_route_type": router_route[0].get("type", "unicast"),
+            }
+        except (LabError, OSError, ValueError, IndexError, json.JSONDecodeError):
+            results[side] = {"status": "UNAVAILABLE", "reason_code": "route_lookup_failed"}
+    return {"by_side": results, "raw_addresses_retained": False}
+
+
+def _compact_packet_capture(capture: dict[str, Any]) -> dict[str, Any]:
+    fields = ("udp_peer_candidate_tuple_outbound_packets", "udp_peer_candidate_tuple_outbound_exact",
+              "udp_peer_candidate_tuple_inbound_packets", "udp_peer_candidate_tuple_inbound_exact",
+              "udp_peer_candidate_inbound_packets", "udp_peer_candidate_outbound_packets")
+    captures = []
+    for item in capture.get("captures", []):
+        captures.append({"side": item.get("side"), "interface": item.get("interface"),
+                         "status": item.get("status"), "packet_count": item.get("packets", 0),
+                         **{field: item.get(field, 0) for field in fields}})
+    return {"status": capture.get("status", "UNAVAILABLE"), "capture_count": len(captures),
+            "interfaces": captures, "raw_packets_retained": False}
+
+
+def _install_trace(network: NamespaceLab) -> dict[str, subprocess.Popen[str]]:
+    monitors: dict[str, subprocess.Popen[str]] = {}
+    script = (
+        "table inet prnl_lab_udp_repro_trace {\n"
+        " chain prerouting {\n"
+        "  type filter hook prerouting priority -301; policy accept;\n"
+        "  udp sport { 41101, 41102 } meta nftrace set 1\n"
+        " }\n"
+        "}\n"
+    )
+    try:
+        for side, endpoint in (("a", "peer-a"), ("b", "peer-b")):
+            router = network.nat_routers[endpoint][-1]
+            network._ns(router, ["nft", "-f", "-"], input_text=script)
+            holder = network.holders[router]
+            process = subprocess.Popen(
+                ["nsenter", f"--net=/proc/{holder.pid}/ns/net", "--", "nft", "monitor", "trace"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, start_new_session=True)
+            monitors[side] = process
+            time.sleep(0.05)
+            if process.poll() is not None:
+                raise LabError("nft trace monitor exited before packet release", "nft_trace_unavailable")
+        return monitors
+    except BaseException:
+        _stop_trace(monitors)
+        raise
+
+
+def _stop_trace(monitors: dict[str, subprocess.Popen[str]]) -> dict[str, Any]:
+    summaries = {}
+    for side, process in monitors.items():
+        try:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+            stdout, _ = process.communicate(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                process.kill()
+                stdout, _ = process.communicate(timeout=1)
+            except (OSError, subprocess.SubprocessError):
+                stdout = ""
+        summaries[side] = summarize_nft_trace(stdout or "", side)
+    return summaries
+
+
+def _write_release(path: Path, target_ns: int) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, json.dumps({"start_ns": target_ns}, separators=(",", ":")).encode("ascii"))
+    finally:
+        os.close(fd)
+
+
+def _delete_outer_lab_links(network: NamespaceLab) -> bool:
+    """Remove only interfaces proven to belong to this rootless lab fabric."""
+    try:
+        network.assert_isolated_fabric()
+        links = json.loads(network._run(["ip", "-j", "link", "show"]))
+    except LabError:
+        return False
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+    names = {str(item.get("ifname", "")) for item in links}
+    expected = network.host_ifaces | {"lo"}
+    if not names.issubset(expected):
+        return False
+    clean = True
+    for interface in sorted(names - {"lo", "lab-ix"}):
+        try:
+            network._run(["ip", "link", "delete", interface])
+        except LabError:
+            clean = False
+    if "lab-ix" in names:
+        try:
+            network._run(["ip", "link", "delete", "lab-ix"])
+        except LabError:
+            clean = False
+    return clean
+
+
+def _wait_ready(processes: dict[str, subprocess.Popen[str]], ready_paths: dict[str, Path],
+                timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(process.poll() is not None for process in processes.values()):
+            raise LabError("ordinary UDP worker failed before socket readiness", "udp_worker_setup_failed")
+        if all(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.geteuid()
+               and path.stat().st_mode & 0o077 == 0 and path.stat().st_size <= 256
+               for path in ready_paths.values()):
+            return
+        time.sleep(0.01)
+    raise LabError("ordinary UDP sockets did not reach readiness", "udp_worker_readiness_timeout")
+
+
+def _run_workers(network: NamespaceLab, directory: Path, pattern: dict[str, Any]) -> dict[str, Any]:
+    release = directory / "release.json"
+    ready_paths = {side: directory / f"ready-{side}.json" for side in ("a", "b")}
+    processes: dict[str, subprocess.Popen[str]] = {}
+    output = {}
+    try:
+        for side, endpoint, remote in (("a", "peer-a", "peer-b"), ("b", "peer-b", "peer-a")):
+            holder = network.holders[endpoint]
+            command = ["nsenter", f"--net=/proc/{holder.pid}/ns/net", "--", sys.executable, "-B",
+                       str(_WORKER), "--side", side, "--local-ip", network.endpoint_ips[endpoint],
+                       "--local-port", str(PORTS[side]), "--remote-ip", network.endpoint_public_ips[remote],
+                       "--remote-port", str(PORTS[remote[-1]]), "--offset-ms",
+                       str(pattern["offset_ms"][side]), "--send", "yes" if pattern["send"][side] else "no",
+                       "--ready", str(ready_paths[side]), "--release", str(release)]
+            processes[side] = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        _wait_ready(processes, ready_paths)
+        _write_release(release, time.monotonic_ns() + 250_000_000)
+        for side, process in processes.items():
+            stdout, _stderr = process.communicate(timeout=3)
+            if process.returncode != 0 or len(stdout.encode("utf-8")) > 2048:
+                raise LabError("ordinary UDP worker did not complete", "udp_worker_failed")
+            try:
+                item = json.loads(stdout.strip())
+            except json.JSONDecodeError as exc:
+                raise LabError("ordinary UDP worker returned invalid bounded output", "udp_worker_result_invalid") from exc
+            if item.get("side") != side or item.get("status") != "PASS":
+                raise LabError("ordinary UDP worker returned an unsuccessful result", "udp_worker_failed")
+            output[side] = item
+        return output
+    finally:
+        for process in processes.values():
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1)
+
+
+def run(seed: int = 20261223) -> dict[str, Any]:
+    resources = resource_summary()
+    allowed, reason = resource_budget_allowed(resources)
+    if not allowed:
+        return {"status": "NOT_RUN", "reason_code": "resource_guard", "reason": reason,
+                "resources": resources, "external_network_access": False,
+                "host_network_namespace_modified": False}
+    root = Path(tempfile.mkdtemp(prefix="prnl-udp-nat-repro-", dir="/var/tmp"))
+    os.chmod(root, 0o700)
+    results = []
+    failure = None
+    try:
+        for pattern in SEQUENCES:
+            allowed, reason = resource_budget_allowed(resource_summary())
+            if not allowed:
+                failure = {"status": "NOT_RUN", "reason_code": "resource_guard", "reason": reason}
+                break
+            case_dir = root / pattern["name"]
+            case_dir.mkdir(mode=0o700)
+            network: NamespaceLab | None = None
+            monitors: dict[str, subprocess.Popen[str]] = {}
+            capture: dict[str, Any] = {"status": "NOT_RUN"}
+            try:
+                network = NamespaceLab(seed=seed)
+                network.add_nat_side("peer-a", side_index=1, layers=1)
+                network.add_nat_side("peer-b", side_index=2, layers=1)
+                network.assert_isolated_fabric()
+                filters_before = {
+                    side: network._ns(network.nat_routers[f"peer-{side}"][-1],
+                                      ["nft", "list", "chain", "inet", "prnl_lab_filter", "forward"])
+                    for side in ("a", "b")
+                }
+                network.install_ice_stable_mapping()
+                for side, endpoint in (("a", "peer-a"), ("b", "peer-b")):
+                    network.install_ice_stable_socket_mapping(endpoint, PORTS[side])
+                filters_after = {
+                    side: network._ns(network.nat_routers[f"peer-{side}"][-1],
+                                      ["nft", "list", "chain", "inet", "prnl_lab_filter", "forward"])
+                    for side in ("a", "b")
+                }
+                if filters_before != filters_after:
+                    raise LabError("port-preserving profile altered the stateful filtering rules",
+                                   "filter_policy_changed")
+                network.install_ice_peer_flow_observers("peer-a", PORTS["a"], PORTS["b"])
+                network.install_ice_peer_flow_observers("peer-b", PORTS["b"], PORTS["a"])
+                mapping_before = network.snapshot_ice_stable_mapping()
+                if mapping_before.get("inbound_exception_absent") is not True:
+                    raise LabError("egress-only mapping profile failed safety verification",
+                                   "stable_mapping_unverified")
+                route = _route_summary(network)
+                if any(item.get("router_egress_device") != "wan0"
+                       for item in route["by_side"].values() if item.get("status") != "UNAVAILABLE"):
+                    raise LabError("task-local route did not select the NAT WAN interface", "route_setup_failed")
+                capture = network.start_packet_captures(root)
+                monitors = _install_trace(network)
+                before_ct = _read_conntrack(network)
+                before_counters = network.snapshot_ice_peer_flow_observers()
+                before_egress = network.snapshot_ice_nat62_egress_state()
+                worker_results = _run_workers(network, case_dir, pattern)
+                time.sleep(0.15)
+                after_ct = _read_conntrack(network)
+                after_counters = network.snapshot_ice_peer_flow_observers()
+                after_egress = network.snapshot_ice_nat62_egress_state()
+                trace = _stop_trace(monitors)
+                monitors = {}
+                capture = network.stop_packet_captures(
+                    observed_candidate_ports=PORTS, peer_candidate_ports=PORTS)
+                for pcap in root.glob("*.pcap"):
+                    pcap.unlink(missing_ok=True)
+                counter_delta = {}
+                for field in ("forward_packets_by_side", "presnat_packets_by_side"):
+                    before = before_counters.get(field, {})
+                    after = after_counters.get(field, {})
+                    counter_delta[field] = {side: max(0, int(after.get(side, 0)) - int(before.get(side, 0)))
+                                            for side in ("a", "b")}
+                send_times = {side: item.get("sent_at_ns") for side, item in worker_results.items()
+                              if item.get("sent_at_ns") is not None}
+                simultaneous_delta_ms = None
+                if len(send_times) == 2:
+                    simultaneous_delta_ms = round(abs(send_times["a"] - send_times["b"]) / 1_000_000, 3)
+                results.append({
+                    "pattern": pattern["name"], "seed": seed, "status": "COMPLETED",
+                    "fresh_namespace_state": True, "pre_send_conntrack": before_ct,
+                    "post_send_conntrack": after_ct, "route": route,
+                    "nft_trace": trace, "packet_capture": _compact_packet_capture(capture),
+                    "exact_counter_deltas": counter_delta,
+                    "mapping_rule_hits": network.snapshot_ice_stable_mapping(),
+                    "wan_state_before": before_egress, "wan_state_after": after_egress,
+                    "worker_sends": {side: {"send_requested": item["send_requested"],
+                                             "bytes_sent": item["bytes_sent"],
+                                             "send_errno": item["send_errno"]}
+                                     for side, item in worker_results.items()},
+                    "simultaneous_send_skew_ms": simultaneous_delta_ms,
+                    "mapping_filtering_fidelity": "APPROXIMATED_LINUX_NFTABLES_CONNTRACK",
+                    "filter_rules_unchanged": True, "static_inbound_mapping": False,
+                    "relay_or_stun_used": False, "namespace_cleanup": "PENDING",
+                    "outer_link_cleanup": "PENDING",
+                })
+            except (LabError, OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError) as exc:
+                failure = {"status": "INCONCLUSIVE", "reason_code": getattr(exc, "code", "lab_setup_failed")}
+                break
+            finally:
+                if monitors:
+                    _stop_trace(monitors)
+                if network is not None:
+                    try:
+                        if network.packet_captures:
+                            network.stop_packet_captures()
+                        namespace_cleaned = network.cleanup()
+                    except BaseException:
+                        namespace_cleaned = False
+                    try:
+                        links_cleaned = _delete_outer_lab_links(network)
+                    except BaseException:
+                        links_cleaned = False
+                    if results and results[-1].get("pattern") == pattern["name"]:
+                        results[-1]["namespace_cleanup"] = "PASS" if namespace_cleaned else "FAIL"
+                        results[-1]["outer_link_cleanup"] = "PASS" if links_cleaned else "FAIL"
+                shutil.rmtree(case_dir, ignore_errors=True)
+        shutil.rmtree(root, ignore_errors=True)
+        return {"status": "COMPLETED" if len(results) == len(SEQUENCES) and failure is None else "INCONCLUSIVE",
+                "scope": "PLAIN_UDP_NAT_CONNTRACK_ONLY", "checkpoint": "8cb4380d402bfa4733ace324b4e7174179c9ff38",
+                "sequence_results": results, "failure": failure,
+                "kernel_tracepoints": _available_tracepoints(),
+                "resource_snapshot": resource_summary(), "external_network_access": False,
+                "host_network_namespace_modified": False, "raw_addresses_or_payload_retained": False,
+                "task_artifacts_removed": not root.exists()}
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _available_tracepoints() -> dict[str, Any]:
+    """Read-only report of potentially useful existing kernel tracepoints."""
+    paths = (Path("/sys/kernel/tracing/available_events"),
+             Path("/sys/kernel/debug/tracing/available_events"))
+    for path in paths:
+        try:
+            lines = path.read_text(encoding="ascii", errors="replace").splitlines()
+            selected = [line for line in lines if any(token in line.casefold()
+                                                        for token in ("conntrack", "nf_nat", "kfree_skb"))]
+            return {"status": "AVAILABLE_READ_ONLY", "matching_event_names": selected[:64],
+                    "events_enabled_or_changed": False}
+        except OSError:
+            continue
+    return {"status": "UNAVAILABLE", "reason_code": "tracefs_events_not_readable",
+            "events_enabled_or_changed": False}

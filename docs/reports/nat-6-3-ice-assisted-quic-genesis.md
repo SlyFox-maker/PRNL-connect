@@ -148,6 +148,12 @@ At this A-first timing, the reciprocal public candidate tuples mean B's inbound 
 
 The diagnostic budget for this block is exhausted. Do not run another ICE topology or full Invite v5 merely to add instrumentation. Exact attribution would require a separately approved, bounded kernel-level trace correlating the exact packet through conntrack/NAT tuple registration to output/drop, with before/after state; without that evidence, keep reverse-tuple conntrack interaction as a lab-model hypothesis. The result localizes this test failure to after the measured pre-SNAT point and before WAN egress, but does not establish a PRNL production defect or explain the historical v5 failure.
 
+### Minimal kernel NAT reproducer follow-up
+
+A later separately authorized NAT.6.3 task isolated the same counter/WAN anomaly with ordinary UDP packets and fresh state in the existing two-NAT Linux fixture. With fixed local ports and the exact one-port egress-only SNAT profile, the A–D sequence reproduced a prior-inbound-dependent tuple collision: a side's send passed before inbound state, failed after the peer packet created the reciprocal conntrack tuple, and passed in the no-inbound control. In the A-first case, the existing B entry's reply tuple equaled B's only permitted outbound SNAT tuple. Linux v6.18.60 source documents this tuple-uniqueness condition and duplicate-confirmation handling; the exact runtime confirmation/drop hook was unavailable, so the internal disposition remains inferred. See the [minimal NAT reproducer report](nat-6-3-minimal-kernel-nat-reproducer.md) and [NAT-PROB-009](../NAT_PROBLEM_KNOWLEDGE_BASE.md#nat-prob-009--prior-inbound-tuple-conflicts-with-forced-one-port-outbound-snat).
+
+After localization, the current shared-socket ICE-only fixed-port control passed: both agents nominated and candidate mappings matched. Full-Core fixed-port Invite v4 timed out A→B. Fixed-port v5 timed out in both orientations before nomination; dynamic-listener v5 also timed out in both orientations. These Core attempts verified peer-flow mapping on only one side each, so the complete stable-mapping precondition was inconclusive. They do not establish that the ordinary-UDP tuple collision is the complete cause of the full-Core failures. No production defect was confirmed; NAT.6.3 remains open.
+
 **Validation for this diagnostic block:** The following nine focused tests passed (`Ran 9 tests ... OK`):
 
 ```sh
