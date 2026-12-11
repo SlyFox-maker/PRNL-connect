@@ -32,7 +32,8 @@ from typing import Any
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
-from lab.models import LAB_STATIC_QUIC_FORWARD_PORT
+from lab.models import LAB_ICE_FIXED_QUIC_PORTS, LAB_STATIC_QUIC_FORWARD_PORT
+from lab.linux_backend import stable_udp_egress_rule
 
 MAX_INVITE_BYTES = 64 * 1024
 MAX_WAN_ATTEMPTS = 3
@@ -308,6 +309,19 @@ def load_lab_namespace_map(env: dict[str, str]) -> dict[str, dict[str, Any]]:
             normalized[name] = str(address)
         if (normalized.get("observer_ip") is None) != (normalized.get("expected_mapped_ip") is None):
             raise HarnessError("local observer mapping facts are incomplete", "lab_namespace_map_invalid")
+        if any(key in normalized for key in ("nat_control_pid", "nat_inside_ip", "nat_public_ip")):
+            router_pid = normalized.get("nat_control_pid")
+            if not isinstance(router_pid, int) or router_pid < 2:
+                raise HarnessError("stable mapping controller namespace is invalid", "lab_namespace_map_invalid")
+            for name in ("nat_inside_ip", "nat_public_ip"):
+                raw = normalized.get(name)
+                try:
+                    address = ipaddress.ip_address(raw)
+                except (ValueError, TypeError):
+                    raise HarnessError("stable mapping controller address is invalid", "lab_namespace_map_invalid")
+                allowed = allowed_lan if name == "nat_inside_ip" else allowed_ix
+                if address.version != 4 or address not in allowed:
+                    raise HarnessError("stable mapping controller address is outside the lab", "lab_namespace_map_invalid")
         result[profile] = normalized
     return result
 
@@ -637,6 +651,8 @@ class ResearchHarness:
         self.core_launcher = core_launcher.resolve() if core_launcher else None
         self.core_mode = core_mode
         self.tcp_only = tcp_only
+        self.lab_v5_check_barrier_dir: Path | None = None
+        self._lab_observed_candidate_ports: dict[str, int] = {}
         self.required_transports = ("tcp",) if tcp_only else ("tcp", "quic")
         self.lab_namespace_map = load_lab_namespace_map(self.env) if core_mode == "lab" else {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
@@ -646,8 +662,182 @@ class ResearchHarness:
         item = self.lab_namespace_map.get(profile)
         return item if item and item.get("observer_ip") else None
 
-    def lab_namespace_action(self, profile: str, action: str) -> dict[str, Any]:
+    def lab_namespace_action(self, profile: str, action: str,
+                             candidate_port: int | None = None, *,
+                             peer_profile: str | None = None,
+                             peer_candidate_port: int | None = None) -> dict[str, Any]:
         """Apply one fixed warm-Recovery control inside a mapped task namespace."""
+        if action == "meter-observed-peer-flow":
+            item = self.lab_namespace_map.get(profile)
+            peer = self.lab_namespace_map.get(peer_profile or "")
+            if (self.core_mode != "lab"
+                    or self.env.get("PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION") != "1"
+                    or not isinstance(item, dict) or not isinstance(peer, dict)
+                    or peer_profile == profile
+                    or not isinstance(candidate_port, int) or not 1 <= candidate_port <= 65535
+                    or not isinstance(peer_candidate_port, int) or not 1 <= peer_candidate_port <= 65535
+                    or item.get("nat_inside_ip") != item.get("listen_ip")
+                    or item.get("nat_public_ip") != item.get("expected_mapped_ip")
+                    or not isinstance(peer.get("expected_mapped_ip"), str)
+                    or item.get("nat_control_pid") == peer.get("nat_control_pid")):
+                raise HarnessError("peer-flow counters are outside the isolated stable-mapping fixture",
+                                   "lab_namespace_action_rejected")
+            router_pid = item.get("nat_control_pid")
+            if (not isinstance(router_pid, int) or router_pid < 2
+                    or not Path(f"/proc/{router_pid}/ns/net").exists()):
+                raise HarnessError("task-owned NAT controller namespace is unavailable",
+                                   "lab_namespace_unavailable")
+            local_ip = item["nat_inside_ip"]
+            peer_ip = peer["expected_mapped_ip"]
+            try:
+                local_address = ipaddress.ip_address(local_ip)
+                peer_address = ipaddress.ip_address(peer_ip)
+            except ValueError as exc:
+                raise HarnessError("peer-flow counter endpoints are invalid",
+                                   "lab_namespace_map_invalid") from exc
+            if (local_address not in ipaddress.ip_network("10.64.0.0/16")
+                    or peer_address not in ipaddress.ip_network("8.8.8.0/24")):
+                raise HarnessError("peer-flow counter endpoints are outside the lab IX",
+                                   "lab_namespace_action_rejected")
+            prefix = ["nsenter", f"--net=/proc/{router_pid}/ns/net", "--"]
+            try:
+                forward = subprocess.run([*prefix, "nft", "-a", "list", "chain", "inet",
+                                          "prnl_lab_filter", "forward"],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, timeout=4, check=False)
+                postrouting = subprocess.run([*prefix, "nft", "-a", "list", "chain", "ip",
+                                              "prnl_lab_ice_stable", "postrouting"],
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, timeout=4, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise HarnessError("peer-flow counter chains could not be inspected",
+                                   "lab_namespace_policy_unavailable") from exc
+            if forward.returncode != 0 or postrouting.returncode != 0:
+                raise HarnessError("peer-flow counter chains are unavailable",
+                                   "lab_namespace_policy_unavailable")
+            try:
+                forward_text = forward.stdout.decode("ascii")
+                postrouting_text = postrouting.stdout.decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise HarnessError("peer-flow counter chain output was invalid",
+                                   "lab_namespace_policy_unverified") from exc
+            allow_handle = None
+            for line in forward_text.splitlines():
+                if 'iifname "lan0" oifname "wan0" accept' in line:
+                    match = re.search(r"\bhandle ([0-9]+)\b", line)
+                    if match:
+                        allow_handle = match.group(1)
+                        break
+            if allow_handle is None:
+                raise HarnessError("peer-flow meter could not locate the existing outbound filter rule",
+                                   "lab_namespace_policy_unverified")
+            snat_handle = None
+            for line in postrouting_text.splitlines():
+                if (f"ip saddr {local_ip}" in line and f"udp sport {candidate_port}" in line
+                        and f"snat to {item['nat_public_ip']}:{candidate_port}" in line):
+                    match = re.search(r"\bhandle ([0-9]+)\b", line)
+                    if match:
+                        snat_handle = match.group(1)
+                        break
+            if snat_handle is None:
+                raise HarnessError("peer-flow meter could not locate the observed egress mapping",
+                                   "lab_namespace_policy_unverified")
+            # Insert counter-only rules immediately before the already-existing
+            # allow and SNAT rules. Neither rule has a verdict or opens a path.
+            commands = (
+                [*prefix, "nft", "insert", "rule", "inet", "prnl_lab_filter", "forward",
+                 "position", allow_handle, "iifname", "lan0", "oifname", "wan0", "ip", "saddr", local_ip,
+                 "ip", "daddr", peer_ip, "meta", "l4proto", "udp", "udp", "sport", str(candidate_port),
+                 "udp", "dport", str(peer_candidate_port), "counter", "comment", "prnl-v5-peer-forward-observer"],
+                [*prefix, "nft", "insert", "rule", "ip", "prnl_lab_ice_stable", "postrouting",
+                 "position", snat_handle, "oifname", "wan0", "ip", "saddr", local_ip, "ip", "daddr", peer_ip,
+                 "ip", "protocol", "udp", "udp", "sport", str(candidate_port), "udp", "dport",
+                 str(peer_candidate_port), "counter", "comment", "prnl-v5-peer-postrouting-observer"],
+            )
+            try:
+                installed = [subprocess.run(command, stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                            timeout=4, check=False) for command in commands]
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise HarnessError("peer-flow counters could not be installed",
+                                   "lab_namespace_policy_unavailable") from exc
+            if any(result.returncode != 0 for result in installed):
+                raise HarnessError("peer-flow counters could not be installed",
+                                   "lab_namespace_policy_unavailable")
+            verified_forward = subprocess.run(
+                [*prefix, "nft", "list", "chain", "inet", "prnl_lab_filter", "forward"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=4, check=False)
+            verified_postrouting = subprocess.run(
+                [*prefix, "nft", "list", "chain", "ip", "prnl_lab_ice_stable", "postrouting"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=4, check=False)
+            if (verified_forward.returncode != 0 or verified_postrouting.returncode != 0
+                    or b"prnl-v5-peer-forward-observer" not in verified_forward.stdout
+                    or b"prnl-v5-peer-postrouting-observer" not in verified_postrouting.stdout):
+                raise HarnessError("peer-flow counter installation could not be verified",
+                                   "lab_namespace_policy_unverified")
+            return {"status": "PASS", "forward_counter_only": True,
+                    "pre_snat_counter_only": True,
+                    "existing_policy_unchanged": True,
+                    "candidate_values_redacted": True}
+        if action == "preserve-observed-udp-mapping":
+            item = self.lab_namespace_map.get(profile)
+            if (self.core_mode != "lab"
+                    or self.env.get("PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION") != "1"
+                    or not isinstance(item, dict)
+                    or not isinstance(candidate_port, int)
+                    or not 1 <= candidate_port <= 65535
+                    or item.get("nat_inside_ip") != item.get("listen_ip")
+                    or item.get("nat_public_ip") != item.get("expected_mapped_ip")):
+                raise HarnessError("observed UDP mapping action is outside the isolated fixture",
+                                   "lab_namespace_action_rejected")
+            router_pid = item.get("nat_control_pid")
+            if (not isinstance(router_pid, int) or router_pid < 2
+                    or not Path(f"/proc/{router_pid}/ns/net").exists()):
+                raise HarnessError("task-owned NAT controller namespace is unavailable",
+                                   "lab_namespace_unavailable")
+            rule = stable_udp_egress_rule(item["nat_inside_ip"], item["nat_public_ip"], candidate_port)
+            prefix = ["nsenter", f"--net=/proc/{router_pid}/ns/net", "--"]
+            try:
+                completed = subprocess.run([*prefix, "nft", "-f", "-"], input=rule.encode("ascii"),
+                                           stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL, timeout=4, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise HarnessError("task-owned source-port mapping rule could not be installed",
+                                   "lab_namespace_policy_unavailable") from exc
+            if completed.returncode != 0:
+                raise HarnessError("task-owned source-port mapping rule could not be installed",
+                                   "lab_namespace_policy_unavailable")
+            inspected = subprocess.run([*prefix, "nft", "list", "table", "ip", "prnl_lab_ice_stable"],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, timeout=4, check=False)
+            filtering = subprocess.run([*prefix, "nft", "list", "chain", "inet",
+                                        "prnl_lab_filter", "forward"],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, timeout=4, check=False)
+            try:
+                table_text = inspected.stdout.decode("ascii")
+                filter_text = filtering.stdout.decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise HarnessError("task-owned NAT rule inspection was invalid",
+                                   "lab_namespace_policy_unverified") from exc
+            rule_valid = (inspected.returncode == 0 and table_text.count("snat to") == 1
+                          and 'oifname "wan0"' in table_text
+                          and f'ip saddr {item["nat_inside_ip"]}' in table_text
+                          and f"udp sport {candidate_port}" in table_text
+                          and f"snat to {item['nat_public_ip']}:{candidate_port}" in table_text
+                          and "dport" not in table_text and "prerouting" not in table_text
+                          and "dnat" not in table_text)
+            filter_valid = (filtering.returncode == 0 and "policy drop" in filter_text
+                            and "ct state established,related accept" in filter_text
+                            and 'iifname "lan0" oifname "wan0" accept' in filter_text
+                            and 'iifname "wan0"' not in filter_text)
+            if not rule_valid or not filter_valid:
+                raise HarnessError("task-owned source-port mapping or stateful filter failed verification",
+                                   "lab_namespace_policy_unverified")
+            return {"status": "PASS", "control": "observed_listener_outbound_mapping_installed",
+                    "egress_only": True, "inbound_mapping": False, "stateful_filtering_preserved": True}
         if self.core_mode != "lab" or action not in {
                 "block-udp", "udp-drop-counters", "add-network-generation"}:
             raise HarnessError("laboratory namespace action is outside the fixed allowlist",
@@ -781,6 +971,7 @@ class ResearchHarness:
     def start_core(self, profile: str, mode: str = "local", *, cwd: Path | None = None,
                    extra_options: list[str] | None = None, disable_hole_punch: bool = True,
                    relay_diagnostic: bool = True, fixed_quic_listener: bool = False,
+                   fixed_quic_port: int | None = None,
                    trace_profile: str = "", trace_role: str = "",
                    wss_relay: bool = False) -> None:
         log_path = self.config_root / f"{profile}.core.log"
@@ -791,7 +982,14 @@ class ResearchHarness:
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", "disabled"]
         elif mode == "lab":
-            quic_port = LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener else 0
+            if fixed_quic_port is not None and not 1024 <= fixed_quic_port <= 65535:
+                raise HarnessError("fixed test QUIC listener port is outside the allowed range",
+                                   "invalid_listener_port")
+            if fixed_quic_listener and fixed_quic_port is not None:
+                raise HarnessError("static-forward and fixed-control listener modes cannot be combined",
+                                   "invalid_listener_mode")
+            quic_port = (fixed_quic_port if fixed_quic_port is not None else
+                         LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener else 0)
             listen = ["/ip4/0.0.0.0/tcp/0"]
             if not self.tcp_only:
                 listen.append(f"/ip4/0.0.0.0/udp/{quic_port}/quic-v1")
@@ -845,6 +1043,8 @@ class ResearchHarness:
                 process_env["PRNL_LAB_DIAL_TRACE_PATH"] = str(self.config_root / f"{profile}.dial-trace.jsonl")
                 process_env["PRNL_LAB_TRACE_PROFILE"] = trace_profile
                 process_env["PRNL_LAB_TRACE_ROLE"] = trace_role
+                if self.lab_v5_check_barrier_dir is not None:
+                    process_env["PRNL_LAB_V5_CHECK_BARRIER_DIR"] = str(self.lab_v5_check_barrier_dir)
         for address in listen:
             command.extend(["-listen", address])
         process_options: dict[str, Any] = {
@@ -1023,6 +1223,12 @@ def bootstrap_quic_address(snapshot: dict[str, Any], expected_peer: str) -> str:
         if address.endswith("/p2p/" + expected_peer):
             return address
     raise HarnessError("coordinator has no isolated QUIC listener for the bootstrap hint", "coordinator_listener_missing")
+
+
+def fixed_quic_control_requires_lab(args: argparse.Namespace) -> bool:
+    """Keep the fixed-port control scoped without assuming optional parser fields exist."""
+    return (args.core_mode != "lab" or args.three_core_relay or args.wss_relay
+            or getattr(args, "tcp_only", False))
 
 
 def bootstrap_tcp_address(snapshot: dict[str, Any], expected_peer: str) -> str:
@@ -1870,7 +2076,8 @@ def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: b
 def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
                 core_start_order: str = "a-first", coordinator_peer: str = "",
                 bootstrap_address: str = "", coordinator_direct_control: bool = False,
-                wss_relay: bool = False, protocol: str = "v4") -> dict[str, Any]:
+                wss_relay: bool = False, protocol: str = "v4",
+                fixed_quic_listener_ports: bool = False) -> dict[str, Any]:
     """Run unpinned Interactive Invite v4 or v5 through isolated Core CLI/IPC."""
     if protocol not in {"v4", "v5"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -1906,6 +2113,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             side = "a" if profile == a else "b"
             h.start_core(profile, mode=h.core_mode, disable_hole_punch=not relay_fixture,
                          relay_diagnostic=not relay_fixture,
+                         fixed_quic_port=(LAB_ICE_FIXED_QUIC_PORTS[side]
+                                          if fixed_quic_listener_ports else None),
                          extra_options=bootstrap_options,
                          trace_profile=f"participant-{side}",
                          trace_role="invite-initiator" if profile == initiator else "invite-responder")
@@ -1913,9 +2122,13 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         external_a = "manual" if h.lab_observer(a) is not None else "disabled"
         external_b = "manual" if h.lab_observer(b) is not None else "disabled"
         config_a = verify_startup_config(sa, external_a, relay_mode="disabled",
-                                         hole_punch_enabled=relay_fixture)
+                                         hole_punch_enabled=relay_fixture,
+                                         expected_quic_port=(LAB_ICE_FIXED_QUIC_PORTS["a"]
+                                                             if fixed_quic_listener_ports else None))
         config_b = verify_startup_config(sb, external_b, relay_mode="disabled",
-                                         hole_punch_enabled=relay_fixture)
+                                         hole_punch_enabled=relay_fixture,
+                                         expected_quic_port=(LAB_ICE_FIXED_QUIC_PORTS["b"]
+                                                             if fixed_quic_listener_ports else None))
         aid, bid = peer_id(sa), peer_id(sb)
         if not aid or not bid or aid == bid:
             raise HarnessError("temporary v4 profiles did not create independent identities", "identity_check_failed")
@@ -2011,6 +2224,35 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
         connectivity_started = time.monotonic()
         connected = h.cli(initiator, ["connect", accept_uri, "--confirm-peer", responder_id], timeout=30)
+        barrier_dir = h.lab_v5_check_barrier_dir if protocol == "v5" else None
+        if barrier_dir is not None:
+            barrier_started = time.monotonic()
+            ready_files = [barrier_dir / "invite-initiator.ready", barrier_dir / "invite-responder.ready"]
+            while time.monotonic() - barrier_started < 5.0:
+                if all(path.is_file() and not path.is_symlink()
+                       and path.stat().st_mode & 0o777 == 0o600 and path.stat().st_size == 0
+                       for path in ready_files):
+                    break
+                if any(h.processes.get(profile) is None or h.processes[profile].poll() is not None
+                       for profile in (a, b)):
+                    raise HarnessError("a Core exited before reaching the test-only ICE barrier",
+                                       "v5_ice_barrier_core_exited")
+                time.sleep(0.02)
+            else:
+                raise HarnessError("both v5 ICE workers did not reach the test-only barrier",
+                                   "v5_ice_barrier_timeout")
+            install_v5_stable_mapping_after_gather(h, (a, b), started,
+                                                   f"{scenario}.{stage}.mapping-after-gather")
+            release = barrier_dir / "release"
+            try:
+                descriptor = os.open(release, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(descriptor)
+            except OSError as exc:
+                raise HarnessError("the test-only ICE barrier could not be released",
+                                   "v5_ice_barrier_release_failed") from exc
+            h.emit(f"{scenario}.{stage}.ice-check-barrier", "PASS", started,
+                   both_workers_ready=True, release_after_signed_candidate_exchange=True,
+                   production_signaling_unchanged=True)
         initial = field(field(connected, "data", {}), "session", {}) or {}
         if field(initial, "id", "") != session_id:
             raise HarnessError(f"{stage} connect did not remain bound to the local Invite", f"{stage}_session_mismatch")
@@ -2165,6 +2407,17 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     h = ResearchHarness(binary, config_root, Path(args.results).resolve(),
                         core_launcher=Path(args.core_launcher) if args.core_launcher else None,
                         core_mode=args.core_mode, run_id=args.run_id)
+    barrier_text = os.environ.get("PRNL_LAB_V5_CHECK_BARRIER_DIR", "")
+    if barrier_text:
+        expected_barrier = run_root / "v5-check-barrier"
+        barrier_dir = Path(barrier_text)
+        if (protocol != "v5" or args.core_mode != "lab" or not barrier_dir.is_absolute()
+                or barrier_dir != expected_barrier or barrier_dir.exists() or barrier_dir.is_symlink()):
+            raise HarnessError("test-only v5 ICE barrier is outside its isolated work directory",
+                               "v5_ice_barrier_path_invalid")
+        barrier_dir.mkdir(mode=0o700)
+        os.chmod(barrier_dir, 0o700)
+        h.lab_v5_check_barrier_dir = barrier_dir
     started = time.monotonic()
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
@@ -2218,7 +2471,9 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             coordinator_peer=coordinator_peer,
                                             bootstrap_address=bootstrap_address,
                                             coordinator_direct_control=args.coordinator_direct_control,
-                                            wss_relay=wss_relay, protocol=protocol))
+                                            wss_relay=wss_relay, protocol=protocol,
+                                            fixed_quic_listener_ports=getattr(
+                                                args, "lab_fixed_quic_listener_ports", False)))
             except HarnessError as exc:
                 failed = True
                 status = ("TIMEOUT" if "timeout" in exc.code else
@@ -3444,10 +3699,19 @@ def observe_lab_stun(h: ResearchHarness, profile: str, started: float, stage: st
                             "shared_socket_provenance_present": socket_id_present,
                             "network_generation_matches": observed_generation == network_generation,
                             "mapped_port_matches_shared_quic_listener": mapped_port_matches_listener})
-    if os.environ.get("PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION") == "1" and not mapped_port_matches_listener:
+    stable_mapping_required = (os.environ.get("PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION") == "1"
+                              or os.environ.get("PRNL_LAB_REQUIRE_STABLE_LISTENER_MAPPING") == "1")
+    if stable_mapping_required and not mapped_port_matches_listener:
         raise HarnessError("the mapped UDP source port differs from the live shared QUIC listener",
                            "lab_source_port_preservation_failed",
                            {"listener_port_match": False, "raw_addresses_and_ports_redacted": True})
+    observed_mapping_control = None
+    deferred_v5_mapping = os.environ.get("PRNL_LAB_V5_DEFER_STABLE_MAPPING") == "1"
+    if (os.environ.get("PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION") == "1"
+            and not deferred_v5_mapping):
+        observed_mapping_control = h.lab_namespace_action(
+            profile, "preserve-observed-udp-mapping", mapped_port)
+    h._lab_observed_candidate_ports[profile] = mapped_port
     result = {"source": "isolated-local-STUN-observer",
               "provider_is_configured_observer": True,
               "mapped_ip_matches_fixture": True, "mapped_udp_port_observed": True,
@@ -3457,10 +3721,52 @@ def observe_lab_stun(h: ResearchHarness, profile: str, started: float, stage: st
               "shared_socket_provenance_present": True,
               "network_generation_matches": True,
               "candidate_is_not_reachability_proof": True,
+              "observed_egress_mapping_installed": bool(observed_mapping_control),
+              "fixed_mapping_preinstalled_before_listener_start": (
+                  os.environ.get("PRNL_LAB_REQUIRE_STABLE_LISTENER_MAPPING") == "1"),
               "request_count": int(field(state, "Requests", 0) or 0)}
     h.emit(stage, "PASS", started, **result)
     result["status"] = "PASS"
     return result
+
+
+def install_v5_stable_mapping_after_gather(h: ResearchHarness, profiles: tuple[str, str],
+                                           started: float, stage: str) -> bool:
+    """Apply verified outbound-only rules after both v5 ICE gathers, before checks."""
+    if os.environ.get("PRNL_LAB_V5_DEFER_STABLE_MAPPING") != "1":
+        return False
+    if (h.core_mode != "lab" or len(set(profiles)) != 2
+            or os.environ.get("PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION") != "1"):
+        raise HarnessError("deferred v5 mapping is outside the isolated stable-mapping profile",
+                           "v5_stable_mapping_policy_rejected")
+    local_candidate_ports = {
+        profile: h._lab_observed_candidate_ports.get(profile) for profile in profiles
+    }
+    if any(not isinstance(port, int) or not 1 <= port <= 65535
+           for port in local_candidate_ports.values()):
+        raise HarnessError("both v5 local shared-socket candidates must be observed before mapping release",
+                           "v5_stable_mapping_candidate_missing")
+    for profile in profiles:
+        result = h.lab_namespace_action(profile, "preserve-observed-udp-mapping",
+                                        local_candidate_ports[profile])
+        if result.get("status") != "PASS":
+            raise HarnessError("stable source-port rules were not verified on both NATs",
+                               "v5_stable_mapping_install_failed")
+    for profile, peer_profile in ((profiles[0], profiles[1]), (profiles[1], profiles[0])):
+        result = h.lab_namespace_action(
+            profile, "meter-observed-peer-flow", local_candidate_ports[profile],
+            peer_profile=peer_profile, peer_candidate_port=local_candidate_ports[peer_profile])
+        if result.get("status") != "PASS":
+            raise HarnessError("peer-specific NAT counters were not installed",
+                               "v5_peer_flow_counter_install_failed")
+    h.emit(stage, "PASS", started,
+           both_v5_ice_gathers_complete=True,
+           egress_only_rules_verified_on_both_nats=True,
+           peer_flow_counters_installed_at_forward_and_pre_snat_hooks=True,
+           rules_installed_before_connectivity_checks=True,
+           inbound_mapping_or_exception=False,
+           candidate_ports_and_addresses_redacted=True)
+    return True
 
 
 def validate_raw_invite(path: Path, prefix: str) -> dict[str, Any]:
@@ -4447,6 +4753,8 @@ def main() -> int:
     local_v4.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                           help="run one cold Invite initiator direction; default runs both independently")
     local_v4.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first")
+    local_v4.add_argument("--lab-fixed-quic-listener-ports", action="store_true",
+                          help="NAT.6.2 control: bind isolated participants to fixed UDP 41101/41102 without forwarding")
     local_v4.add_argument("--three-core-relay", action="store_true",
                           help="use an opted-in coordinator with Relay service in an isolated fixture")
     local_v4.add_argument("--wss-relay", action="store_true",
@@ -4533,6 +4841,9 @@ def main() -> int:
     if args.mode == "local-v4" and args.wss_relay and (
             args.core_mode != "lab" or not args.three_core_relay):
         parser.error("--wss-relay requires the isolated three-Core lab fixture")
+    if (args.mode == "local-v4" and args.lab_fixed_quic_listener_ports
+            and fixed_quic_control_requires_lab(args)):
+        parser.error("fixed QUIC listener control requires two isolated Core participants and no Relay or WSS")
     if args.mode == "local-v3" and args.warm_recovery and (
             args.core_mode != "lab" or args.three_core_relay or not args.direction):
         parser.error("--warm-recovery requires a two-Core lab run with one explicit --direction")

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func TestLabICEPeer(t *testing.T) {
 	remoteIP := net.ParseIP(os.Getenv("PRNL_LAB_ICE_REMOTE_IP"))
 	remoteObserver := net.ParseIP(os.Getenv("PRNL_LAB_ICE_OBSERVER_IP"))
 	port, err := strconv.Atoi(os.Getenv("PRNL_LAB_ICE_PORT"))
-	if err != nil || port < 1 || port > 65535 || (side != "a" && side != "b") ||
+	if err != nil || port < 0 || port > 65535 || (side != "a" && side != "b") ||
 		localIP == nil || publicIP == nil || remoteIP == nil || remoteObserver == nil {
 		t.Fatal("test-only ICE controller configuration is invalid")
 	}
@@ -68,8 +69,27 @@ func TestLabICEPeer(t *testing.T) {
 		t.Fatal("read shared QUIC socket")
 	}
 	sharedUDP, ok := shared.(*net.UDPAddr)
-	if !ok || !sharedUDP.IP.Equal(localIP) || sharedUDP.Port != port {
+	if !ok || !sharedUDP.IP.Equal(localIP) || sharedUDP.Port < 1 ||
+		(port != 0 && sharedUDP.Port != port) {
 		t.Fatalf("Core STUN dispatcher is not attached to the requested shared QUIC socket")
+	}
+	if os.Getenv("PRNL_LAB_ICE_PRECHECK_STUN") == "1" {
+		mapped, _, probeErr := node.stun.Probe(ctx, 0, &net.UDPAddr{IP: remoteObserver, Port: 3478})
+		precheck := struct {
+			ProbeSucceeded                    bool
+			MappedPortMatchesSharedQUICSocket bool
+		}{ProbeSucceeded: probeErr == nil && mapped != nil}
+		if precheck.ProbeSucceeded {
+			precheck.MappedPortMatchesSharedQUICSocket = mapped.IP.Equal(publicIP) && mapped.Port == sharedUDP.Port
+		}
+		if err := writeLabICEJSON(filepath.Join(directory, "precheck-stun-"+side+".json"), precheck); err != nil {
+			t.Fatal("write sanitized pre-ICE STUN status")
+		}
+		if !precheck.ProbeSucceeded {
+			writeLabICEResult(t, directory, side, labICEResult{Status: "INCONCLUSIVE",
+				Failure: "pre_ice_stun_probe_failed", SocketShared: true})
+			return
+		}
 	}
 
 	role := iceconnectivity.RoleControlled
@@ -107,6 +127,21 @@ func TestLabICEPeer(t *testing.T) {
 			SocketShared: true, GatherElapsedMS: time.Since(started).Milliseconds()})
 		return
 	}
+	gatheredAt := time.Now()
+	candidateSummary := summarizeLabICECandidates(local.Candidates)
+	gatherStatus := struct {
+		SharedSocket                 bool
+		SrflxCandidateCount          int
+		SrflxPortMatchesSharedSocket bool
+	}{
+		SharedSocket:        sharedUDP.Port > 0,
+		SrflxCandidateCount: candidateSummary.Srflx,
+		SrflxPortMatchesSharedSocket: candidateSummary.Srflx == 1 &&
+			candidateSummary.SrflxPort == sharedUDP.Port,
+	}
+	if err := writeLabICEJSON(filepath.Join(directory, "gather-"+side+".json"), gatherStatus); err != nil {
+		t.Fatal("write sanitized test-only ICE gathering status")
+	}
 	paramsPath := filepath.Join(directory, "params-"+side+".json")
 	if err := writeLabICEJSON(paramsPath, local); err != nil {
 		t.Fatal("write private test-only ICE exchange")
@@ -122,13 +157,70 @@ func TestLabICEPeer(t *testing.T) {
 			GatherElapsedMS: time.Since(started).Milliseconds()})
 		return
 	}
+	if os.Getenv("PRNL_LAB_ICE_RELEASE_BARRIER") == "1" {
+		var release struct {
+			Ready bool
+		}
+		if err := waitLabICEJSON(ctx, filepath.Join(directory, "mapping-ready.json"), &release); err != nil || !release.Ready {
+			writeLabICEResult(t, directory, side, labICEResult{Status: "INCONCLUSIVE",
+				Failure: "mapping_release_barrier_not_ready", SocketShared: true,
+				LocalCandidates: summarizeLabICECandidates(local.Candidates),
+				GatherElapsedMS: time.Since(started).Milliseconds()})
+			return
+		}
+	}
+	responderFirst := os.Getenv("PRNL_LAB_ICE_RESPONDER_FIRST") == "1"
+	if responderFirst && os.Getenv("PRNL_LAB_ICE_RELEASE_BARRIER") != "1" {
+		t.Fatal("responder-first ICE ordering requires the pre-check laboratory barrier")
+	}
 	checkingAt := time.Now()
-	result, err := engine.Connect(ctx, remote)
+	var result *iceconnectivity.Result
+	var connectErr error
+	type connectOutcome struct {
+		result *iceconnectivity.Result
+		err    error
+	}
+	if responderFirst && role == iceconnectivity.RoleControlled {
+		outcome := make(chan connectOutcome, 1)
+		connectInvoked := make(chan struct{})
+		go func() {
+			close(connectInvoked)
+			value, connectErr := engine.Connect(ctx, remote)
+			outcome <- connectOutcome{result: value, err: connectErr}
+		}()
+		<-connectInvoked
+		// The lab runners set GOMAXPROCS=1. Yield once so the controlled
+		// worker enters Session.Connect before its local parameters are
+		// released to the controlling peer, matching v5 responder ordering.
+		runtime.Gosched()
+		if err := writeLabICEJSON(filepath.Join(directory, "responder-check-started.json"), struct {
+			Started bool
+		}{Started: true}); err != nil {
+			t.Fatal("write responder-first ICE start event")
+		}
+		completed := <-outcome
+		result, connectErr = completed.result, completed.err
+	} else {
+		if responderFirst {
+			var start struct{ Started bool }
+			if err := waitLabICEJSON(ctx, filepath.Join(directory, "responder-check-started.json"), &start); err != nil || !start.Started {
+				writeLabICEResult(t, directory, side, labICEResult{Status: "INCONCLUSIVE",
+					Failure: "responder_first_start_event_missing", SocketShared: true,
+					LocalCandidates: summarizeLabICECandidates(local.Candidates),
+					GatherElapsedMS: checkingAt.Sub(started).Milliseconds()})
+				return
+			}
+		}
+		checkingAt = time.Now()
+		result, connectErr = engine.Connect(ctx, remote)
+	}
+	err = connectErr
 	if err != nil {
 		writeLabICEResult(t, directory, side, labICEResult{Status: "FAIL", Failure: labICEFailure(err),
 			SocketShared: true, LocalCandidates: summarizeLabICECandidates(local.Candidates),
-			GatherElapsedMS: checkingAt.Sub(started).Milliseconds(),
-			CheckElapsedMS:  time.Since(checkingAt).Milliseconds(), Dispatcher: node.stun.DispatcherStats()})
+			GatherElapsedMS:         checkingAt.Sub(started).Milliseconds(),
+			CheckStartAfterGatherMS: checkingAt.Sub(gatheredAt).Milliseconds(),
+			CheckElapsedMS:          time.Since(checkingAt).Milliseconds(), Dispatcher: node.stun.DispatcherStats()})
 		return
 	}
 	localAddressOK := candidateAddressAllowed(result.Pair.Local, []net.IP{localIP, publicIP})
@@ -138,7 +230,8 @@ func TestLabICEPeer(t *testing.T) {
 		LocalCandidateAddressOK: localAddressOK, RemoteCandidateAddressOK: remoteAddressOK,
 		NominatedLocalType: result.Pair.LocalType.String(), NominatedRemoteType: result.Pair.RemoteType.String(),
 		Role: roleName(result.Role), GatherElapsedMS: checkingAt.Sub(started).Milliseconds(),
-		CheckElapsedMS: time.Since(checkingAt).Milliseconds(), Dispatcher: node.stun.DispatcherStats()})
+		CheckStartAfterGatherMS: checkingAt.Sub(gatheredAt).Milliseconds(),
+		CheckElapsedMS:          time.Since(checkingAt).Milliseconds(), Dispatcher: node.stun.DispatcherStats()})
 }
 
 type labICEResult struct {
@@ -152,6 +245,7 @@ type labICEResult struct {
 	NominatedRemoteType      string                 `json:"nominated_remote_type,omitempty"`
 	Role                     string                 `json:"role,omitempty"`
 	GatherElapsedMS          int64                  `json:"gather_elapsed_ms"`
+	CheckStartAfterGatherMS  int64                  `json:"check_start_after_gather_ms"`
 	CheckElapsedMS           int64                  `json:"check_elapsed_ms"`
 	Dispatcher               interface{}            `json:"dispatcher,omitempty"`
 }

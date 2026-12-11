@@ -20,6 +20,7 @@ CORE_NAT_SCOPE = (
     "remain verified only by the independent UDP emulator."
 )
 LAB_STATIC_QUIC_FORWARD_PORT = 42000
+LAB_ICE_FIXED_QUIC_PORTS = {"a": 41101, "b": 41102}
 
 
 @dataclass(frozen=True)

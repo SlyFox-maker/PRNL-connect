@@ -27,7 +27,8 @@ from lab.linux_backend import (
     resource_summary,
     verify_task_temp,
 )
-from lab.models import APPROXIMATED, SUPPORTED, TOPOLOGIES, UNSUPPORTED, capability_matrix, experiment_id
+from lab.models import (APPROXIMATED, LAB_ICE_FIXED_QUIC_PORTS, SUPPORTED, TOPOLOGIES,
+                        UNSUPPORTED, capability_matrix, experiment_id)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,8 +115,35 @@ def _wss_relay_packet_evidence(topology_result: dict[str, Any]) -> dict[str, Any
             "raw_addresses_and_packets_retained": False}
 
 
+def _fixed_mapping_egress_summary(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Compare sanitized WAN link counters and retain only final neighbor states."""
+    before_sides = before.get("by_side", {}) if isinstance(before, dict) else {}
+    after_sides = after.get("by_side", {}) if isinstance(after, dict) else {}
+    if before.get("status") != "PASS" or after.get("status") != "PASS":
+        return {"status": "INCONCLUSIVE", "raw_addresses_retained": False}
+    result: dict[str, Any] = {}
+    for side in ("a", "b"):
+        initial = before_sides.get(side, {})
+        final = after_sides.get(side, {})
+        if not initial or not final:
+            return {"status": "INCONCLUSIVE", "raw_addresses_retained": False}
+        initial_packets = int(initial.get("wan_tx_packets", -1))
+        final_packets = int(final.get("wan_tx_packets", -1))
+        initial_dropped = int(initial.get("wan_tx_dropped", -1))
+        final_dropped = int(final.get("wan_tx_dropped", -1))
+        if min(initial_packets, final_packets, initial_dropped, final_dropped) < 0:
+            return {"status": "INCONCLUSIVE", "raw_addresses_retained": False}
+        result[side] = {
+            "peer_neighbor_state_after_run": str(final.get("peer_neighbor_state", "UNKNOWN"))[:32],
+            "wan_tx_packets_delta": max(0, final_packets - initial_packets),
+            "wan_tx_dropped_delta": max(0, final_dropped - initial_dropped),
+        }
+    return {"status": "PASS", "by_side": result, "raw_addresses_retained": False}
+
+
 def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True,
-                            coordinator_relay: bool = False, invite_protocol: str = "v3") -> Path:
+                            coordinator_relay: bool = False, invite_protocol: str = "v3",
+                            stable_mapping_control: bool = False) -> Path:
     path = run_root / "core-namespaces.json"
     if coordinator_relay:
         prefix = invite_protocol if invite_protocol in {"v4", "v5"} else "v3"
@@ -128,7 +156,8 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
         else:
             profiles = [(f"{prefix}-relay-a", "peer-a"), (f"{prefix}-relay-b", "peer-b"),
                         (f"{prefix}-relay-coordinator", "coordinator")]
-        lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"})
+        lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"},
+                          stable_mapping_control=stable_mapping_control)
     else:
         profiles = []
         if invite_protocol in {"v4", "v5"}:
@@ -138,7 +167,8 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
         else:
             for scenario in ("pinned", "unpinned"):
                 profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
-        lab.namespace_map(path, profiles, enable_stun=enable_stun)
+        lab.namespace_map(path, profiles, enable_stun=enable_stun,
+                          stable_mapping_control=stable_mapping_control)
     return path
 
 
@@ -398,11 +428,18 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  invite_protocol: str = "v3", tcp_only: bool = False,
                  wss_relay: bool = False,
                  require_stable_mapping: bool = False,
+                 require_preinstalled_stable_mapping: bool = False,
+                 fixed_quic_listener_ports: bool = False,
+                 v5_check_start_barrier: bool = False,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
     if invite_protocol in {"v4", "v5"} and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
         raise LabError("the v4/v5 lab runners support cold runs only; this fixture is not implemented",
+                       "unsupported_v4_lab_scenario")
+    if fixed_quic_listener_ports and (invite_protocol not in {"v4", "v5"} or coordinator_relay
+                                      or wss_relay or tcp_only):
+        raise LabError("fixed QUIC listener control is limited to two-Core cold v4/v5 runs",
                        "unsupported_v4_lab_scenario")
     harness_protocol = "v4" if invite_protocol == "v5" else invite_protocol
     command = [
@@ -427,6 +464,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.extend(["--core-start-order", core_start_order])
     if fixed_quic_listener_side:
         command.extend(["--lab-fixed-quic-listener-side", fixed_quic_listener_side])
+    if fixed_quic_listener_ports:
+        command.append("--lab-fixed-quic-listener-ports")
     if warm_recovery:
         command.append("--warm-recovery")
     if warm_generation_change:
@@ -446,6 +485,15 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     env["GOMEMLIMIT"] = "384MiB"
     if require_stable_mapping:
         env["PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION"] = "1"
+    if require_preinstalled_stable_mapping:
+        env["PRNL_LAB_REQUIRE_STABLE_LISTENER_MAPPING"] = "1"
+    if v5_check_start_barrier:
+        if invite_protocol != "v5" or work_dir is None:
+            raise LabError("the test-only v5 ICE start barrier requires an isolated v5 work directory",
+                           "invalid_v5_barrier_fixture")
+        env["PRNL_LAB_V5_CHECK_BARRIER_DIR"] = str(work_dir / "v5-check-barrier")
+        if require_stable_mapping:
+            env["PRNL_LAB_V5_DEFER_STABLE_MAPPING"] = "1"
     if wss_relay:
         # The fixture exercises the production Peer-ID-bound certificate path;
         # no lab CA or external trust-root override is required.
@@ -482,6 +530,16 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         except LabError as exc:
             raise LabError("research harness timed out before producing structured results",
                            _harness_failure_code(stderr) or exc.code) from exc
+    if keep_artifacts and work_dir is not None and (process.returncode != 0 or not results.is_file()):
+        diagnostic_dir = work_dir.resolve(strict=True)
+        if (diagnostic_dir.is_dir() and diagnostic_dir.stat().st_uid == os.geteuid()
+                and not diagnostic_dir.is_symlink()):
+            diagnostic_path = diagnostic_dir / "harness-stderr.txt"
+            fd = os.open(diagnostic_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, stderr[-8192:])
+            finally:
+                os.close(fd)
     try:
         return _read_harness_result(results), process.returncode
     except LabError as exc:
@@ -490,7 +548,9 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
 
 
 def _stable_mapping_run_evidence(records: list[dict[str, Any]], conntrack: dict[str, Any],
-                                 packet_capture: dict[str, Any]) -> dict[str, Any]:
+                                 packet_capture: dict[str, Any], *,
+                                 mapping_preinstalled: bool = False,
+                                 profile: str = "dynamic-core-udp-source-port-preserving") -> dict[str, Any]:
     """Summarize Core, conntrack, and capture evidence without raw endpoints."""
     observations: dict[str, dict[str, Any]] = {}
     candidate_sets: list[dict[str, Any]] = []
@@ -504,6 +564,10 @@ def _stable_mapping_run_evidence(records: list[dict[str, Any]], conntrack: dict[
     local_candidate_match = {
         side: (observations.get(side, {}).get("status") == "PASS"
                and observations.get(side, {}).get("mapped_port_matches_shared_quic_listener") is True)
+        for side in ("a", "b")
+    }
+    observed_egress_rule = {
+        side: observations.get(side, {}).get("observed_egress_mapping_installed") is True
         for side in ("a", "b")
     }
     observed_candidate_ports = {
@@ -532,6 +596,12 @@ def _stable_mapping_run_evidence(records: list[dict[str, Any]], conntrack: dict[
             "peer_candidate_mapping_verified": (peer_flows > 0 and peer_matches == peer_flows
                                                  and peer_mismatches == 0
                                                  and side in observed_candidate_ports),
+            "peer_ip_udp_tuples": int(item.get("peer_ip_udp_tuples", 0) or 0),
+            "peer_ip_stun_port_tuples": int(item.get("peer_ip_stun_port_tuples", 0) or 0),
+            "peer_ip_other_port_tuples": int(item.get("peer_ip_other_port_tuples", 0) or 0),
+            "peer_ip_candidate_port_tuples": int(item.get("peer_ip_candidate_port_tuples", 0) or 0),
+            "peer_ip_other_candidate_port_tuples": int(
+                item.get("peer_ip_other_candidate_port_tuples", 0) or 0),
         }
     capture_by_side: dict[str, dict[str, Any]] = {"a": {}, "b": {}}
     for capture in packet_capture.get("captures", []):
@@ -542,28 +612,100 @@ def _stable_mapping_run_evidence(records: list[dict[str, Any]], conntrack: dict[
                 "udp_packets": int(capture.get("udp_packets", 0) or 0),
                 "peer_inbound_packets": int(capture.get("udp_peer_inbound_packets", 0) or 0),
                 "peer_outbound_packets": int(capture.get("udp_peer_outbound_packets", 0) or 0),
+                "peer_candidate_inbound_packets": int(
+                    capture.get("udp_peer_candidate_inbound_packets", 0) or 0),
+                "peer_candidate_outbound_packets": int(
+                    capture.get("udp_peer_candidate_outbound_packets", 0) or 0),
+                "peer_candidate_stun_outbound_packets": int(
+                    capture.get("udp_peer_candidate_stun_outbound_packets", 0) or 0),
+                "peer_candidate_stun_inbound_packets": int(
+                    capture.get("udp_peer_candidate_stun_inbound_packets", 0) or 0),
+                "peer_candidate_application_outbound_packets": int(
+                    capture.get("udp_peer_candidate_application_outbound_packets", 0) or 0),
+                "peer_candidate_application_inbound_packets": int(
+                    capture.get("udp_peer_candidate_application_inbound_packets", 0) or 0),
+                "peer_candidate_source_port_matches": int(
+                    capture.get("udp_peer_candidate_source_port_matches", 0) or 0),
+                "peer_candidate_source_port_mismatches": int(
+                    capture.get("udp_peer_candidate_source_port_mismatches", 0) or 0),
+                "peer_candidate_stun_source_port_matches": int(
+                    capture.get("udp_peer_candidate_stun_source_port_matches", 0) or 0),
+                "peer_candidate_stun_source_port_mismatches": int(
+                    capture.get("udp_peer_candidate_stun_source_port_mismatches", 0) or 0),
+                "peer_candidate_application_source_port_matches": int(
+                    capture.get("udp_peer_candidate_application_source_port_matches", 0) or 0),
+                "peer_candidate_application_source_port_mismatches": int(
+                    capture.get("udp_peer_candidate_application_source_port_mismatches", 0) or 0),
+                "peer_candidate_inbound_target_port_matches": int(
+                    capture.get("udp_peer_candidate_inbound_target_port_matches", 0) or 0),
+                "peer_candidate_inbound_target_port_mismatches": int(
+                    capture.get("udp_peer_candidate_inbound_target_port_mismatches", 0) or 0),
+                "peer_candidate_tuple_outbound_packets": int(
+                    capture.get("udp_peer_candidate_tuple_outbound_packets", 0) or 0),
+                "peer_candidate_tuple_outbound_source_address_matches": int(
+                    capture.get("udp_peer_candidate_tuple_outbound_source_address_matches", 0) or 0),
+                "peer_candidate_tuple_outbound_source_port_matches": int(
+                    capture.get("udp_peer_candidate_tuple_outbound_source_port_matches", 0) or 0),
+                "peer_candidate_tuple_outbound_exact": int(
+                    capture.get("udp_peer_candidate_tuple_outbound_exact", 0) or 0),
+                "peer_candidate_tuple_inbound_packets": int(
+                    capture.get("udp_peer_candidate_tuple_inbound_packets", 0) or 0),
+                "peer_candidate_tuple_inbound_destination_address_matches": int(
+                    capture.get("udp_peer_candidate_tuple_inbound_destination_address_matches", 0) or 0),
+                "peer_candidate_tuple_inbound_destination_port_matches": int(
+                    capture.get("udp_peer_candidate_tuple_inbound_destination_port_matches", 0) or 0),
+                "peer_candidate_tuple_inbound_exact": int(
+                    capture.get("udp_peer_candidate_tuple_inbound_exact", 0) or 0),
             }
     captures_complete = all(set(capture_by_side[side]) == {"lan0", "wan0"}
                             and all(item.get("status") == "PASS"
                                     for item in capture_by_side[side].values())
                             for side in ("a", "b"))
+    candidate_peer_packets = {
+        side: (capture_by_side[side].get("lan0", {}).get("peer_candidate_outbound_packets", 0) > 0)
+        for side in ("a", "b")
+    }
+    candidate_wan_mapping = {
+        side: (capture_by_side[side].get("wan0", {}).get("peer_candidate_tuple_outbound_packets", 0) > 0
+               and capture_by_side[side].get("wan0", {}).get("peer_candidate_tuple_outbound_exact", 0)
+               == capture_by_side[side].get("wan0", {}).get("peer_candidate_tuple_outbound_packets", 0)
+               and capture_by_side[side].get("wan0", {}).get("peer_candidate_tuple_inbound_packets", 0) > 0
+               and capture_by_side[side].get("wan0", {}).get("peer_candidate_tuple_inbound_exact", 0)
+               == capture_by_side[side].get("wan0", {}).get("peer_candidate_tuple_inbound_packets", 0))
+        for side in ("a", "b")
+    }
     candidate_sets_valid = len(candidate_sets) == 2 and all(
         item.get("status") == "PASS"
         and item.get("candidate_sources", {}).get("external-stun", 0) == 1
         and item.get("candidate_transports", {}).get("quic-v1", 0) == 1
         for item in candidate_sets)
-    valid = (all(local_candidate_match.values()) and all(
+    after_gather_rule = any(
+        str(record.get("stage", "")).endswith(".mapping-after-gather")
+        and record.get("status") == "PASS"
+        and record.get("both_v5_ice_gathers_complete") is True
+        and record.get("egress_only_rules_verified_on_both_nats") is True
+        and record.get("rules_installed_before_connectivity_checks") is True
+        for record in records)
+    mapping_rule_verified = (mapping_preinstalled or all(observed_egress_rule.values())
+                             or after_gather_rule)
+    valid = (all(local_candidate_match.values()) and mapping_rule_verified and all(
         item["status"] == "PASS" and item["peer_candidate_mapping_verified"]
         for item in conntrack_by_side.values())
-        and captures_complete and candidate_sets_valid)
+        and captures_complete and candidate_sets_valid and all(candidate_peer_packets.values())
+        and all(candidate_wan_mapping.values()))
     return {
         "status": "PASS" if valid else "INCONCLUSIVE",
-        "profile": "dynamic-core-udp-source-port-preserving",
+        "profile": profile,
         "candidate_mapping_correlation": "shared-socket-STUN-candidate-port-to-peer-flow-conntrack",
         "local_stun_candidate_matches_shared_quic_listener": local_candidate_match,
+        "observed_listener_egress_rule_installed": observed_egress_rule,
+        "egress_mapping_installed_after_both_v5_ice_gathers": after_gather_rule,
+        "fixed_mapping_preinstalled_before_listener_start": mapping_preinstalled,
         "invite_candidate_source_and_transport_verified": candidate_sets_valid,
         "conntrack_by_side": conntrack_by_side,
         "packet_capture_by_side_and_interface": capture_by_side,
+        "peer_candidate_packet_observed_by_side": candidate_peer_packets,
+        "peer_candidate_source_port_verified_on_wan_by_side": candidate_wan_mapping,
         "stateful_filtering_and_no_inbound_exception": "verified_by_nft_rule_snapshot",
         "inbound_static_mapping_or_dnat": False,
         "raw_addresses_ports_and_packets_retained": False,
@@ -803,6 +945,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 "results_written": False,
             })
             return 0
+        fixed_listener_ports = (args.fixed_listener_ports
+                                or args.fixed_listener_ports_after_observation)
         experiment_conditions = {"delay_ms": args.delay_ms, "loss_percent": args.loss_percent}
         source_state = ("working-tree-with-local-changes" if args.source_state == "working-tree"
                         else f"checkpoint:{args.commit.lower()}")
@@ -817,7 +961,13 @@ def _isolated_run(args: argparse.Namespace) -> int:
         if args.invite_protocol in {"v4", "v5"}:
             experiment_conditions["invite_protocol"] = f"{args.invite_protocol}-unpinned"
         if args.mapping_profile != "kernel-napt-approx":
-            experiment_conditions["mapping_profile"] = "dynamic-core-source-port-preserving"
+            if args.fixed_listener_ports:
+                mapping_label = "nat62-fixed-listener-preinstalled-snat"
+            elif args.fixed_listener_ports_after_observation:
+                mapping_label = "nat62-fixed-listener-post-observation-snat"
+            else:
+                mapping_label = "dynamic-core-source-port-preserving"
+            experiment_conditions["mapping_profile"] = mapping_label
         if args.direction:
             experiment_conditions.update({"direction": args.direction,
                                           "invite_pinning": "unpinned-only" if args.invite_protocol in {"v4", "v5"}
@@ -827,6 +977,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["warm_recovery"] = True
         if args.warm_generation_change:
             experiment_conditions["warm_generation_change"] = True
+        if args.v5_check_start_barrier:
+            experiment_conditions["v5_check_start_barrier"] = True
         static_forward_side = TOPOLOGIES[args.topology].static_port_forward_side
         if static_forward_side:
             experiment_conditions["static_port_forward_side"] = static_forward_side
@@ -838,14 +990,21 @@ def _isolated_run(args: argparse.Namespace) -> int:
         cleanup_pass = False
         records: list[dict[str, Any]] = []
         summary: dict[str, Any] = {"status": "INCONCLUSIVE"}
+        fixed_egress_baseline: dict[str, Any] = {"status": "NOT_RUN"}
         conntrack_evidence: dict[str, Any] = {"status": "NOT_RUN", "routers": []}
         packet_evidence: dict[str, Any] = {"status": "NOT_RUN", "captures": []}
         try:
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
             topology_result = network.build_topology(args.topology)
             if args.mapping_profile == "stable-port-preserving":
-                topology_result["stable_mapping_configuration"] = network.install_ice_stable_mapping()
-                topology_result["mapping_profile"] = "dynamic-core-udp-source-port-preserving"
+                topology_result["stable_mapping_configuration"] = (
+                    network.install_ice_nat62_fixed_mapping() if args.fixed_listener_ports
+                    else network.install_ice_stable_mapping())
+                topology_result["mapping_profile"] = (
+                    "nat62-fixed-listener-port-egress-snat-preinstalled" if args.fixed_listener_ports
+                    else "nat62-fixed-listener-port-egress-snat-after-observation"
+                    if args.fixed_listener_ports_after_observation
+                    else "dynamic-core-udp-source-port-preserving")
                 topology_result["mapping_filtering_fidelity"] = APPROXIMATED
             fixed_quic_listener_side = static_forward_side.casefold()
             if args.coordinator_relay:
@@ -876,11 +1035,16 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if args.capture_packets:
                 topology_result["packet_capture"] = network.start_packet_captures(
                     run_root, service_address="8.8.8.10" if args.wss_relay else "")
+            if fixed_listener_ports:
+                fixed_egress_baseline = network.snapshot_ice_nat62_egress_state()
             namespace_map = _write_profile_seed_map(network, run_root,
                                                     enable_stun=(_needs_local_stun_observer(args.topology)
                                                                  and not args.tcp_only),
                                                     coordinator_relay=args.coordinator_relay,
-                                                    invite_protocol=args.invite_protocol)
+                                                    invite_protocol=args.invite_protocol,
+                                                    stable_mapping_control=(args.mapping_profile
+                                                                            == "stable-port-preserving"
+                                                                            and not args.fixed_listener_ports))
             harness_work_dir = run_root / "harness"
             harness_work_dir.mkdir(mode=0o700)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
@@ -897,11 +1061,15 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   invite_pinning=invite_pinning,
                                                   core_start_order=args.core_start_order,
                                                   fixed_quic_listener_side=fixed_quic_listener_side,
+                                                  fixed_quic_listener_ports=fixed_listener_ports,
                                                   warm_recovery=args.warm_recovery,
                                                   warm_generation_change=args.warm_generation_change,
                                                   tcp_only=args.tcp_only,
                                                   wss_relay=args.wss_relay,
-                                                  require_stable_mapping=args.mapping_profile == "stable-port-preserving",
+                                                  require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
+                                                                          and not args.fixed_listener_ports),
+                                                  require_preinstalled_stable_mapping=args.fixed_listener_ports,
+                                                  v5_check_start_barrier=args.v5_check_start_barrier,
                                                   keep_artifacts=args.keep_artifacts)
             summary = _summarize(records)
             dial_trace = _summarize_dial_traces(harness_work_dir)
@@ -936,15 +1104,39 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 conntrack_evidence = network.capture_conntrack_summaries(
                     observed_candidate_ports=(observed_candidate_ports
                                               if args.mapping_profile == "stable-port-preserving" else None),
+                    peer_candidate_ports=(observed_candidate_ports
+                                          if args.mapping_profile == "stable-port-preserving" else None),
                     peer_flow_evidence=args.mapping_profile == "stable-port-preserving")
                 topology_result["conntrack_evidence"] = conntrack_evidence
-            packet_evidence = network.stop_packet_captures() if network else {"status": "NOT_RUN", "captures": []}
+                if args.fixed_listener_ports:
+                    topology_result["peer_candidate_forward_counters"] = (
+                        network.snapshot_ice_nat62_peer_forward_counters())
+                    topology_result["peer_candidate_postrouting_counters"] = (
+                        network.snapshot_ice_nat62_peer_postrouting_counters())
+                elif (args.fixed_listener_ports_after_observation and args.invite_protocol == "v5"):
+                    topology_result["v5_peer_flow_counters"] = network.snapshot_v5_peer_flow_counters()
+            packet_evidence = (network.stop_packet_captures(
+                observed_candidate_ports=observed_candidate_ports,
+                peer_candidate_ports=observed_candidate_ports)
+                               if network else {"status": "NOT_RUN", "captures": []})
+            if network and fixed_listener_ports:
+                egress_final = network.snapshot_ice_nat62_egress_state()
+                topology_result["fixed_mapping_egress"] = _fixed_mapping_egress_summary(
+                    fixed_egress_baseline, egress_final)
             if topology_result:
                 topology_result["packet_evidence"] = packet_evidence
                 if network and args.mapping_profile == "stable-port-preserving":
-                    stable_mapping = network.snapshot_ice_stable_mapping()
+                    fixed_ports = LAB_ICE_FIXED_QUIC_PORTS if args.fixed_listener_ports else None
+                    stable_mapping = network.snapshot_ice_stable_mapping(
+                        fixed_listener_ports=fixed_ports)
                     stable_mapping["run_evidence"] = _stable_mapping_run_evidence(
-                        records, conntrack_evidence, packet_evidence)
+                        records, conntrack_evidence, packet_evidence,
+                        mapping_preinstalled=args.fixed_listener_ports,
+                        profile=("nat62-fixed-listener-preinstalled-snat"
+                                 if args.fixed_listener_ports else
+                                 "nat62-fixed-listener-post-observation-snat"
+                                 if args.fixed_listener_ports_after_observation else
+                                 "dynamic-core-source-port-preserving"))
                     topology_result["stable_mapping_evidence"] = stable_mapping
                     if (stable_mapping.get("status") != "PASS"
                             or stable_mapping["run_evidence"].get("status") != "PASS"):
@@ -1183,6 +1375,83 @@ def _isolated_calibrate() -> int:
         return 0 if code in {"disk_space_low", "isolation_not_active"} else 1
 
 
+def _read_dynamic_ice_gather(path: Path, parameters_path: Path,
+                             expected_public_ip: str) -> int:
+    for item in (path, parameters_path):
+        if (not item.is_file() or item.is_symlink() or item.stat().st_uid != os.geteuid()
+                or item.stat().st_size > 16 * 1024):
+            raise LabError("dynamic ICE gather result is not a bounded task-owned file",
+                           "dynamic_ice_gather_invalid")
+    gather = json.loads(path.read_text(encoding="ascii"))
+    parameters = json.loads(parameters_path.read_text(encoding="ascii"))
+    candidates = parameters.get("Candidates")
+    if (gather.get("SharedSocket") is not True
+            or gather.get("SrflxCandidateCount") != 1
+            or gather.get("SrflxPortMatchesSharedSocket") is not True
+            or not isinstance(candidates, list) or len(candidates) != 1
+            or not isinstance(candidates[0], str) or len(candidates[0]) > 512):
+        raise LabError("dynamic ICE gather did not produce one socket-matched srflx candidate",
+                       "dynamic_ice_gather_invalid")
+    fields = candidates[0].split()
+    if (len(fields) < 8 or fields[2].casefold() != "udp"
+            or fields[4] != expected_public_ip or fields[7] != "srflx"):
+        raise LabError("dynamic ICE candidate does not match the isolated NAT endpoint",
+                       "dynamic_ice_candidate_invalid")
+    try:
+        port = int(fields[5])
+    except ValueError as exc:
+        raise LabError("dynamic ICE candidate port is invalid",
+                       "dynamic_ice_candidate_invalid") from exc
+    if not 1 <= port <= 65535:
+        raise LabError("dynamic ICE candidate port is outside the allowed range",
+                       "dynamic_ice_candidate_invalid")
+    return port
+
+
+def _prepare_dynamic_ice_listener_mappings(network: NamespaceLab, run_root: Path,
+                                           processes: dict[str, subprocess.Popen[bytes]],
+                                           timeout: float, *, dynamic_listeners: bool) -> dict[str, Any]:
+    deadline = time.monotonic() + min(max(timeout - 5, 5), 12)
+    paths = {
+        side: (run_root / f"gather-{side}.json", run_root / f"params-{side}.json")
+        for side in ("a", "b")
+    }
+    while time.monotonic() < deadline:
+        if any(process.poll() is not None for process in processes.values()):
+            raise LabError("dynamic ICE peer exited before the mapping barrier",
+                           "dynamic_ice_gather_failed")
+        if all(gather.is_file() and params.is_file() for gather, params in paths.values()):
+            break
+        time.sleep(0.02)
+    else:
+        raise LabError("dynamic ICE gather did not reach the mapping barrier",
+                       "dynamic_ice_gather_timeout")
+
+    candidate_ports = {
+        side: _read_dynamic_ice_gather(*paths[side], network.endpoint_public_ips[f"peer-{side}"])
+        for side in ("a", "b")
+    }
+    pre_first_check_conntrack = network.capture_conntrack_summaries(
+        observed_candidate_ports=candidate_ports, peer_candidate_ports=candidate_ports)
+    for side, endpoint in (("a", "peer-a"), ("b", "peer-b")):
+        network.install_ice_stable_socket_mapping(endpoint, candidate_ports[side])
+    mapping_ready = run_root / "mapping-ready.json"
+    fd = os.open(mapping_ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, b'{"Ready":true}')
+    finally:
+        os.close(fd)
+    return {
+        "status": "PASS",
+        "dynamic_shared_sockets": dynamic_listeners,
+        "stun_srflx_port_matches_local_socket_by_side": {"a": True, "b": True},
+        "egress_only_rules_installed_after_gather_by_side": {"a": True, "b": True},
+        "connectivity_checks_released_after_both_rules": True,
+        "pre_first_check_conntrack": pre_first_check_conntrack,
+        "raw_candidate_data_retained": False,
+    }
+
+
 def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
     resources_ok, resource_reason, resources = _resources_allowed()
     if not resources_ok:
@@ -1227,6 +1496,7 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
         topology["socket_under_test"] = "libp2p-quic-shared-nonquic-view"
         topology["signaling"] = "private-test-only-file-exchange"
         topology["production_invite_signaling"] = False
+        topology["ice_check_start_order"] = "controlled-role-first" if args.responder_first else "concurrent-release"
         if network.nat_routers:
             topology["packet_capture"] = network.start_packet_captures(run_root)
 
@@ -1246,11 +1516,19 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                 "PRNL_LAB_ICE_PUBLIC_IP": public_ip,
                 "PRNL_LAB_ICE_REMOTE_IP": remote_ip,
                 "PRNL_LAB_ICE_OBSERVER_IP": remote_ip,
-                "PRNL_LAB_ICE_PORT": "41101" if side == "a" else "41102",
+                "PRNL_LAB_ICE_PORT": ("0" if args.dynamic_listeners else
+                                      "41101" if side == "a" else "41102"),
                 "PRNL_LAB_ICE_ROLE": "controlling" if side == controlling else "controlled",
                 "GOMAXPROCS": "1",
                 "GOMEMLIMIT": "384MiB",
             })
+            mapping_after_gather = args.dynamic_listeners or args.mapping_after_gather
+            if mapping_after_gather:
+                env["PRNL_LAB_ICE_RELEASE_BARRIER"] = "1"
+            if args.pre_ice_stun:
+                env["PRNL_LAB_ICE_PRECHECK_STUN"] = "1"
+            if args.responder_first:
+                env["PRNL_LAB_ICE_RESPONDER_FIRST"] = "1"
             log = (run_root / f"peer-{side}.log").open("wb")
             logs.append(log)
             command = ["nsenter", f"--net=/proc/{network.holders[namespace].pid}/ns/net", "--",
@@ -1261,6 +1539,14 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                                        start_new_session=True)
             network.workers[f"ice-peer-{side}"] = process
             processes[side] = process
+
+        if args.dynamic_listeners or args.mapping_after_gather:
+            topology["post_gather_mapping_evidence"] = _prepare_dynamic_ice_listener_mappings(
+                network, run_root, processes, args.timeout,
+                dynamic_listeners=args.dynamic_listeners)
+            if args.mapping_after_gather:
+                topology["pre_first_ice_check_conntrack"] = topology["post_gather_mapping_evidence"].get(
+                    "pre_first_check_conntrack")
 
         deadline = time.monotonic() + args.timeout
         timed_out = False
@@ -1295,6 +1581,29 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                         results[side] = value
                 except (OSError, UnicodeError, json.JSONDecodeError):
                     pass
+        if args.pre_ice_stun:
+            precheck: dict[str, Any] = {"status": "PASS", "by_side": {},
+                                        "raw_mapping_data_retained": False}
+            for side in ("a", "b"):
+                path = run_root / f"precheck-stun-{side}.json"
+                try:
+                    if (not path.is_file() or path.is_symlink() or path.stat().st_uid != os.geteuid()
+                            or path.stat().st_size > 1024):
+                        raise ValueError
+                    value = json.loads(path.read_text(encoding="ascii"))
+                    success = value.get("ProbeSucceeded") is True
+                    matches = value.get("MappedPortMatchesSharedQUICSocket") is True
+                    precheck["by_side"][side] = {
+                        "probe_succeeded": success,
+                        "mapped_port_matches_shared_socket": matches,
+                    }
+                    if not success or not matches:
+                        precheck["status"] = "INCONCLUSIVE"
+                except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+                    precheck["status"] = "INCONCLUSIVE"
+                    precheck["by_side"][side] = {"probe_succeeded": False,
+                                                 "mapped_port_matches_shared_socket": False}
+            topology["pre_ice_stun_exchange"] = precheck
         if process_status != "TIMEOUT":
             if len(results) != 2:
                 process_status = "INCONCLUSIVE"
@@ -1311,9 +1620,11 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
             if isinstance(item.get("local_candidates"), dict)
             and int(item["local_candidates"].get("srflx_port", 0)) in range(1, 65536)
         }
-        conntrack = (network.capture_conntrack_summaries(observed_candidate_ports=candidate_ports)
+        conntrack = (network.capture_conntrack_summaries(observed_candidate_ports=candidate_ports,
+                                                         peer_candidate_ports=candidate_ports)
                      if network.nat_routers else {"status": "NOT_APPLICABLE"})
-        capture_result = network.stop_packet_captures()
+        capture_result = network.stop_packet_captures(observed_candidate_ports=candidate_ports,
+                                                      peer_candidate_ports=candidate_ports)
         if args.mapping_profile == "destination-port-mismatch":
             mapping_evidence = network.snapshot_ice_mapping_mismatch()
             mismatch_by_side = {
@@ -1372,6 +1683,7 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                                                      and bool(item.get("remote_candidate_address_matches_allowlist")),
             "role": item.get("role", "unknown"),
             "gather_elapsed_ms": int(item.get("gather_elapsed_ms", 0)),
+            "check_start_after_gather_ms": int(item.get("check_start_after_gather_ms", 0)),
             "check_elapsed_ms": int(item.get("check_elapsed_ms", 0)),
             "dispatcher_counters": dispatcher if isinstance(dispatcher, dict) else {},
         }
@@ -1417,6 +1729,12 @@ def main() -> int:
     run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving"),
                      default="kernel-napt-approx",
                      help="test-only outbound source-port-preserving NAT profile for cold Core NAT-NAT runs")
+    run.add_argument("--fixed-listener-ports", action="store_true",
+                     help="NAT.6.2 control: fixed QUIC UDP ports 41101/41102 with preinstalled egress-only SNAT")
+    run.add_argument("--fixed-listener-ports-after-observation", action="store_true",
+                     help="NAT.6.2 exact timing: fixed QUIC listener ports; install port-preserving egress SNAT after STUN observation")
+    run.add_argument("--v5-check-start-barrier", action="store_true",
+                     help="temporary lab-only diagnostic: release both Invite v5 ICE workers after both are ready")
     run.add_argument("--delay-ms", type=int, default=0)
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
@@ -1454,6 +1772,14 @@ def main() -> int:
     ice_run.add_argument("--loss-percent", type=float, default=0.0)
     ice_run.add_argument("--timeout", type=int, default=35,
                          help="whole-run timeout in seconds, 10..40")
+    ice_run.add_argument("--dynamic-listeners", action="store_true",
+                         help="bind normal UDP/0 listeners and install exact egress SNAT after both shared-socket STUN gathers")
+    ice_run.add_argument("--mapping-after-gather", action="store_true",
+                         help="keep fixed test listener ports but defer exact egress SNAT until both shared-socket STUN gathers")
+    ice_run.add_argument("--pre-ice-stun", action="store_true",
+                         help="test-only: add the Core-like PRNL STUN observation before ICE gathering")
+    ice_run.add_argument("--responder-first", action="store_true",
+                         help="test-only: start controlled ICE checks before releasing the controlling peer")
     args = parser.parse_args()
     if args.command == "preflight":
         _print(preflight())
@@ -1472,8 +1798,16 @@ def main() -> int:
     if args.command == "ice-engine-run":
         if args.timeout < 10 or args.timeout > 40:
             parser.error("ICE engine run timeout must be 10..40 seconds")
+        if args.pre_ice_stun and (not args.mapping_after_gather or args.dynamic_listeners
+                                  or args.mapping_profile != "stable-port-preserving"):
+            parser.error("pre-ICE STUN isolation requires fixed listeners and stable mapping-after-gather")
+        if args.responder_first and (not args.mapping_after_gather or args.dynamic_listeners
+                                     or args.mapping_profile != "stable-port-preserving"):
+            parser.error("responder-first ordering requires fixed listeners and stable mapping-after-gather")
         if args.mapping_profile in {"destination-port-mismatch", "stable-port-preserving"} and args.topology != "nat-nat":
             parser.error("stable and destination-dependent mapping profiles require nat-nat")
+        if (args.dynamic_listeners or args.mapping_after_gather) and args.mapping_profile != "stable-port-preserving":
+            parser.error("deferred mapping requires the stable-port-preserving NAT-NAT fixture")
         if not os.environ.get("PRNL_LAB_INNER"):
             _reexec_isolated([args.command, *sys.argv[2:]])
         return _isolated_ice_engine_run(args)
@@ -1484,6 +1818,24 @@ def main() -> int:
             or not args.capture_packets or args.coordinator_relay or args.wss_relay
             or args.tcp_only or TOPOLOGIES[args.topology].static_port_forward_side):
         parser.error("stable-port-preserving requires cold two-Core nat-nat Invite v4/v5, packet capture, no Relay, and no static forward")
+    if args.command == "run" and args.fixed_listener_ports and (
+            args.mapping_profile != "stable-port-preserving" or args.topology != "nat-nat"
+            or args.invite_protocol not in {"v4", "v5"} or not args.capture_packets
+            or args.coordinator_relay or args.wss_relay or args.tcp_only
+            or TOPOLOGIES[args.topology].static_port_forward_side):
+        parser.error("fixed listener control requires cold stable-mapping NAT-NAT v4/v5, packet capture, no Relay, and no port-forward")
+    if args.command == "run" and args.fixed_listener_ports_after_observation and (
+            args.fixed_listener_ports or args.mapping_profile != "stable-port-preserving"
+            or args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5"}
+            or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
+            or TOPOLOGIES[args.topology].static_port_forward_side):
+        parser.error("post-observation fixed listeners require cold stable-mapping NAT-NAT v4/v5, packet capture, no Relay, and no port-forward")
+    if args.command == "run" and args.v5_check_start_barrier and (
+            args.invite_protocol != "v5" or not args.fixed_listener_ports_after_observation
+            or args.mapping_profile != "stable-port-preserving" or args.topology != "nat-nat"
+            or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
+            or TOPOLOGIES[args.topology].static_port_forward_side):
+        parser.error("v5 check barrier is limited to the fixed-listener post-observation stable NAT-NAT lab fixture")
     if args.command == "run" and args.coordinator_direct_control and (
             not args.coordinator_relay or args.topology != "nat-nat"):
         parser.error("--coordinator-direct-control requires --coordinator-relay on nat-nat")

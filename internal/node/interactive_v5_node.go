@@ -524,6 +524,10 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 	n.setInteractiveV5ICEStatus(sessionID, "checking", nil)
 	checkCtx, cancel := context.WithTimeout(ctx, min(remaining, 20*time.Second))
 	defer cancel()
+	if err := waitInteractiveV5LabCheckBarrier(checkCtx); err != nil {
+		n.setInteractiveV5ICEStatus(sessionID, "failed · v4 fallback", err)
+		return fmt.Errorf("wait for ICE connectivity check start: %w", err)
+	}
 	result, err := engine.Connect(checkCtx, iceconnectivity.Parameters{UsernameFragment: remote.UsernameFragment, Password: remote.Password,
 		Candidates: remote.Candidates, Role: interactiveV5Role(remote.Role)})
 	if err != nil {

@@ -26,6 +26,12 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertFalse(harness._v4_relay_reservations_required(True, True))
         self.assertFalse(harness._v4_relay_reservations_required(False, False))
 
+    def test_fixed_quic_control_validation_does_not_require_optional_tcp_only_field(self):
+        args = SimpleNamespace(core_mode="lab", three_core_relay=False, wss_relay=False)
+        self.assertFalse(harness.fixed_quic_control_requires_lab(args))
+        args.wss_relay = True
+        self.assertTrue(harness.fixed_quic_control_requires_lab(args))
+
     def test_lab_namespace_map_allows_six_bounded_profiles_and_rejects_more(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "namespace-map.json"
@@ -130,6 +136,152 @@ class HarnessHelpersTest(unittest.TestCase):
             path.write_text(json.dumps(value), encoding="ascii")
             with self.assertRaises(harness.HarnessError):
                 harness.load_lab_namespace_map({"PRNL_LAB_NAMESPACE_MAP": str(path)})
+
+    def test_stable_mapping_controller_is_scoped_and_uses_task_nat_namespace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "namespaces.json"
+            path.write_text(json.dumps({
+                "nat": {"pid": os.getpid(), "listen_ip": "10.64.11.2",
+                        "observer_ip": "8.8.8.22", "expected_mapped_ip": "8.8.8.21",
+                        "nat_control_pid": os.getpid(), "nat_inside_ip": "10.64.11.2",
+                        "nat_public_ip": "8.8.8.21"},
+            }), encoding="ascii")
+            path.chmod(0o600)
+            item = harness.load_lab_namespace_map({"PRNL_LAB_NAMESPACE_MAP": str(path)})["nat"]
+        instance = harness.ResearchHarness.__new__(harness.ResearchHarness)
+        instance.core_mode = "lab"
+        instance.env = {"PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION": "1"}
+        instance.lab_namespace_map = {"nat": item}
+        table = ("table ip prnl_lab_ice_stable { chain postrouting { "
+                 'oifname "wan0" ip saddr 10.64.11.2 ip protocol udp udp sport 51023 counter packets 0 bytes 0 '
+                 'snat to 8.8.8.21:51023 } }')
+        filtering = ('chain forward { policy drop; ct state established,related accept; '
+                     'iifname "lan0" oifname "wan0" accept; }')
+        responses = [
+            subprocess.CompletedProcess([], 0, b"", b""),
+            subprocess.CompletedProcess([], 0, table.encode("ascii"), b""),
+            subprocess.CompletedProcess([], 0, filtering.encode("ascii"), b""),
+        ]
+        with mock.patch.object(harness.subprocess, "run", side_effect=responses) as run:
+            result = instance.lab_namespace_action("nat", "preserve-observed-udp-mapping", 51023)
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["egress_only"])
+        rule = run.call_args_list[0].kwargs["input"].decode("ascii")
+        self.assertIn('oifname "wan0"', rule)
+        self.assertIn("ip saddr 10.64.11.2", rule)
+        self.assertIn("udp sport 51023", rule)
+        self.assertIn("snat to 8.8.8.21:51023", rule)
+        self.assertNotIn("dport", rule)
+        self.assertNotIn("dnat", rule)
+
+    def test_stable_mapping_controller_rejects_unbounded_port_or_non_lab_mode(self):
+        instance = harness.ResearchHarness.__new__(harness.ResearchHarness)
+        instance.core_mode = "lab"
+        instance.env = {"PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION": "1"}
+        instance.lab_namespace_map = {"nat": {"nat_control_pid": os.getpid()}}
+        with mock.patch.object(harness.subprocess, "run") as run:
+            with self.assertRaises(harness.HarnessError):
+                instance.lab_namespace_action("nat", "preserve-observed-udp-mapping", 0)
+            instance.core_mode = "local"
+            with self.assertRaises(harness.HarnessError):
+                instance.lab_namespace_action("nat", "preserve-observed-udp-mapping", 51023)
+            run.assert_not_called()
+
+    def test_peer_flow_meter_is_counter_only_and_bound_to_two_lab_candidates(self):
+        instance = harness.ResearchHarness.__new__(harness.ResearchHarness)
+        instance.core_mode = "lab"
+        instance.env = {"PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION": "1"}
+        instance.lab_namespace_map = {
+            "peer-a": {"nat_control_pid": os.getpid(), "nat_inside_ip": "10.64.11.2",
+                        "listen_ip": "10.64.11.2", "nat_public_ip": "8.8.8.21",
+                        "expected_mapped_ip": "8.8.8.21"},
+            "peer-b": {"nat_control_pid": os.getpid() + 1, "nat_inside_ip": "10.64.12.2",
+                        "listen_ip": "10.64.12.2", "nat_public_ip": "8.8.8.22",
+                        "expected_mapped_ip": "8.8.8.22"},
+        }
+        responses = [
+            subprocess.CompletedProcess([], 0,
+                b'iifname "lan0" oifname "wan0" accept handle 5', b""),
+            subprocess.CompletedProcess([], 0,
+                b'ip saddr 10.64.11.2 udp sport 41101 snat to 8.8.8.21:41101 persistent handle 7', b""),
+            subprocess.CompletedProcess([], 0, b"", b""),
+            subprocess.CompletedProcess([], 0, b"", b""),
+            subprocess.CompletedProcess([], 0, b'comment "prnl-v5-peer-forward-observer"', b""),
+            subprocess.CompletedProcess([], 0, b'comment "prnl-v5-peer-postrouting-observer"', b""),
+        ]
+        with mock.patch.object(harness.Path, "exists", return_value=True), \
+                mock.patch.object(harness.subprocess, "run", side_effect=responses) as run:
+            result = instance.lab_namespace_action(
+                "peer-a", "meter-observed-peer-flow", 41101,
+                peer_profile="peer-b", peer_candidate_port=41102)
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["forward_counter_only"])
+        self.assertTrue(result["pre_snat_counter_only"])
+        inserted = [call.args[0] for call in run.call_args_list if "insert" in call.args[0]]
+        self.assertEqual(len(inserted), 2)
+        self.assertIn("prnl-v5-peer-forward-observer", inserted[0])
+        self.assertIn("prnl-v5-peer-postrouting-observer", inserted[1])
+        self.assertNotIn("accept", inserted[0])
+        self.assertNotIn("drop", inserted[0])
+        self.assertNotIn("snat", inserted[1])
+        self.assertNotIn("8.8.8.", repr(result))
+
+    def test_v5_mapping_is_installed_only_after_both_ice_workers_reach_barrier(self):
+        class MappingHarness:
+            core_mode = "lab"
+            _lab_observed_candidate_ports = {"participant-a": 41101, "participant-b": 41102}
+
+            def __init__(self):
+                self.applied = []
+                self.events = []
+
+            def lab_namespace_action(self, profile, action, port, **kwargs):
+                self.applied.append((profile, action, port, kwargs))
+                return {"status": "PASS"}
+
+            def emit(self, *args, **kwargs):
+                self.events.append((args, kwargs))
+
+        instance = MappingHarness()
+        with mock.patch.dict(os.environ, {
+            "PRNL_LAB_V5_DEFER_STABLE_MAPPING": "1",
+            "PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION": "1",
+        }):
+            installed = harness.install_v5_stable_mapping_after_gather(
+                instance, ("participant-a", "participant-b"), 1.0,
+                "local-v5.v5.mapping-after-gather")
+        self.assertTrue(installed)
+        self.assertEqual(instance.applied, [
+            ("participant-a", "preserve-observed-udp-mapping", 41101, {}),
+            ("participant-b", "preserve-observed-udp-mapping", 41102, {}),
+            ("participant-a", "meter-observed-peer-flow", 41101,
+             {"peer_profile": "participant-b", "peer_candidate_port": 41102}),
+            ("participant-b", "meter-observed-peer-flow", 41102,
+             {"peer_profile": "participant-a", "peer_candidate_port": 41101}),
+        ])
+        self.assertEqual(instance.events[0][0][1], "PASS")
+        self.assertTrue(instance.events[0][1]["rules_installed_before_connectivity_checks"])
+
+    def test_v5_deferred_mapping_rejects_missing_side_observation(self):
+        class MappingHarness:
+            core_mode = "lab"
+            _lab_observed_candidate_ports = {"participant-a": 41101}
+
+            def lab_namespace_action(self, *_args):
+                raise AssertionError("mapping must not install when a candidate is absent")
+
+            def emit(self, *_args, **_kwargs):
+                raise AssertionError("mapping must not be reported as installed")
+
+        with mock.patch.dict(os.environ, {
+            "PRNL_LAB_V5_DEFER_STABLE_MAPPING": "1",
+            "PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION": "1",
+        }):
+            with self.assertRaises(harness.HarnessError) as caught:
+                harness.install_v5_stable_mapping_after_gather(
+                    MappingHarness(), ("participant-a", "participant-b"), 1.0,
+                    "local-v5.v5.mapping-after-gather")
+        self.assertEqual(caught.exception.code, "v5_stable_mapping_candidate_missing")
 
     def test_nft_udp_drop_counter_accepts_rendered_counters_and_rejects_other_rules(self):
         self.assertEqual(
@@ -257,7 +409,7 @@ class HarnessHelpersTest(unittest.TestCase):
                      "registry_file_valid": False,
                  }), \
                  mock.patch.object(harness, "verify_startup_config"), \
-                 mock.patch.object(harness, "bootstrap_quic_address", return_value="isolated-entry"), \
+                 mock.patch.object(harness, "bootstrap_tcp_address", return_value="isolated-entry"), \
                  mock.patch.object(harness, "run_v4_pair", return_value={"status": "PASS"}) as run_pair:
                 result = harness.local_v4_suite(args)
             self.assertEqual(result, 0)
@@ -995,6 +1147,47 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertEqual(result["status"], "NOT_NEEDED")
         self.assertFalse(result["candidate_is_reachability_proof"])
         self.assertEqual(observer.emitted[0][0][1], "NOT_NEEDED")
+
+    def test_lab_observer_defers_mapping_until_both_v5_gathers_reach_check_barrier(self):
+        class ObserverHarness:
+            core_mode = "lab"
+
+            def __init__(self):
+                self.emitted = []
+                self._lab_observed_candidate_ports = {}
+
+            def lab_observer(self, _profile):
+                return {"observer_ip": "8.8.8.22", "expected_mapped_ip": "8.8.8.21"}
+
+            def cli(self, _profile, args, **_kwargs):
+                if args == ["stun", "external"]:
+                    return {"ok": True}
+                return {"data": {
+                    "ExternalSTUN": {"Requests": 1, "LastResult": "observed",
+                        "Observations": [{"Status": "observed · unverified",
+                            "Endpoint": "/ip4/8.8.8.21/udp/41101/quic-v1",
+                            "Provider": "8.8.8.22:3478", "SocketID": "test-socket",
+                            "SocketGeneration": 1, "NetworkGeneration": 1}]},
+                    "network": {"generation": 1},
+                    "listeningaddresses": ["/ip4/10.64.1.2/udp/41101/quic-v1"],
+                }}
+
+            def lab_namespace_action(self, *_args):
+                raise AssertionError("mapping must remain deferred until both ICE workers are ready")
+
+            def emit(self, *args, **kwargs):
+                self.emitted.append((args, kwargs))
+
+        observer = ObserverHarness()
+        with mock.patch.dict(os.environ, {
+            "PRNL_LAB_REQUIRE_SOURCE_PORT_PRESERVATION": "1",
+            "PRNL_LAB_V5_DEFER_STABLE_MAPPING": "1",
+        }):
+            result = harness.observe_lab_stun(observer, "participant-a", 0.0, "test.local_stun")
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["mapped_port_matches_shared_quic_listener"])
+        self.assertFalse(result["observed_egress_mapping_installed"])
+        self.assertEqual(observer._lab_observed_candidate_ports["participant-a"], 41101)
 
     def test_version_detection_is_best_effort(self):
         self.assertEqual(harness.application_version(Path("/missing/prnl")), "unknown")

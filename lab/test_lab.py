@@ -15,14 +15,17 @@ from pathlib import Path
 from unittest import mock
 
 from lab import cli as lab_cli
-from lab.cli import (_stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
-                     _topology_probe_target)
+from lab.cli import (_fixed_mapping_egress_summary, _stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
+                     _topology_probe_target, _prepare_dynamic_ice_listener_mappings,
+                     _read_dynamic_ice_gather)
 from lab.core_launcher import namespace_command
-from lab.linux_backend import NamespaceLab, _summarize_conntrack, _summarize_pcap
+from lab.linux_backend import (LabError, NamespaceLab, _summarize_conntrack, _summarize_pcap,
+                               stable_udp_egress_rule)
 from lab.local_stun_observer import MAGIC_COOKIE, response_for
 from lab.local_stun_probe import decode_binding_response
 from lab.models import (
     APPROXIMATED,
+    LAB_ICE_FIXED_QUIC_PORTS,
     NAT_BEHAVIORS,
     NOT_RUN,
     SUPPORTED,
@@ -89,6 +92,13 @@ class ExperimentModelTests(unittest.TestCase):
     def test_nat_nat_direct_coordinator_control_requires_explicit_coordinator_fixture(self):
         argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/tmp/lab",
                 "--commit", "a" * 40, "--results", "/tmp/results", "--coordinator-direct-control"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
+            lab_cli.main()
+        self.assertEqual(result.exception.code, 2)
+
+    def test_responder_first_ice_controller_requires_deferred_stable_mapping(self):
+        argv = ["lab.cli", "ice-engine-run", "--test-binary", "/tmp/lab-test",
+                "--topology", "nat-nat", "--responder-first"]
         with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
             lab_cli.main()
         self.assertEqual(result.exception.code, 2)
@@ -372,8 +382,65 @@ class ExperimentModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ice.pcap"
             path.write_bytes(header + records)
-            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0", peer_addresses={"8.8.8.22"})
+            result = _summarize_pcap(path, {"8.8.8.21"}, "wan0", peer_addresses={"8.8.8.22"},
+                                     peer_candidate_port=51001, observed_candidate_port=50001)
         self.assertEqual(result["udp_ice_check_packets"], 2)
+        self.assertEqual(result["udp_peer_candidate_outbound_packets"], 3)
+        self.assertEqual(result["udp_peer_candidate_inbound_packets"], 0)
+        self.assertEqual(result["udp_peer_candidate_source_port_matches"], 1)
+        self.assertEqual(result["udp_peer_candidate_source_port_mismatches"], 2)
+        self.assertEqual(result["udp_peer_candidate_stun_outbound_packets"], 2)
+        self.assertEqual(result["udp_peer_candidate_stun_source_port_mismatches"], 1)
+        self.assertEqual(result["udp_peer_candidate_application_outbound_packets"], 1)
+        self.assertEqual(result["udp_peer_candidate_application_source_port_matches"], 0)
+        self.assertEqual(result["udp_peer_candidate_application_source_port_mismatches"], 1)
+        self.assertNotIn("8.8.8.22", repr(result))
+
+    def test_packet_capture_correlates_exact_peer_candidate_wan_tuples(self):
+        ethernet = (b"\x00" * 12) + b"\x08\x00"
+
+        def udp_packet(source, destination, source_port, destination_port):
+            udp = struct.pack("!HHHH", source_port, destination_port, 8, 0)
+            ip_header = bytearray(20)
+            ip_header[0] = 0x45
+            ip_header[2:4] = (20 + len(udp)).to_bytes(2, "big")
+            ip_header[8] = 64
+            ip_header[9] = 17
+            ip_header[12:16] = bytes(source)
+            ip_header[16:20] = bytes(destination)
+            return ethernet + bytes(ip_header) + udp
+
+        local_public = (8, 8, 8, 21)
+        remote_public = (8, 8, 8, 22)
+        packets = (
+            udp_packet(local_public, remote_public, 50001, 51002),
+            udp_packet(remote_public, local_public, 51002, 50001),
+            udp_packet(local_public, remote_public, 50002, 51002),
+            udp_packet(remote_public, local_public, 51002, 50002),
+            udp_packet(local_public, remote_public, 3478, 51002),
+            udp_packet(remote_public, local_public, 51002, 3478),
+        )
+        header = b"\xd4\xc3\xb2\xa1" + struct.pack("<HHIIII", 2, 4, 0, 0, 65535, 1)
+        records = b"".join(
+            struct.pack("<IIII", 0, index, len(packet), len(packet)) + packet
+            for index, packet in enumerate(packets)
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "peer-tuples.pcap"
+            path.write_bytes(header + records)
+            result = _summarize_pcap(
+                path, {"8.8.8.21"}, "wan0", {"8.8.8.21"}, {"8.8.8.22"},
+                peer_candidate_port=51002, observed_candidate_port=50001,
+            )
+        self.assertEqual(result["udp_peer_candidate_tuple_outbound_packets"], 2)
+        self.assertEqual(result["udp_peer_candidate_tuple_outbound_source_address_matches"], 2)
+        self.assertEqual(result["udp_peer_candidate_tuple_outbound_source_port_matches"], 1)
+        self.assertEqual(result["udp_peer_candidate_tuple_outbound_exact"], 1)
+        self.assertEqual(result["udp_peer_candidate_tuple_inbound_packets"], 2)
+        self.assertEqual(result["udp_peer_candidate_tuple_inbound_destination_address_matches"], 2)
+        self.assertEqual(result["udp_peer_candidate_tuple_inbound_destination_port_matches"], 1)
+        self.assertEqual(result["udp_peer_candidate_tuple_inbound_exact"], 1)
+        self.assertNotIn("8.8.8.21", repr(result))
         self.assertNotIn("8.8.8.22", repr(result))
 
     def test_packet_capture_counts_only_wss_service_handshake_without_addresses(self):
@@ -430,13 +497,18 @@ class ExperimentModelTests(unittest.TestCase):
             "ipv4 2 udp 17 29 src=10.64.1.2 dst=8.8.8.22 sport=51000 dport=51001 "
             "src=8.8.8.22 dst=8.8.8.21 sport=51001 dport=51000 [ASSURED]",
         ))
-        result = _summarize_conntrack(snapshot, peer_public_ip="8.8.8.22")
+        result = _summarize_conntrack(snapshot, observed_candidate_port=51000,
+                                      peer_public_ip="8.8.8.22", peer_candidate_port=51001)
         self.assertEqual(result["udp_entries_with_source_port_preserved"], 2)
         self.assertEqual(result["udp_entries_with_source_port_remapped"], 0)
         self.assertEqual(result["peer_candidate_mapping_tuples"], 1)
+        self.assertEqual(result["peer_ip_udp_tuples"], 2)
+        self.assertEqual(result["peer_ip_stun_port_tuples"], 1)
+        self.assertEqual(result["peer_ip_candidate_port_tuples"], 1)
+        self.assertEqual(result["peer_ip_other_candidate_port_tuples"], 0)
         self.assertNotIn("8.8.8.22", repr(result))
 
-    def test_core_stable_mapping_profile_has_no_fixed_port_or_inbound_rule(self):
+    def test_core_stable_mapping_profile_preserves_dynamic_source_port_without_inbound_rule(self):
         lab = NamespaceLab.__new__(NamespaceLab)
         lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
         lab.endpoint_ips = {"peer-a": "10.64.11.2", "peer-b": "10.64.12.2"}
@@ -448,7 +520,7 @@ class ExperimentModelTests(unittest.TestCase):
                 scripts[router] = input_text
                 return ""
             if args[1:4] == ["list", "table", "ip"] and args[-1] == "prnl_lab_ice_stable":
-                return "table ip prnl_lab_ice_stable { chain postrouting { ip protocol udp counter packets 2 bytes 20 snat to 8.8.8.21 persistent } }"
+                return "table ip prnl_lab_ice_stable { chain postrouting { type nat hook postrouting; } }"
             if args[1:4] == ["list", "table", "ip"] and args[-1] == "prnl_lab_nat":
                 return "table ip prnl_lab_nat { chain postrouting { masquerade } }"
             if args[-2:] == ["prnl_lab_filter", "forward"]:
@@ -460,17 +532,286 @@ class ExperimentModelTests(unittest.TestCase):
         result = lab.install_ice_stable_mapping()
         self.assertEqual(result["status"], "CONFIGURED")
         self.assertTrue(result["inbound_static_mapping"] is False)
-        self.assertTrue(all("ip protocol udp counter snat to" in script for script in scripts.values()))
-        self.assertTrue(all("sport" not in script and "dport" not in script and "dnat" not in script
+        self.assertTrue(all("chain postrouting" in script and "snat to" not in script
                             for script in scripts.values()))
+        self.assertTrue(all("prerouting" not in script and "dnat" not in script
+                            for script in scripts.values()))
+        self.assertEqual(lab.snapshot_ice_stable_mapping()["status"], "INCONCLUSIVE")
+
+    def test_nat62_fixed_mapping_is_preinstalled_egress_only_and_port_bound(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_ips = {"peer-a": "10.64.11.2", "peer-b": "10.64.12.2"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+        rules = {}
+        meter_rules = {}
+        postrouting_meter_rules = {}
+
+        def fake_ns(router, args, *, input_text=None, timeout=5.0):
+            if args[:3] == ["nft", "-f", "-"]:
+                rules[router] = input_text
+                return ""
+            if args[:3] == ["nft", "insert", "rule"]:
+                if args[3:6] == ["ip", "prnl_lab_ice_stable", "postrouting"]:
+                    postrouting_meter_rules[router] = args
+                else:
+                    meter_rules[router] = args
+                return ""
+            if args[:4] == ["nft", "-a", "list", "chain"]:
+                if args[-2:] == ["prnl_lab_ice_stable", "postrouting"]:
+                    side = "a" if router == "r10" else "b"
+                    endpoint = "peer-" + side
+                    remote = "peer-b" if side == "a" else "peer-a"
+                    port = LAB_ICE_FIXED_QUIC_PORTS[side]
+                    remote_port = LAB_ICE_FIXED_QUIC_PORTS[remote[-1]]
+                    source = lab.endpoint_ips[endpoint]
+                    public = lab.endpoint_public_ips[endpoint]
+                    meter = (f' oifname "wan0" ip saddr {source} ip daddr '
+                             f'{lab.endpoint_public_ips[remote]} udp sport {port} '
+                             f'udp dport {remote_port} counter packets 0 bytes 0 handle 6;')
+                    snat = (f' oifname "wan0" ip saddr {source} ip protocol udp '
+                            f'udp sport {port} counter packets 0 bytes 0 snat to '
+                            f'{public}:{port} persistent handle 7;')
+                    return "chain postrouting {\n" + (meter + "\n" if router in postrouting_meter_rules else "") + snat + "\n}"
+                return ('chain forward { policy drop; ct state established,related accept handle 4; '
+                        'iifname "lan0" oifname "wan0" accept handle 5; '
+                        + (" ".join(meter_rules[router]) + " counter packets 0 bytes 0 accept;"
+                           if router in meter_rules else "") + " }")
+            if args[1:4] == ["list", "table", "ip"] and args[-1] == "prnl_lab_ice_stable":
+                return rules[router]
+            if args[1:4] == ["list", "table", "ip"] and args[-1] == "prnl_lab_nat":
+                return "table ip prnl_lab_nat { chain postrouting { masquerade } }"
+            if args[-2:] == ["prnl_lab_filter", "forward"]:
+                return ('chain forward { policy drop; ct state established,related accept; '
+                        'iifname "lan0" oifname "wan0" accept; }')
+            raise AssertionError(args)
+
+        lab._ns = fake_ns
+        result = lab.install_ice_nat62_fixed_mapping()
+        self.assertEqual(result["status"], "VERIFIED")
+        for side, router in (("a", "r10"), ("b", "r20")):
+            port = LAB_ICE_FIXED_QUIC_PORTS[side]
+            self.assertIn(f"udp sport {port}", rules[router])
+            self.assertIn(f"snat to {lab.endpoint_public_ips['peer-' + side]}:{port} persistent", rules[router])
+            self.assertNotIn("prerouting", rules[router])
+            self.assertNotIn("dnat", rules[router])
+            self.assertIn("insert", meter_rules[router])
+            self.assertIn(lab.endpoint_public_ips["peer-b" if side == "a" else "peer-a"], meter_rules[router])
+            self.assertIn("counter", meter_rules[router])
+            self.assertIn("accept", meter_rules[router])
+            self.assertIn("insert", postrouting_meter_rules[router])
+            self.assertIn("counter", postrouting_meter_rules[router])
+            self.assertNotIn("accept", postrouting_meter_rules[router])
+            self.assertIn("udp", postrouting_meter_rules[router])
+
+    def test_nat62_peer_forward_counter_returns_only_sanitized_counts(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+
+        def fake_ns(router, args, **_kwargs):
+            if args[:4] == ["nft", "-a", "list", "chain"]:
+                remote = "8.8.8.22" if router == "r10" else "8.8.8.21"
+                remote_port = LAB_ICE_FIXED_QUIC_PORTS["b" if router == "r10" else "a"]
+                return (f'ip daddr {remote} udp dport {remote_port} counter packets '
+                        f'{7 if router == "r10" else 3} bytes 100 accept handle 42')
+            raise AssertionError(args)
+
+        lab._ns = fake_ns
+        result = lab.snapshot_ice_nat62_peer_forward_counters()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["packets_by_side"], {"a": 7, "b": 3})
+        self.assertNotIn("8.8.8.", repr(result))
+
+    def test_nat62_peer_postrouting_counter_returns_only_sanitized_counts(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+
+        def fake_ns(router, args, **_kwargs):
+            if args[:4] == ["nft", "-a", "list", "chain"]:
+                if router == "r10":
+                    return ("ip saddr 10.64.11.2 ip daddr 8.8.8.22 udp sport 41101 "
+                            "udp dport 41102 counter packets 5 bytes 100 handle 6")
+                return ("ip saddr 10.64.12.2 ip daddr 8.8.8.21 udp sport 41102 "
+                        "udp dport 41101 counter packets 2 bytes 40 handle 6")
+            raise AssertionError(args)
+
+        lab._ns = fake_ns
+        result = lab.snapshot_ice_nat62_peer_postrouting_counters()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["packets_by_side"], {"a": 5, "b": 2})
+        self.assertNotIn("8.8.8.", repr(result))
+
+    def test_v5_peer_flow_counter_snapshot_is_sanitized(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+
+        def fake_ns(router, args, **_kwargs):
+            marker = ("prnl-v5-peer-forward-observer" if "forward" in args else
+                      "prnl-v5-peer-postrouting-observer")
+            packets = 20 if router == "r10" else 0
+            return f'counter packets {packets} bytes 320 comment "{marker}"'
+
+        lab._ns = fake_ns
+        result = lab.snapshot_v5_peer_flow_counters()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["forward_packets_by_side"], {"a": 20, "b": 0})
+        self.assertEqual(result["pre_snat_packets_by_side"], {"a": 20, "b": 0})
+        self.assertNotIn("8.8.8.", repr(result))
+
+    def test_fixed_mapping_egress_summary_reports_sanitized_deltas(self):
+        before = {"status": "PASS", "by_side": {
+            "a": {"wan_tx_packets": 10, "wan_tx_dropped": 1},
+            "b": {"wan_tx_packets": 20, "wan_tx_dropped": 0}}}
+        after = {"status": "PASS", "by_side": {
+            "a": {"wan_tx_packets": 16, "wan_tx_dropped": 3, "peer_neighbor_state": "REACHABLE"},
+            "b": {"wan_tx_packets": 28, "wan_tx_dropped": 0, "peer_neighbor_state": "STALE"}}}
+        result = _fixed_mapping_egress_summary(before, after)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["by_side"]["a"], {
+            "peer_neighbor_state_after_run": "REACHABLE", "wan_tx_packets_delta": 6,
+            "wan_tx_dropped_delta": 2})
+        self.assertNotIn("8.8.8.", repr(result))
+
+    def test_nat62_egress_state_exposes_only_neighbor_state_and_counters(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+
+        def fake_ns(router, args, **_kwargs):
+            if args[1:4] == ["-j", "neigh", "show"]:
+                peer = "8.8.8.22" if router == "r10" else "8.8.8.21"
+                return json.dumps([{"dst": peer, "lladdr": "aa:bb:cc:dd:ee:ff", "state": ["REACHABLE"]}])
+            if args[1:5] == ["-j", "-s", "link", "show"]:
+                return json.dumps([{"stats64": {"tx": {"packets": 42, "dropped": 3}}}])
+            raise AssertionError(args)
+
+        lab._ns = fake_ns
+        result = lab.snapshot_ice_nat62_egress_state()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["by_side"]["a"], {
+            "peer_neighbor_state": "REACHABLE", "wan_tx_packets": 42, "wan_tx_dropped": 3})
+        self.assertNotIn("8.8.8.", repr(result))
+        self.assertNotIn("aa:bb", repr(result))
+
+    def test_nat62_fixed_mapping_snapshot_checks_ports_and_persistent_rule(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_ips = {"peer-a": "10.64.11.2", "peer-b": "10.64.12.2"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+
+        def fake_ns(router, args, **_kwargs):
+            if args[-1] == "prnl_lab_ice_stable":
+                side = "a" if router == "r10" else "b"
+                endpoint = "peer-" + side
+                port = LAB_ICE_FIXED_QUIC_PORTS[side]
+                return ("table ip prnl_lab_ice_stable { chain postrouting { "
+                        f'oifname "wan0" ip saddr {lab.endpoint_ips[endpoint]} ip protocol udp '
+                        f'udp sport {port} counter packets 2 bytes 100 '
+                        f'snat to {lab.endpoint_public_ips[endpoint]}:{port} persistent }} }}')
+            if args[-2:] == ["prnl_lab_filter", "forward"]:
+                return ('chain forward { policy drop; ct state established,related accept; '
+                        'iifname "lan0" oifname "wan0" accept; }')
+            return "table ip prnl_lab_nat { chain postrouting { masquerade } }"
+
+        lab._ns = fake_ns
+        self.assertEqual(lab.snapshot_ice_stable_mapping(
+            fixed_listener_ports=LAB_ICE_FIXED_QUIC_PORTS)["status"], "PASS")
+
+    def test_stable_dynamic_socket_rule_is_exact_egress_only(self):
+        rule = stable_udp_egress_rule("10.64.11.2", "8.8.8.21", 51023)
+        self.assertIn('oifname "wan0" ip saddr 10.64.11.2 ip protocol udp udp sport 51023', rule)
+        self.assertIn("snat to 8.8.8.21:51023", rule)
+        self.assertNotIn("dport", rule)
+        self.assertNotIn("dnat", rule)
+        self.assertNotIn("prerouting", rule)
+        with self.assertRaises(LabError):
+            stable_udp_egress_rule("10.64.11.2", "8.8.8.21", 0)
+
+    def test_dynamic_ice_gather_requires_socket_matched_srflx_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gather = root / "gather-a.json"
+            params = root / "params-a.json"
+            gather.write_text(json.dumps({
+                "SharedSocket": True,
+                "SrflxCandidateCount": 1,
+                "SrflxPortMatchesSharedSocket": True,
+            }), encoding="ascii")
+            params.write_text(json.dumps({
+                "Candidates": [
+                    "candidate:1 1 udp 1677734911 8.8.8.21 51023 typ srflx raddr 10.64.11.2 rport 51023"
+                ],
+            }), encoding="ascii")
+            self.assertEqual(_read_dynamic_ice_gather(gather, params, "8.8.8.21"), 51023)
+            gather.write_text(json.dumps({
+                "SharedSocket": True,
+                "SrflxCandidateCount": 1,
+                "SrflxPortMatchesSharedSocket": False,
+            }), encoding="ascii")
+            with self.assertRaises(LabError):
+                _read_dynamic_ice_gather(gather, params, "8.8.8.21")
+
+    def test_ice_controller_snapshots_conntrack_before_mapping_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side, address, port in (("a", "8.8.8.21", 41101), ("b", "8.8.8.22", 41102)):
+                (root / f"gather-{side}.json").write_text(json.dumps({
+                    "SharedSocket": True,
+                    "SrflxCandidateCount": 1,
+                    "SrflxPortMatchesSharedSocket": True,
+                }), encoding="ascii")
+                (root / f"params-{side}.json").write_text(json.dumps({
+                    "Candidates": [
+                        f"candidate:1 1 udp 1677734911 {address} {port} typ srflx raddr 10.64.11.2 rport {port}"
+                    ],
+                }), encoding="ascii")
+            calls = []
+            network = SimpleNamespace(
+                endpoint_public_ips={"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"},
+                capture_conntrack_summaries=lambda **_kwargs: (
+                    calls.append("snapshot") or {"status": "PASS", "routers": []}),
+                install_ice_stable_socket_mapping=lambda endpoint, port: calls.append(
+                    f"mapping:{endpoint}:{port}"),
+            )
+            result = _prepare_dynamic_ice_listener_mappings(
+                network, root, {"a": SimpleNamespace(poll=lambda: None),
+                                "b": SimpleNamespace(poll=lambda: None)},
+                10, dynamic_listeners=False)
+            self.assertEqual(calls, ["snapshot", "mapping:peer-a:41101", "mapping:peer-b:41102"])
+            self.assertEqual(result["pre_first_check_conntrack"], {"status": "PASS", "routers": []})
+            self.assertTrue((root / "mapping-ready.json").is_file())
+
+    def test_stable_mapping_snapshot_requires_exact_source_and_translated_port(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.nat_routers = {"peer-a": ["r10"], "peer-b": ["r20"]}
+        lab.endpoint_ips = {"peer-a": "10.64.11.2", "peer-b": "10.64.12.2"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+
+        def fake_ns(router, args, **_kwargs):
+            if args[-1] == "prnl_lab_ice_stable":
+                public_ip = "8.8.8.21" if router == "r10" else "8.8.8.22"
+                return ("table ip prnl_lab_ice_stable { chain postrouting { "
+                        f'oifname "wan0" ip saddr {"10.64.11.2" if router == "r10" else "10.64.12.2"} '
+                        f'ip protocol udp udp sport 51023 counter packets 2 bytes 100 '
+                        f'snat to {public_ip}:51023 }} }}')
+            if args[-2:] == ["prnl_lab_filter", "forward"]:
+                return ('chain forward { policy drop; ct state established,related accept; '
+                        'iifname "lan0" oifname "wan0" accept; }')
+            return "table ip prnl_lab_nat { chain postrouting { masquerade } }"
+
+        lab._ns = fake_ns
         self.assertEqual(lab.snapshot_ice_stable_mapping()["status"], "PASS")
 
     def test_stable_mapping_run_evidence_requires_both_peers_and_sanitizes_details(self):
         records = [
             {"stage": "v5.v5.local_stun.a", "status": "PASS",
-             "mapped_port_matches_shared_quic_listener": True, "mapped_udp_port": 41001},
+             "mapped_port_matches_shared_quic_listener": True,
+             "observed_egress_mapping_installed": True, "mapped_udp_port": 41001},
             {"stage": "v5.v5.local_stun.b", "status": "PASS",
-             "mapped_port_matches_shared_quic_listener": True, "mapped_udp_port": 41002},
+             "mapped_port_matches_shared_quic_listener": True,
+             "observed_egress_mapping_installed": True, "mapped_udp_port": 41002},
             {"stage": "v5.v5.invite", "status": "PASS",
              "candidate_sources": {"external-stun": 1}, "candidate_transports": {"quic-v1": 1}},
             {"stage": "v5.v5.accept", "status": "PASS",
@@ -490,14 +831,52 @@ class ExperimentModelTests(unittest.TestCase):
              "peer_candidate_mapping_port_matches": 1,
              "peer_candidate_mapping_port_mismatches": 0},
         ]
-        captures = [{"side": side, "interface": interface, "status": "PASS", "udp_packets": 4}
+        captures = [{"side": side, "interface": interface, "status": "PASS", "udp_packets": 4,
+                     "udp_peer_candidate_outbound_packets": 1,
+                     "udp_peer_candidate_stun_outbound_packets": 1 if interface == "wan0" else 0,
+                     "udp_peer_candidate_stun_source_port_matches": 1 if interface == "wan0" else 0,
+                     "udp_peer_candidate_source_port_matches": 1 if interface == "wan0" else 0,
+                     "udp_peer_candidate_inbound_packets": 1 if interface == "wan0" else 0,
+                     "udp_peer_candidate_tuple_outbound_packets": 1 if interface == "wan0" else 0,
+                     "udp_peer_candidate_tuple_outbound_exact": 1 if interface == "wan0" else 0,
+                     "udp_peer_candidate_tuple_inbound_packets": 1 if interface == "wan0" else 0,
+                     "udp_peer_candidate_tuple_inbound_exact": 1 if interface == "wan0" else 0}
                     for side in ("A", "B") for interface in ("lan0", "wan0")]
         result = _stable_mapping_run_evidence(records, {"routers": routers}, {"captures": captures})
         self.assertEqual(result["status"], "PASS")
+        self.assertTrue(all(result["peer_candidate_source_port_verified_on_wan_by_side"].values()))
+        self.assertTrue(all(result["observed_listener_egress_rule_installed"].values()))
         self.assertIn("STUN-candidate-port-to-peer-flow-conntrack",
                       result["candidate_mapping_correlation"])
         self.assertNotIn("8.8.8.", repr(result))
         self.assertNotIn("mapped_udp_port", repr(result))
+
+        fixed_records = [dict(record, observed_egress_mapping_installed=False) for record in records]
+        preinstalled = _stable_mapping_run_evidence(
+            fixed_records, {"routers": routers}, {"captures": captures}, mapping_preinstalled=True,
+            profile="nat62-fixed-listener-preinstalled-snat")
+        self.assertEqual(preinstalled["status"], "PASS")
+        self.assertEqual(preinstalled["profile"], "nat62-fixed-listener-preinstalled-snat")
+        self.assertTrue(preinstalled["fixed_mapping_preinstalled_before_listener_start"])
+
+        post_observation = _stable_mapping_run_evidence(
+            records, {"routers": routers}, {"captures": captures},
+            profile="nat62-fixed-listener-post-observation-snat")
+        self.assertEqual(post_observation["status"], "PASS")
+        self.assertEqual(post_observation["profile"], "nat62-fixed-listener-post-observation-snat")
+        self.assertFalse(post_observation["fixed_mapping_preinstalled_before_listener_start"])
+
+        deferred = _stable_mapping_run_evidence(
+            fixed_records + [{
+                "stage": "local-v5.v5.mapping-after-gather", "status": "PASS",
+                "both_v5_ice_gathers_complete": True,
+                "egress_only_rules_verified_on_both_nats": True,
+                "rules_installed_before_connectivity_checks": True,
+            }],
+            {"routers": routers}, {"captures": captures},
+            profile="nat62-fixed-listener-post-gather-snat")
+        self.assertEqual(deferred["status"], "PASS")
+        self.assertTrue(deferred["egress_mapping_installed_after_both_v5_ice_gathers"])
 
     def test_conntrack_summary_reports_tcp_mapping_and_listener_port_reuse_without_tuples(self):
         snapshot = "\n".join((
