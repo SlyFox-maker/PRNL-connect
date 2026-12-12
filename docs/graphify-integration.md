@@ -1,103 +1,73 @@
-# Graphify Integration — Local Checkpoint
+# Graphify — Semantic Navigation & Usability
 
-## Status and scope
+## Scope and safety
 
-Graphify is installed as an isolated local development tool and is not a PRNL runtime or Go dependency. The project workflow is pinned to Graphify 0.9.53 and is implemented by `scripts/graphify_project.py` plus the project-local Codex skill at `.agents/skills/graphify/SKILL.md`.
+Graphify is an optional local development aid, not a PRNL runtime or Go dependency. The project workflow pins Graphify 0.9.53 and uses `scripts/graphify_project.py` with `.agents/skills/graphify/SKILL.md`. Local Go/Python AST and Markdown structure extraction, deterministic graph assembly, clustering, and native export are used; no semantic/LLM extraction, repository upload, telemetry, hosted service, global graph, watcher, MCP service, or hook is part of this workflow.
 
-The builder uses Graphify's local Go/Python AST extraction and Markdown structure extraction, deterministic graph assembly, local clustering, and native JSON/report/HTML exporters. It does not use semantic/LLM extraction, hosted services, telemetry, external graph storage, or repository upload. No watcher, MCP service, global Codex configuration, or hook is part of the workflow.
+The builder enforces a reviewed allowlist; it rejects symlinks, out-of-root paths, oversized files, and high-confidence secret patterns. It excludes local profiles/identities, credentials/access files, runtime state, logs, local configuration, archives, generated binaries, build outputs, caches, virtual environments, temporary files, `docs/artifacts/`, ignored files, and this report. `.graphifyignore` is supplementary; the builder is authoritative. The existing `docs.zip` was not opened or modified. The user's `.vscode/` directory was not read, changed, or staged.
 
-The reviewed corpus currently contains 244 regular files (160 Go, 81 Markdown, 3 Python), totalling 3,608,078 bytes. It includes tracked files and only eligible untracked source/documentation in an explicit allowlist. It rejects symlinks, paths outside the repository, oversized inputs, and high-confidence secret patterns. The allowlist and safety checks in the builder are authoritative; `.graphifyignore` is an additional manual-use safeguard.
+Generated outputs are local under ignored `graphify-out/`. They are never committed. `graph.json` is the full source graph; `navigation.json` is a derived bounded-navigation projection.
 
-Excluded data includes user profiles and identities, credentials and access files, registry/runtime state, logs, local configuration, archives including `docs.zip`, generated binaries, build outputs, caches, virtual environments, temporary files, `docs/artifacts/`, ignored files, and this report. The pre-existing `docs.zip` was not opened or modified. The report is excluded from graph inputs to avoid a self-referential freshness loop.
+## Semantic labels and hierarchy
 
-## Generated artifacts
+The initial `graph.html` view is an architecture explorer with source-path levels:
 
-All generated Graphify files are local under the ignored `graphify-out/` directory. The native exporter builds from the complete current graph. When the graph exceeds Graphify's 5,000-node visualization limit, its HTML uses the community overview aggregation; the JSON graph retains the node-level data.
+`Project → Subsystem → Package → File → Symbol`
 
-### Mechanism status navigation
+Only subsystem cards appear initially; users expand packages, files, and symbols. Root-level project files are grouped under the project-files subsystem. Nodes without an indexed source are placed in a separate `Nodes without indexed source` subsystem and do not receive a misleading source-file link. Labels are derived from indexed paths, not inferred architectural ownership. A toggle preserves access to Graphify's original community view.
 
-The generated `graph.html` adds a local searchable mechanism panel on top of Graphify's native graph. It is populated from [`research-to-production-index.json`](reports/research-to-production-index.json), a compact navigation projection of the canonical [mechanism inventory](reports/research-to-production-inventory.md). Search covers mechanism, stage, component and blocker text; status filtering and an unresolved-blockers-only toggle support the upcoming Research-to-Production Integration Gate. The panel links back to the canonical inventory and labels its statuses as implementation maturity, not universal reachability.
+Community display names use the dominant member package and source filenames, with the existing `C<ID>` retained. They do not change community IDs, node IDs, edges, or assert new semantics. The current implementation creates labels from the clustered graph membership rather than an external/LLM naming pass.
 
-The supported status vocabulary is `Production`, `Lab-only`, `PoC`, `Research-only`, and `Deferred`. Use the narrowest evidence-backed status. The current inventory has no separate mechanism whose disposition is solely Research-only; that enum is available for future inventory entries and is not used to relabel research evidence as an implementation. Keep the JSON compact and update it only when the canonical inventory's mechanism disposition or gate changes. The local builder validates the schema/statuses, indexes the JSON hash for freshness, and injects the panel into ignored generated HTML; it does not add the JSON as a semantic graph node. The canonical Markdown inventory and linked reports remain authoritative.
+Search covers function/type/symbol labels, files, packages, paths, and IDs; exact names and paths rank above substring matches. Category facets are Production, Lab, Experimental, Tests, Documentation, Developer tools, and Unlocated. The selected node view supports incoming and outgoing relationships, relation-type filtering, one/two-hop neighborhoods, and bounded reverse potential-impact traversal. Results are capped in the interface to avoid dumping the whole graph.
 
-For this navigation update, `python3 -B scripts/graphify_project.py --check`, the focused index/panel validation, and the final build/freshness check passed. The build indexed 384 files (225 Go, 136 Markdown, 22 Python, and one auxiliary JSON index) and emitted 6,002 nodes, 16,154 edges, and 270 communities. `graphify-out/graph.html` is 337,415 bytes and contains the mechanism panel; `graphify-out/graph.json` is 8,370,564 bytes. The Graphify input manifest returned `CURRENT`. The 14 inventory entries currently classify as 11 Production, one Lab-only, one PoC, and one Deferred; Research-only remains an available category with no current matching mechanism. Browser/visual rendering of this newly added panel was not separately run.
+Graphify's relation type and confidence remain visible. `EXTRACTED` and `INFERRED` are distinguished, and inferred links are explicitly not represented as confirmed function calls. All graph relationships are static navigation leads, not runtime traces; users must verify important conclusions in source/tests.
 
-| Artifact | Result |
-| --- | ---: |
-| Nodes | 3,653 |
-| Edges | 10,133 |
-| Communities | 186 |
-| Indexed source files | 244 |
-| `graph.json` | 5,090,504 bytes |
-| `GRAPH_REPORT.md` | 52,882 bytes |
-| `graph.html` | 4,143,864 bytes |
-| `graph.html` generated | 2026-12-04 13:36:15 -0600 |
-| Whole `graphify-out/` directory | 19 MiB |
-| Build time | 4.976 s |
-| Builder peak RSS | 201,276 KiB |
-| Free project filesystem after build | 23,127,138,304 bytes |
+## Compact integration navigation
 
-The requested earlier graph count was 3,629. After adding the Graphify project skill/builder and updating indexed documentation, the final refresh emitted 3,653 nodes. The earlier generated graph snapshot was not retained separately, so this checkpoint cannot claim a node-by-node diff proving the exact 3,629-node snapshot was preserved or attribute each of the 24 additional nodes. It does verify that the final graph has source coverage for every one of the 244 current allowlisted files, has no absolute source paths, and was not truncated or aggregated.
+`navigation.json` is generated from the same graph and communities as `graph.json`. It preserves source node IDs, labels, source locations, node kind/origin, categories, community IDs, and original edge endpoints/relation/confidence. It adds the hierarchy without rewriting the source graph. The file carries a SHA-256 of `graph.json` and a canonical content digest; the project freshness command verifies both and checks that the HTML embeds the same navigation digest. This supports bounded lookups without loading the full graph JSON into model context.
 
-## Interactive HTML and Firefox check
+The existing mechanism inventory panel remains integrated into the explorer. Its machine-readable source is [`research-to-production-index.json`](reports/research-to-production-index.json), a compact view of the canonical [mechanism inventory](reports/research-to-production-inventory.md). It supports text search, status filters, and unresolved-blocker filtering. Statuses distinguish Production, Lab-only, PoC, Research-only, and Deferred; status describes implementation maturity, not universal connectivity. The inventory and linked evidence remain authoritative. At this checkpoint the inventory has 14 entries: 11 Production, one Lab-only, one PoC, one Deferred, and none solely Research-only.
 
-The deliverable is:
+## Five-task navigation benchmark
 
-`/home/sly/PRNL Connect/graphify-out/graph.html`
+Five fixed architecture tasks were checked: Invite v5 lifecycle, shared UDP dispatcher ownership, ICE-assisted Genesis dependencies, the standard versus lab-only Invite v6 boundary, and related regression tests. Each method received five searches. A fixed expected set contained 24 relevant source/test anchors. The benchmark measures output and paths surfaced, not actual files opened or exact token consumption.
 
-Graphify's native HTML exporter provides node search, wheel zoom, drag/pan, node selection and details, community filtering, neighbor links, and edge inspection through the selected node's neighbors. The complete graph data is embedded in the local HTML file. Graphify's exporter references `vis-network@9.1.6` from `unpkg.com` with a Subresource Integrity hash. The graph is not uploaded, but interactive rendering needs that static JavaScript asset unless the browser already has it cached. Therefore the HTML is local and private, but not fully self-contained or offline.
+| Method | Operations | Result bytes surfaced | Candidate paths (sum per task) | Expected anchors found |
+| --- | ---: | ---: | ---: | ---: |
+| Graphify CLI natural-language queries | 5 | 33,392 B | 70 | 10/24 |
+| Architecture Explorer search over `navigation.json` | 5 | 21,185 B | 19 | 11/24 |
+| Scoped `rg -l` baseline | 5 | 13,698 B | 391 | 17/24 |
 
-Firefox 159.0.1 was checked in a separate headless process with a task-owned temporary profile, leaving the user's existing Firefox process untouched. Firefox opened the local `file://` URI, reported the page title and `3653 nodes`, initialized `vis-network`, created a canvas, and rendered non-transparent canvas pixels after the layout interval. The temporary profile and screenshot were removed. This validates a local Firefox render path; it is not a test of every desktop/GPU configuration.
+Exact navigation queries were `interactive_v5`, `dispatcher`, `iceconnectivity`, `interactive_v6_lab`, and `interactive_v5_node_test`. The scoped `rg -l` aliases were, in order: `interactive_v5|InteractiveV5|Invite v5`; `dispatcher|Dispatcher|shared UDP`; `iceconnectivity|ICE|Genesis`; `interactive_v6_lab|InteractiveV6Lab|lab-only`; and `TestInteractiveV5|interactive_v5.*test|REGRESSION_KNOWLEDGE_BASE`. `rg -l` returned matching paths only. The explorer emits bounded symbol/path/community cards. Graphify CLI emits graph nodes/edges and can truncate its candidate set. The browser loaded `graph.html` once (5,111,728 bytes at this build, including the embedded navigation payload); `navigation.json` itself is 4,670,476 bytes. A fresh Graphify CLI query used the 8,960,291-byte full graph, and each `rg` query searched the 6,531,538-byte allowlisted corpus (logical input sizes, not measured physical disk I/O). Exact token usage and elapsed time were not measured. In this small sample, `rg` had the highest anchor recall; the explorer surfaced fewer candidates and slightly more anchors than Graphify CLI, while adding hierarchy/relationship context. None replaces direct source verification. These are proxy metrics, not a controlled usability or productivity study.
 
-## Build and freshness workflow
+## Browser validation
 
-Use the existing isolated Graphify installation (`uv tool install graphifyy==0.9.53` if it is not present):
+Firefox 159.0.1 was driven headlessly through local Marionette with a task-owned temporary profile, not the user's profile. The browser opened the generated local `file://` page and exercised subsystem→package→file→symbol expansion, exact symbol and root-file search, category filters, selected-node details, incoming/outgoing relationships, relation filtering, bounded impact, mechanism status/blocker filters, and toggling to/from Graphify's original view. The verified sample showed eight subsystem cards, 14 packages under `internal`, 99 files in `internal/node`, and 58 symbols in `recovery.go`. Searching `labPoissonCount` returned one result; excluding its Lab and Experimental facets reduced it to zero. The 188 nodes without indexed source are grouped separately and do not expose a false source-file link. The mechanism panel showed 14 entries; Lab-only returned one and unresolved-blocker filtering returned 12. The browser used a task-owned profile with external HTTP(S) requests blocked. An earlier missing result-count element was fixed and retested.
+
+The explorer itself is local and dependency-free. Graphify's original graph renderer references `vis-network@9.1.6` from `unpkg.com` with SRI, so that view may require the asset to be available or cached. The toggle/return behavior was tested, but the native renderer did not load in the offline browser run and was not made self-contained. Firefox validation covers this browser/runtime, not every desktop/GPU configuration.
+
+## Focused tests and current build evidence
+
+`python3 -B -m unittest scripts.test_graphify_project -v` passes three focused tests for source-derived labels, original node IDs and directed edge metadata, root-file and unlocated-node hierarchy/categories, and navigation digest behavior. A separate structural check confirmed exact equality of all 6,008 node IDs and 16,166 directed `(source,target,relation,confidence)` links in `graph.json` and `navigation.json`. The current Graphify build indexed 384 allowlisted files (225 Go, 136 Markdown, 22 Python, and one JSON index; 6,531,354 input bytes) and emitted 6,008 nodes, 16,166 links, and 285 communities. Artifact sizes: `graph.json` 8,960,291 B; `navigation.json` 4,670,476 B; `graph.html` 5,111,728 B. Freshness was `CURRENT`.
+
+The final Graphify input set, generated artifact sizes, and local checkpoint are recorded here and in `HANDOFF.md`. The expected commands are:
 
 ```sh
-python -B scripts/graphify_project.py --check
-python -B scripts/graphify_project.py build
-python -B scripts/graphify_project.py --freshness
+python3 -B scripts/graphify_project.py --check
+python3 -B scripts/graphify_project.py build
+python3 -B scripts/graphify_project.py --freshness
+git diff --check
 ```
 
-Run the build once after a logically complete change set that touches indexed files. It incrementally reuses per-file AST cache entries, refreshes Markdown structure, and produces JSON, report, and interactive HTML from the same graph and community set. The report itself is excluded from the corpus. Generated outputs remain ignored by Git.
+Run the build once after a coherent set of indexed changes; do not rebuild after each edit. Graphify's per-file AST cache is reused. The report excludes itself to avoid a self-referential freshness loop.
 
-At completion, the freshness check returned `CURRENT`: all 244 input hashes matched current working-tree contents and the graph's source paths covered the complete allowlist. Query logging was disabled for architecture queries with `GRAPHIFY_QUERY_LOG_DISABLE=1`.
+## Historical Graphify baseline
 
-## Architecture navigation validation
+Before the semantic explorer, an earlier local snapshot indexed 244 files and reported 3,653 nodes, 10,133 edges, and 186 communities. That older generated graph was not retained as a node-by-node comparison artifact; it is not the current output. A prior five-question timing sample recorded `rg` at 0.038 s/707 captured bytes and Graphify CLI at 3.129 s/10,278 bytes including CLI startup and graph loading. Those measurements are historical and separate from the five-task output/anchor benchmark above.
 
-Ten architecture questions were checked with focused Graphify queries, then verified against source/tests. Graphify results are navigation hints only; source and accepted architecture rules remain authoritative.
+## Completion boundary
 
-| Topic | Useful Graphify result | Source verification |
-| --- | --- | --- |
-| libp2p Host construction | `internal/node/node.go` | `libp2p.New` and host options in `internal/node/node.go` |
-| Recovery worker lifecycle | `internal/node/recovery.go`, `internal/node/node.go` | Worker start and loop in those files |
-| Interactive Invite v3 candidate collection | `internal/node/advanced_invite.go`, `internal/coordination/candidates.go`, `internal/node/interactive_v3.go` | Invite creation, Identify and peer-assisted candidate paths |
-| TUI-to-Core boundary | `internal/tui/model.go` | TUI invokes the injected Core interface/API |
-| Automation CLI-to-IPC path | `cmd/pornaul/local_control.go`, `internal/localapi/protocol.go` | CLI uses the profile-local API and routes commands to the running Core |
-| Network clock abstraction | `internal/networkclock/clock.go` | `NetworkClock` interface and system source |
-| Noise-first transport security | Query ranking was weak | `internal/node/node.go` and `internal/node/security_negotiation_test.go` |
-| Shared QUIC socket | `internal/node/quic_shared.go`, `internal/node/node.go` | Shared packet connection and `libp2p.QUICReuse` setup |
-| Interactive session cancellation | Invite and recovery source paths | Session cancellation code; Recovery lifecycle is separately cancellable |
-| Observation-ID capacity limit | Query did not find the symbol | Targeted source check found the 256-entry limit and its map update path in `internal/node/interactive_v3.go` and `internal/node/node.go` |
-
-The first eight queries surfaced relevant implementation areas; one result was partial and one did not locate its target. Direct source checks resolved all ten questions. This is a navigation QA sample, not the Full Connectivity Core Architecture Audit.
-
-## Small navigation timing sample
-
-Five fixed questions were run sequentially through fresh Graphify CLI processes and five corresponding targeted `rg` searches in the same working tree. The measurements include CLI startup and graph loading. They are local wall time/output volume, not token counts or a statistically controlled benchmark.
-
-| Method | Elapsed | Captured output | Distinct source paths/files |
-| --- | ---: | ---: | ---: |
-| Targeted `rg` | 0.038 s | 707 bytes | 19 |
-| Graphify queries | 3.129 s | 10,278 bytes / 113 lines | 30 |
-
-In this small sample, Graphify was slower and returned more text than direct search. Its intended value here is relationship-oriented navigation and scoped follow-up, not replacing `rg` or proving facts. The required workflow should remain focused and avoid broad queries.
-
-## Git and dependency status
-
-- `graphify-out/` and `.graphify-source/` are ignored; generated graph and HTML are not committed.
-- `.gitignore`, `.graphifyignore`, `AGENTS.md`, `README.md`, `ROADMAP.md`, `HANDOFF.md`, the builder, and the local skill define the local workflow.
-- No Go dependency, production source, protocol, or application behavior changed.
-- No Go test, build, Race Detector, vet, cross-compilation, WAN test, SSH operation, or clock experiment was run for this tooling-only task.
-- No PRNL project license was selected or changed. The separately installed Graphify tool is not copied into the repository or distributed with the application.
-- The feature branch is local and awaits acceptance; this checkpoint is not merged, pushed, tagged, or released.
+- Changed only Graphify tooling, its focused test, instructions, handoff, and this documentation; no Connectivity Core or user `.vscode/` changes.
+- Graphify outputs and browser profiles/screenshots remain local task artifacts.
+- No Go tests/builds, Race, vet, platform cross-build, WAN, SSH, or external connectivity probes were run.
+- This is a local feature-branch checkpoint only. No merge, push, production integration, Freeze tag, or Data Plane ref change is authorized or performed.
