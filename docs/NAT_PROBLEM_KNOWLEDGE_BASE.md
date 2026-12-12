@@ -174,6 +174,12 @@ Do not convert one NAT outcome into a global NAT classification. Do not call set
 - **Evidence limit:** Core/application outcome was PASS, lease accounting showed a 120-second maximum and complete release. Overall NAT packet evidence was `INCONCLUSIVE` because one WAN capture had zero packets; the Linux NAPT mapping/filtering label was `APPROXIMATED`. This does not establish commercial-gateway behavior, multi-layer/CGNAT reachability, or a general PCP traversal rate.
 - **Related evidence:** [`reports/nat-6-4-adaptive-mapping.md`](reports/nat-6-4-adaptive-mapping.md#final-targeted-validation). No production mapper, policy, or default changed.
 
+## NAT.6.4 closure disposition
+
+NAT.6.4 is closed as **IMPLEMENTED / PARTIALLY VALIDATED**. Its changes are confined to the laboratory and documentation; production connectivity policy, Go code, and dependencies did not change. The evidence above records the limits that remain material: independent-observer attempts timed out, observer-free attempts had no candidates and therefore did not exercise traversal, PCP Core Direct passed while its packet evidence/model remained incomplete, and short-lifetime peer-flow causality is inconclusive. WAN, physical Windows runtime, and applicability to real routers were **NOT RUN / unverified**. No production defect is established by these results.
+
+NAT.6.4.1 is a future research-only stage and has not started. Its starting bibliography and research questions are recorded in [`roadmap.md`](roadmap.md#connectivity-core--nat-stages); source metadata, assumptions, and results must be independently checked before they are treated as evidence. This roadmap entry is not itself a finding about the effectiveness or safety of predictive/probabilistic traversal.
+
 ## Frozen Grand Challenge accounting
 
 Before measuring the preliminary 60–80% authenticated-Direct target, publish the eligible scenario matrix, model-confidence labels, denominator, roles/directions, and scoring weights. Keep them unchanged across baseline and comparison checkpoints. Report raw counts and per-scenario evidence; the target is aspirational and unmeasured until that fixed matrix is run.
