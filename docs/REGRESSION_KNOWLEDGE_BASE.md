@@ -228,6 +228,20 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** NAT.6.4.1 local branch from base `a38875a1350ddcaab0378e150fadad96c5ac1717`; [`reports/nat-6-4-1-predictive-probabilistic.md`](reports/nat-6-4-1-predictive-probabilistic.md), NAT-PROB-017.
 - **Experimental status:** reproduced in sanitized result attribution, corrected and regression-tested. Re-reading retained signed envelopes and packet captures confirmed both predictions were present in the two-APDM run; the corrected packet tuple analysis still showed TIMEOUT/no ICE nomination. This was a lab diagnostic defect, not a product connectivity regression.
 
+## NAT.6.5 laboratory build finding
+
+### PRNL-REG-LAB-WEBRTC-001 — Standard node tests referenced a Linux/lab-only Pion helper
+
+- **Symptoms:** `go test -p 1 ./... -count=1` failed compiling `internal/node` with `undefined: runLabWebRTCPeer`.
+- **Reproduction conditions:** on NAT.6.5 commit `b547edcebf3a3c5292387b5144a8d563b500486`, run the standard Go suite without `pornaul_lab` on Linux. `lab_ice_peer_test.go` is a shared test worker but the newly added helper existed only in `webrtc_lab_test.go` with `pornaul_lab && linux`.
+- **Root cause:** the test-only worker dispatch referenced a helper excluded by the standard test build; no production runtime code was affected.
+- **Affected components:** `internal/node/lab_ice_peer_test.go` and test-only build-tag boundary.
+- **Fix:** provide a non-lab/non-Linux test stub that fails the test if the Pion lab mode is incorrectly invoked without its required build tag. The real helper remains Linux/lab-only.
+- **Invariant:** standard tests and builds must not require test-only Pion symbols, and a lab-only mode must fail closed if invoked under an unsupported build.
+- **Regression tests:** `GOMAXPROCS=1 GOMEMLIMIT=950MiB go test -p 1 ./... -count=1` after the stub; tagged Race test for the WebRTC signal/candidate-policy path verifies the real helper compiles and runs.
+- **Related revisions/reports:** introduced by `b547edcebf3a3c5292387b5144a8d563b500486`; fix and suite result recorded in the NAT.6.5 closure checkpoint and [`reports/nat-6-5-independent-webrtc.md`](reports/nat-6-5-independent-webrtc.md).
+- **Experimental status:** reproduced by the full-suite compile failure and corrected with an explicit build-tag stub. The full Go suite passes on the corrected tree; vet and required platform cross-builds also pass. This is a lab/test build regression, not a production connectivity defect.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

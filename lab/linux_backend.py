@@ -809,6 +809,8 @@ table inet prnl_lab_filter {
                                         directory: Path, *, seed: int,
                                         mapping: str = "endpoint-independent",
                                         filtering: str = "address-port-dependent",
+                                        block_peer_quic: bool = False,
+                                        peer_ips: set[str] | None = None,
                                         lifetime_seconds: float = 120.0) -> Path:
         """Start the isolated IPv4 UDP mapping/filtering model for one NAT endpoint."""
         routers = self.nat_routers.get(endpoint, [])
@@ -832,6 +834,10 @@ table inet prnl_lab_filter {
             if parsed.version != 4 or str(parsed) != address:
                 raise LabError("stable EIM reference supports only canonical IPv4 addresses",
                                "stable_eim_reference_path_invalid")
+        peer_ips = set(peer_ips or ())
+        if block_peer_quic and (not peer_ips or not peer_ips.issubset(remote_ips)):
+            raise LabError("QUIC filter requires peer endpoints inside the isolated allowlist",
+                           "transparent_udp_peer_filter_invalid")
         worker_name = f"transparent-udp-reference:{endpoint}"
         status_path = directory / f"transparent-udp-{endpoint}.json"
         if worker_name in self.workers or status_path.exists() or status_path.is_symlink():
@@ -845,6 +851,10 @@ table inet prnl_lab_filter {
                    "--tun-name", "prnl-nat", "--seed", str(seed),
                    "--mapping", mapping, "--filtering", filtering,
                    "--lifetime-seconds", str(lifetime_seconds)]
+        if block_peer_quic:
+            command.append("--block-peer-quic")
+            for address in sorted(peer_ips):
+                command.extend(("--peer-ip", address))
         for address in sorted(remote_ips):
             command.extend(("--remote-ip", address))
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

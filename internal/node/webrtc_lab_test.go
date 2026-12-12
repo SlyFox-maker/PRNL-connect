@@ -24,6 +24,11 @@ import (
 
 const labWebRTCSignalDomain = "PRNL LAB WebRTC session description v1\x00"
 
+var (
+	errLabNoSRFLXCandidate  = errors.New("no server-reflexive candidate")
+	errLabSRFLXOutsideScope = errors.New("server-reflexive candidate is outside the isolated fixture")
+)
+
 type labWebRTCIdentity struct {
 	PeerID    string `json:"peer_id"`
 	PublicKey []byte `json:"public_key"`
@@ -255,7 +260,7 @@ func runLabWebRTCPeer(t *testing.T, directory, side string, localIP, publicIP, r
 		}
 		filteredSDP, filterErr := stripAndValidateSRFLXCandidates(pc.LocalDescription().SDP, publicIP)
 		if filterErr != nil {
-			result.Failure = "offer_candidate_policy_failed"
+			result.Failure = labWebRTCCandidateFailureCode(filterErr)
 			return
 		}
 		result.LocalCandidates = summarizeLabWebRTCCandidates(filteredSDP)
@@ -266,9 +271,13 @@ func runLabWebRTCPeer(t *testing.T, directory, side string, localIP, publicIP, r
 			return
 		}
 		var answer labWebRTCSignal
-		if waitLabICEJSON(ctx, filepath.Join(directory, "webrtc-answer.json"), &answer) != nil ||
-			verifyLabWebRTCSignal(answer, remoteID, "answer", inviteV5.SessionID, inviteV5.Initiator, acceptV5.Responder, inviteDigest, acceptDigest, remoteIP) != nil {
+		if waitLabICEJSON(ctx, filepath.Join(directory, "webrtc-answer.json"), &answer) != nil {
 			result.Failure = "answer_signature_or_candidate_policy_failed"
+			return
+		}
+		if verifyErr := verifyLabWebRTCSignal(answer, remoteID, "answer", inviteV5.SessionID,
+			inviteV5.Initiator, acceptV5.Responder, inviteDigest, acceptDigest, remoteIP); verifyErr != nil {
+			result.Failure = labWebRTCCandidateFailureCode(verifyErr)
 			return
 		}
 		if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer.Description}); err != nil {
@@ -277,9 +286,13 @@ func runLabWebRTCPeer(t *testing.T, directory, side string, localIP, publicIP, r
 		}
 	} else {
 		var offer labWebRTCSignal
-		if waitLabICEJSON(ctx, filepath.Join(directory, "webrtc-offer.json"), &offer) != nil ||
-			verifyLabWebRTCSignal(offer, remoteID, "offer", inviteV5.SessionID, inviteV5.Initiator, acceptV5.Responder, inviteDigest, acceptDigest, remoteIP) != nil {
+		if waitLabICEJSON(ctx, filepath.Join(directory, "webrtc-offer.json"), &offer) != nil {
 			result.Failure = "offer_signature_or_candidate_policy_failed"
+			return
+		}
+		if verifyErr := verifyLabWebRTCSignal(offer, remoteID, "offer", inviteV5.SessionID,
+			inviteV5.Initiator, acceptV5.Responder, inviteDigest, acceptDigest, remoteIP); verifyErr != nil {
+			result.Failure = labWebRTCCandidateFailureCode(verifyErr)
 			return
 		}
 		if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer.Description}); err != nil {
@@ -304,7 +317,7 @@ func runLabWebRTCPeer(t *testing.T, directory, side string, localIP, publicIP, r
 		}
 		filteredSDP, filterErr := stripAndValidateSRFLXCandidates(pc.LocalDescription().SDP, publicIP)
 		if filterErr != nil {
-			result.Failure = "answer_candidate_policy_failed"
+			result.Failure = labWebRTCCandidateFailureCode(filterErr)
 			return
 		}
 		result.LocalCandidates = summarizeLabWebRTCCandidates(filteredSDP)
@@ -570,21 +583,29 @@ func verifyLabWebRTCSignal(value labWebRTCSignal, expected peer.ID, kind, sessio
 		return errors.New("WebRTC description signature is invalid")
 	}
 	_, err = stripAndValidateSRFLXCandidates(p.Description, allowedIP)
-	return err
+	if err != nil {
+		return fmt.Errorf("candidate policy: %w", err)
+	}
+	return nil
 }
 
 func stripAndValidateSRFLXCandidates(sdp string, allowedIP net.IP) (string, error) {
 	lines := strings.Split(sdp, "\r\n")
 	kept := make([]string, 0, len(lines))
 	srflx := 0
+	srflxOutOfScope := 0
 	for _, line := range lines {
 		if !strings.HasPrefix(line, "a=candidate:") {
 			kept = append(kept, line)
 			continue
 		}
 		fields := strings.Fields(strings.TrimPrefix(line, "a="))
-		if len(fields) < 8 || fields[7] != "srflx" || !net.ParseIP(fields[4]).Equal(allowedIP) {
+		if len(fields) < 8 || fields[7] != "srflx" {
 			continue // Host and non-fixture candidates are not disclosed or dialed.
+		}
+		if !net.ParseIP(fields[4]).Equal(allowedIP) {
+			srflxOutOfScope++
+			continue
 		}
 		port := 0
 		if _, err := fmt.Sscanf(fields[5], "%d", &port); err != nil || port < 1 || port > 65535 {
@@ -594,9 +615,23 @@ func stripAndValidateSRFLXCandidates(sdp string, allowedIP net.IP) (string, erro
 		kept = append(kept, line)
 	}
 	if srflx == 0 {
-		return "", errors.New("no server-reflexive candidate is available for the isolated peer")
+		if srflxOutOfScope > 0 {
+			return "", errLabSRFLXOutsideScope
+		}
+		return "", errLabNoSRFLXCandidate
 	}
 	return strings.Join(kept, "\r\n"), nil
+}
+
+func labWebRTCCandidateFailureCode(err error) string {
+	switch {
+	case errors.Is(err, errLabNoSRFLXCandidate):
+		return "candidate_srflx_missing"
+	case errors.Is(err, errLabSRFLXOutsideScope):
+		return "candidate_srflx_outside_fixture"
+	default:
+		return "candidate_policy_or_signature_invalid"
+	}
 }
 
 func summarizeLabWebRTCCandidates(sdp string) labICECandidateSummary {
@@ -666,5 +701,14 @@ func TestLabWebRTCSignalBindsExpectedIdentityAndCandidatePolicy(t *testing.T) {
 	}
 	if err := verifyLabWebRTCSignal(signal, idA, "offer", "0123456789abcdef", idA.String(), "", "invite-digest", "", net.ParseIP("198.18.10.3")); err == nil {
 		t.Fatal("candidate outside the isolated fixture allowlist was accepted")
+	} else if code := labWebRTCCandidateFailureCode(err); code != "candidate_srflx_outside_fixture" {
+		t.Fatalf("unexpected sanitized outside-fixture reason: %s", code)
+	}
+	outOfScope := strings.Replace(description, "198.18.10.2", "198.18.10.3", 1)
+	if _, err := stripAndValidateSRFLXCandidates(outOfScope, allowed); labWebRTCCandidateFailureCode(err) != "candidate_srflx_outside_fixture" {
+		t.Fatal("an otherwise valid srflx candidate outside the NAT fixture was misclassified")
+	}
+	if _, err := stripAndValidateSRFLXCandidates("v=0\r\na=candidate:1 1 udp 123456 192.0.2.10 40000 typ host\r\n", allowed); labWebRTCCandidateFailureCode(err) != "candidate_srflx_missing" {
+		t.Fatal("candidate absence was not classified separately from an outside-fixture candidate")
 	}
 }

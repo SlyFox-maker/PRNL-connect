@@ -101,7 +101,8 @@ def _start_transparent_udp_reference_workers(
         network: NamespaceLab, directory: Path, seed: int, *,
         mapping_by_side: dict[str, str] | None = None,
         filtering_by_side: dict[str, str] | None = None,
-        lifetime_seconds: float = 120.0) -> dict[str, Path]:
+        lifetime_seconds: float = 120.0,
+        block_peer_quic: bool = False) -> dict[str, Path]:
     """Start isolated per-side mapping/filtering workers on the transparent TUN path."""
     mapping_by_side = mapping_by_side or {"a": "endpoint-independent", "b": "endpoint-independent"}
     filtering_by_side = filtering_by_side or {"a": "address-port-dependent", "b": "address-port-dependent"}
@@ -116,8 +117,26 @@ def _start_transparent_udp_reference_workers(
         paths[side] = network.start_transparent_udp_reference(
             endpoint, remote_ips, directory,
             seed=seed + index + 1, mapping=mapping_by_side[side],
-            filtering=filtering_by_side[side], lifetime_seconds=lifetime_seconds)
+            filtering=filtering_by_side[side], block_peer_quic=block_peer_quic,
+            peer_ips={network.endpoint_public_ips[remote]}, lifetime_seconds=lifetime_seconds)
     return paths
+
+
+def _peer_quic_filter_summary(network: NamespaceLab, status_paths: dict[str, Path]) -> dict[str, Any]:
+    """Report only the bounded fixed-bit filter policy and packet counters."""
+    sides: dict[str, dict[str, int]] = {}
+    for side in ("a", "b"):
+        status = network.transparent_udp_reference_status(f"peer-{side}", status_paths[side])
+        if status.get("peer_quic_blocked") is not True:
+            return {"status": "INCONCLUSIVE", "reason_code": "quic_filter_not_verified"}
+        sides[side] = {
+            name: int(status.get(name, 0) or 0)
+            for name in ("peer_quic_outbound_drops", "peer_quic_inbound_drops")
+        }
+    return {"status": "PASS", "classifier": "udp_first_byte_fixed_bit_0x40",
+            "blocked_peer_packets_by_side": sides,
+            "stun_and_dtls_not_matched_by_classifier": True,
+            "raw_addresses_or_payloads_retained": False}
 
 
 def _consume_candidate_correlation_sidecar(directory: Path) -> dict[str, list[dict[str, Any]]] | None:
@@ -1379,13 +1398,17 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 stable_eim_status_paths = _start_transparent_udp_reference_workers(
                     network, run_root, args.seed, mapping_by_side=mapping_by_side,
                     filtering_by_side=filtering_by_side,
-                    lifetime_seconds=args.mapping_lifetime_ms / 1000.0)
+                    lifetime_seconds=args.mapping_lifetime_ms / 1000.0,
+                    block_peer_quic=args.block_peer_quic)
                 topology_result["mapping_profile"] = args.mapping_profile
                 topology_result["mapping_model"] = "PACKET_VERIFIED_PER_SIDE"
                 topology_result["filtering_model"] = "PACKET_VERIFIED_PER_SIDE"
                 topology_result["mapping_model_by_side"] = mapping_by_side
                 topology_result["filtering_model_by_side"] = filtering_by_side
                 topology_result["mapping_filtering_fidelity"] = "PACKET_VERIFIED_TRANSPARENT_USERSPACE"
+                if args.block_peer_quic:
+                    topology_result["peer_quic_policy"] = "FIXED_BIT_UDP_DROPPED; STUN_AND_DTLS_UNMODIFIED"
+                    topology_result["peer_tcp_policy"] = "UNSUPPORTED_BY_UDP_ONLY_TRANSPARENT_MODEL"
                 if args.mapping_profile == "stable-eim-apdf-reference":
                     topology_result["stable_eim_reference_workers"] = "READY"
                 else:
@@ -1567,6 +1590,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                     evidence_key = ("stable_eim_reference_evidence" if args.mapping_profile == "stable-eim-apdf-reference"
                                     else "transparent_udp_reference_evidence")
                     topology_result[evidence_key] = reference_evidence
+                    if args.block_peer_quic:
+                        topology_result["peer_quic_filter_evidence"] = _peer_quic_filter_summary(
+                            network, stable_eim_status_paths)
                     if reference_evidence.get("status") not in {"PASS", "NOT_APPLICABLE"} and summary.get("status") == "PASS":
                         summary["status"] = "INCONCLUSIVE"
                         summary[evidence_key] = "INCONCLUSIVE"
@@ -1996,7 +2022,10 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                                "stable_eim_reference_unsupported")
             stable_eim_status_paths = _start_transparent_udp_reference_workers(
                 network, run_root, args.seed, mapping_by_side=mapping_by_side,
-                filtering_by_side=filtering_by_side)
+                filtering_by_side=filtering_by_side, block_peer_quic=args.block_peer_quic)
+            if args.block_peer_quic:
+                topology["peer_quic_policy"] = "FIXED_BIT_UDP_DROPPED; STUN_AND_DTLS_UNMODIFIED"
+                topology["peer_tcp_policy"] = "UNSUPPORTED_BY_UDP_ONLY_TRANSPARENT_MODEL"
             topology["mapping_profile"] = args.mapping_profile
             topology["mapping_model"] = "PACKET_VERIFIED_PER_SIDE"
             topology["filtering_model"] = "PACKET_VERIFIED_PER_SIDE"
@@ -2252,11 +2281,14 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                 mapping_evidence["status"] = "INCONCLUSIVE"
             if process_status == "PASS" and mapping_evidence.get("status") != "PASS":
                 process_status = "INCONCLUSIVE"
-            if args.mapping_profile in transparent_profiles:
-                mapping_evidence = _transparent_udp_reference_evidence(
-                    network, stable_eim_status_paths, candidate_ports, capture_result,
-                    mapping_by_side=mapping_by_side, filtering_by_side=filtering_by_side)
-            if process_status == "PASS" and mapping_evidence.get("status") != "PASS":
+        if args.mapping_profile in transparent_profiles:
+            mapping_evidence = _transparent_udp_reference_evidence(
+                network, stable_eim_status_paths, candidate_ports, capture_result,
+                mapping_by_side=mapping_by_side, filtering_by_side=filtering_by_side)
+            if args.block_peer_quic:
+                topology["peer_quic_filter_evidence"] = _peer_quic_filter_summary(
+                    network, stable_eim_status_paths)
+            if process_status == "PASS" and mapping_evidence.get("status") not in {"PASS", "NOT_APPLICABLE"}:
                 process_status = "INCONCLUSIVE"
     except (LabError, OSError, subprocess.SubprocessError, ValueError) as exc:
         code = exc.code if isinstance(exc, LabError) else type(exc).__name__.casefold()
@@ -2360,6 +2392,8 @@ def main() -> int:
                                                    "stable-eim-apdf-reference", "transparent-udp-reference"),
                      default="kernel-napt-approx",
                      help="test-only NAT model; transparent-udp-reference selects independent per-side mapping/filtering models")
+    run.add_argument("--block-peer-quic", action="store_true",
+                     help="test-only transparent-NAT policy: drop peer UDP packets with the QUIC fixed bit")
     for side in ("a", "b"):
         run.add_argument(f"--nat-{side}-mapping", choices=("endpoint-independent", "address-dependent",
                                                             "address-port-dependent"),
@@ -2423,6 +2457,8 @@ def main() -> int:
                                                          "destination-port-mismatch",
                                                          "stable-eim-apdf-reference", "transparent-udp-reference"),
                          default="kernel-napt-approx")
+    ice_run.add_argument("--block-peer-quic", action="store_true",
+                         help="test-only transparent-NAT policy: drop peer UDP packets with the QUIC fixed bit")
     for side in ("a", "b"):
         ice_run.add_argument(f"--nat-{side}-mapping", choices=("endpoint-independent", "address-dependent",
                                                                 "address-port-dependent"),
@@ -2506,6 +2542,9 @@ def main() -> int:
                          or filtering_by_side != {"a": "address-port-dependent", "b": "address-port-dependent"})
         if custom_models and args.mapping_profile != "transparent-udp-reference":
             parser.error("per-side NAT models require --mapping-profile transparent-udp-reference")
+        if args.block_peer_quic and (args.topology != "nat-nat"
+                                     or args.mapping_profile != "transparent-udp-reference"):
+            parser.error("peer QUIC filtering requires the isolated transparent NAT-NAT model")
         if args.timeout < 10 or args.timeout > 40:
             parser.error("ICE engine run timeout must be 10..40 seconds")
         if args.fixed_listener_ports and (args.topology != "nat-nat"
@@ -2575,6 +2614,10 @@ def main() -> int:
                          or filtering_by_side != {"a": "address-port-dependent", "b": "address-port-dependent"})
         if custom_models and args.mapping_profile != "transparent-udp-reference":
             parser.error("per-side NAT models require --mapping-profile transparent-udp-reference")
+        if args.block_peer_quic and (args.topology != "nat-nat"
+                                     or args.mapping_profile != "transparent-udp-reference"
+                                     or args.coordinator_relay or args.wss_relay or not args.capture_packets):
+            parser.error("peer QUIC filtering requires captured two-Core direct-only transparent NAT-NAT mode")
         if args.pcp_gateway_mode != "disabled" and (
                 args.topology != "nat-nat" or args.invite_protocol != "v5"
                 or args.mapping_profile != "kernel-napt-approx" or args.stun_observer_placement != "none"

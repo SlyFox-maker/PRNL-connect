@@ -323,6 +323,50 @@ class PacketVectorTests(unittest.TestCase):
                 engine.close()
                 self.release_since(socket_start)
 
+    def test_transparent_reference_peer_quic_filter_preserves_stun_and_dtls(self) -> None:
+        """The opt-in transport policy blocks QUIC only on peer tuples."""
+        socket_start = len(self.sockets)
+        delivered: list[bytes] = []
+        engine = TransparentUDPReference(
+            internal_ip="127.0.0.2", external_ip="127.0.0.4",
+            remote_ips={"127.0.0.10", "127.0.0.11"}, peer_ips={"127.0.0.10"},
+            block_peer_quic=True, mapping="endpoint-independent",
+            filtering="endpoint-independent", seed=1904, deliver_packet=delivered.append)
+        try:
+            internal = self.bind("127.0.0.2", 41132)
+            peer = self.bind("127.0.0.10", 46132)
+            observer = self.bind("127.0.0.11", 3478)
+            local_port, peer_port = internal.getsockname()[1], peer.getsockname()[1]
+            observer_port = observer.getsockname()[1]
+
+            self.assertFalse(engine.outbound("127.0.0.2", local_port, "127.0.0.10", peer_port,
+                                              b"\xc0quic"))
+            self.assertTrue(engine.outbound("127.0.0.2", local_port, "127.0.0.10", peer_port,
+                                            b"\x16dtls"))
+            self.assertEqual(peer.recvfrom(1201)[0], b"\x16dtls")
+            self.assertTrue(engine.outbound("127.0.0.2", local_port, "127.0.0.11", observer_port,
+                                            b"\x00\x01stun"))
+            self.assertEqual(observer.recvfrom(1201)[0], b"\x00\x01stun")
+
+            mapped = next(iter(engine._entries.values())).external
+            peer.sendto(b"\x40quic-reply", mapped)
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline and engine.snapshot()["peer_quic_inbound_drops"] == 0:
+                time.sleep(0.01)
+            self.assertEqual(engine.snapshot()["peer_quic_inbound_drops"], 1)
+            peer.sendto(b"\x17dtls-reply", mapped)
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline and not delivered:
+                time.sleep(0.01)
+            self.assertTrue(delivered, "DTLS-like peer datagram was incorrectly filtered")
+            snapshot = engine.snapshot()
+            self.assertEqual(snapshot["peer_quic_outbound_drops"], 1)
+            self.assertEqual(snapshot["peer_quic_inbound_drops"], 1)
+            self.assertTrue(snapshot["peer_quic_blocked"])
+        finally:
+            engine.close()
+            self.release_since(socket_start)
+
     def test_transparent_reference_mapping_lifetime_expires(self) -> None:
         """The TUN reference expires an idle endpoint mapping and allocates anew."""
         socket_start = len(self.sockets)

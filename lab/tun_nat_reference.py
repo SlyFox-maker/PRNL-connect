@@ -126,6 +126,8 @@ class TransparentUDPReference:
     def __init__(self, *, internal_ip: str, external_ip: str, remote_ips: set[str],
                  mapping: str = "endpoint-independent",
                  filtering: str = "address-port-dependent",
+                 block_peer_quic: bool = False,
+                 peer_ips: set[str] | None = None,
                  port_first: int = 43000, port_last: int = 43127,
                  lifetime_seconds: float = 120.0, seed: int = 1,
                  maximum_mappings: int = MAX_MAPPINGS,
@@ -141,6 +143,10 @@ class TransparentUDPReference:
             raise ValueError("unsupported transparent UDP filtering model")
         self.mapping = mapping
         self.filtering = filtering
+        self.block_peer_quic = bool(block_peer_quic)
+        self.peer_ips = {str(ipaddress.IPv4Address(value)) for value in (peer_ips or set())}
+        if self.block_peer_quic and (not self.peer_ips or not self.peer_ips.issubset(self.remote_ips)):
+            raise ValueError("QUIC filter requires a peer-only subset of the isolated endpoint allowlist")
         if not (1024 <= port_first <= port_last <= 65535):
             raise ValueError("external port range is invalid")
         if not 0.05 <= lifetime_seconds <= MAX_LIFETIME_SECONDS:
@@ -163,6 +169,7 @@ class TransparentUDPReference:
             "inbound_injected": 0,
             "mapping_created": 0, "mapping_expired": 0, "malformed_packets": 0,
             "out_of_scope_packets": 0, "send_errors": 0, "resource_drops": 0,
+            "peer_quic_outbound_drops": 0, "peer_quic_inbound_drops": 0,
         }
 
     def _allocate_socket(self, internal_port: int) -> tuple[int, socket.socket]:
@@ -234,6 +241,11 @@ class TransparentUDPReference:
                 self.counters["out_of_scope_packets"] += 1
             return False
         remote = (str(ipaddress.IPv4Address(remote_ip)), remote_port)
+        if (self.block_peer_quic and remote[0] in self.peer_ips and payload
+                and payload[0] & 0x40):
+            with self._lock:
+                self.counters["peer_quic_outbound_drops"] += 1
+            return False
         now = time.monotonic()
         try:
             with self._lock:
@@ -275,6 +287,10 @@ class TransparentUDPReference:
             with self._lock:
                 if entry.closed:
                     return
+                if (self.block_peer_quic and source_endpoint[0] in self.peer_ips and payload
+                        and payload[0] & 0x40):
+                    self.counters["peer_quic_inbound_drops"] += 1
+                    continue
                 if len(payload) > MAX_UDP_PAYLOAD or not _filter_allows(
                         self.filtering, entry.allowed, source_endpoint):
                     entry.inbound_filtered += 1
@@ -311,6 +327,7 @@ class TransparentUDPReference:
                 "inbound_filtered": entry.inbound_filtered,
             } for entry in self._entries.values()]
             return {"mapping": self.mapping, "filtering": self.filtering,
+                    "peer_quic_blocked": self.block_peer_quic,
                     "allocation": "sequential-nonpreserving", "active_mappings": len(mappings),
                     "mappings": mappings, **self.counters,
                     "raw_addresses_retained": False, "raw_payload_retained": False}
@@ -426,6 +443,10 @@ def tun_worker_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--filtering", choices=("endpoint-independent", "address-dependent",
                                                   "address-port-dependent"),
                         default="address-port-dependent")
+    parser.add_argument("--block-peer-quic", action="store_true",
+                        help="test-only policy: drop UDP with the QUIC fixed bit only to peer IPs")
+    parser.add_argument("--peer-ip", action="append", default=[],
+                        help="target peer IP subject to --block-peer-quic (isolated namespace only)")
     parser.add_argument("--port-first", type=int, default=43000)
     parser.add_argument("--port-last", type=int, default=43127)
     parser.add_argument("--lifetime-seconds", type=float, default=120.0)
@@ -461,6 +482,8 @@ def tun_worker_main(argv: list[str] | None = None) -> int:
                                         external_ip=args.external_ip,
                                         remote_ips=remote_ips, mapping=args.mapping,
                                         filtering=args.filtering, port_first=args.port_first,
+                                        block_peer_quic=args.block_peer_quic,
+                                        peer_ips=set(args.peer_ip),
                                         port_last=args.port_last,
                                         lifetime_seconds=args.lifetime_seconds,
                                         seed=args.seed, deliver_packet=inject)
