@@ -12,7 +12,15 @@ Excluded data includes user profiles and identities, credentials and access file
 
 ## Generated artifacts
 
-All generated Graphify files are local under the ignored `graphify-out/` directory. The native exporter uses the complete current graph; the graph is below Graphify's 5,000-node visualization limit, so the community overview aggregation is not applied.
+All generated Graphify files are local under the ignored `graphify-out/` directory. The native exporter builds from the complete current graph. When the graph exceeds Graphify's 5,000-node visualization limit, its HTML uses the community overview aggregation; the JSON graph retains the node-level data.
+
+### Mechanism status navigation
+
+The generated `graph.html` adds a local searchable mechanism panel on top of Graphify's native graph. It is populated from [`research-to-production-index.json`](reports/research-to-production-index.json), a compact navigation projection of the canonical [mechanism inventory](reports/research-to-production-inventory.md). Search covers mechanism, stage, component and blocker text; status filtering and an unresolved-blockers-only toggle support the upcoming Research-to-Production Integration Gate. The panel links back to the canonical inventory and labels its statuses as implementation maturity, not universal reachability.
+
+The supported status vocabulary is `Production`, `Lab-only`, `PoC`, `Research-only`, and `Deferred`. Use the narrowest evidence-backed status. The current inventory has no separate mechanism whose disposition is solely Research-only; that enum is available for future inventory entries and is not used to relabel research evidence as an implementation. Keep the JSON compact and update it only when the canonical inventory's mechanism disposition or gate changes. The local builder validates the schema/statuses, indexes the JSON hash for freshness, and injects the panel into ignored generated HTML; it does not add the JSON as a semantic graph node. The canonical Markdown inventory and linked reports remain authoritative.
+
+For this navigation update, `python3 -B scripts/graphify_project.py --check`, the focused index/panel validation, and the final build/freshness check passed. The build indexed 384 files (225 Go, 136 Markdown, 22 Python, and one auxiliary JSON index) and emitted 6,002 nodes, 16,154 edges, and 270 communities. `graphify-out/graph.html` is 337,415 bytes and contains the mechanism panel; `graphify-out/graph.json` is 8,370,564 bytes. The Graphify input manifest returned `CURRENT`. The 14 inventory entries currently classify as 11 Production, one Lab-only, one PoC, and one Deferred; Research-only remains an available category with no current matching mechanism. Browser/visual rendering of this newly added panel was not separately run.
 
 | Artifact | Result |
 | --- | ---: |

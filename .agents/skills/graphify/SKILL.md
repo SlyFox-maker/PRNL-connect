@@ -37,3 +37,5 @@ python -B scripts/graphify_project.py --freshness
 ```
 
 The builder compares input hashes against current working-tree files, including eligible untracked files. Go/Python AST output is cached per file content; Markdown structure is refreshed locally on each build. Re-clustering, report, and Graphify-native interactive `graph.html` are regenerated from the same graph. Run once after a logically complete change set and before final report/checkpoint, not after each save. Never run concurrent builds. If the output directory is not marked as managed by this project, stop and inspect it rather than overwriting it.
+
+When navigating mechanism readiness for the Research-to-Production Integration Gate, use the status/search panel in generated `graphify-out/graph.html`. Its compact source is `docs/reports/research-to-production-index.json`; maintain that navigation projection against the canonical `research-to-production-inventory.md`, not instead of it. The index is freshness-hashed but is not treated as a semantic graph node. Status means implementation maturity, not a promise of connectivity success.

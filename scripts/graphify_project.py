@@ -41,6 +41,8 @@ PYTHON_SOURCES = {
 LAB_DOCS = {"lab/README.md", "lab/AGENTS.md"}
 LOCAL_SKILL = ".agents/skills/graphify/SKILL.md"
 REPORT_PATH = "docs/graphify-integration.md"
+MECHANISM_INDEX_PATH = "docs/reports/research-to-production-index.json"
+MECHANISM_STATUSES = {"Production", "Lab-only", "PoC", "Research-only", "Deferred"}
 FORBIDDEN_SUFFIXES = {
     ".7z", ".credentials", ".dll", ".dylib", ".exe", ".key", ".log",
     ".pem", ".p12", ".pfx", ".prof", ".so", ".test", ".tgz", ".token",
@@ -102,6 +104,8 @@ def _allowed_path(path: str) -> bool:
     if path == LOCAL_SKILL:
         return True
     if path in ROOT_DOCS:
+        return True
+    if path == MECHANISM_INDEX_PATH:
         return True
     return (
         p.parts[0] == "docs"
@@ -219,6 +223,69 @@ def _input_manifest(paths: list[str], graphify_version: str) -> dict[str, object
     return {"schema": 1, "graphify_version": graphify_version, "files": files}
 
 
+def _append_mechanism_navigation(html_path: Path) -> None:
+    """Add a local, searchable status panel to Graphify's generated HTML."""
+    index_path = ROOT / MECHANISM_INDEX_PATH
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Invalid mechanism navigation index ({type(exc).__name__})")
+    if not isinstance(index, dict) or index.get("schema") != "prnl.mechanism-index.v1":
+        raise SystemExit("Unsupported mechanism navigation index schema")
+    if index.get("statuses") != ["Production", "Lab-only", "PoC", "Research-only", "Deferred"]:
+        raise SystemExit("Mechanism navigation status vocabulary is incomplete or out of order")
+    mechanisms = index.get("mechanisms")
+    if not isinstance(mechanisms, list) or not mechanisms:
+        raise SystemExit("Mechanism navigation index has no mechanisms")
+    required = {"id", "name", "stage", "status", "components", "evidence", "blockers", "next_gate", "source"}
+    ids: set[str] = set()
+    for item in mechanisms:
+        if not isinstance(item, dict) or not required <= item.keys():
+            raise SystemExit("Malformed mechanism navigation entry")
+        if item["status"] not in MECHANISM_STATUSES:
+            raise SystemExit(f"Unknown mechanism status for {item.get('id', 'entry')}")
+        if not isinstance(item["id"], str) or not re.fullmatch(r"[a-z0-9-]+", item["id"]) or item["id"] in ids:
+            raise SystemExit("Mechanism IDs must be unique lowercase slugs")
+        ids.add(item["id"])
+        if not all(isinstance(item[key], str) for key in ("name", "stage", "evidence", "next_gate", "source")):
+            raise SystemExit(f"Malformed text field in mechanism {item['id']}")
+        if not all(isinstance(item[key], list) for key in ("components", "blockers")):
+            raise SystemExit(f"Malformed list field in mechanism {item['id']}")
+        if not all(isinstance(value, str) for key in ("components", "blockers") for value in item[key]):
+            raise SystemExit(f"Malformed list item in mechanism {item['id']}")
+        source_path = PurePosixPath(item["source"].split("#", 1)[0])
+        if source_path.is_absolute() or ".." in source_path.parts or source_path.suffix != ".md":
+            raise SystemExit(f"Mechanism source must be a local Markdown path ({item['id']})")
+    payload = json.dumps(index, ensure_ascii=False, separators=(",", ":"))
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    fragment = r'''<style>
+#prnl-mechanism-open{position:fixed;z-index:10001;right:16px;top:16px;padding:8px 12px;border:1px solid #65758b;border-radius:8px;background:#18212d;color:#f4f7fb;font:600 13px system-ui;cursor:pointer}
+#prnl-mechanism-panel{display:none;position:fixed;z-index:10002;right:16px;top:58px;width:min(460px,calc(100vw - 32px));max-height:calc(100vh - 76px);overflow:auto;padding:14px;border:1px solid #65758b;border-radius:10px;background:#111923;color:#e9eef5;box-shadow:0 10px 40px #0009;font:13px/1.45 system-ui}
+#prnl-mechanism-panel[data-open="true"]{display:block} #prnl-mechanism-panel h2{font-size:16px;margin:0 0 8px} #prnl-mechanism-panel p{margin:6px 0;color:#c2ccda}
+#prnl-mechanism-controls{display:grid;grid-template-columns:1fr auto;gap:8px;margin:10px 0} #prnl-mechanism-controls input,#prnl-mechanism-controls select{min-width:0;padding:7px;border-radius:5px;border:1px solid #627084;background:#202b39;color:#fff}
+#prnl-mechanism-list{display:grid;gap:8px} .prnl-mech-card{border:1px solid #39485b;border-left:4px solid #74839a;border-radius:6px;padding:9px;background:#18222e}
+.prnl-mech-card[data-status="Production"]{border-left-color:#50c878}.prnl-mech-card[data-status="Lab-only"]{border-left-color:#56a8ff}.prnl-mech-card[data-status="PoC"]{border-left-color:#c28cff}.prnl-mech-card[data-status="Research-only"]{border-left-color:#f0bd55}.prnl-mech-card[data-status="Deferred"]{border-left-color:#ff8585}
+.prnl-mech-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.prnl-mech-head strong{font-size:14px}.prnl-mech-status{white-space:nowrap;border-radius:99px;padding:2px 7px;background:#293646;color:#fff;font-size:11px;font-weight:700}
+.prnl-mech-card a{color:#9dccff}.prnl-mech-blocker{color:#ffd38a!important}.prnl-mech-empty{padding:12px;color:#c2ccda}
+</style>
+<button id="prnl-mechanism-open" type="button" aria-controls="prnl-mechanism-panel" aria-expanded="false">Mechanisms · <span id="prnl-blocker-count"></span> blockers</button>
+<section id="prnl-mechanism-panel" aria-label="Connectivity mechanism inventory" data-open="false">
+  <h2>Connectivity mechanism status</h2>
+  <p>Navigation aid from the reviewed inventory; linked stage evidence is authoritative. Status describes implementation maturity, not universal reachability.</p>
+  <div id="prnl-mechanism-controls"><input id="prnl-mechanism-search" type="search" placeholder="Search component, mechanism, or blocker" aria-label="Search mechanisms and blockers"><select id="prnl-mechanism-status" aria-label="Filter mechanism status"><option value="">All statuses</option></select></div>
+  <label><input id="prnl-blockers-only" type="checkbox"> Show unresolved blockers only</label>
+  <p id="prnl-mechanism-count" aria-live="polite"></p><div id="prnl-mechanism-list"></div>
+</section>
+<script>
+(()=>{const data=__MECHANISM_INDEX__;const open=document.getElementById('prnl-mechanism-open');const panel=document.getElementById('prnl-mechanism-panel');const search=document.getElementById('prnl-mechanism-search');const status=document.getElementById('prnl-mechanism-status');const blockers=document.getElementById('prnl-blockers-only');const list=document.getElementById('prnl-mechanism-list');const count=document.getElementById('prnl-mechanism-count');const unresolved=data.mechanisms.filter(m=>m.blockers.length>0).length;document.getElementById('prnl-blocker-count').textContent=unresolved;for(const value of data.statuses){const option=document.createElement('option');option.value=value;option.textContent=value;status.append(option)}const text=(tag,value,cls)=>{const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e};const render=()=>{const q=search.value.trim().toLowerCase();const visible=data.mechanisms.filter(m=>(!status.value||m.status===status.value)&&(!blockers.checked||m.blockers.length>0)&&(!q||[m.name,m.stage,m.status,...m.components,...m.blockers,m.next_gate].join(' ').toLowerCase().includes(q)));list.replaceChildren();for(const m of visible){const card=document.createElement('article');card.className='prnl-mech-card';card.dataset.status=m.status;const head=document.createElement('div');head.className='prnl-mech-head';head.append(text('strong',m.name),text('span',m.status,'prnl-mech-status'));card.append(head,text('p',m.stage+' · '+m.components.join(', ')));card.append(text('p',m.evidence));if(m.blockers.length){const b=text('p','Blocker: '+m.blockers.join(' '),'prnl-mech-blocker');card.append(b)}card.append(text('p','Next gate: '+m.next_gate));const a=document.createElement('a');a.href='../'+m.source;a.textContent='Open canonical inventory';card.append(a);list.append(card)}count.textContent=visible.length+' of '+data.mechanisms.length+' mechanisms';if(!visible.length)list.append(text('div','No matching mechanisms.','prnl-mech-empty'))};open.addEventListener('click',()=>{const shown=panel.dataset.open!=='true';panel.dataset.open=String(shown);open.setAttribute('aria-expanded',String(shown));if(shown)search.focus()});for(const control of [search,status,blockers])control.addEventListener('input',render);status.addEventListener('change',render);render()})();
+</script>'''.replace("__MECHANISM_INDEX__", payload)
+    html = html_path.read_text(encoding="utf-8")
+    closing = html.lower().rfind("</body>")
+    if closing < 0:
+        raise SystemExit("Graphify HTML has no closing body tag")
+    html_path.write_text(html[:closing] + fragment + "\n" + html[closing:], encoding="utf-8")
+
+
 def _verify_freshness(paths: list[str]) -> tuple[str, str]:
     out = ROOT / "graphify-out"
     if not out.is_dir() or not (out / ".prnl-graphify-managed").is_file():
@@ -243,13 +310,19 @@ def _verify_freshness(paths: list[str]) -> tuple[str, str]:
         after = {item["path"]: item["sha256"] for item in current["files"]}
         changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
         return "STALE", "indexed inputs differ: " + ", ".join(changed[:8]) + (" …" if len(changed) > 8 else "")
-    expected_sources = set(paths)
+    expected_sources = {path for path in paths if Path(path).suffix.lower() in {".go", ".py", ".md"}}
     graph_sources = {str(node.get("source_file", "")) for node in graph.get("nodes", []) if node.get("source_file")}
     if graph_sources != expected_sources:
         return "STALE", f"graph source coverage differs (expected {len(expected_sources)}, found {len(graph_sources)})"
     if any(Path(source).is_absolute() or ".." in PurePosixPath(source).parts for source in graph_sources):
         return "STALE", "graph contains a non-portable or out-of-scope source path"
     html = html_path.read_text(encoding="utf-8", errors="replace")
+    if MECHANISM_INDEX_PATH in paths and (
+        'id="prnl-mechanism-open"' not in html
+        or 'id="prnl-mechanism-panel"' not in html
+        or "prnl.mechanism-index.v1" not in html
+    ):
+        return "STALE", "mechanism status navigation is missing from Graphify HTML"
     graph_node_count = len(graph.get("nodes", []))
     if graph_node_count > HTML_NODE_LIMIT:
         report_text = report_path.read_text(encoding="utf-8", errors="replace")
@@ -346,6 +419,8 @@ def build_graph(paths: list[str]) -> dict[str, object]:
     if not to_html(graph, groups, str(html_path), community_labels=labels or None,
                    node_limit=HTML_NODE_LIMIT):
         raise SystemExit("Graphify failed to write graph.html")
+    if MECHANISM_INDEX_PATH in paths:
+        _append_mechanism_navigation(html_path)
     report = generate(
         graph,
         groups,

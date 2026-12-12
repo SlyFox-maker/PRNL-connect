@@ -1,0 +1,166 @@
+{
+  "schema": "prnl.mechanism-index.v1",
+  "inventory": "docs/reports/research-to-production-inventory.md",
+  "inventory_range": {
+    "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
+    "through": "b547edcebf3a3c5292387b5144a8d563b500486"
+  },
+  "purpose": "Navigation metadata for the Research-to-Production Integration Gate; the linked inventory and stage evidence remain authoritative.",
+  "statuses": ["Production", "Lab-only", "PoC", "Research-only", "Deferred"],
+  "mechanisms": [
+    {
+      "id": "candidate-evidence-ranking",
+      "name": "Peer-specific evidence and candidate ranking",
+      "stage": "NAT.1 / NAT.2.1",
+      "status": "Production",
+      "components": ["internal/node/nat_profile.go", "Recovery", "Peer Registry"],
+      "evidence": "Targeted and stage regression evidence; STUN remains evidence, not reachability proof.",
+      "blockers": ["Full independent NAT behavior classification is incomplete."],
+      "next_gate": "Preserve freshness, generation, peer and endpoint binding; do not promote uncertain observations to reachability.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "adaptive-scheduling-timing",
+      "name": "Adaptive scheduling, timing and cancellation",
+      "stage": "NAT.2.2–2.4",
+      "status": "Production",
+      "components": ["internal/node", "libp2p dial scheduler", "Recovery"],
+      "evidence": "Targeted tests and stage regression evidence.",
+      "blockers": [],
+      "next_gate": "Keep existing budgets, fairness, cancellation and fallback behavior.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "stun-observations",
+      "name": "Internal/external STUN observations",
+      "stage": "NAT.1 / NAT.2",
+      "status": "Production",
+      "components": ["internal/stunservice", "internal/node/external_stun.go"],
+      "evidence": "Production tests and accepted WAN/lab evidence recorded in stage reports.",
+      "blockers": ["Independent NAT behavior classification remains incomplete."],
+      "next_gate": "Keep observations unverified and on-demand; never infer peer-specific mapping from an observer result.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "automatic-port-mapping",
+      "name": "Automatic port mapping (PCP/NAT-PMP)",
+      "stage": "NAT.6.4",
+      "status": "Production",
+      "components": ["internal/portmapping", "internal/node/portmapping.go"],
+      "evidence": "Conditional Core path tested with an approximate test gateway; lease release passed.",
+      "blockers": ["Real-router and CGNAT behavior is unproven."],
+      "next_gate": "Preserve finite leases and cleanup; treat unavailable gateway support as a normal limitation.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "invite-v4-coordination-v2",
+      "name": "Interactive Invite v4 and Coordination v2",
+      "stage": "NAT.3",
+      "status": "Production",
+      "components": ["internal/invite/interactive_v4.go", "internal/coordination"],
+      "evidence": "Targeted tests, lab A–L evidence and accepted WAN results.",
+      "blockers": ["Coordination does not repair destination-dependent NAT mapping or provide arbitrary SDP signaling."],
+      "next_gate": "Maintain grant, consent, session binding and target-proof invariants.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "tcp-dcutr",
+      "name": "TCP transport and DCUtR",
+      "stage": "NAT.4",
+      "status": "Production",
+      "components": ["internal/node/hole_punch.go", "libp2p TCP", "libp2p DCUtR"],
+      "evidence": "Invite v4 TCP Relay lab scenarios; WAN QUIC controls. TCP Direct upgrade is unconfirmed.",
+      "blockers": ["TCP candidate discovery and unified TCP Genesis remain incomplete; cold TCP setup yielded zero candidates/attempts."],
+      "next_gate": "NAT.7 owns candidate discovery/unified TCP Genesis unless the Integration Gate explicitly absorbs it.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "identity-bound-wss",
+      "name": "Peer-identity-bound WSS",
+      "stage": "NAT.5 / NAT.5.1",
+      "status": "Production",
+      "components": ["internal/node/wss.go", "internal/node/wss_identity.go"],
+      "evidence": "Lab WSS and limited authorized WAN transport evidence; reverse/WAN Relay and Windows runtime incomplete.",
+      "blockers": ["Requires a reachable candidate; automatic reachability and general Genesis fallback are not provided."],
+      "next_gate": "Keep WSS optional and preserve peer identity verification; do not require public infrastructure.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "shared-udp-dispatcher",
+      "name": "Shared UDP socket dispatcher",
+      "stage": "NAT.6.1",
+      "status": "Production",
+      "components": ["internal/stunservice/dispatcher.go", "quic-go demultiplexing"],
+      "evidence": "Tests cover routing, bounds, generations, cancellation and shutdown; see stage report for limits.",
+      "blockers": ["Do not add a competing Pion reader or second raw-socket owner."],
+      "next_gate": "Keep one controlled receive owner and transaction/session isolation.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "ice-connectivity-engine",
+      "name": "ICE connectivity engine",
+      "stage": "NAT.6.2",
+      "status": "Production",
+      "components": ["internal/iceconnectivity", "Pion ICE", "shared UDP dispatcher"],
+      "evidence": "Stable mapping, mapping mismatch and Public↔NAT evidence in NAT.6.2/6.3 reports.",
+      "blockers": ["Effectiveness depends on mapping behavior; ICE checks are not PRNL authentication."],
+      "next_gate": "Preserve QUIC authentication, Invite proof and existing v4 fallback.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "invite-v5-ice-genesis",
+      "name": "ICE-assisted QUIC Genesis and signed session semantics",
+      "stage": "NAT.6.3",
+      "status": "Production",
+      "components": ["internal/node/interactive_v5_node.go", "internal/invite/interactive_v5.go"],
+      "evidence": "Four cold authenticated Core Direct runs on stable EIM/APDF NAT; further evidence in stage reports.",
+      "blockers": [],
+      "next_gate": "Use nomination only to trigger bounded exact-endpoint QUIC; retain v4/legacy compatibility.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "nat-behavior-profile",
+      "name": "NAT profile and behavior discovery",
+      "stage": "NAT.6.4",
+      "status": "Production",
+      "components": ["internal/node/nat_profile.go", "lab NAT backends"],
+      "evidence": "Local profile evidence exists; independent observer, no-observer, PCP packet and real-router evidence are limited.",
+      "blockers": ["Not a reliable standalone NAT Inspector or classification oracle; unknown/stale evidence must remain conservative."],
+      "next_gate": "NAT.8.1: add attributable confidence/freshness and explicit UNKNOWN semantics before expanding classification.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "predictive-candidate-v6",
+      "name": "Predictive candidates and experimental Invite v6",
+      "stage": "NAT.6.4.1",
+      "status": "Lab-only",
+      "components": ["internal/node/interactive_v6_lab.go", "internal/invite/interactive_v6_lab.go"],
+      "evidence": "Test-build only: N+1 one authenticated Core Direct PASS; EVM three; PSM 8/20 packet matches but Core timed out; two-APDM timed out.",
+      "blockers": ["No attributable production allocator sequence or safely signed production candidate-update lifecycle; guessed endpoints can spend dial budget."],
+      "next_gate": "NAT.7 must evaluate bounded additive use only after evidence, confidence and signed revision policy are defined.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "pion-webrtc-private-path",
+      "name": "Independent WebRTC private P2P path",
+      "stage": "NAT.6.5",
+      "status": "PoC",
+      "components": ["Pion test-only DataChannel", "lab/test_webrtc.py"],
+      "evidence": "One EIM/EIM private profile and QUIC-restricted fixture passed DataChannel; no authenticated PRNL Core Direct demonstrated.",
+      "blockers": ["No production signaling or libp2p Host lifecycle; no incremental authenticated private-to-private Core reachability."],
+      "next_gate": "Defer production transport absent optional bounded authenticated signaling and matched Core benefit/security review.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "nat-inspector",
+      "name": "NAT Inspector diagnostics",
+      "stage": "NAT.8.1",
+      "status": "Deferred",
+      "components": ["planned command and export lifecycle"],
+      "evidence": "Only constituent profile, port-mapping and diagnostic evidence exists; full feature lifecycle not validated.",
+      "blockers": ["No complete nat test/status/export/cancel user lifecycle; inferred mapping/filtering must not be presented as certain."],
+      "next_gate": "Implement only under its roadmap owner with conservative confidence/freshness and UNKNOWN results.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    }
+  ]
+}
