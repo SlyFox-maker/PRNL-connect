@@ -1209,7 +1209,8 @@ class ExperimentModelTests(unittest.TestCase):
         lab.endpoint_public_ips = {}
         lab.nat_routers = {}
 
-        def add_nat(endpoint, *, side_index, layers=1, static_port_forward=False):
+        def add_nat(endpoint, *, side_index, layers=1, static_port_forward=False,
+                    start_stun_observer=True):
             lab.endpoint_public_ips[endpoint] = f"8.8.8.{20 + side_index}"
             lab.nat_routers[endpoint] = [f"r{side_index}0"]
             return 1
@@ -1395,6 +1396,42 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertTrue(result["reference_runtime_by_side"]["b"]["mapping_profile_consistent"])
         self.assertNotIn("50001", json.dumps(result))
         self.assertEqual(result["candidate_source_by_side"], {"a": "identify", "b": "identify"})
+
+    def test_independent_stun_observer_respects_destination_dependent_mapping(self):
+        class FakeNetwork:
+            endpoint_public_ips = {
+                "peer-a": "8.8.8.1", "peer-b": "8.8.8.2", "stun-observer": "8.8.8.10",
+            }
+
+            def transparent_udp_reference_status(self, endpoint, _path, *, mapping, filtering):
+                peer_ip = self.endpoint_public_ips["peer-b" if endpoint == "peer-a" else "peer-a"]
+                observer_hash = hashlib.sha256(b"8.8.8.10").hexdigest()[:16]
+                peer_hash = hashlib.sha256(peer_ip.encode()).hexdigest()[:16]
+                if endpoint == "peer-a":
+                    rows = [{"mapped_port": 50001,
+                             "contacted_remote_ip_hashes": [observer_hash, peer_hash],
+                             "contacted_remote_ports": [3478, 50002]}]
+                else:
+                    rows = [
+                        {"mapped_port": 50002, "contacted_remote_ip_hashes": [observer_hash],
+                         "contacted_remote_ports": [3478]},
+                        {"mapped_port": 50004, "contacted_remote_ip_hashes": [peer_hash],
+                         "contacted_remote_ports": [50001]},
+                    ]
+                return {"status": "RUNNING", "mappings": rows, "active_mappings": len(rows)}
+
+        result = lab_cli._transparent_udp_reference_evidence(
+            FakeNetwork(), {"a": Path("a"), "b": Path("b")}, {"a": 50001, "b": 50002},
+            {"captures": []}, mapping_by_side={"a": "endpoint-independent", "b": "address-dependent"},
+            filtering_by_side={"a": "endpoint-independent", "b": "endpoint-independent"},
+            candidate_source_by_side={"a": "stun-observer", "b": "stun-observer"},
+            observer_ip_by_side={"a": "8.8.8.10", "b": "8.8.8.10"})
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["observer_candidate_matches_live_mapping_by_side"]["a"])
+        self.assertTrue(result["observer_candidate_matches_live_mapping_by_side"]["b"])
+        self.assertTrue(result["peer_mapping_behavior_matches_profile_by_side"]["a"])
+        self.assertTrue(result["peer_mapping_behavior_matches_profile_by_side"]["b"])
+        self.assertFalse(result["reference_runtime_by_side"]["b"]["peer_destination_reuses_observer_mapping"])
 
     def test_v4_harness_run_can_enable_three_core_coordinator_fixture(self):
         process = mock.Mock()
@@ -1776,16 +1813,20 @@ class ExperimentModelTests(unittest.TestCase):
             self.assertEqual(single_double["nat_layers"], [1, 2])
             self.assertEqual(single_double["router_count"], 3)
             self.assertEqual(add_nat.call_args_list, [
-                mock.call("peer-a", side_index=1, layers=1, static_port_forward=False),
-                mock.call("peer-b", side_index=2, layers=2, static_port_forward=False),
+                mock.call("peer-a", side_index=1, layers=1, static_port_forward=False,
+                          start_stun_observer=True),
+                mock.call("peer-b", side_index=2, layers=2, static_port_forward=False,
+                          start_stun_observer=True),
             ])
             add_nat.reset_mock()
             double_single = lab.build_topology("nat-nat-double-single")
             self.assertEqual(double_single["nat_layers"], [2, 1])
             self.assertEqual(double_single["router_count"], 3)
             self.assertEqual(add_nat.call_args_list, [
-                mock.call("peer-a", side_index=1, layers=2, static_port_forward=False),
-                mock.call("peer-b", side_index=2, layers=1, static_port_forward=False),
+                mock.call("peer-a", side_index=1, layers=2, static_port_forward=False,
+                          start_stun_observer=True),
+                mock.call("peer-b", side_index=2, layers=1, static_port_forward=False,
+                          start_stun_observer=True),
             ])
         self.assertEqual(single_double["mapping_model"], APPROXIMATED)
         self.assertEqual(double_single["filtering_model"], APPROXIMATED)
@@ -1808,8 +1849,10 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result["static_udp_port_forward_sides"], ["A"])
         self.assertEqual(result["static_udp_port_forward_evidence"]["status"], "PASS")
         self.assertEqual(add_nat.call_args_list, [
-            mock.call("peer-a", side_index=1, layers=1, static_port_forward=True),
-            mock.call("peer-b", side_index=2, layers=2, static_port_forward=False),
+            mock.call("peer-a", side_index=1, layers=1, static_port_forward=True,
+                      start_stun_observer=True),
+            mock.call("peer-b", side_index=2, layers=2, static_port_forward=False,
+                      start_stun_observer=True),
         ])
 
     def test_heterogeneous_nat_topology_check_probes_isolated_gateway_not_unmapped_peer(self):

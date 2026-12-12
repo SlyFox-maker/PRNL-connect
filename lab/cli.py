@@ -100,7 +100,8 @@ def _start_stable_eim_reference_workers(network: NamespaceLab, directory: Path,
 def _start_transparent_udp_reference_workers(
         network: NamespaceLab, directory: Path, seed: int, *,
         mapping_by_side: dict[str, str] | None = None,
-        filtering_by_side: dict[str, str] | None = None) -> dict[str, Path]:
+        filtering_by_side: dict[str, str] | None = None,
+        lifetime_seconds: float = 120.0) -> dict[str, Path]:
     """Start isolated per-side mapping/filtering workers on the transparent TUN path."""
     mapping_by_side = mapping_by_side or {"a": "endpoint-independent", "b": "endpoint-independent"}
     filtering_by_side = filtering_by_side or {"a": "address-port-dependent", "b": "address-port-dependent"}
@@ -109,12 +110,13 @@ def _start_transparent_udp_reference_workers(
         endpoint = f"peer-{side}"
         remote = "peer-b" if side == "a" else "peer-a"
         remote_ips = {network.endpoint_public_ips[remote]}
-        if "coordinator" in network.endpoint_public_ips:
-            remote_ips.add(network.endpoint_public_ips["coordinator"])
+        for endpoint_name in ("coordinator", "stun-observer"):
+            if endpoint_name in network.endpoint_public_ips:
+                remote_ips.add(network.endpoint_public_ips[endpoint_name])
         paths[side] = network.start_transparent_udp_reference(
             endpoint, remote_ips, directory,
             seed=seed + index + 1, mapping=mapping_by_side[side],
-            filtering=filtering_by_side[side])
+            filtering=filtering_by_side[side], lifetime_seconds=lifetime_seconds)
     return paths
 
 
@@ -171,8 +173,8 @@ def _candidate_ports_from_records(
                 if isinstance(port, int) and 1 <= port <= 65535:
                     ports[side] = port
                     sources[side] = "stun-observer"
-    source_priority = {"identify": 0, "stun": 1, "peer-assisted": 2,
-                       "distributed-stun": 3, "authenticated-history": 4}
+    source_priority = {"port-mapping": 0, "identify": 1, "stun": 2, "peer-assisted": 3,
+                       "distributed-stun": 4, "authenticated-history": 5}
     for side, items in (candidate_evidence or {}).items():
         if side in ports:
             continue
@@ -193,11 +195,31 @@ def _transparent_udp_reference_evidence(
         candidate_ports: dict[str, int], packet_evidence: dict[str, Any], *,
         mapping_by_side: dict[str, str] | None = None,
         filtering_by_side: dict[str, str] | None = None,
-        candidate_source_by_side: dict[str, str] | None = None) -> dict[str, Any]:
+        candidate_source_by_side: dict[str, str] | None = None,
+        observer_ip_by_side: dict[str, str] | None = None,
+        lifetime_seconds: float = 120.0) -> dict[str, Any]:
     """Compare observer and peer mapping behavior with live transparent mapper sockets."""
     mapping_by_side = mapping_by_side or {"a": "endpoint-independent", "b": "endpoint-independent"}
     filtering_by_side = filtering_by_side or {"a": "address-port-dependent", "b": "address-port-dependent"}
     candidate_source_by_side = candidate_source_by_side or {}
+    observer_ip_by_side = dict(observer_ip_by_side or {})
+    # Identify candidates in the three-Core fixture can be checked against the
+    # coordinator mapping even though no STUN observer endpoint is configured.
+    if "coordinator" in network.endpoint_public_ips:
+        for side in ("a", "b"):
+            if candidate_source_by_side.get(side) == "identify":
+                observer_ip_by_side.setdefault(side, network.endpoint_public_ips["coordinator"])
+    if not observer_ip_by_side:
+        return {
+            "status": "NOT_APPLICABLE",
+            "reason": "no STUN observer was configured; Core outcome is reported separately",
+            "mapping_model_by_side": mapping_by_side,
+            "filtering_model_by_side": filtering_by_side,
+            "candidate_source_by_side": {side: candidate_source_by_side.get(side, "unknown")
+                                          for side in ("a", "b")},
+            "stateful_filtering_preserved": True,
+            "raw_addresses_or_candidate_ports_retained": False,
+        }
     by_side: dict[str, dict[str, Any]] = {}
     capture_counts = {"a": {"peer_out_exact": 0, "peer_in_exact": 0},
                       "b": {"peer_out_exact": 0, "peer_in_exact": 0}}
@@ -221,11 +243,11 @@ def _transparent_udp_reference_evidence(
         candidate_port = candidate_ports.get(side)
         remote_candidate_port = candidate_ports.get(remote_side)
         candidate_source = candidate_source_by_side.get(side, "unknown")
-        observer_ip_hash = remote_ip_hash
+        observer_ip = observer_ip_by_side.get(side, network.endpoint_public_ips[f"peer-{remote_side}"])
+        observer_ip_hash = hashlib.sha256(observer_ip.encode("ascii")).hexdigest()[:16]
         observer_ports = {3478}
         if candidate_source == "identify" and "coordinator" in network.endpoint_public_ips:
-            observer_ip_hash = hashlib.sha256(
-                network.endpoint_public_ips["coordinator"].encode("ascii")).hexdigest()[:16]
+            observer_ip_hash = hashlib.sha256(network.endpoint_public_ips["coordinator"].encode("ascii")).hexdigest()[:16]
             observer_ports = set()
         observer_matches = (isinstance(candidate_port, int) and any(
             isinstance(row, dict) and row.get("mapped_port") == candidate_port
@@ -239,9 +261,18 @@ def _transparent_udp_reference_evidence(
         peer_flow_observed = isinstance(peer_flow_row, dict)
         peer_mapping_matches = (isinstance(peer_flow_row, dict)
                                 and peer_flow_row.get("mapped_port") == candidate_port)
-        expected_peer_mapping_match = (mapping_by_side[side] == "endpoint-independent"
-                                       if candidate_source == "identify"
-                                       else mapping_by_side[side] != "address-port-dependent")
+        if candidate_source == "identify":
+            # Identify's coordinator-observed endpoint cannot be transferred
+            # to a different destination IP unless mapping is EIM.
+            expected_peer_mapping_match = mapping_by_side[side] == "endpoint-independent"
+        else:
+            same_destination_ip = observer_ip == network.endpoint_public_ips[f"peer-{remote_side}"]
+            same_destination_port = isinstance(remote_candidate_port, int) and remote_candidate_port in observer_ports
+            expected_peer_mapping_match = (
+                mapping_by_side[side] == "endpoint-independent"
+                or (mapping_by_side[side] == "address-dependent" and same_destination_ip)
+                or (mapping_by_side[side] == "address-port-dependent" and same_destination_ip
+                    and same_destination_port))
         profile_consistent = (observer_matches and peer_flow_observed and
                               peer_mapping_matches == expected_peer_mapping_match)
         by_side[side] = {
@@ -253,6 +284,7 @@ def _transparent_udp_reference_evidence(
             "expected_peer_destination_reuse": expected_peer_mapping_match,
             "mapping_profile_consistent": profile_consistent,
             "active_mapping_count": int(status.get("active_mappings", 0) or 0),
+            "expired_mapping_count": int(status.get("mapping_expired", 0) or 0),
             "outbound_packets": int(status.get("outbound_packets", 0) or 0),
             "inbound_allowed": int(status.get("inbound_allowed", 0) or 0),
             "inbound_injected": int(status.get("inbound_injected", 0) or 0),
@@ -271,6 +303,7 @@ def _transparent_udp_reference_evidence(
         "forced_single_port_snat": False,
         "static_inbound_mapping": False,
         "stateful_filtering_preserved": True,
+        "mapping_lifetime_seconds": lifetime_seconds,
         "observer_candidate_matches_live_mapping_by_side": {
             side: bool(row["observer_candidate_matches_live_mapping"]) for side, row in by_side.items()},
         "peer_mapping_behavior_matches_profile_by_side": {
@@ -344,7 +377,8 @@ def _fixed_mapping_egress_summary(before: dict[str, Any], after: dict[str, Any])
 
 def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True,
                             coordinator_relay: bool = False, invite_protocol: str = "v3",
-                            stable_mapping_control: bool = False) -> Path:
+                            stable_mapping_control: bool = False,
+                            observer_ip: str | None = None) -> Path:
     path = run_root / "core-namespaces.json"
     if coordinator_relay:
         prefix = invite_protocol if invite_protocol in {"v4", "v5"} else "v3"
@@ -358,7 +392,7 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
             profiles = [(f"{prefix}-relay-a", "peer-a"), (f"{prefix}-relay-b", "peer-b"),
                         (f"{prefix}-relay-coordinator", "coordinator")]
         lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"},
-                          stable_mapping_control=stable_mapping_control)
+                          stable_mapping_control=stable_mapping_control, observer_ip=observer_ip)
     else:
         profiles = []
         if invite_protocol in {"v4", "v5"}:
@@ -369,7 +403,7 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
             for scenario in ("pinned", "unpinned"):
                 profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
         lab.namespace_map(path, profiles, enable_stun=enable_stun,
-                          stable_mapping_control=stable_mapping_control)
+                          stable_mapping_control=stable_mapping_control, observer_ip=observer_ip)
     return path
 
 
@@ -634,6 +668,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  require_preinstalled_stable_mapping: bool = False,
                  fixed_quic_listener_ports: bool = False,
                  v5_check_start_barrier: bool = False,
+                 invite_accept_delay_ms: int = 0,
+                 pcp_gateway_mode: str = "disabled",
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -662,6 +698,10 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     ]
     if harness_protocol == "v4":
         command.extend(["--invite-protocol", invite_protocol])
+    if invite_accept_delay_ms:
+        command.extend(["--invite-accept-delay-ms", str(invite_accept_delay_ms)])
+    if pcp_gateway_mode != "disabled":
+        command.extend(["--pcp-gateway-mode", pcp_gateway_mode])
     if work_dir is not None:
         command.extend(["--work-dir", str(work_dir)])
     if coordinator_relay:
@@ -1230,6 +1270,14 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["warm_generation_change"] = True
         if args.v5_check_start_barrier:
             experiment_conditions["v5_check_start_barrier"] = True
+        if args.invite_accept_delay_ms:
+            experiment_conditions["invite_accept_delay_ms"] = args.invite_accept_delay_ms
+        if args.pcp_gateway_mode != "disabled":
+            experiment_conditions["pcp_gateway_mode"] = args.pcp_gateway_mode
+        if args.stun_observer_placement != "peer-ip":
+            experiment_conditions["stun_observer_placement"] = args.stun_observer_placement
+        if args.mapping_lifetime_ms != 120000:
+            experiment_conditions["mapping_lifetime_ms"] = args.mapping_lifetime_ms
         static_forward_side = TOPOLOGIES[args.topology].static_port_forward_side
         if static_forward_side:
             experiment_conditions["static_port_forward_side"] = static_forward_side
@@ -1251,7 +1299,32 @@ def _isolated_run(args: argparse.Namespace) -> int:
         observed_candidate_ports: dict[str, int] = {}
         try:
             network = NamespaceLab(seed=args.seed, delay_ms=args.delay_ms, loss_percent=args.loss_percent)
-            topology_result = network.build_topology(args.topology)
+            topology_result = network.build_topology(
+                args.topology,
+                start_stun_observers=args.stun_observer_placement == "peer-ip")
+            if args.pcp_gateway_mode != "disabled":
+                for endpoint in ("peer-a", "peer-b"):
+                    network.start_pcp_gateway(endpoint, run_root,
+                                               unsupported=args.pcp_gateway_mode == "unsupported")
+                topology_result["pcp_gateway_fixture"] = {
+                    "status": "VERIFIED", "mode": args.pcp_gateway_mode,
+                    "gateway_count": 2, "maximum_lease_seconds": 120,
+                    "isolated_namespaces_only": True,
+                }
+            observer_ip: str | None = None
+            if args.stun_observer_placement == "independent-ip":
+                network.add_public_device("stun-observer", "8.8.8.10/24")
+                observer_ip = network.endpoint_public_ips["stun-observer"]
+                network._start_local_stun_observer("stun-observer", observer_ip, 3478)
+                network.assert_isolated_fabric()
+                topology_result["stun_observer"] = {
+                    "status": "VERIFIED",
+                    "placement": "independent task-owned IX endpoint",
+                    "not_a_prnl_peer": True,
+                    "ip_differs_from_both_targets": True,
+                }
+            elif args.stun_observer_placement == "none":
+                topology_result["stun_observer"] = {"status": "DISABLED", "not_started": True}
             if args.coordinator_relay:
                 if not _supports_coordinator_relay_fixture(args.topology):
                     raise LabError("the three-Core coordinator/Relay fixture requires an isolated supported topology",
@@ -1265,7 +1338,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if args.mapping_profile in transparent_profiles:
                 stable_eim_status_paths = _start_transparent_udp_reference_workers(
                     network, run_root, args.seed, mapping_by_side=mapping_by_side,
-                    filtering_by_side=filtering_by_side)
+                    filtering_by_side=filtering_by_side,
+                    lifetime_seconds=args.mapping_lifetime_ms / 1000.0)
                 topology_result["mapping_profile"] = args.mapping_profile
                 topology_result["mapping_model"] = "PACKET_VERIFIED_PER_SIDE"
                 topology_result["filtering_model"] = "PACKET_VERIFIED_PER_SIDE"
@@ -1311,12 +1385,14 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 fixed_egress_baseline = network.snapshot_ice_nat62_egress_state()
             namespace_map = _write_profile_seed_map(network, run_root,
                                                     enable_stun=(_needs_local_stun_observer(args.topology)
-                                                                 and not args.tcp_only),
+                                                                 and not args.tcp_only
+                                                                 and args.stun_observer_placement != "none"),
                                                     coordinator_relay=args.coordinator_relay,
                                                     invite_protocol=args.invite_protocol,
                                                     stable_mapping_control=(args.mapping_profile
                                                                             == "stable-port-preserving"
-                                                                            and not args.fixed_listener_ports))
+                                                                            and not args.fixed_listener_ports),
+                                                    observer_ip=observer_ip)
             harness_work_dir = run_root / "harness"
             harness_work_dir.mkdir(mode=0o700)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
@@ -1341,6 +1417,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   warm_generation_change=args.warm_generation_change,
                                                   tcp_only=args.tcp_only,
                                                   wss_relay=args.wss_relay,
+                                                  invite_accept_delay_ms=args.invite_accept_delay_ms,
+                                                  pcp_gateway_mode=args.pcp_gateway_mode,
                                                   require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
                                                                           and not args.fixed_listener_ports),
                                                   require_preinstalled_stable_mapping=(
@@ -1377,16 +1455,19 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 except (LabError, OSError):
                     topology_result["peer_direct_guard_runtime"] = {"status": "INCONCLUSIVE"}
             if network and args.capture_packets and topology_result:
-                if args.mapping_profile in {"stable-port-preserving", *transparent_profiles}:
+                if args.mapping_profile in {"stable-port-preserving", *transparent_profiles} or \
+                        args.pcp_gateway_mode != "disabled":
                     observed_candidate_ports, candidate_source_by_side = _candidate_ports_from_records(
                         records, candidate_evidence)
                 conntrack_evidence = network.capture_conntrack_summaries(
                     observed_candidate_ports=(observed_candidate_ports
                                               if args.mapping_profile in {"stable-port-preserving",
-                                                                          *transparent_profiles} else None),
+                                                                          *transparent_profiles}
+                                              or args.pcp_gateway_mode != "disabled" else None),
                     peer_candidate_ports=(observed_candidate_ports
                                           if args.mapping_profile in {"stable-port-preserving",
-                                                                      *transparent_profiles} else None),
+                                                                      *transparent_profiles}
+                                          or args.pcp_gateway_mode != "disabled" else None),
                     peer_flow_evidence=args.mapping_profile == "stable-port-preserving")
                 topology_result["conntrack_evidence"] = conntrack_evidence
                 if args.fixed_listener_ports and args.mapping_profile == "stable-port-preserving":
@@ -1407,6 +1488,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                     fixed_egress_baseline, egress_final)
             if topology_result:
                 topology_result["packet_evidence"] = packet_evidence
+                if network and args.pcp_gateway_mode != "disabled":
+                    topology_result["pcp_gateway_post_core_stop"] = network.pcp_gateway_status()
                 if network and args.mapping_profile == "stable-port-preserving":
                     fixed_ports = LAB_ICE_FIXED_QUIC_PORTS if args.fixed_listener_ports else None
                     stable_mapping = network.snapshot_ice_stable_mapping(
@@ -1430,16 +1513,31 @@ def _isolated_run(args: argparse.Namespace) -> int:
                     reference_evidence = _transparent_udp_reference_evidence(
                         network, stable_eim_status_paths, observed_candidate_ports, packet_evidence,
                         mapping_by_side=mapping_by_side, filtering_by_side=filtering_by_side,
-                        candidate_source_by_side=candidate_source_by_side)
+                        candidate_source_by_side=candidate_source_by_side,
+                        observer_ip_by_side=(
+                            {side: observer_ip for side in ("a", "b")} if observer_ip else
+                            {"a": network.endpoint_public_ips["peer-b"],
+                             "b": network.endpoint_public_ips["peer-a"]}
+                            if args.stun_observer_placement == "peer-ip"
+                            and _needs_local_stun_observer(args.topology) else {}),
+                        lifetime_seconds=args.mapping_lifetime_ms / 1000.0)
                     evidence_key = ("stable_eim_reference_evidence" if args.mapping_profile == "stable-eim-apdf-reference"
                                     else "transparent_udp_reference_evidence")
                     topology_result[evidence_key] = reference_evidence
-                    if reference_evidence.get("status") != "PASS" and summary.get("status") == "PASS":
+                    if reference_evidence.get("status") not in {"PASS", "NOT_APPLICABLE"} and summary.get("status") == "PASS":
                         summary["status"] = "INCONCLUSIVE"
                         summary[evidence_key] = "INCONCLUSIVE"
                 if args.wss_relay:
                     topology_result["wss_relay_packet_evidence"] = _wss_relay_packet_evidence(topology_result)
             cleanup_pass = network.cleanup() if network else True
+            if network and args.pcp_gateway_mode != "disabled":
+                topology_result["pcp_gateway_after_cleanup"] = network.pcp_gateway_status()
+                gateways = topology_result.get("pcp_gateway_after_cleanup", {}).get("gateways_by_side", {})
+                for side, gateway in gateways.items():
+                    gateway["core_released_all_leases"] = (
+                        gateway.get("active_leases") == 0 and
+                        (args.pcp_gateway_mode == "unsupported" or
+                         gateway.get("delete_requests", 0) >= gateway.get("mapping_created", 0)))
             if not args.keep_artifacts:
                 shutil.rmtree(run_root)
         if not cleanup_pass:
@@ -1488,8 +1586,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "namespace_cleanup": "PASS" if cleanup_pass else "FAIL",
             "structured_harness_results": str(results),
             "task_owned_run_directory": str(run_root) if args.keep_artifacts else "REMOVED",
-            "external_stun": ("DISABLED" if args.tcp_only else
+            "external_stun": ("DISABLED" if args.tcp_only or args.stun_observer_placement == "none" else
+                              "MANUAL_INDEPENDENT_LOCAL_OBSERVER" if args.stun_observer_placement == "independent-ip" else
                               "MANUAL_LOCAL_OBSERVER" if _needs_local_stun_observer(args.topology) else "DISABLED"),
+            "stun_observer_placement": args.stun_observer_placement,
+            "mapping_lifetime_ms": args.mapping_lifetime_ms,
             "mapping_filtering_fidelity": (
                 "PACKET_VERIFIED_TRANSPARENT_USERSPACE_EIM_APDF"
                 if args.mapping_profile == "stable-eim-apdf-reference" else
@@ -2199,6 +2300,16 @@ def main() -> int:
     run.add_argument("--v5-check-start-barrier", action="store_true",
                      help="temporary lab-only diagnostic: release both Invite v5 ICE workers after both are ready")
     run.add_argument("--delay-ms", type=int, default=0)
+    run.add_argument("--stun-observer-placement", choices=("peer-ip", "independent-ip", "none"),
+                     default="peer-ip",
+                     help="place the isolated STUN observer at the opposite target, a separate IX IP, or disable it")
+    run.add_argument("--mapping-lifetime-ms", type=int, default=120000,
+                     help="transparent test-only NAT mapping idle lifetime, 50..3600000 ms")
+    run.add_argument("--invite-accept-delay-ms", type=int, default=0,
+                     help="test-only wait after Invite v5 creation and before Accept, 0..10000 ms")
+    run.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
+                     default="disabled",
+                     help="test-only isolated PCP gateway fixture; supported mode enables Core port mapping")
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
                      help="run a three-Core NAT-NAT Relay case or public-public direct coordinator control")
@@ -2356,12 +2467,40 @@ def main() -> int:
     if args.command == "run" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
     if args.command == "run":
+        if not 50 <= args.mapping_lifetime_ms <= 3600000:
+            parser.error("mapping-lifetime-ms must be 50..3600000")
+        if args.mapping_lifetime_ms != 120000 and args.mapping_profile != "transparent-udp-reference":
+            parser.error("mapping-lifetime-ms is supported only by transparent-udp-reference")
+        if not 0 <= args.invite_accept_delay_ms <= 10000:
+            parser.error("invite-accept-delay-ms must be 0..10000")
+        if args.invite_accept_delay_ms and args.invite_protocol != "v5":
+            parser.error("invite-accept-delay-ms is available only for Invite v5")
+        if args.stun_observer_placement == "independent-ip" and (
+                args.topology != "nat-nat" or args.invite_protocol != "v5"
+                or args.mapping_profile != "transparent-udp-reference" or not args.capture_packets
+                or args.coordinator_relay or args.wss_relay):
+            parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5 with the transparent reference")
+        if args.stun_observer_placement == "none" and (
+                args.topology != "nat-nat" or args.invite_protocol != "v5"
+                or args.mapping_profile not in {"transparent-udp-reference", "kernel-napt-approx"}
+                or not args.capture_packets or args.coordinator_relay or args.wss_relay):
+            parser.error("observer-free run requires captured two-Core NAT-NAT Invite v5 without coordination or Relay")
+        if args.invite_accept_delay_ms and (
+                args.topology != "nat-nat" or args.mapping_profile != "transparent-udp-reference"
+                or args.coordinator_relay or args.wss_relay or not args.capture_packets):
+            parser.error("delayed Invite v5 requires captured two-Core NAT-NAT transparent-reference mode")
         mapping_by_side = {"a": args.nat_a_mapping, "b": args.nat_b_mapping}
         filtering_by_side = {"a": args.nat_a_filtering, "b": args.nat_b_filtering}
         custom_models = (mapping_by_side != {"a": "endpoint-independent", "b": "endpoint-independent"}
                          or filtering_by_side != {"a": "address-port-dependent", "b": "address-port-dependent"})
         if custom_models and args.mapping_profile != "transparent-udp-reference":
             parser.error("per-side NAT models require --mapping-profile transparent-udp-reference")
+        if args.pcp_gateway_mode != "disabled" and (
+                args.topology != "nat-nat" or args.invite_protocol != "v5"
+                or args.mapping_profile != "kernel-napt-approx" or args.stun_observer_placement != "none"
+                or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
+                or args.fixed_listener_ports or args.fixed_listener_ports_after_observation):
+            parser.error("PCP gateway fixture requires cold two-Core kernel-NAPT Invite v5, no STUN/Relay, dynamic listeners, and packet capture")
     if args.command == "run" and args.mapping_profile == "stable-port-preserving" and (
             args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5"}
             or not args.capture_packets or args.coordinator_relay or args.wss_relay

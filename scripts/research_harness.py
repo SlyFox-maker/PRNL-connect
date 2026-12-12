@@ -725,6 +725,33 @@ def wait_control_capability(h: ResearchHarness, profile: str, remote: str, capab
                        "control_capability_timeout")
 
 
+def wait_pcp_gateway_state(h: ResearchHarness, profile: str, *, supported: bool,
+                           timeout: float = 12.0) -> dict[str, Any]:
+    """Wait for the Core's actual PCP mapping outcome without sleeping blindly."""
+    deadline = time.monotonic() + timeout
+    last: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        snapshot = field(h.cli(profile, ["status"], timeout=4), "data", {})
+        state = field(snapshot, "PortMapping", {}) or {}
+        mappings = field(state, "Mappings", []) or []
+        capabilities = field(state, "protocol_capabilities", []) or []
+        pcp = next((item for item in capabilities if str(field(item, "Protocol", "")).casefold() == "pcp"), {})
+        active_pcp = [item for item in mappings
+                      if str(field(item, "Protocol", "")).casefold() == "pcp"
+                      and str(field(item, "Internal", "")).casefold().endswith("/udp")]
+        last = {"protocol": str(field(state, "Protocol", "unknown"))[:16],
+                "active_mappings": max(0, min(8, int(field(state, "ActiveMappings", 0) or 0))),
+                "active_pcp_udp_mappings": min(8, len(active_pcp)),
+                "pcp_capability": str(field(pcp, "Status", "not-reported"))[:24]}
+        if supported and last["protocol"].casefold() == "pcp" and active_pcp:
+            return last
+        if not supported and last["pcp_capability"].casefold() == "unavailable" and not mappings:
+            return last
+        time.sleep(0.2)
+    raise HarnessError("Core did not reach the expected isolated PCP gateway state",
+                       "pcp_gateway_state_timeout", last)
+
+
 class HarnessError(RuntimeError):
     def __init__(self, message: str, code: str = "harness_error", diagnostic: dict[str, Any] | None = None,
                  operation: str = "") -> None:
@@ -2202,7 +2229,9 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 coordinator_profile: str = "", coordinator_remove_before_recovery: bool = False,
                 bootstrap_address: str = "", coordinator_direct_control: bool = False,
                 wss_relay: bool = False, protocol: str = "v4",
-                fixed_quic_listener_ports: bool = False) -> dict[str, Any]:
+                fixed_quic_listener_ports: bool = False,
+                invite_accept_delay_ms: int = 0,
+                pcp_gateway_mode: str = "disabled") -> dict[str, Any]:
     """Run unpinned Interactive Invite v4 or v5 through isolated Core CLI/IPC."""
     if protocol not in {"v4", "v5"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -2210,6 +2239,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
     protocol_version = int(protocol[1:])
     if direction not in {"a-to-b", "b-to-a"}:
         raise HarnessError("v4 direction is outside the allowlist", "invalid_connection_direction")
+    if not 0 <= invite_accept_delay_ms <= 10000 or (invite_accept_delay_ms and protocol != "v5"):
+        raise HarnessError("Invite-to-Accept delay is limited to 0..10000 ms for Invite v5",
+                           "invalid_invite_accept_delay")
+    if pcp_gateway_mode not in {"disabled", "supported", "unsupported"}:
+        raise HarnessError("PCP fixture mode is outside the laboratory allowlist", "pcp_fixture_mode_invalid")
     if core_start_order not in {"a-first", "b-first"}:
         raise HarnessError("Core startup order is outside the laboratory allowlist", "invalid_start_order")
     relay_fixture = bool(coordinator_peer and bootstrap_address)
@@ -2238,6 +2272,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         initiator, responder = (a, b) if direction == "a-to-b" else (b, a)
         start_order = (a, b) if core_start_order == "a-first" else (b, a)
         bootstrap_options = ["-bootstrap-peer", bootstrap_address] if relay_fixture else []
+        if pcp_gateway_mode != "disabled":
+            bootstrap_options.extend(["-port-mapping", "enabled"])
         for profile in start_order:
             side = "a" if profile == a else "b"
             h.start_core(profile, mode=h.core_mode, disable_hole_punch=not relay_fixture,
@@ -2248,13 +2284,24 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                          trace_profile=f"participant-{side}",
                          trace_role="invite-initiator" if profile == initiator else "invite-responder")
         sa, sb = h.wait_ready(a), h.wait_ready(b)
+        pcp_readiness: dict[str, dict[str, Any]] = {}
+        if pcp_gateway_mode != "disabled":
+            for side, profile in (("a", a), ("b", b)):
+                pcp_readiness[side] = wait_pcp_gateway_state(
+                    h, profile, supported=pcp_gateway_mode == "supported")
+            h.emit(f"{scenario}.{stage}.pcp-gateway", "PASS", started,
+                   mode=pcp_gateway_mode, participants=pcp_readiness,
+                   endpoints_and_peer_ids_redacted=True)
         external_a = "manual" if h.lab_observer(a) is not None else "disabled"
         external_b = "manual" if h.lab_observer(b) is not None else "disabled"
-        config_a = verify_startup_config(sa, external_a, relay_mode="disabled",
+        port_mapping_mode = "enabled" if pcp_gateway_mode != "disabled" else "disabled"
+        config_a = verify_startup_config(sa, external_a, port_mapping_mode=port_mapping_mode,
+                                         relay_mode="disabled",
                                          hole_punch_enabled=relay_fixture,
                                          expected_quic_port=(LAB_ICE_FIXED_QUIC_PORTS["a"]
                                                              if fixed_quic_listener_ports else None))
-        config_b = verify_startup_config(sb, external_b, relay_mode="disabled",
+        config_b = verify_startup_config(sb, external_b, port_mapping_mode=port_mapping_mode,
+                                         relay_mode="disabled",
                                          hole_punch_enabled=relay_fixture,
                                          expected_quic_port=(LAB_ICE_FIXED_QUIC_PORTS["b"]
                                                              if fixed_quic_listener_ports else None))
@@ -2331,6 +2378,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                ice_candidate_count=invite_candidates["ice_candidate_count"],
                coordinator_count=invite_candidates["coordinator_count"],
                recipient_preselected=False, invite_values_and_peer_ids_redacted=True)
+
+        if invite_accept_delay_ms:
+            time.sleep(invite_accept_delay_ms / 1000.0)
+            h.emit(f"{scenario}.{stage}.invite-accept-delay", "PASS", started,
+                   delay_ms=invite_accept_delay_ms, invite_values_and_peer_ids_redacted=True)
 
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
                                     "--output", str(accept_path)], timeout=30)
@@ -2578,6 +2630,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 "relay_target_path_preserved": relay_target_path_preserved,
                 "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
                 "coordinator_grant_flow": coordinator_grant_flow,
+                "pcp_gateway_state": pcp_readiness,
                 "coordinator_removed_after_direct": coordinator_removed,
                 "warm_reconnect_without_coordinator_ms": warm_recovery_ms,
                 "wss_relay_underlay": wss_relay,
@@ -2686,7 +2739,9 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             coordinator_direct_control=args.coordinator_direct_control,
                                             wss_relay=wss_relay, protocol=protocol,
                                             fixed_quic_listener_ports=getattr(
-                                                args, "lab_fixed_quic_listener_ports", False)))
+                                                args, "lab_fixed_quic_listener_ports", False),
+                                            invite_accept_delay_ms=getattr(args, "invite_accept_delay_ms", 0),
+                                            pcp_gateway_mode=getattr(args, "pcp_gateway_mode", "disabled")))
             except HarnessError as exc:
                 failed = True
                 status = ("TIMEOUT" if "timeout" in exc.code else
@@ -4963,6 +5018,11 @@ def main() -> int:
     local_v4.add_argument("--commit", default="unknown")
     local_v4.add_argument("--source-state", default="working-tree-with-local-changes")
     local_v4.add_argument("--connect-timeout", type=float, default=45.0)
+    local_v4.add_argument("--invite-accept-delay-ms", type=int, default=0,
+                          help="test-only delay after writing Invite v5 and before responder Accept")
+    local_v4.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
+                          default="disabled",
+                          help="enable port mapping against an isolated test-only PCP gateway")
     local_v4.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                           help="run one cold Invite initiator direction; default runs both independently")
     local_v4.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first")
@@ -5048,6 +5108,12 @@ def main() -> int:
         parser.error("connect-timeout must be 5..90 seconds")
     if args.mode == "local-v4" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
+    if args.mode == "local-v4" and (args.invite_accept_delay_ms < 0 or args.invite_accept_delay_ms > 10000
+                                     or (args.invite_accept_delay_ms and args.invite_protocol != "v5")):
+        parser.error("invite-accept-delay-ms must be 0..10000 and is available only for Invite v5")
+    if args.mode == "local-v4" and args.pcp_gateway_mode != "disabled" and (
+            args.core_mode != "lab" or args.invite_protocol != "v5" or args.three_core_relay or args.wss_relay):
+        parser.error("PCP gateway mode requires two isolated lab Cores using Invite v5")
     if args.mode == "local-v3" and args.core_mode == "lab" and not args.core_launcher:
         parser.error("--core-mode lab requires --core-launcher")
     if args.mode == "local-v3" and args.tcp_only and (args.core_mode != "lab" or args.three_core_relay

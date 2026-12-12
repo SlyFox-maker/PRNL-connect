@@ -563,6 +563,7 @@ class NamespaceLab:
         self.workers: dict[str, subprocess.Popen[bytes]] = {}
         self.packet_captures: dict[str, dict[str, Any]] = {}
         self.observer_bindings: set[tuple[str, int]] = set()
+        self.pcp_gateway_status_paths: dict[str, Path] = {}
         self.endpoint_ips: dict[str, str] = {}
         self.endpoint_public_ips: dict[str, str] = {}
         self.nat_routers: dict[str, list[str]] = {}
@@ -622,7 +623,8 @@ class NamespaceLab:
 
     def add_public_device(self, endpoint: str, address: str) -> int:
         pid = self.add_namespace(endpoint)
-        suffix = {"peer-a": "a", "peer-b": "b", "coordinator": "c"}.get(endpoint)
+        suffix = {"peer-a": "a", "peer-b": "b", "coordinator": "c",
+                  "stun-observer": "o"}.get(endpoint)
         if suffix is None:
             raise LabError("public device name is outside the lab allowlist", "invalid_public_device")
         self._veth(f"ix-{suffix}", f"tmp-{suffix}", endpoint, "eth0", address, bridge=True)
@@ -648,7 +650,8 @@ class NamespaceLab:
                 raise LabError("tc netem did not retain the deterministic loss seed", "link_seed_not_applied")
 
     def add_nat_side(self, endpoint: str, *, side_index: int, layers: int = 1,
-                     static_port_forward: bool = False) -> int:
+                     static_port_forward: bool = False,
+                     start_stun_observer: bool = True) -> int:
         if layers not in (1, 2):
             raise LabError("only one or two Linux NAPT layers are supported", "unsupported_nat_depth")
         device = self.add_namespace(endpoint)
@@ -731,7 +734,7 @@ table inet prnl_lab_filter {
 }
 '''
             self._ns(router, ["nft", "-f", "-"], input_text=rules)
-            if index == layers - 1:
+            if index == layers - 1 and start_stun_observer:
                 self._start_local_stun_observer(router, self.endpoint_public_ips[endpoint], 3478)
         return device
 
@@ -795,7 +798,8 @@ table inet prnl_lab_filter {
     def start_transparent_udp_reference(self, endpoint: str, remote_ips: set[str],
                                         directory: Path, *, seed: int,
                                         mapping: str = "endpoint-independent",
-                                        filtering: str = "address-port-dependent") -> Path:
+                                        filtering: str = "address-port-dependent",
+                                        lifetime_seconds: float = 120.0) -> Path:
         """Start the isolated IPv4 UDP mapping/filtering model for one NAT endpoint."""
         routers = self.nat_routers.get(endpoint, [])
         if endpoint not in {"peer-a", "peer-b"} or len(routers) != 1 or len(remote_ips) not in range(1, 9):
@@ -829,7 +833,8 @@ table inet prnl_lab_filter {
                    sys.executable, "-B", str(script), "--internal-ip", self.endpoint_ips[endpoint],
                    "--external-ip", self.endpoint_public_ips[endpoint], "--status-file", str(status_path),
                    "--tun-name", "prnl-nat", "--seed", str(seed),
-                   "--mapping", mapping, "--filtering", filtering]
+                   "--mapping", mapping, "--filtering", filtering,
+                   "--lifetime-seconds", str(lifetime_seconds)]
         for address in sorted(remote_ips):
             command.extend(("--remote-ip", address))
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -846,6 +851,7 @@ table inet prnl_lab_filter {
             line = process.stdout.readline(512) if ready else b""
             if line.strip() == b'{"status":"READY"}' and process.poll() is None:
                 return status_path
+
             if line.strip() == b'{"status":"READY"}' and process.poll() is not None:
                 line = process.stdout.readline(512)
             if process.poll() is None:
@@ -893,6 +899,90 @@ table inet prnl_lab_filter {
                 process.stderr.close()
             self.workers.pop(worker_name, None)
             raise
+
+    def start_pcp_gateway(self, endpoint: str, directory: Path, *, unsupported: bool = False) -> Path:
+        """Start a lease-bounded PCPv2 fixture inside one isolated NAT router namespace."""
+        routers = self.nat_routers.get(endpoint, [])
+        if endpoint not in {"peer-a", "peer-b"} or len(routers) != 1:
+            raise LabError("PCP fixture requires a single task-owned NAT router per participant",
+                           "pcp_fixture_topology_unsupported")
+        if (not directory.is_dir() or directory.is_symlink() or directory.stat().st_uid != os.geteuid()
+                or directory.stat().st_mode & 0o077):
+            raise LabError("PCP fixture output directory is not task-owned and private",
+                           "pcp_fixture_path_invalid")
+        worker_name = f"pcp-gateway:{endpoint}"
+        status_path = directory / f"pcp-gateway-{endpoint}.json"
+        if worker_name in self.workers or status_path.exists() or status_path.is_symlink():
+            raise LabError("PCP fixture worker or status path already exists", "pcp_fixture_worker_conflict")
+        internal_ip = self.endpoint_ips[endpoint]
+        subnet, _, _ = internal_ip.rpartition(".")
+        bind_ip = f"{subnet}.1"
+        script = Path(__file__).with_name("pcp_gateway_fixture.py")
+        command = ["nsenter", f"--net=/proc/{self.holders[routers[0]].pid}/ns/net", "--",
+                   sys.executable, "-B", str(script), "--bind-ip", bind_ip,
+                   "--internal-ip", internal_ip, "--external-ip", self.endpoint_public_ips[endpoint],
+                   "--status-file", str(status_path)]
+        if unsupported:
+            command.append("--unsupported")
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+        self.workers[worker_name] = process
+        try:
+            if process.stdout is None:
+                raise LabError("PCP fixture readiness stream is unavailable", "pcp_fixture_start_failed")
+            selector = selectors.DefaultSelector()
+            selector.register(process.stdout, selectors.EVENT_READ)
+            ready = bool(selector.select(timeout=3.0))
+            selector.close()
+            line = process.stdout.readline(128) if ready else b""
+            if line.strip() == b"READY" and process.poll() is None:
+                self.pcp_gateway_status_paths[endpoint] = status_path
+                return status_path
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1)
+            raise LabError("PCP fixture did not become ready", "pcp_fixture_start_failed")
+        except BaseException:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1)
+            self.workers.pop(worker_name, None)
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+            raise
+
+    def pcp_gateway_status(self) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        allowed = {"status", "supported", "active_leases", "announce_requests", "map_requests",
+                   "delete_requests", "mapping_created", "mapping_removed", "mapping_expired",
+                   "rejected_requests", "cleanup_on_exit", "running",
+                   "configured_max_lease_seconds", "max_granted_lifetime_seconds"}
+        for endpoint, path in self.pcp_gateway_status_paths.items():
+            try:
+                info = path.lstat()
+                if path.is_symlink() or info.st_uid != os.geteuid() or info.st_size > 4096:
+                    raise ValueError("unsafe status file")
+                value = json.loads(path.read_text(encoding="ascii"))
+                if not isinstance(value, dict) or set(value) - allowed:
+                    raise ValueError("unexpected status schema")
+                result[endpoint[-1:]] = {key: item for key, item in value.items()
+                                         if key in allowed and isinstance(item, (str, bool, int))}
+            except (OSError, ValueError, UnicodeError, json.JSONDecodeError):
+                result[endpoint[-1:]] = {"status": "UNAVAILABLE"}
+        return {"status": "PASS" if len(result) == len(self.pcp_gateway_status_paths)
+                and all(item.get("status") in {"RUNNING", "STOPPED"} for item in result.values())
+                else "INCONCLUSIVE", "gateways_by_side": result,
+                "raw_addresses_ports_and_nonces_retained": False}
 
     def start_stable_eim_reference(self, endpoint: str, remote_ips: set[str],
                                    directory: Path, *, seed: int) -> Path:
@@ -1031,7 +1121,7 @@ table inet prnl_lab_filter {
                 if not self._stop_local_stun_observer(temporary_observer, target_public_ip, target_port):
                     raise LabError("temporary local STUN observer did not stop cleanly", "observer_cleanup_failed")
 
-    def build_topology(self, topology_name: str) -> dict[str, Any]:
+    def build_topology(self, topology_name: str, *, start_stun_observers: bool = True) -> dict[str, Any]:
         try:
             topology = TOPOLOGIES[topology_name]
         except KeyError as exc:
@@ -1049,12 +1139,14 @@ table inet prnl_lab_filter {
         else:
             if topology.nat_layers_a:
                 self.add_nat_side("peer-a", side_index=1, layers=topology.nat_layers_a,
-                                  static_port_forward=topology.static_port_forward_side == "A")
+                                  static_port_forward=topology.static_port_forward_side == "A",
+                                  start_stun_observer=start_stun_observers)
             else:
                 self.add_public_device("peer-a", "8.8.8.8/24")
             if topology.nat_layers_b:
                 self.add_nat_side("peer-b", side_index=2, layers=topology.nat_layers_b,
-                                  static_port_forward=topology.static_port_forward_side == "B")
+                                  static_port_forward=topology.static_port_forward_side == "B",
+                                  start_stun_observer=start_stun_observers)
             else:
                 self.add_public_device("peer-b", "8.8.8.9/24")
             nat_layers = [topology.nat_layers_a, topology.nat_layers_b]
@@ -1063,7 +1155,8 @@ table inet prnl_lab_filter {
                 for setting in ("all", "default", "lo", "eth0"):
                     self._ns(endpoint, ["sysctl", "-q", "-w",
                                         f"net.ipv6.conf.{setting}.disable_ipv6=1"])
-        self.ensure_peer_observers()
+        if start_stun_observers:
+            self.ensure_peer_observers()
         peer_udp_guard = None
         peer_direct_guard = None
         if topology_name == "udp-unavailable":
@@ -1807,7 +1900,8 @@ table inet prnl_lab_filter {
 
     def namespace_map(self, path: Path, profiles: list[tuple[str, str]], *, enable_stun: bool = True,
                       stun_endpoints: set[str] | None = None,
-                      stable_mapping_control: bool = False) -> None:
+                      stable_mapping_control: bool = False,
+                      observer_ip: str | None = None) -> None:
         if len(profiles) > 6:
             raise LabError("profile-to-namespace map exceeds the lab limit", "profile_limit")
         mapping = {}
@@ -1820,7 +1914,7 @@ table inet prnl_lab_filter {
             }
             if enable_stun and (stun_endpoints is None or endpoint in stun_endpoints):
                 target = "peer-b" if endpoint == "peer-a" else "peer-a"
-                item["observer_ip"] = self.endpoint_public_ips[target]
+                item["observer_ip"] = observer_ip or self.endpoint_public_ips[target]
                 item["expected_mapped_ip"] = self.endpoint_public_ips[endpoint]
             if stable_mapping_control and endpoint in {"peer-a", "peer-b"}:
                 routers = self.nat_routers.get(endpoint, [])

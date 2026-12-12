@@ -270,6 +270,16 @@ python3 -B -m lab.cli run \
 
 Run each Invite direction as a separate process invocation so each gets fresh namespaces, NAT state, profiles, and identities. A timeout, setup refusal, or inconclusive mapping result is not a valid stable-mapping pass.
 
+### NAT.6.4 v5 observer, lifetime, and PCP controls
+
+The v5 `run` command can place the local STUN observer at the opposite peer's public IP (`--stun-observer-placement peer-ip`, the default), at a separate task IX IP (`independent-ip`), or disable it (`none`). Independent placement tests whether the observation is useful for a different target destination; `none` tests candidate discovery without STUN. A no-candidate run is a discovery outcome and must not be reported as a failed dial.
+
+For `--mapping-profile transparent-udp-reference`, `--mapping-lifetime-ms` bounds idle UDP mappings (50–3,600,000 ms) and `--invite-accept-delay-ms` injects a bounded delay (0–10,000 ms) after Invite creation before Accept. These controls are lab-only; they do not change production candidate TTLs, deadlines, retries, or keepalive policy.
+
+The optional `--pcp-gateway-mode supported|unsupported` starts one PCPv2 test worker inside each task-owned single-layer NAT namespace. Supported mode accepts only the assigned Core endpoint, creates a maximum of eight exact lease-bound mappings, caps each grant at 120 seconds, and removes the corresponding DNAT/filter rules on Core DELETE, lease expiry, or worker shutdown. Unsupported mode advertises PCP unavailable and installs no mapping. The option is limited to Invite v5 NAT↔NAT with `kernel-napt-approx`, no STUN observer, and packet capture. It enables Core port mapping only for that explicit run. This fixture demonstrates only the lab gateway's response; it is not a model of an unmanaged upstream NAT or CGNAT.
+
+Final NAT.6.4 results, including an authenticated Core Direct PCP-assisted run, the incomplete WAN-side capture caveat, the unsupported control, and no-observer/short-lifetime outcomes, are in [`../docs/reports/nat-6-4-adaptive-mapping.md`](../docs/reports/nat-6-4-adaptive-mapping.md#final-targeted-validation). The PCP fixture does not change production defaults or network policy.
+
 ## NATlab and Patchbay references
 
 [NATlab](https://github.com/danderson/natlab) exposes packet-level NAT dimensions including mapping reuse, IP pooling, port assignment, mapping refresh/timers, filtering, and hairpin source behavior. Its approach motivates keeping mapping and filtering independent and testing packets instead of trusting a router preset. This project does not copy its implementation or add it as a dependency.
