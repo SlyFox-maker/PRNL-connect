@@ -169,6 +169,12 @@ NAT.3 cases A/B/K have passing Core evidence for their stated public/approximate
 
 Hairpin, short-lifetime, mapping/filtering and port-allocation verification here does not assert RFC 4787 conformance. In particular, the 120 ms lifetime is a deliberately short test fixture. See [RFC 4787](https://datatracker.ietf.org/doc/html/rfc4787) for UDP NAT behavioral requirements.
 
+### NAT.6.4.1 predictive allocation research
+
+`python3 -B -m lab.predictive_nat_models --trials 20000 --seed 641401` runs a bounded offline probability/sensitivity model. It opens no sockets and makes no network requests. The set-intersection calculation is theoretical; the progressive allocator experiment is a simplified Poisson sensitivity model, not an exact reproduction of published EVM/PSM implementations or a PRNL success rate.
+
+`python3 -B -m unittest lab.test_predictive_nat_models -v` checks the finite-domain calculations, reproducibility and work bounds. `python3 -B -m lab.cli calibrate` runs the existing packet calibration suite in the supported isolated launcher and now includes one bounded N+1 vector: an observer-facing candidate is compared with exactly one next-port candidate on independently seeded APDM/APDF, seeded-sequential emulator mappings. The vector is only a real-UDP packet-model control; it does not run Invite v5, ICE, authentication, or Core application traffic. It must not be described as authenticated NAT traversal or as evidence about physical NAT allocators. See the [NAT.6.4.1 report](../docs/reports/nat-6-4-1-predictive-probabilistic.md) and [NAT-PROB-015](../docs/NAT_PROBLEM_KNOWLEDGE_BASE.md#nat-prob-015--a-single-n1-candidate-matched-only-a-seeded-sequential-apdm-test-mapping).
+
 ## Commands
 
 Use only isolated laboratory commands for packet/topology checks:

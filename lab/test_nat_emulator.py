@@ -418,6 +418,77 @@ class PacketVectorTests(unittest.TestCase):
         self.assertEqual(random_a, random_b)
         self.assertEqual(len(set(random_a)), 3)
 
+    def test_single_next_port_prediction_for_seeded_sequential_apdm_pair(self) -> None:
+        """A one-port N+1 prediction is packet-tested, not treated as Core proof."""
+
+        def run_pair(
+            *, predict_next: bool, seed_offset: int,
+        ) -> tuple[int, int, dict[str, set[bytes]]]:
+            socket_start = len(self.sockets)
+            try:
+                with (UDPNATEmulator(NATConfig(
+                          mapping="address-port-dependent", filtering="address-port-dependent",
+                          allocation="seeded-sequential", port_first=43000, port_last=43127,
+                          seed=20 + seed_offset, external_ip="127.0.0.4", ingress_port=39201)) as nat_a,
+                      UDPNATEmulator(NATConfig(
+                          mapping="address-port-dependent", filtering="address-port-dependent",
+                          allocation="seeded-sequential", port_first=43000, port_last=43127,
+                          seed=30 + seed_offset, external_ip="127.0.0.5", ingress_port=39202)) as nat_b):
+                    client_a = self.bind("127.0.0.2", 41131 + seed_offset)
+                    client_b = self.bind("127.0.0.3", 41141 + seed_offset)
+                    observer_a = self.bind("127.0.0.10", 46201 + seed_offset)
+                    observer_b = self.bind("127.0.0.11", 46202 + seed_offset)
+                    mapped_a = self.outbound(nat_a, client_a, observer_a, b"observer-a")
+                    mapped_b = self.outbound(nat_b, client_b, observer_b, b"observer-b")
+                    offset = 1 if predict_next else 0
+                    target_a = (mapped_a[0], mapped_a[1] + offset)
+                    target_b = (mapped_b[0], mapped_b[1] + offset)
+
+                    # The first datagrams create each peer-specific APDM mapping.
+                    # The second pair is a bounded retransmission after both maps
+                    # exist, just as a connectivity check may be retransmitted.
+                    nat_a.send(client_a, target_b, b"open-a")
+                    nat_b.send(client_b, target_a, b"open-b")
+                    deadline = time.monotonic() + 1.0
+                    while (nat_a.snapshot()["outbound"] < 2 or nat_b.snapshot()["outbound"] < 2):
+                        if time.monotonic() >= deadline:
+                            self.fail("peer-specific mappings were not created")
+                        time.sleep(0.002)
+
+                    if predict_next:
+                        with nat_a._lock, nat_b._lock:
+                            self.assertIn(target_a[1], nat_a._ports)
+                            self.assertIn(target_b[1], nat_b._ports)
+                    nat_a.send(client_a, target_b, b"retry-a")
+                    nat_b.send(client_b, target_a, b"retry-b")
+
+                    received: dict[str, set[bytes]] = {"a": set(), "b": set()}
+                    for side, sock in (("a", client_a), ("b", client_b)):
+                        sock.settimeout(0.5)
+                        try:
+                            while True:
+                                payload, _ = sock.recvfrom(1201)
+                                received[side].add(payload)
+                        except TimeoutError:
+                            pass
+                    return (nat_a.snapshot()["inbound_allowed"] + nat_b.snapshot()["inbound_allowed"],
+                            nat_a.snapshot()["inbound_filtered"] + nat_b.snapshot()["inbound_filtered"],
+                            received)
+            finally:
+                self.release_since(socket_start)
+
+        baseline_allowed, baseline_filtered, baseline_received = run_pair(
+            predict_next=False, seed_offset=0)
+        predicted_allowed, predicted_filtered, predicted_received = run_pair(
+            predict_next=True, seed_offset=1)
+        self.assertEqual(baseline_allowed, 0, "observer-facing ports unexpectedly passed APDM/APDF")
+        self.assertGreater(baseline_filtered, 0, "baseline did not record strict filtering")
+        self.assertEqual(baseline_received, {"a": set(), "b": set()})
+        self.assertGreater(predicted_allowed, 0, "the single predicted mapping pair was not delivered")
+        self.assertEqual(predicted_filtered, 0, "predicted mapping packets were unexpectedly filtered")
+        self.assertIn(b"retry-b", predicted_received["a"])
+        self.assertIn(b"retry-a", predicted_received["b"])
+
     def hairpin_vector(self, enabled: bool) -> bool:
         socket_start = len(self.sockets)
         config = NATConfig(mapping="endpoint-independent", filtering="endpoint-independent",

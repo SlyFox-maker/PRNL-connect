@@ -8,8 +8,14 @@ This file tracks reproducible network problems and the evidence needed to distin
 - [RFC 8489 — Session Traversal Utilities for NAT (STUN)](https://www.rfc-editor.org/rfc/rfc8489): STUN transaction framing and integrity mechanisms. Basic STUN mapping observations alone do not classify NAT behavior or prove reachability.
 - [RFC 4787 — NAT Behavioral Requirements for Unicast UDP](https://www.rfc-editor.org/rfc/rfc4787): mapping, filtering, port-assignment, and lifetime behavior are distinct properties.
 - [RFC 7857 — Updates to NAT Behavioral Requirements](https://www.rfc-editor.org/rfc/rfc7857): updates selected requirements, including port randomization and preservation guidance; port preservation remains distinct from endpoint-independent mapping.
+- [RFC 5128 §3.5 — UDP hole punching with port prediction](https://datatracker.ietf.org/doc/html/rfc5128#section-3.5): prediction is conditional on predictable allocation and can be displaced by intervening mappings.
+- [RFC 5780 — NAT Behavior Discovery Using STUN](https://www.rfc-editor.org/rfc/rfc5780): controlled observations characterize current behavior; they do not prove future mappings or reachability.
+- [RFC 6056 — Recommendations for Transport-Protocol Port Randomization](https://datatracker.ietf.org/doc/html/rfc6056): port randomization is an intentional security property, not an allocator defect.
 - Bryan Ford, Pyda Srisuresh, Dan Kegel, [“Peer-to-Peer Communication Across Network Address Translators”](https://www.usenix.org/conference/2005-usenix-annual-technical-conference/peer-peer-communication-across-network-address), USENIX ATC 2005: hole-punching behavior and limits across NATs.
 - [Pion ICE](https://github.com/pion/ice): the project already has Pion ICE v4.0.10 in its resolved dependency graph. NAT.6 work must inspect and use that exact pinned version unless a separately approved dependency change is made; current upstream documentation or releases are not proof of the pinned API's behavior.
+- Huang et al., [Predictable Poisson Method for P2P NAT Traversal](https://doi.org/10.2991/iccia-19.2019.49), 2019: simulation-specific EVM/PSM results; do not generalize beyond its allocation/traffic assumptions.
+- Keller et al., [Edge-Case Integration into Established NAT Traversal Techniques](https://downloads.hci.informatik.uni-wuerzburg.de/2022-icce-keller.pdf), 2022: controlled operator observations with allocator behavior varying by provider; reported costs and outcomes are scenario-specific.
+- [Saorsa port-prediction source](https://docs.rs/saorsa-transport/latest/src/saorsa_transport/connection/port_prediction.rs.html): a current implementation lead, not a PRNL dependency or end-to-end validation.
 
 ## Required evidence record
 
@@ -157,6 +163,15 @@ Do not convert one NAT outcome into a global NAT classification. Do not call set
 - **Interpretation:** The timing is consistent with candidates referring to expired mapping state, but does not prove which check failed or that production NATs expire this quickly. Invite v5 has no live candidate revision exchange; no adaptive keepalive benefit was measured. Do not treat this as a confirmed production regression.
 - **Related evidence:** [`reports/nat-6-4-adaptive-mapping.md`](reports/nat-6-4-adaptive-mapping.md#final-targeted-validation).
 
+### NAT-PROB-015 — A single N+1 candidate matched only a seeded sequential APDM test mapping
+
+- **Status:** `PARTIALLY REPRODUCED` at packet level in the transparent test-only UDP emulator; Core/authenticated traversal was not run.
+- **Observed problem and scope:** An observer-facing mapping `p` was filtered under APDM/APDF when the peer-destination mapping was distinct. In the seeded sequential allocator fixture, exactly one `p+1` candidate matched the next peer-specific mapping, and a bounded retransmission delivered payload in both directions.
+- **Reproduction:** NAT.6.4.1 base checkpoint `6be7b39cab86b3caf346b936e3620804c748d8a0`; `PacketVectorTests.test_single_next_port_prediction_for_seeded_sequential_apdm_pair`, invoked through `python3 -B -m lab.cli calibrate`. Two fresh fixture states used NAT seeds `20/30` for the observer-facing control and `21/31` for the exact-next-port control. The configured mapping pool was 43000–43127. No public endpoint, port scan, static inbound map, Relay, or production process was used.
+- **Evidence:** The baseline candidate produced filtered packets and no endpoint payload. The predicted control's exact next candidate was present in the two peer-specific mappings and one bounded retransmission delivered each marker to the opposite local socket. Isolation, external-network-disabled, cleanup and all 15 packet vectors passed.
+- **Interpretation boundary:** This validates only an allocator behavior intentionally configured as seeded sequential. It does not show the algorithm can identify such behavior on a real NAT, that the next port remains free under unrelated traffic, that Invite v5 can signal the guess, or that ICE/PRNL authentication succeeds. It is not a success-rate estimate and does not characterize physical NATs.
+- **Related implementation/security invariant:** Do not label a predicted endpoint as STUN-observed or verified. Current Invite v5 ICE addresses must match the signed v4 candidate set; any future predictor requires explicit signed prediction provenance, bounded consented checks and expiry. No production code or policy changed. See [`reports/nat-6-4-1-predictive-probabilistic.md`](reports/nat-6-4-1-predictive-probabilistic.md).
+
 ### NAT-MODEL-001 — Stable EIM/APDF reference fixture
 
 - **Status:** `REPRODUCED` as a test-only transparent IPv4/UDP reference; not generalized to Linux conntrack NAT, physical routers, or WAN.
@@ -178,7 +193,7 @@ Do not convert one NAT outcome into a global NAT classification. Do not call set
 
 NAT.6.4 is closed as **IMPLEMENTED / PARTIALLY VALIDATED**. Its changes are confined to the laboratory and documentation; production connectivity policy, Go code, and dependencies did not change. The evidence above records the limits that remain material: independent-observer attempts timed out, observer-free attempts had no candidates and therefore did not exercise traversal, PCP Core Direct passed while its packet evidence/model remained incomplete, and short-lifetime peer-flow causality is inconclusive. WAN, physical Windows runtime, and applicability to real routers were **NOT RUN / unverified**. No production defect is established by these results.
 
-NAT.6.4.1 is a future research-only stage and has not started. Its starting bibliography and research questions are recorded in [`roadmap.md`](roadmap.md#connectivity-core--nat-stages); source metadata, assumptions, and results must be independently checked before they are treated as evidence. This roadmap entry is not itself a finding about the effectiveness or safety of predictive/probabilistic traversal.
+NAT.6.4.1 has a local research checkpoint, **RESEARCH COMPLETE / PARTIALLY VALIDATED**: one bounded N+1 packet PoC matched a deterministic sequential test mapping, but authenticated Core prediction, physical NAT behavior, and WAN were not validated. No production strategy was integrated. See [`reports/nat-6-4-1-predictive-probabilistic.md`](reports/nat-6-4-1-predictive-probabilistic.md). The finding is not evidence of a generalized predictor benefit.
 
 ## Frozen Grand Challenge accounting
 

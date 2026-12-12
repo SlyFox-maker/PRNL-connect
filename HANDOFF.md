@@ -1,15 +1,28 @@
 # PRNL Connect Handoff
 
-## Current work — NAT.6.4 closure and roadmap amendment
+## Completed local work — NAT.6.4.1 Predictive & Probabilistic NAT Traversal
 
-**Objective:** Close accepted NAT.6.4 as `IMPLEMENTED / PARTIALLY VALIDATED`, align ROADMAP, PROJECT_CONTEXT, this handoff, and NAT Problem Knowledge Base, record NAT.6.4.1 as future research only, refresh Graphify, then fast-forward merge and push the feature branch. Do not start NAT.6.4.1 or NAT.6.5.
+**Objective:** Evaluate bounded prediction/probabilistic methods for cold Invite v5 Direct across destination-dependent NATs; integrate production behavior only after controlled benefit and security review.
 
-**Branch/worktree:** `feature/nat-6-4-adaptive-mapping`, `/home/sly/PRNL Connect-nat64`. Accepted code/lab checkpoint: `daed4a3d66ea81c0e9a8c45949b72b6f087a7156`. Production Connectivity Core source baseline remains `87be51a4cff8d8012d87912fc21c854a6dbedf41`; no production Go code, connectivity policy, or dependency changed.
+**Disposition:** Research checkpoint complete, **RESEARCH COMPLETE / PARTIALLY VALIDATED**, no production integration. A fixed N+1 candidate delivered UDP payload only in a seeded-sequential APDM/APDF emulator fixture. No signed Invite v5 predicted candidate, authenticated Core Direct, physical NAT, or WAN result exists. Recommendation: retain the work as research-only; do not enable a predictor or expand attempt budgets.
 
-**Established result:** selected Invite v5 Direct controls passed on calibrated lab profiles; peer-IP observer placement supported ADM Direct, while independent observer attempts timed out. PCP Core Direct passed with lease-bound candidates, but packet evidence was inconclusive and the NAT model approximate. Observer-free runs had zero candidates and zero attempts, not a tested traversal failure. Short-lifetime peer-flow attribution is inconclusive. WAN, physical Windows runtime, and real-router applicability are NOT RUN/unverified. Full evidence is in [`docs/reports/nat-6-4-adaptive-mapping.md`](docs/reports/nat-6-4-adaptive-mapping.md); problem records are in [`docs/NAT_PROBLEM_KNOWLEDGE_BASE.md`](docs/NAT_PROBLEM_KNOWLEDGE_BASE.md).
+**Branch/worktree/base:** `feature/nat-6-4-1-predictive-probabilistic`, `/home/sly/PRNL Connect-nat641`, base `6be7b39cab86b3caf346b936e3620804c748d8a0`. Main worktree unchanged.
 
-**Required roadmap amendment:** Add NAT.6.4.1 — Predictive & Probabilistic NAT Traversal as research-only between NAT.6.4 and conditional NAT.6.5, expand LAB.5 and Grand Challenge coverage, define NAT.8.1 NAT Inspector, and retain the release sequence and optional post-release telemetry limits from the accepted task.
+**Changed files:** `lab/predictive_nat_models.py`, `lab/test_predictive_nat_models.py`, `lab/test_nat_emulator.py`, `lab/README.md`, `docs/reports/nat-6-4-1-predictive-probabilistic.md`, `docs/NAT_PROBLEM_KNOWLEDGE_BASE.md`, `docs/roadmap.md`, `PROJECT_CONTEXT.md`, this file.
 
-**Validation plan:** Documentation-only. Run `git diff --check`, Graphify check/build/freshness once after edits. Do not rerun Go tests, builds, WAN, or experiments; the accepted checkpoint already records 106 lab tests and existing production checks remain applicable to unchanged Go source.
+**Architecture finding:** `NATBehaviorProfile` has bounded, generation/freshness-scoped mapping observations but does not prove port-allocation order/preservation. Invite v5 signs ICE data and binds candidates to exact endpoints in its signed v4 candidate set; candidate gathering also enforces that allowlist. There is no honest predicted-candidate provenance or live v5 candidate-update exchange. Do not relabel a guess as an observed STUN candidate or weaken candidate binding. See the report and NAT-PROB-015.
 
-**Integration plan:** Root main worktree `/home/sly/PRNL Connect` was clean at `87be51a4cff8d8012d87912fc21c854a6dbedf41`; feature branch descends from main. Before integration, fetch and confirm `origin/main` has not moved. If still fast-forwardable, create one documentation/closure checkpoint on this branch, fast-forward main, push, and verify local/remote SHA and clean worktrees. Do not touch Freeze tags, Data Plane refs, other worktrees, releases, or unrelated artifacts.
+**Invariants:** Invite v5 only for new research; two target peers; no coordinator, Relay, TURN, public probing, WAN, or port spraying. Keep filtering/authentication/consent, candidate provenance, deadlines, budgets, cancellation and generations unchanged. Do not treat candidate match, UDP delivery, ICE nomination, and authenticated Direct as equivalent. Freeze/Data Plane refs unchanged.
+
+**Validation on this worktree:**
+
+- `python3 -B -m lab.cli calibrate` — PASS, 15 real-UDP packet vectors via isolated launcher; external network disabled, host namespace unchanged, production runtime false, cleanup PASS.
+- `python3 -B -m unittest lab.test_predictive_nat_models -v` — PASS, 6 tests.
+- `python3 -B -m lab.predictive_nat_models --trials 20000 --seed 641401` — PASS; deterministic-seed finite-domain and simplified Poisson sensitivity model output documented in the report. EVM/PSM variants are explicitly heuristics, not exact algorithm reproductions.
+- `git diff --check` — PASS before final documentation update; rerun before commit.
+- Go tests/Race/vet/cross-build — NOT RUN because production Go code and dependencies are unchanged.
+- Full Core prediction, WAN, and public probes — NOT RUN; signed candidate contract does not carry a guess, and no protocol change is justified by the synthetic packet PoC.
+
+**Resources/setup:** Lab preflight passed with external access disabled, no host namespace change, OOM counter 0; measured `MemAvailable` ~2.04 GB, swap free ~8.69 GB, `/var/tmp` ~14.2 GB. Work was sequential. No task-owned long-running process remains. No setup failures; elapsed duration was not measured.
+
+**Next action:** Verify final diff/worktree, then create one local checkpoint commit. No further experiment or production change is planned. Do not push, merge, run WAN, or start NAT.6.5.
