@@ -792,13 +792,19 @@ table inet prnl_lab_filter {
         self.observer_bindings.discard((bind_ip, port))
         return clean
 
-    def start_stable_eim_reference(self, endpoint: str, remote_ips: set[str],
-                                   directory: Path, *, seed: int) -> Path:
-        """Start the isolated IPv4 UDP EIM/APDF reference for one NAT endpoint."""
+    def start_transparent_udp_reference(self, endpoint: str, remote_ips: set[str],
+                                        directory: Path, *, seed: int,
+                                        mapping: str = "endpoint-independent",
+                                        filtering: str = "address-port-dependent") -> Path:
+        """Start the isolated IPv4 UDP mapping/filtering model for one NAT endpoint."""
         routers = self.nat_routers.get(endpoint, [])
         if endpoint not in {"peer-a", "peer-b"} or len(routers) != 1 or len(remote_ips) not in range(1, 9):
-            raise LabError("stable EIM reference requires one NAT layer and a bounded peer allowlist",
+            raise LabError("transparent UDP reference requires one NAT layer and a bounded peer allowlist",
                            "stable_eim_reference_unsupported")
+        if mapping not in {"endpoint-independent", "address-dependent", "address-port-dependent"} or \
+                filtering not in {"endpoint-independent", "address-dependent", "address-port-dependent"}:
+            raise LabError("transparent UDP reference mapping/filtering profile is invalid",
+                           "transparent_udp_profile_invalid")
         if (not directory.is_dir() or directory.is_symlink() or directory.stat().st_uid != os.geteuid()
                 or directory.stat().st_mode & 0o077):
             raise LabError("stable EIM reference output directory is not task-owned and private",
@@ -812,8 +818,8 @@ table inet prnl_lab_filter {
             if parsed.version != 4 or str(parsed) != address:
                 raise LabError("stable EIM reference supports only canonical IPv4 addresses",
                                "stable_eim_reference_path_invalid")
-        worker_name = f"stable-eim-reference:{endpoint}"
-        status_path = directory / f"stable-eim-{endpoint}.json"
+        worker_name = f"transparent-udp-reference:{endpoint}"
+        status_path = directory / f"transparent-udp-{endpoint}.json"
         if worker_name in self.workers or status_path.exists() or status_path.is_symlink():
             raise LabError("stable EIM reference worker or status path already exists",
                            "stable_eim_reference_worker_conflict")
@@ -822,7 +828,8 @@ table inet prnl_lab_filter {
         command = ["nsenter", f"--net=/proc/{self.holders[router].pid}/ns/net", "--",
                    sys.executable, "-B", str(script), "--internal-ip", self.endpoint_ips[endpoint],
                    "--external-ip", self.endpoint_public_ips[endpoint], "--status-file", str(status_path),
-                   "--tun-name", "prnl-eim", "--seed", str(seed)]
+                   "--tun-name", "prnl-nat", "--seed", str(seed),
+                   "--mapping", mapping, "--filtering", filtering]
         for address in sorted(remote_ips):
             command.extend(("--remote-ip", address))
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -887,8 +894,17 @@ table inet prnl_lab_filter {
             self.workers.pop(worker_name, None)
             raise
 
-    def stable_eim_reference_status(self, endpoint: str, status_path: Path) -> dict[str, Any]:
-        process = self.workers.get(f"stable-eim-reference:{endpoint}")
+    def start_stable_eim_reference(self, endpoint: str, remote_ips: set[str],
+                                   directory: Path, *, seed: int) -> Path:
+        """Compatibility wrapper for the calibrated NAT.6.3 EIM/APDF control."""
+        return self.start_transparent_udp_reference(
+            endpoint, remote_ips, directory, seed=seed,
+            mapping="endpoint-independent", filtering="address-port-dependent")
+
+    def transparent_udp_reference_status(self, endpoint: str, status_path: Path, *,
+                                         mapping: str | None = None,
+                                         filtering: str | None = None) -> dict[str, Any]:
+        process = self.workers.get(f"transparent-udp-reference:{endpoint}")
         if process is None:
             return {"status": "UNAVAILABLE", "reason_code": "worker_not_alive"}
         if process.poll() is not None:
@@ -923,31 +939,40 @@ table inet prnl_lab_filter {
         try:
             if (status_path.is_symlink() or not status_path.is_file()
                     or status_path.stat().st_uid != os.geteuid()
-                    or status_path.stat().st_mode & 0o077 or status_path.stat().st_size > 4096):
+                    or status_path.stat().st_mode & 0o077 or status_path.stat().st_size > 65536):
                 return {"status": "UNAVAILABLE", "reason_code": "status_file_invalid"}
             value = json.loads(status_path.read_text(encoding="ascii"))
             if (not isinstance(value, dict) or value.get("status") != "RUNNING"
-                    or value.get("mapping") != "endpoint-independent"
-                    or value.get("filtering") != "address-port-dependent"):
+                    or (mapping is not None and value.get("mapping") != mapping)
+                    or (filtering is not None and value.get("filtering") != filtering)):
                 return {"status": "INCONCLUSIVE", "reason_code": "worker_status_unverified"}
             return value
         except (OSError, UnicodeError, json.JSONDecodeError):
             return {"status": "UNAVAILABLE", "reason_code": "status_read_failed"}
 
+    def stable_eim_reference_status(self, endpoint: str, status_path: Path) -> dict[str, Any]:
+        """Compatibility wrapper for historical EIM/APDF evidence consumers."""
+        return self.transparent_udp_reference_status(
+            endpoint, status_path, mapping="endpoint-independent",
+            filtering="address-port-dependent")
+
     def probe_endpoint_mapping(self, source_endpoint: str, target_endpoint: str, *, seed: int,
-                               source_port: int = 3478,
-                               reference_status_path: Path | None = None) -> dict[str, Any]:
+                               source_port: int = 3478, target_port: int = 3478,
+                               reference_status_path: Path | None = None,
+                               mapping: str = "endpoint-independent",
+                               filtering: str = "address-port-dependent") -> dict[str, Any]:
         source_ip = self.endpoint_ips[source_endpoint]
         target_public_ip = self.endpoint_public_ips[target_endpoint]
         expected_mapped_ip = self.endpoint_public_ips[source_endpoint]
         temporary_observer = None
-        if (target_public_ip, 3478) not in self.observer_bindings:
-            temporary_observer = self._start_local_stun_observer(target_endpoint, target_public_ip, 3478)
+        if (target_public_ip, target_port) not in self.observer_bindings:
+            temporary_observer = self._start_local_stun_observer(target_endpoint, target_public_ip, target_port)
         script = Path(__file__).with_name("local_stun_probe.py")
         command = ["nsenter", f"--net=/proc/{self.holders[source_endpoint].pid}/ns/net", "--",
                    sys.executable, "-B", str(script), "--source-ip", source_ip,
                    "--target-ip", target_public_ip, "--expected-mapped-ip", expected_mapped_ip,
-                   "--source-port", str(source_port), "--seed", str(seed)]
+                   "--source-port", str(source_port), "--target-port", str(target_port),
+                   "--seed", str(seed)]
         if reference_status_path is not None:
             command.append("--include-mapped-port")
         try:
@@ -971,17 +996,19 @@ table inet prnl_lab_filter {
             deadline = time.monotonic() + 1.0
             reference_port = None
             while time.monotonic() < deadline:
-                status = self.stable_eim_reference_status(source_endpoint, reference_status_path)
+                status = self.transparent_udp_reference_status(
+                    source_endpoint, reference_status_path, mapping=mapping, filtering=filtering)
                 if status.get("status") != "RUNNING":
-                    reason_code = status.get("reason_code", "stable_eim_worker_unavailable")
+                    reason_code = status.get("reason_code", "transparent_udp_worker_unavailable")
                     if not isinstance(reason_code, str) or not re.fullmatch(r"[a-z0-9_]{1,64}", reason_code):
-                        reason_code = "stable_eim_worker_unavailable"
-                    raise LabError("EIM reference worker stopped during the isolated UDP probe",
+                        reason_code = "transparent_udp_worker_unavailable"
+                    raise LabError("transparent UDP reference worker stopped during the isolated UDP probe",
                                    reason_code)
-                for mapping in status.get("mappings", []):
-                    if mapping.get("local_port") == source_port:
-                        reference_port = mapping.get("mapped_port")
-                        break
+                reference_ports = [item.get("mapped_port") for item in status.get("mappings", [])
+                                   if isinstance(item, dict) and item.get("local_port") == source_port
+                                   and target_port in item.get("contacted_remote_ports", [])]
+                if isinstance(observed_port, int) and observed_port in reference_ports:
+                    reference_port = observed_port
                 if reference_port is not None:
                     break
                 time.sleep(0.02)
@@ -995,12 +1022,13 @@ table inet prnl_lab_filter {
                 "mapped_endpoint_matches_expected_lab_endpoint": (
                     response.get("mapped_address_matches_expected_lab_endpoint") is True),
                 "mapped_port_matches_reference": port_matches,
+                "mapped_port": observed_port if isinstance(observed_port, int) else None,
                 "duration_ms": response.get("duration_ms"),
                 "external_network_access": False,
             }
         finally:
             if temporary_observer is not None:
-                if not self._stop_local_stun_observer(temporary_observer, target_public_ip, 3478):
+                if not self._stop_local_stun_observer(temporary_observer, target_public_ip, target_port):
                     raise LabError("temporary local STUN observer did not stop cleanly", "observer_cleanup_failed")
 
     def build_topology(self, topology_name: str) -> dict[str, Any]:

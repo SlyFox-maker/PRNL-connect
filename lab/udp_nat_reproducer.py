@@ -678,3 +678,149 @@ def run_stable_eim_reference(seed: int = 20261223) -> dict[str, Any]:
                 "resource_snapshot": resource_summary()}
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def run_transparent_udp_mapping_calibration(seed: int = 20261223) -> dict[str, Any]:
+    """Validate mapping reuse on the real transparent TUN path with ordinary STUN UDP."""
+    resources = resource_summary()
+    allowed, reason = resource_budget_allowed(resources)
+    if not allowed:
+        return {"status": "NOT_RUN", "reason_code": "resource_guard", "reason": reason,
+                "resources": resources, "external_network_access": False,
+                "host_network_namespace_modified": False}
+    root = Path(tempfile.mkdtemp(prefix="prnl-transparent-udp-calibration-", dir="/var/tmp"))
+    os.chmod(root, 0o700)
+    models = ("endpoint-independent", "address-dependent", "address-port-dependent")
+    cases: list[dict[str, Any]] = []
+    failure: dict[str, Any] | None = None
+    try:
+        for index, model in enumerate(models):
+            allowed, reason = resource_budget_allowed(resource_summary())
+            if not allowed:
+                failure = {"status": "NOT_RUN", "reason_code": "resource_guard", "reason": reason}
+                break
+            network: NamespaceLab | None = None
+            capture_started = False
+            status = "FAIL"
+            case_dir = root / f"model-{index}"
+            case_dir.mkdir(mode=0o700)
+            try:
+                network = NamespaceLab(seed=seed + index)
+                network.build_topology("nat-nat")
+                network.add_public_device("coordinator", "8.8.8.10/24")
+                network._start_local_stun_observer("coordinator", "8.8.8.10", 3478)
+                network._start_local_stun_observer("coordinator", "8.8.8.10", 3479)
+                endpoint = "peer-a"
+                status_path = network.start_transparent_udp_reference(
+                    endpoint, {network.endpoint_public_ips["peer-b"], "8.8.8.10"}, case_dir,
+                    seed=seed + index + 1, mapping=model,
+                    filtering="address-port-dependent")
+                network.start_packet_captures(root)
+                capture_started = True
+
+                # Reuse the same internal UDP tuple while probing different IPs
+                # and then a different port on the same IP.
+                probes = (("peer-b", 3478), ("coordinator", 3478), ("coordinator", 3479))
+                observations: list[dict[str, Any]] = []
+                mapped_ports: list[int] = []
+                for probe_index, (target, target_port) in enumerate(probes):
+                    observed = network.probe_endpoint_mapping(
+                        endpoint, target, seed=seed + index * 10 + probe_index + 1,
+                        source_port=PORTS["a"], target_port=target_port,
+                        reference_status_path=status_path, mapping=model,
+                        filtering="address-port-dependent")
+                    mapped_port = observed.get("mapped_port")
+                    if isinstance(mapped_port, int):
+                        mapped_ports.append(mapped_port)
+                    observations.append({
+                        "observer_exchange": observed.get("status", "INCONCLUSIVE"),
+                        "source_tuple_matches_tun_mapping": (
+                            observed.get("mapped_port_matches_reference") is True),
+                    })
+
+                worker = network.transparent_udp_reference_status(
+                    endpoint, status_path, mapping=model,
+                    filtering="address-port-dependent")
+                entries = [item for item in worker.get("mappings", [])
+                           if isinstance(item, dict) and item.get("local_port") == PORTS["a"]]
+                mapped_count = len({item.get("mapped_port") for item in entries
+                                    if isinstance(item.get("mapped_port"), int)})
+                expected_count = {"endpoint-independent": 1,
+                                  "address-dependent": 2,
+                                  "address-port-dependent": 3}[model]
+                relation_ok = (
+                    len(mapped_ports) == 3
+                    and (mapped_ports[0] == mapped_ports[1] == mapped_ports[2]
+                         if model == "endpoint-independent" else
+                         mapped_ports[0] != mapped_ports[1] and mapped_ports[1] == mapped_ports[2]
+                         if model == "address-dependent" else
+                         len(set(mapped_ports)) == 3)
+                )
+                model_ok = (worker.get("status") == "RUNNING"
+                            and len(observations) == 3
+                            and all(row["observer_exchange"] == "PASS"
+                                    and row["source_tuple_matches_tun_mapping"] for row in observations)
+                            and mapped_count == expected_count and relation_ok)
+                packet_capture = network.stop_packet_captures()
+                capture_started = False
+                captures = packet_capture.get("captures", [])
+                observed_packet_count = sum(int(item.get("packets", 0) or 0) for item in captures)
+                wan_packet_count = sum(int(item.get("udp_packets", 0) or 0) for item in captures
+                                       if item.get("side") == "A" and item.get("interface") == "wan0")
+                capture_evidence = (packet_capture.get("capture_count", 0) >= 2
+                                    and wan_packet_count >= 3)
+                status = "PASS" if model_ok and capture_evidence else "INCONCLUSIVE"
+                cases.append({
+                    "mapping_model": model,
+                    "filtering_model": "address-port-dependent",
+                    "status": status,
+                    "fresh_nat_state": True,
+                    "independent_udp_observations": observations,
+                    "mapped_tuple_count_matches_model": mapped_count == expected_count,
+                    "destination_relation_matches_model": relation_ok,
+                    "packet_capture_status": packet_capture.get("status", "INCONCLUSIVE"),
+                    "initiating_nat_wan_udp_capture_verified": capture_evidence,
+                    "initiating_nat_wan_udp_packet_count": wan_packet_count,
+                    "captured_packet_count": observed_packet_count,
+                    "static_inbound_mapping": False,
+                    "forced_single_port_snat": False,
+                    "raw_addresses_or_mapped_ports_retained": False,
+                    "external_network_access": False,
+                })
+            except (LabError, OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError) as exc:
+                failure = {"status": "INCONCLUSIVE",
+                           "reason_code": getattr(exc, "code", type(exc).__name__.casefold())}
+                break
+            finally:
+                if network is not None:
+                    if capture_started:
+                        try:
+                            network.stop_packet_captures()
+                        except (LabError, OSError):
+                            pass
+                    try:
+                        cleaned = network.cleanup()
+                    except BaseException:
+                        cleaned = False
+                    links_cleaned = _delete_outer_lab_links(network)
+                else:
+                    cleaned = links_cleaned = True
+                for pcap in root.glob("*.pcap"):
+                    pcap.unlink(missing_ok=True)
+                if cases and cases[-1].get("mapping_model") == model:
+                    cases[-1]["namespace_cleanup"] = "PASS" if cleaned else "FAIL"
+                    cases[-1]["outer_link_cleanup"] = "PASS" if links_cleaned else "FAIL"
+                shutil.rmtree(case_dir, ignore_errors=True)
+
+        complete = (len(cases) == len(models) and failure is None
+                    and all(row.get("status") == "PASS"
+                            and row.get("namespace_cleanup") == "PASS"
+                            and row.get("outer_link_cleanup") == "PASS" for row in cases))
+        return {"status": "PASS" if complete else failure.get("status", "FAIL") if failure else "FAIL",
+                "scope": "TRANSPARENT_TUN_MAPPING_ONLY_ORDINARY_UDP",
+                "model_results": cases, "failure": failure,
+                "filtering_vectors": "See packet-verified transparent mapping/filtering unit vectors",
+                "external_network_access": False, "host_network_namespace_modified": False,
+                "resource_snapshot": resource_summary()}
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

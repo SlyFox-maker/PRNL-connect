@@ -558,6 +558,111 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
             "candidate_transports": counts["transport"], "candidate_families": counts["family"]}
 
 
+def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
+    """Return bounded, non-authoritative UDP port metadata for isolated packet correlation only."""
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+        raise HarnessError("candidate evidence input is unavailable or oversized", "candidate_evidence_input_invalid")
+    token = path.read_bytes().rstrip(b"\n").decode("ascii")
+    document = _decode_session_uri_payload(token)
+    ice_candidates: list[Any] = []
+    if document.get("type") in {"invite-v5", "accept-v5"}:
+        outer = document
+        wrapped_key = "core_invite_uri" if outer.get("type") == "invite-v5" else "core_accept_uri"
+        wrapped = outer.get(wrapped_key)
+        if not isinstance(wrapped, str):
+            raise HarnessError("v5 message omitted its signed core envelope", "invite_payload_invalid")
+        document = _decode_session_uri_payload(wrapped)
+        ice = outer.get("ice", {})
+        values = ice.get("candidates", []) if isinstance(ice, dict) else []
+        ice_candidates = values[:16] if isinstance(values, list) else []
+
+    evidence: list[dict[str, Any]] = []
+    state = field(document, "state", {})
+    candidates = field(state, "candidates", []) or []
+    if not isinstance(candidates, list):
+        candidates = []
+    for candidate in candidates[:32]:
+        if not isinstance(candidate, dict):
+            continue
+        if str(field(candidate, "transport", "")).casefold() != "quic-v1":
+            continue
+        address = str(field(candidate, "multiaddr", ""))
+        match = re.search(r"/udp/([0-9]{1,5})(?:/|$)", address)
+        if not match:
+            continue
+        port = int(match.group(1))
+        if not 1 <= port <= 65535:
+            continue
+        source = str(field(candidate, "source", "other")).casefold()
+        if source not in {"stun", "identify", "peer-assisted", "distributed-stun",
+                          "authenticated-history", "listener", "autonat", "port-mapping"}:
+            source = "other"
+        evidence.append({"kind": "core", "source": source, "port": port})
+
+    for value in ice_candidates:
+        if not isinstance(value, str):
+            continue
+        parts = value.split()
+        if (len(parts) < 8 or not parts[0].startswith("candidate:")
+                or parts[2].casefold() != "udp" or parts[6].casefold() != "typ"):
+            continue
+        try:
+            port = int(parts[5])
+        except ValueError:
+            continue
+        if not 1 <= port <= 65535:
+            continue
+        candidate_type = parts[7].casefold()
+        if candidate_type not in {"host", "srflx", "prflx", "relay"}:
+            candidate_type = "other"
+        evidence.append({"kind": "ice", "source": f"ice-{candidate_type}", "port": port})
+
+    unique: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, int]] = set()
+    for item in evidence:
+        key = (item["kind"], item["source"], item["port"])
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+        if len(unique) >= 32:
+            break
+    return unique
+
+
+def write_candidate_correlation_sidecar(run_root: Path, direction: str,
+                                        invite_path: Path, accept_path: Path) -> None:
+    configured = os.environ.get("PRNL_LAB_CANDIDATE_EVIDENCE_PATH", "")
+    if not configured:
+        return
+    root = run_root.resolve(strict=True)
+    target = Path(configured)
+    expected = root / "candidate-evidence.json"
+    if (target != expected or root.is_symlink() or not root.is_dir()
+            or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077
+            or target.exists() or target.is_symlink()):
+        raise HarnessError("candidate correlation sidecar path failed ownership checks",
+                           "candidate_evidence_path_invalid")
+    invite_side, accept_side = ("a", "b") if direction == "a-to-b" else ("b", "a")
+    value = {"schema": "prnl-lab-candidate-ports-v1",
+             "candidates": {invite_side: token_candidate_port_evidence(invite_path),
+                            accept_side: token_candidate_port_evidence(accept_path)}}
+    encoded = json.dumps(value, separators=(",", ":")).encode("ascii")
+    if len(encoded) > 4096:
+        raise HarnessError("candidate correlation sidecar exceeded its size bound",
+                           "candidate_evidence_oversized")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(target, flags, 0o600)
+    try:
+        remaining = memoryview(encoded)
+        while remaining:
+            remaining = remaining[os.write(descriptor, remaining):]
+    finally:
+        os.close(descriptor)
+
+
 def has_control_capability(snapshot: dict[str, Any], remote: str, capability: str) -> bool:
     for item in field(snapshot, "PeerRecords", []) or []:
         if field(item, "peer_id", "") != remote:
@@ -1251,6 +1356,17 @@ def bootstrap_tcp_address(snapshot: dict[str, Any], expected_peer: str) -> str:
             return address
     raise HarnessError("coordinator has no isolated TCP listener for the bootstrap hint",
                        "coordinator_listener_missing")
+
+
+def bootstrap_coordinator_address(snapshot: dict[str, Any], expected_peer: str,
+                                  transport: str) -> str:
+    """Select only an existing coordinator listener allowed by this lab run."""
+    if transport == "quic":
+        return bootstrap_quic_address(snapshot, expected_peer)
+    if transport == "tcp":
+        return bootstrap_tcp_address(snapshot, expected_peer)
+    raise HarnessError("coordinator entry transport is outside the lab allowlist",
+                       "coordinator_entry_transport_invalid")
 
 
 def bootstrap_wss_address(snapshot: dict[str, Any], expected_peer: str) -> str:
@@ -2083,6 +2199,7 @@ def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: b
 
 def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
                 core_start_order: str = "a-first", coordinator_peer: str = "",
+                coordinator_profile: str = "", coordinator_remove_before_recovery: bool = False,
                 bootstrap_address: str = "", coordinator_direct_control: bool = False,
                 wss_relay: bool = False, protocol: str = "v4",
                 fixed_quic_listener_ports: bool = False) -> dict[str, Any]:
@@ -2101,6 +2218,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                            "coordinator_fixture_invalid")
     if coordinator_direct_control and not relay_fixture:
         raise HarnessError("direct coordinator control requires the three-Core coordinator fixture",
+                           "coordinator_fixture_invalid")
+    if coordinator_remove_before_recovery and (
+            not coordinator_direct_control or not coordinator_profile or wss_relay):
+        raise HarnessError("coordinator removal and warm Recovery require the non-Relay direct-control fixture",
                            "coordinator_fixture_invalid")
     relay_reservations_required = _v4_relay_reservations_required(
         relay_fixture, coordinator_direct_control)
@@ -2221,6 +2342,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             raise HarnessError(f"{stage} Accept did not preserve the confirmed identity and Invite session",
                                f"{stage}_accept_binding_invalid")
         accept_uri = accept_path.read_text(encoding="ascii").rstrip("\n")
+        write_candidate_correlation_sidecar(h.config_root.parent, direction,
+                                            invite_path, accept_path)
         h.emit(f"{scenario}.{stage}.accept", "PASS", started, accept_bytes=accept_meta["bytes"],
                accept_sha256=accept_meta["sha256"], explicit_identity_confirmation=True,
                candidate_count=accept_candidates["candidate_count"],
@@ -2276,6 +2399,70 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             raise
         if relay_fixture:
             sa, sb = wait_hole_punch_result(h, a, b)
+        coordinator_removed = False
+        warm_recovery_ms: int | None = None
+        if coordinator_remove_before_recovery:
+            if not h.stop_core(coordinator_profile):
+                raise HarnessError("coordinator Core did not stop cleanly after target authentication",
+                                   "coordinator_stop_failed")
+            h.coordinator_stopped = True
+            removal_deadline = time.monotonic() + 10.0
+            while time.monotonic() < removal_deadline:
+                sa = field(h.cli(a, ["status"], timeout=4), "data", {})
+                sb = field(h.cli(b, ["status"], timeout=4), "data", {})
+                target_direct = all(
+                    is_connected(snapshot, bid if profile == a else aid)
+                    and any(path["connection_type"].casefold() == "direct"
+                            for path in active_paths(snapshot, bid if profile == a else aid))
+                    for profile, snapshot in ((a, sa), (b, sb)))
+                coordinator_absent = not is_connected(sa, coordinator_peer) and not is_connected(sb, coordinator_peer)
+                if target_direct and coordinator_absent:
+                    coordinator_removed = True
+                    break
+                time.sleep(0.1)
+            if not coordinator_removed:
+                raise HarnessError("authenticated target Direct did not remain after coordinator shutdown",
+                                   "coordinator_removal_direct_not_preserved")
+            h.emit(f"{scenario}.{stage}.coordinator-removed", "PASS", started,
+                   coordinator_process_stopped=True, coordinator_disconnected_both_peers=True,
+                   authenticated_target_direct_preserved_both_peers=True,
+                   target_user_payload_not_sent_before_removal=True)
+            recovery_started = time.monotonic()
+            disconnect_result = h.cli(initiator, ["disconnect", responder_id], timeout=10)
+            disconnect_data = field(disconnect_result, "data", {}) or {}
+            if field(disconnect_data, "connected", True) is not False:
+                raise HarnessError("controlled target disconnect did not close the initiator path",
+                                   "warm_recovery_disconnect_not_observed")
+            recovery_deadline = recovery_started + 15.0
+            connected_again = False
+            paths_again: list[dict[str, str]] = []
+            while time.monotonic() < recovery_deadline:
+                sa = field(h.cli(a, ["status"], timeout=4), "data", {})
+                sb = field(h.cli(b, ["status"], timeout=4), "data", {})
+                process_a, process_b = h.processes.get(a), h.processes.get(b)
+                if (process_a is None or process_a.poll() is not None
+                        or process_b is None or process_b.poll() is not None):
+                    raise HarnessError("participant Core exited during warm reconnect without coordinator",
+                                       "warm_recovery_core_exit")
+                connected_again = is_connected(sa, bid) and is_connected(sb, aid)
+                paths_again = active_paths(sa, bid) + active_paths(sb, aid)
+                if connected_again and paths_again and all(
+                        path["connection_type"].casefold() == "direct" for path in paths_again):
+                    break
+                time.sleep(0.1)
+            if not connected_again or not paths_again or any(
+                    path["connection_type"].casefold() != "direct" for path in paths_again):
+                raise HarnessError("warm Recovery did not restore authenticated Direct without coordinator",
+                                   "warm_recovery_without_coordinator_timeout")
+            warm_recovery_ms = max(0, round((time.monotonic() - recovery_started) * 1000))
+            coordinator_absent = not is_connected(sa, coordinator_peer) and not is_connected(sb, coordinator_peer)
+            if not coordinator_absent:
+                raise HarnessError("participant reconnected to the coordinator during coordinator-free Recovery",
+                                   "coordinator_reconnected_during_warm_recovery")
+            h.emit(f"{scenario}.{stage}.warm-reconnect-without-coordinator", "PASS", started,
+                   controlled_disconnect_requested=True, disconnected_cli_reported_closed=True,
+                   authenticated_direct_restored_both_peers=True, coordinator_absent_both_peers=True,
+                   nat_state_preserved=True, elapsed_ms=warm_recovery_ms)
         paths_a, paths_b = active_paths(sa, bid), active_paths(sb, aid)
         path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"),
                       paths_a[0] if paths_a else active_path(sa, bid))
@@ -2368,6 +2555,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                relay="available-on-local-coordinator" if relay_fixture else "disabled",
                coordinator="opted-in-entry-present" if relay_fixture else "none",
                coordinator_grant_flow=coordinator_grant_flow,
+               coordinator_removed_after_direct=coordinator_removed,
+               warm_reconnect_without_coordinator_ms=warm_recovery_ms,
                wss_relay_underlay=wss_relay,
                coordinator_paths_a=coordinator_paths_by_profile.get(a, []),
                coordinator_paths_b=coordinator_paths_by_profile.get(b, []),
@@ -2389,6 +2578,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 "relay_target_path_preserved": relay_target_path_preserved,
                 "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
                 "coordinator_grant_flow": coordinator_grant_flow,
+                "coordinator_removed_after_direct": coordinator_removed,
+                "warm_reconnect_without_coordinator_ms": warm_recovery_ms,
                 "wss_relay_underlay": wss_relay,
                 "relay_preserved_after_connect": relay_preserved if relay_fixture else None}
     finally:
@@ -2404,6 +2595,10 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     protocol = getattr(args, "invite_protocol", "v4")
     if protocol not in {"v4", "v5"}:
         raise HarnessError("local interactive suite is outside the allowlist", "invalid_invite_protocol")
+    if getattr(args, "coordinator_remove_before_recovery", False) and (
+            not args.three_core_relay or not args.coordinator_direct_control or args.wss_relay):
+        raise HarnessError("coordinator-free warm Recovery requires the non-Relay direct-control fixture",
+                           "coordinator_fixture_invalid")
     stage = protocol
     owned_root = not args.work_dir
     run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp(f"prnl-{stage}-")
@@ -2465,18 +2660,28 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             verify_startup_config(coordinator_snapshot, external_mode, relay_mode="enabled",
                                   hole_punch_enabled=False,
                                   required_transports=("wss",) if wss_relay else ("tcp", "quic"))
+            coordinator_entry_transport = getattr(args, "coordinator_entry_transport", "tcp")
+            if coordinator_entry_transport not in {"tcp", "quic"}:
+                raise HarnessError("coordinator entry transport is outside the lab allowlist",
+                                   "coordinator_entry_transport_invalid")
             bootstrap_address = (bootstrap_wss_address(coordinator_snapshot, coordinator_peer)
-                                 if wss_relay else bootstrap_tcp_address(coordinator_snapshot, coordinator_peer))
+                                 if wss_relay else
+                                 bootstrap_coordinator_address(coordinator_snapshot, coordinator_peer,
+                                                              coordinator_entry_transport))
             h.emit(f"coordinator.{stage}.readiness", "PASS", started, explicit_coordination_opt_in=True,
                    relay_service_enabled=True, bootstrap_role_declared=True, isolated_public_ix=True,
                    listener_transport="WSS_ONLY" if wss_relay else "TCP_AND_QUIC",
-                   participant_entry_transport="WSS" if wss_relay else "TCP",
+                   participant_entry_transport=("WSS" if wss_relay
+                                                 else coordinator_entry_transport.upper()),
                    peer_id_and_address_redacted=True)
         for direction in directions:
             try:
                 outcomes.append(run_v4_pair(h, stage, direction, args.connect_timeout,
                                             core_start_order=args.core_start_order,
                                             coordinator_peer=coordinator_peer,
+                                            coordinator_profile=coordinator,
+                                            coordinator_remove_before_recovery=getattr(
+                                                args, "coordinator_remove_before_recovery", False),
                                             bootstrap_address=bootstrap_address,
                                             coordinator_direct_control=args.coordinator_direct_control,
                                             wss_relay=wss_relay, protocol=protocol,
@@ -2500,7 +2705,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                 "line": frame.lineno} for frame in frames],
                error=safe_error("harness_internal_error", str(exc)))
     finally:
-        if coordinator_started:
+        if coordinator_started and not getattr(h, "coordinator_stopped", False):
             clean = h.stop_core(coordinator)
             h.emit(f"coordinator.{stage}.cleanup", "PASS" if clean else "FAIL", started,
                    temporary_profile_only=True, core_stopped=clean)
@@ -4765,10 +4970,14 @@ def main() -> int:
                           help="NAT.6.2 control: bind isolated participants to fixed UDP 41101/41102 without forwarding")
     local_v4.add_argument("--three-core-relay", action="store_true",
                           help="use an opted-in coordinator with Relay service in an isolated fixture")
+    local_v4.add_argument("--coordinator-entry-transport", choices=("tcp", "quic"), default="tcp",
+                          help="select the coordinator's existing direct listener for this isolated fixture")
     local_v4.add_argument("--wss-relay", action="store_true",
                           help="use only task-owned WSS on the coordinator in the isolated v4 fixture")
     local_v4.add_argument("--coordinator-direct-control", action="store_true",
                           help="require a Direct target path while a coordinator is present; participant Relay reservations are not required")
+    local_v4.add_argument("--coordinator-remove-before-recovery", action="store_true",
+                          help="after target authentication, stop the coordinator and verify warm Direct reconnect")
     local_v4.add_argument("--core-mode", choices=("local", "lab"), default="local")
     local_v4.add_argument("--core-launcher", help="argv-safe launcher used only for harness-owned Core processes")
     local_v4.add_argument("--run-id", help="caller-supplied sanitized result grouping identifier")

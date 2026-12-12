@@ -16,6 +16,7 @@ from unittest import mock
 
 from lab import cli as lab_cli
 from lab.cli import (_first_peer_binding_request_order, _fixed_mapping_egress_summary,
+                     _candidate_ports_from_records, _consume_candidate_correlation_sidecar,
                      _install_prebound_ice_listener_mappings,
                      _stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
                      _topology_probe_target, _prepare_dynamic_ice_listener_mappings,
@@ -40,11 +41,14 @@ from lab.models import (
 )
 from scripts.research_harness import (
     HarnessError,
+    bootstrap_coordinator_address,
     bootstrap_tcp_address,
     bootstrap_wss_address,
     validate_lab_operation,
     v4_coordinator_grant_observation,
     token_candidate_summary,
+    token_candidate_port_evidence,
+    write_candidate_correlation_sidecar,
     verify_startup_config,
 )
 
@@ -1282,6 +1286,22 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(command[command.index("--invite-protocol") + 1], "v5")
         self.assertNotIn("--invite-pinning", command)
 
+    def test_v4_harness_candidate_evidence_sidecar_is_task_workdir_scoped(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with tempfile.TemporaryDirectory() as directory:
+            work_dir = Path(directory) / "harness"
+            work_dir.mkdir(mode=0o700)
+            with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+                 mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+                lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                     "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
+                                     work_dir, direction="a-to-b", invite_protocol="v4")
+        environment = popen.call_args.kwargs["env"]
+        self.assertTrue(environment["PRNL_LAB_CANDIDATE_EVIDENCE_PATH"].endswith(
+            "/harness/candidate-evidence.json"))
+
     def test_v5_candidate_summary_is_redacted_and_unwraps_signed_v4_core(self):
         core = {"state": {"candidates": [{"source": "stun", "transport": "quic-v1", "family": "ipv4"}]},
                 "coordinators": [{"peer_id": "private-peer-id"}]}
@@ -1301,6 +1321,81 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertNotIn("203.0.113.8", encoded)
         self.assertNotIn("private-peer-id", encoded)
 
+    def test_candidate_port_sidecar_is_bounded_redacted_and_consumed(self):
+        def uri(kind, payload):
+            encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
+            return f"prnlconnect://session/{kind}/{encoded}"
+
+        core = {"type": "invite-v4", "state": {"candidates": [{
+            "source": "identify", "transport": "quic-v1",
+            "multiaddr": "/ip4/203.0.113.9/udp/42001/quic-v1/p2p/private-peer-id"}]}}
+        core_uri = uri("v4/invite", core)
+        outer_v5 = {"type": "invite-v5", "core_invite_uri": core_uri,
+                    "ice": {"candidates": ["candidate:1 1 udp 100 203.0.113.9 42002 typ srflx"]}}
+        v5_path_payload = uri("v5/invite", outer_v5).rsplit("/", 1)[-1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            invite = root / "invite.txt"
+            accept = root / "accept.txt"
+            invite.write_text(core_uri + "\n", encoding="ascii")
+            accept.write_text(uri("v5/invite", outer_v5) + "\n", encoding="ascii")
+            evidence = token_candidate_port_evidence(accept)
+            self.assertIn({"kind": "core", "source": "identify", "port": 42001}, evidence)
+            self.assertIn({"kind": "ice", "source": "ice-srflx", "port": 42002}, evidence)
+            sidecar = root / "candidate-evidence.json"
+            with mock.patch.dict(os.environ, {"PRNL_LAB_CANDIDATE_EVIDENCE_PATH": str(sidecar)}):
+                write_candidate_correlation_sidecar(root, "a-to-b", invite, accept)
+            self.assertEqual(sidecar.stat().st_mode & 0o777, 0o600)
+            raw = sidecar.read_text(encoding="ascii")
+            self.assertNotIn("203.0.113.9", raw)
+            self.assertNotIn("private-peer-id", raw)
+            self.assertNotIn(v5_path_payload, raw)
+            consumed = _consume_candidate_correlation_sidecar(root)
+            self.assertFalse(sidecar.exists())
+            self.assertEqual(consumed["a"], [{"kind": "core", "source": "identify", "port": 42001}])
+            self.assertEqual(consumed["b"], evidence)
+
+    def test_candidate_correlation_prefers_observed_stun_port_then_identify(self):
+        ports, sources = _candidate_ports_from_records(
+            [{"stage": "run.local_stun.a", "mapped_udp_port": 31001}],
+            {"a": [{"kind": "core", "source": "identify", "port": 32001}],
+             "b": [{"kind": "core", "source": "identify", "port": 32002}]})
+        self.assertEqual(ports, {"a": 31001, "b": 32002})
+        self.assertEqual(sources, {"a": "stun-observer", "b": "identify"})
+
+    def test_identify_candidate_correlation_uses_coordinator_mapping_separately(self):
+        class FakeNetwork:
+            endpoint_public_ips = {"peer-a": "8.8.8.1", "peer-b": "8.8.8.2", "coordinator": "8.8.8.10"}
+
+            def transparent_udp_reference_status(self, endpoint, _path, *, mapping, filtering):
+                coordinator_hash = hashlib.sha256(self.endpoint_public_ips["coordinator"].encode()).hexdigest()[:16]
+                peer_ip = self.endpoint_public_ips["peer-b" if endpoint == "peer-a" else "peer-a"]
+                peer_hash = hashlib.sha256(peer_ip.encode()).hexdigest()[:16]
+                if endpoint == "peer-a":
+                    rows = [{"mapped_port": 50001, "contacted_remote_ip_hashes": [coordinator_hash, peer_hash],
+                             "contacted_remote_ports": [42000, 50002]}]
+                else:
+                    rows = [
+                        {"mapped_port": 50002, "contacted_remote_ip_hashes": [coordinator_hash],
+                         "contacted_remote_ports": [42000]},
+                        {"mapped_port": 50004, "contacted_remote_ip_hashes": [peer_hash],
+                         "contacted_remote_ports": [50001]},
+                    ]
+                return {"status": "RUNNING", "mappings": rows, "active_mappings": len(rows),
+                        "outbound_packets": 2, "inbound_allowed": 1, "inbound_injected": 1,
+                        "inbound_filtered": 0}
+
+        result = lab_cli._transparent_udp_reference_evidence(
+            FakeNetwork(), {"a": Path("a"), "b": Path("b")}, {"a": 50001, "b": 50002},
+            {"captures": []}, mapping_by_side={"a": "endpoint-independent", "b": "address-port-dependent"},
+            filtering_by_side={"a": "endpoint-independent", "b": "address-port-dependent"},
+            candidate_source_by_side={"a": "identify", "b": "identify"})
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["reference_runtime_by_side"]["a"]["mapping_profile_consistent"])
+        self.assertTrue(result["reference_runtime_by_side"]["b"]["mapping_profile_consistent"])
+        self.assertNotIn("50001", json.dumps(result))
+        self.assertEqual(result["candidate_source_by_side"], {"a": "identify", "b": "identify"})
+
     def test_v4_harness_run_can_enable_three_core_coordinator_fixture(self):
         process = mock.Mock()
         process.communicate.return_value = (b"", b"")
@@ -1314,6 +1409,49 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("local-v4", command)
         self.assertIn("--three-core-relay", command)
         self.assertEqual(command.count("--three-core-relay"), 1)
+
+    def test_v4_harness_can_request_coordinator_removal_and_warm_recovery(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                 "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
+                                 direction="a-to-b", coordinator_relay=True,
+                                 coordinator_direct_control=True,
+                                 coordinator_remove_before_recovery=True, invite_protocol="v4")
+        command = popen.call_args.args[0]
+        self.assertIn("--coordinator-remove-before-recovery", command)
+
+    def test_v4_harness_rejects_coordinator_recovery_without_direct_control(self):
+        with self.assertRaisesRegex(LabError, "coordinator-free warm Recovery"):
+            lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                 "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
+                                 direction="a-to-b", coordinator_relay=True,
+                                 coordinator_remove_before_recovery=True, invite_protocol="v4")
+
+    def test_transparent_udp_coordinator_uses_existing_quic_entry(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"),
+                                 "64a758a", "0123456789abcdef0123", Path("/unused/map.json"), 20,
+                                 direction="a-to-b", coordinator_relay=True,
+                                 coordinator_entry_transport="quic", invite_protocol="v4")
+        command = popen.call_args.args[0]
+        self.assertIn("--coordinator-entry-transport", command)
+        self.assertEqual(command[command.index("--coordinator-entry-transport") + 1], "quic")
+        snapshot = {"listeningaddresses": [
+            "/ip4/8.8.8.10/tcp/4001", "/ip4/8.8.8.10/udp/4002/quic-v1"]}
+        selected = bootstrap_coordinator_address(snapshot, "12D3KooWExample", "quic")
+        self.assertIn("/udp/4002/quic-v1/", selected)
+
+    def test_coordinator_entry_transport_rejects_unapproved_value(self):
+        with self.assertRaises(HarnessError):
+            bootstrap_coordinator_address({"listeningaddresses": []}, "peer", "udp")
 
     def test_v4_harness_run_wss_coordinator_uses_automatic_identity_tls(self):
         process = mock.Mock()

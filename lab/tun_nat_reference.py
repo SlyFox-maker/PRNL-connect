@@ -1,8 +1,9 @@
-"""Test-only transparent IPv4 UDP EIM/APDF model over a task-owned TUN device."""
+"""Test-only transparent IPv4 UDP NAT model over a task-owned TUN device."""
 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -30,19 +31,40 @@ IFF_NO_PI = 0x1000
 
 
 @dataclass
-class EIMEntry:
+class MappingEntry:
+    key: tuple[Any, ...]
     internal: tuple[str, int]
     external: tuple[str, int]
     sock: socket.socket
     created: float
     last_outbound: float
     allowed: set[tuple[str, int]] = field(default_factory=set)
+    contacted_remote_ports: set[int] = field(default_factory=set)
+    contacted_remote_ip_hashes: set[str] = field(default_factory=set)
     outbound_packets: int = 0
     inbound_allowed: int = 0
     inbound_injected: int = 0
     inbound_filtered: int = 0
     closed: bool = False
     reader: threading.Thread | None = None
+
+
+def _mapping_key(mapping: str, internal: tuple[str, int],
+                 remote: tuple[str, int]) -> tuple[Any, ...]:
+    if mapping == "endpoint-independent":
+        return internal
+    if mapping == "address-dependent":
+        return (*internal, remote[0])
+    return (*internal, remote[0], remote[1])
+
+
+def _filter_allows(filtering: str, allowed: set[tuple[str, int]],
+                   source: tuple[str, int]) -> bool:
+    if filtering == "endpoint-independent":
+        return True
+    if filtering == "address-dependent":
+        return any(address == source[0] for address, _ in allowed)
+    return source in allowed
 
 
 def parse_ipv4_udp(packet: bytes) -> tuple[str, int, str, int, bytes] | None:
@@ -93,16 +115,17 @@ def build_reverse_ipv4_udp_packet(remote: tuple[str, int], internal: tuple[str, 
     return ip_header + udp_header + payload
 
 
-class StableEIMAPDFReference:
-    """Endpoint-independent UDP mapping with address-and-port-dependent filtering.
+class TransparentUDPReference:
+    """Transparent UDP model with independently selected mapping and filtering.
 
-    One public UDP socket is allocated per internal IPv4 endpoint and reused for
-    every destination. The external allocator intentionally uses a separate
-    port range; it does not preserve local ports. Only a previously contacted
-    exact remote endpoint can send payload to the internal socket.
+    Each mapping owns a bounded external UDP socket and expiry. Mapping reuse
+    and inbound filtering are independent controls. This is a laboratory
+    model, not a general-purpose IP NAT implementation.
     """
 
     def __init__(self, *, internal_ip: str, external_ip: str, remote_ips: set[str],
+                 mapping: str = "endpoint-independent",
+                 filtering: str = "address-port-dependent",
                  port_first: int = 43000, port_last: int = 43127,
                  lifetime_seconds: float = 120.0, seed: int = 1,
                  maximum_mappings: int = MAX_MAPPINGS,
@@ -112,6 +135,12 @@ class StableEIMAPDFReference:
         if not 1 <= len(remote_ips) <= 8:
             raise ValueError("remote endpoint allowlist is outside the lab bound")
         self.remote_ips = {str(ipaddress.IPv4Address(value)) for value in remote_ips}
+        if mapping not in {"endpoint-independent", "address-dependent", "address-port-dependent"}:
+            raise ValueError("unsupported transparent UDP mapping model")
+        if filtering not in {"endpoint-independent", "address-dependent", "address-port-dependent"}:
+            raise ValueError("unsupported transparent UDP filtering model")
+        self.mapping = mapping
+        self.filtering = filtering
         if not (1024 <= port_first <= port_last <= 65535):
             raise ValueError("external port range is invalid")
         if not 0.05 <= lifetime_seconds <= MAX_LIFETIME_SECONDS:
@@ -127,8 +156,8 @@ class StableEIMAPDFReference:
         self._stopping = threading.Event()
         self._rng = random.Random(seed)
         self._next_port = port_first + (seed % (port_last - port_first + 1))
-        self._entries: dict[tuple[str, int], EIMEntry] = {}
-        self._ports: dict[int, EIMEntry] = {}
+        self._entries: dict[tuple[Any, ...], MappingEntry] = {}
+        self._ports: dict[int, MappingEntry] = {}
         self.counters = {
             "outbound_packets": 0, "inbound_allowed": 0, "inbound_filtered": 0,
             "inbound_injected": 0,
@@ -152,13 +181,13 @@ class StableEIMAPDFReference:
                 continue
             self._next_port = self.port_first + ((port - self.port_first + 1) % width)
             return port, sock
-        raise RuntimeError("stable EIM reference external port pool is exhausted")
+        raise RuntimeError("transparent UDP reference external port pool is exhausted")
 
-    def _close_entry_locked(self, entry: EIMEntry, *, expired: bool = False) -> None:
+    def _close_entry_locked(self, entry: MappingEntry, *, expired: bool = False) -> None:
         if entry.closed:
             return
         entry.closed = True
-        self._entries.pop(entry.internal, None)
+        self._entries.pop(entry.key, None)
         self._ports.pop(entry.external[1], None)
         if expired:
             self.counters["mapping_expired"] += 1
@@ -167,8 +196,10 @@ class StableEIMAPDFReference:
         except OSError:
             pass
 
-    def _entry_locked(self, internal: tuple[str, int], now: float) -> EIMEntry:
-        entry = self._entries.get(internal)
+    def _entry_locked(self, internal: tuple[str, int], remote: tuple[str, int],
+                      now: float) -> MappingEntry:
+        key = _mapping_key(self.mapping, internal, remote)
+        entry = self._entries.get(key)
         if entry is not None and now - entry.last_outbound >= self.lifetime_seconds:
             self._close_entry_locked(entry, expired=True)
             entry = None
@@ -180,11 +211,11 @@ class StableEIMAPDFReference:
                     self._close_entry_locked(existing, expired=True)
         if len(self._entries) >= self.maximum_mappings:
             self.counters["resource_drops"] += 1
-            raise RuntimeError("stable EIM reference mapping limit reached")
+            raise RuntimeError("transparent UDP reference mapping limit reached")
         port, sock = self._allocate_socket(internal[1])
-        entry = EIMEntry(internal=internal, external=(self.external_ip, port), sock=sock,
-                         created=now, last_outbound=now)
-        self._entries[internal] = entry
+        entry = MappingEntry(key=key, internal=internal, external=(self.external_ip, port), sock=sock,
+                             created=now, last_outbound=now)
+        self._entries[key] = entry
         self._ports[port] = entry
         self.counters["mapping_created"] += 1
         entry.reader = threading.Thread(target=self._mapping_reader, args=(entry,),
@@ -206,11 +237,15 @@ class StableEIMAPDFReference:
         now = time.monotonic()
         try:
             with self._lock:
-                entry = self._entry_locked((self.internal_ip, internal_port), now)
+                entry = self._entry_locked((self.internal_ip, internal_port), remote, now)
                 if remote not in entry.allowed and len(entry.allowed) >= MAX_ALLOWED_ENDPOINTS:
                     self.counters["resource_drops"] += 1
                     return False
-                entry.allowed.add(remote)
+                if self.filtering != "endpoint-independent":
+                    entry.allowed.add(remote)
+                entry.contacted_remote_ports.add(remote_port)
+                entry.contacted_remote_ip_hashes.add(
+                    hashlib.sha256(remote[0].encode("ascii")).hexdigest()[:16])
                 entry.last_outbound = now
                 entry.outbound_packets += 1
                 self.counters["outbound_packets"] += 1
@@ -222,7 +257,7 @@ class StableEIMAPDFReference:
                 self.counters["send_errors"] += 1
             return False
 
-    def _mapping_reader(self, entry: EIMEntry) -> None:
+    def _mapping_reader(self, entry: MappingEntry) -> None:
         while not self._stopping.is_set():
             with self._lock:
                 if entry.closed:
@@ -240,7 +275,8 @@ class StableEIMAPDFReference:
             with self._lock:
                 if entry.closed:
                     return
-                if len(payload) > MAX_UDP_PAYLOAD or source_endpoint not in entry.allowed:
+                if len(payload) > MAX_UDP_PAYLOAD or not _filter_allows(
+                        self.filtering, entry.allowed, source_endpoint):
                     entry.inbound_filtered += 1
                     self.counters["inbound_filtered"] += 1
                     continue
@@ -266,13 +302,15 @@ class StableEIMAPDFReference:
         with self._lock:
             mappings = [{
                 "local_port": entry.internal[1], "mapped_port": entry.external[1],
+                "contacted_remote_ports": sorted(entry.contacted_remote_ports),
+                "contacted_remote_ip_hashes": sorted(entry.contacted_remote_ip_hashes),
                 "allowed_remote_count": len(entry.allowed),
                 "outbound_packets": entry.outbound_packets,
                 "inbound_allowed": entry.inbound_allowed,
                 "inbound_injected": entry.inbound_injected,
                 "inbound_filtered": entry.inbound_filtered,
             } for entry in self._entries.values()]
-            return {"mapping": "endpoint-independent", "filtering": "address-port-dependent",
+            return {"mapping": self.mapping, "filtering": self.filtering,
                     "allocation": "sequential-nonpreserving", "active_mappings": len(mappings),
                     "mappings": mappings, **self.counters,
                     "raw_addresses_retained": False, "raw_payload_retained": False}
@@ -288,6 +326,10 @@ class StableEIMAPDFReference:
         for entry in entries:
             if entry.reader is not None:
                 entry.reader.join(timeout=1)
+
+
+# Retain the original name for the calibrated NAT.6.3 control profile.
+StableEIMAPDFReference = TransparentUDPReference
 
 
 def _run_ip(*arguments: str) -> str:
@@ -376,8 +418,14 @@ def tun_worker_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--external-ip", required=True)
     parser.add_argument("--remote-ip", action="append", required=True)
     parser.add_argument("--status-file", type=Path, required=True)
-    parser.add_argument("--tun-name", default="prnl-eim")
+    parser.add_argument("--tun-name", default="prnl-nat")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--mapping", choices=("endpoint-independent", "address-dependent",
+                                                "address-port-dependent"),
+                        default="endpoint-independent")
+    parser.add_argument("--filtering", choices=("endpoint-independent", "address-dependent",
+                                                  "address-port-dependent"),
+                        default="address-port-dependent")
     parser.add_argument("--port-first", type=int, default=43000)
     parser.add_argument("--port-last", type=int, default=43127)
     parser.add_argument("--lifetime-seconds", type=float, default=120.0)
@@ -395,7 +443,7 @@ def tun_worker_main(argv: list[str] | None = None) -> int:
         return 2
     remote_ips = {str(ipaddress.IPv4Address(value)) for value in args.remote_ip}
     tun_fd = -1
-    engine: StableEIMAPDFReference | None = None
+    engine: TransparentUDPReference | None = None
     tun_write_lock = threading.Lock()
     stop = threading.Event()
     setup_stage = "route_and_firewall_setup"
@@ -409,9 +457,10 @@ def tun_worker_main(argv: list[str] | None = None) -> int:
                 if tun_fd < 0 or os.write(tun_fd, packet) != len(packet):
                     raise OSError("short TUN packet write")
 
-        engine = StableEIMAPDFReference(internal_ip=args.internal_ip,
+        engine = TransparentUDPReference(internal_ip=args.internal_ip,
                                         external_ip=args.external_ip,
-                                        remote_ips=remote_ips, port_first=args.port_first,
+                                        remote_ips=remote_ips, mapping=args.mapping,
+                                        filtering=args.filtering, port_first=args.port_first,
                                         port_last=args.port_last,
                                         lifetime_seconds=args.lifetime_seconds,
                                         seed=args.seed, deliver_packet=inject)

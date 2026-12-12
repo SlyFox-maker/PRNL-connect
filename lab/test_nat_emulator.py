@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
+import json
 import os
 import socket
 import threading
@@ -12,7 +14,8 @@ import unittest
 from lab.nat_emulator import (MAX_ALLOWED_ENDPOINTS, MAX_MAPPINGS, NATConfig,
                               UDPNATEmulator, _assert_isolated,
                               stable_eim_apdf_reference_config)
-from lab.tun_nat_reference import (StableEIMAPDFReference, parse_ipv4_udp)
+from lab.tun_nat_reference import (StableEIMAPDFReference, TransparentUDPReference,
+                                   parse_ipv4_udp)
 
 
 class PacketVectorTests(unittest.TestCase):
@@ -210,6 +213,141 @@ class PacketVectorTests(unittest.TestCase):
             self.assertEqual(parsed, ("127.0.0.10", 46121, "127.0.0.2", 41121,
                                       b"allowed-reply"))
             self.assertEqual(engine.snapshot()["inbound_injected"], 1)
+        finally:
+            engine.close()
+            self.release_since(socket_start)
+
+    def test_transparent_reference_mapping_dimensions_use_observed_remote_tuples(self) -> None:
+        """Calibrate transparent mapping reuse with real UDP datagrams."""
+        observed: dict[str, list[tuple[str, int]]] = {}
+        for mapping in ("endpoint-independent", "address-dependent", "address-port-dependent"):
+            socket_start = len(self.sockets)
+            engine = TransparentUDPReference(
+                internal_ip="127.0.0.2", external_ip="127.0.0.4",
+                remote_ips={"127.0.0.10", "127.0.0.11"}, mapping=mapping,
+                filtering="endpoint-independent", seed=1901, deliver_packet=lambda _packet: None)
+            try:
+                internal = self.bind("127.0.0.2", 0)
+                same_ip_one = self.bind("127.0.0.10", 0)
+                same_ip_two = self.bind("127.0.0.10", 0)
+                other_ip = self.bind("127.0.0.11", 0)
+                remote_sockets = (same_ip_one, same_ip_two, other_ip)
+                mappings = []
+                for index, remote in enumerate(remote_sockets):
+                    self.assertTrue(engine.outbound("127.0.0.2", internal.getsockname()[1],
+                                                    remote.getsockname()[0], remote.getsockname()[1],
+                                                    f"mapping-{index}".encode()))
+                    payload, source = remote.recvfrom(1201)
+                    self.assertEqual(payload, f"mapping-{index}".encode())
+                    mappings.append((str(source[0]), int(source[1])))
+                observed[mapping] = mappings
+                snapshot = engine.snapshot()
+                self.assertEqual(snapshot["mapping"], mapping)
+                remote_hashes = {value for row in snapshot["mappings"]
+                                 for value in row["contacted_remote_ip_hashes"]}
+                self.assertEqual(remote_hashes, {
+                    hashlib.sha256(address.encode("ascii")).hexdigest()[:16]
+                    for address in ("127.0.0.10", "127.0.0.11")})
+                self.assertNotIn("127.0.0.10", json.dumps(snapshot))
+                self.assertNotIn("127.0.0.11", json.dumps(snapshot))
+            finally:
+                engine.close()
+                self.release_since(socket_start)
+
+        self.assertEqual(observed["endpoint-independent"][0],
+                         observed["endpoint-independent"][1])
+        self.assertEqual(observed["endpoint-independent"][0],
+                         observed["endpoint-independent"][2])
+        self.assertEqual(observed["address-dependent"][0],
+                         observed["address-dependent"][1])
+        self.assertNotEqual(observed["address-dependent"][0],
+                            observed["address-dependent"][2])
+        self.assertNotEqual(observed["address-port-dependent"][0],
+                            observed["address-port-dependent"][1])
+        self.assertNotEqual(observed["address-port-dependent"][0],
+                            observed["address-port-dependent"][2])
+
+    def test_transparent_reference_filtering_dimensions_are_independent(self) -> None:
+        """Verify same-IP/different-port and different-IP inbound filtering vectors."""
+        results: dict[str, tuple[bool, bool]] = {}
+        for filtering in ("endpoint-independent", "address-dependent", "address-port-dependent"):
+            socket_start = len(self.sockets)
+            delivered: list[bytes] = []
+            delivered_event = threading.Event()
+
+            def inject(packet: bytes) -> None:
+                delivered.append(packet)
+                delivered_event.set()
+
+            engine = TransparentUDPReference(
+                internal_ip="127.0.0.2", external_ip="127.0.0.4",
+                remote_ips={"127.0.0.10", "127.0.0.11"},
+                mapping="endpoint-independent", filtering=filtering, seed=1902,
+                deliver_packet=inject)
+            try:
+                internal = self.bind("127.0.0.2", 0)
+                contacted = self.bind("127.0.0.10", 0)
+                same_ip_other_port = self.bind("127.0.0.10", 0)
+                other_ip = self.bind("127.0.0.11", 0)
+                self.assertTrue(engine.outbound(
+                    "127.0.0.2", internal.getsockname()[1], contacted.getsockname()[0],
+                    contacted.getsockname()[1], b"open-state"))
+                self.assertEqual(contacted.recvfrom(1201)[0], b"open-state")
+                mapped = next(iter(engine._entries.values())).external
+
+                same_ip_other_port.sendto(b"same-ip", mapped)
+                same_ip_allowed = delivered_event.wait(0.4)
+                if same_ip_allowed:
+                    delivered_event.clear()
+                other_ip.sendto(b"other-ip", mapped)
+                other_ip_allowed = delivered_event.wait(0.4)
+                results[filtering] = (same_ip_allowed, other_ip_allowed)
+
+                expected = {
+                    "endpoint-independent": (True, True),
+                    "address-dependent": (True, False),
+                    "address-port-dependent": (False, False),
+                }[filtering]
+                self.assertEqual(results[filtering], expected,
+                                 f"transparent {filtering} behavior did not match packet vectors")
+                self.assertEqual(engine.snapshot()["filtering"], filtering)
+                if same_ip_allowed:
+                    self.assertEqual(parse_ipv4_udp(delivered[0]),
+                                     (str(same_ip_other_port.getsockname()[0]),
+                                      same_ip_other_port.getsockname()[1],
+                                      "127.0.0.2", internal.getsockname()[1], b"same-ip"))
+            finally:
+                engine.close()
+                self.release_since(socket_start)
+
+    def test_transparent_reference_mapping_lifetime_expires(self) -> None:
+        """The TUN reference expires an idle endpoint mapping and allocates anew."""
+        socket_start = len(self.sockets)
+        engine = TransparentUDPReference(
+            internal_ip="127.0.0.2", external_ip="127.0.0.4",
+            remote_ips={"127.0.0.10"}, mapping="endpoint-independent",
+            filtering="address-port-dependent", lifetime_seconds=0.12, seed=1903,
+            deliver_packet=lambda _packet: None)
+        try:
+            internal = self.bind("127.0.0.2", 41131)
+            peer = self.bind("127.0.0.10", 46131)
+            local_port = internal.getsockname()[1]
+            remote_port = peer.getsockname()[1]
+            self.assertTrue(engine.outbound("127.0.0.2", local_port, "127.0.0.10",
+                                            remote_port, b"before-expiry"))
+            peer.recvfrom(1201)
+            first_mapping = next(iter(engine._entries.values())).external
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline and engine.snapshot()["active_mappings"]:
+                time.sleep(0.02)
+            snapshot = engine.snapshot()
+            self.assertEqual(snapshot["active_mappings"], 0)
+            self.assertGreaterEqual(snapshot["mapping_expired"], 1)
+            self.assertTrue(engine.outbound("127.0.0.2", local_port, "127.0.0.10",
+                                            remote_port, b"after-expiry"))
+            peer.recvfrom(1201)
+            second_mapping = next(iter(engine._entries.values())).external
+            self.assertNotEqual(first_mapping, second_mapping)
         finally:
             engine.close()
             self.release_since(socket_start)

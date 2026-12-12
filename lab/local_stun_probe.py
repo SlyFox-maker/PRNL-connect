@@ -52,7 +52,7 @@ def probe(source_ip: str, target_ip: str, expected_mapped_ip: str, *,
     target = ipaddress.IPv4Address(target_ip)
     expected = ipaddress.IPv4Address(expected_mapped_ip)
     if (target not in IX_NETWORK or not 1024 <= source_port <= 65535
-            or target_port != 3478 or not 0.1 <= timeout <= 5.0
+            or not 1024 <= target_port <= 65535 or not 0.1 <= timeout <= 5.0
             or not 0 <= seed <= 2**63 - 1):
         raise ValueError("probe endpoint or bound is invalid")
     seed_material = seed.to_bytes(8, "big") + source.packed + target.packed + source_port.to_bytes(2, "big")
