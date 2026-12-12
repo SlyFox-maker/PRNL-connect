@@ -44,6 +44,7 @@ from scripts.research_harness import (
     bootstrap_coordinator_address,
     bootstrap_tcp_address,
     bootstrap_wss_address,
+    v6_prediction_failure_diagnostic,
     validate_lab_operation,
     v4_coordinator_grant_observation,
     token_candidate_summary,
@@ -1287,6 +1288,58 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(command[command.index("--invite-protocol") + 1], "v5")
         self.assertNotIn("--invite-pinning", command)
 
+    def test_lab_v6_harness_uses_bounded_predictive_arguments_and_barrier(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with tempfile.TemporaryDirectory() as directory:
+            work_dir = Path(directory) / "harness"
+            work_dir.mkdir(mode=0o700)
+            with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+                 mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+                lab_cli._harness_run(
+                    Path("/unused/pornaul-lab"), Path("/unused/result.jsonl"), "64a758a",
+                    "0123456789abcdef0123", Path("/unused/map.json"), 20, work_dir,
+                    direction="a-to-b", invite_protocol="v6", predictive_method="psm",
+                    predictive_side="a", predictive_seed=641401, v5_check_start_barrier=True)
+        command = popen.call_args.args[0]
+        environment = popen.call_args.kwargs["env"]
+        self.assertIn("local-v4", command)
+        self.assertEqual(command[command.index("--invite-protocol") + 1], "v6")
+        self.assertEqual(command[command.index("--predictive-method") + 1], "psm")
+        self.assertEqual(command[command.index("--predictive-side") + 1], "a")
+        self.assertEqual(command[command.index("--predictive-seed") + 1], "641401")
+        self.assertTrue(environment["PRNL_LAB_V5_CHECK_BARRIER_DIR"].endswith("/v5-check-barrier"))
+        self.assertTrue(environment["PRNL_LAB_CANDIDATE_EVIDENCE_PATH"].endswith("/candidate-evidence.json"))
+
+    def test_v6_predictor_arguments_are_rejected_outside_isolated_mapping_fixture(self):
+        argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/tmp/lab",
+                "--commit", "a" * 40, "--results", "/tmp/results", "--invite-protocol", "v6",
+                "--predictive-method", "psm"]
+        with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as result:
+            lab_cli.main()
+        self.assertEqual(result.exception.code, 2)
+
+    def test_v6_prediction_failure_diagnostic_keeps_only_bounded_counts(self):
+        response = {
+            "code": "invite_v6_create_failed",
+            "error": "private address 10.64.1.2 and invite token must not escape",
+            "data": {"prediction": {
+                "model": "psm", "status": "generated-low-confidence", "sample_count": 21,
+                "signed_host_candidate_count": 0, "signed_srflx_candidate_count": 1,
+                "shared_socket_port_match_count": 1, "ipv4_shared_socket_match_count": 1,
+                "endpoint": "8.8.8.8", "candidate": "secret candidate",
+            }},
+            "_safe_error": {"category": "invalid_input"},
+        }
+        result = v6_prediction_failure_diagnostic(response)
+        self.assertEqual(result["prediction"]["signed_host_candidate_count"], 0)
+        self.assertEqual(result["prediction"]["signed_srflx_candidate_count"], 1)
+        self.assertNotIn("endpoint", result["prediction"])
+        self.assertNotIn("candidate", result["prediction"])
+        self.assertNotIn("10.64.1.2", json.dumps(result))
+        self.assertNotIn("invite token", json.dumps(result))
+
     def test_v4_harness_candidate_evidence_sidecar_is_task_workdir_scoped(self):
         process = mock.Mock()
         process.communicate.return_value = (b"", b"")
@@ -1355,6 +1408,90 @@ class ExperimentModelTests(unittest.TestCase):
             self.assertFalse(sidecar.exists())
             self.assertEqual(consumed["a"], [{"kind": "core", "source": "identify", "port": 42001}])
             self.assertEqual(consumed["b"], evidence)
+
+    def test_lab_v6_candidate_sidecar_keeps_predictions_distinct_and_prefers_them_for_correlation(self):
+        def uri(kind, payload):
+            encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
+            return f"prnlconnect://session/{kind}/{encoded}"
+
+        core = {"type": "invite-v4", "state": {"candidates": [{
+            "source": "stun", "transport": "quic-v1",
+            "multiaddr": "/ip4/8.8.8.21/udp/42001/quic-v1/p2p/private-peer-id"}]}}
+        core_v4_uri = uri("v4/invite", core)
+        core_v5 = {"type": "invite-v5", "core_invite_uri": core_v4_uri,
+                   # Pion Candidate.Marshal omits the SDP attribute prefix.
+                   "ice": {"candidates": ["1 1 udp 100 8.8.8.21 42002 typ srflx"]}}
+        core_v5_uri = uri("v5/invite", core_v5)
+        outer_v6 = {"type": "invite-v6-lab", "core_invite_v5_uri": core_v5_uri,
+                    "prediction": {"model": "psm", "candidate":
+                                   "candidate:p 1 UDP 100 8.8.8.21 42003 typ srflx"}}
+        invite_uri = uri("v6/invite", outer_v6)
+        core_accept = {"type": "accept-v4", "state": {"candidates": [{
+            "source": "stun", "transport": "quic-v1",
+            "multiaddr": "/ip4/8.8.8.22/udp/42011/quic-v1/p2p/private-peer-id"}]}}
+        core_accept_v4_uri = uri("v4/accept", core_accept)
+        core_accept_v5 = {"type": "accept-v5", "core_accept_uri": core_accept_v4_uri,
+                          "ice": {"candidates": ["1 1 udp 100 8.8.8.22 42012 typ srflx"]}}
+        core_accept_v5_uri = uri("v5/accept", core_accept_v5)
+        outer_accept_v6 = {"type": "accept-v6-lab", "core_accept_v5_uri": core_accept_v5_uri,
+                           "prediction": {"model": "n_plus_1", "candidate":
+                                          "candidate:q 1 UDP 100 8.8.8.22 42013 typ srflx"}}
+        accept_uri = uri("v6/accept", outer_accept_v6)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invite.txt"
+            path.write_text(invite_uri + "\n", encoding="ascii")
+            evidence = token_candidate_port_evidence(path)
+            summary = token_candidate_summary(path)
+            accept_path = Path(directory) / "accept.txt"
+            accept_path.write_text(accept_uri + "\n", encoding="ascii")
+            accept_evidence = token_candidate_port_evidence(accept_path)
+            accept_summary = token_candidate_summary(accept_path)
+            sidecar = Path(directory) / "candidate-evidence.json"
+            with mock.patch.dict(os.environ, {"PRNL_LAB_CANDIDATE_EVIDENCE_PATH": str(sidecar)}):
+                write_candidate_correlation_sidecar(Path(directory), "a-to-b", path, accept_path)
+            consumed = _consume_candidate_correlation_sidecar(Path(directory))
+        self.assertEqual(summary["candidate_count"], 1)
+        self.assertEqual(summary["candidate_sources"], {"stun": 1})
+        self.assertEqual(summary["ice_candidate_count"], 1)
+        self.assertEqual(summary["prediction_candidate_count"], 1)
+        self.assertEqual(summary["prediction_models"], ["psm"])
+        self.assertIn({"kind": "core", "source": "stun", "port": 42001}, evidence)
+        self.assertIn({"kind": "ice", "source": "ice-srflx", "port": 42002}, evidence)
+        self.assertIn({"kind": "predicted", "source": "predicted-psm", "port": 42003}, evidence)
+        ports, sources = _candidate_ports_from_records(
+            [{"stage": "scenario.local_stun.a", "mapped_udp_port": 42002}], {"a": evidence})
+        self.assertEqual(ports["a"], 42003)
+        self.assertEqual(sources["a"], "predicted-psm")
+        self.assertEqual(accept_summary["prediction_candidate_count"], 1)
+        self.assertEqual(accept_summary["prediction_models"], ["n_plus_1"])
+        self.assertIn({"kind": "predicted", "source": "predicted-n_plus_1", "port": 42013}, accept_evidence)
+        accept_ports, accept_sources = _candidate_ports_from_records(
+            [{"stage": "scenario.local_stun.b", "mapped_udp_port": 42012}], {"b": accept_evidence})
+        self.assertEqual(accept_ports["b"], 42013)
+        self.assertEqual(accept_sources["b"], "predicted-n_plus_1")
+        self.assertEqual(consumed["a"], evidence)
+        self.assertEqual(consumed["b"], accept_evidence)
+        consumed_ports, consumed_sources = _candidate_ports_from_records([], consumed)
+        self.assertEqual(consumed_sources, {"a": "predicted-psm", "b": "predicted-n_plus_1"})
+        self.assertEqual(set(consumed_ports), {"a", "b"})
+
+    def test_v6_summary_is_not_reported_as_v3_or_coordinator_scenario(self):
+        records = [
+            {"stage": "scenario.v6.authentication", "status": "PASS", "proof_complete": True,
+             "path_a": {"connection_type": "direct", "transport": "quic"},
+             "path_b": {"connection_type": "direct", "transport": "quic"},
+             "control_synced_both_directions": True, "ping_both_directions": True,
+             "chat_both_directions": True},
+            {"stage": "scenario.v6.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "cleanup.v6", "status": "PASS"},
+            {"stage": "local-v6", "status": "PASS", "config_root_removed_after_run": True},
+        ]
+        result = _summarize(records)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["interactive_v6_scenarios"], 1)
+        self.assertNotIn("interactive_v3_scenarios", result)
+        self.assertEqual(result["coordinator_enabled_scenario"], "NOT_APPLICABLE")
+        self.assertEqual(result["coordinator_grant_flow"], "NOT_APPLICABLE")
 
     def test_candidate_correlation_prefers_observed_stun_port_then_identify(self):
         ports, sources = _candidate_ports_from_records(

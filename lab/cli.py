@@ -142,9 +142,9 @@ def _consume_candidate_correlation_sidecar(directory: Path) -> dict[str, list[di
             clean = []
             for item in items:
                 if (not isinstance(item, dict) or set(item) != {"kind", "source", "port"}
-                        or item.get("kind") not in {"core", "ice"}
+                        or item.get("kind") not in {"core", "ice", "predicted"}
                         or not isinstance(item.get("source"), str)
-                        or not re.fullmatch(r"[a-z0-9-]{1,32}", item["source"])
+                        or not re.fullmatch(r"[a-z0-9_-]{1,32}", item["source"])
                         or not isinstance(item.get("port"), int)
                         or not 1 <= item["port"] <= 65535):
                     return None
@@ -176,6 +176,12 @@ def _candidate_ports_from_records(
     source_priority = {"port-mapping": 0, "identify": 1, "stun": 2, "peer-assisted": 3,
                        "distributed-stun": 4, "authenticated-history": 5}
     for side, items in (candidate_evidence or {}).items():
+        predicted = [item for item in items if item["kind"] == "predicted"]
+        if side in {"a", "b"} and predicted:
+            selected = min(predicted, key=lambda item: item["source"])
+            ports[side] = selected["port"]
+            sources[side] = selected["source"]
+            continue
         if side in ports:
             continue
         choices = []
@@ -275,9 +281,14 @@ def _transparent_udp_reference_evidence(
                     and same_destination_port))
         profile_consistent = (observer_matches and peer_flow_observed and
                               peer_mapping_matches == expected_peer_mapping_match)
+        prediction_source = candidate_source.startswith("predicted-")
+        prediction_matches_peer_mapping = bool(peer_flow_observed and peer_mapping_matches)
+        if prediction_source:
+            profile_consistent = prediction_matches_peer_mapping
         by_side[side] = {
             "worker_live": status.get("status") == "RUNNING",
             "observer_candidate_matches_live_mapping": observer_matches,
+            "prediction_matches_peer_mapping": prediction_matches_peer_mapping if prediction_source else None,
             "candidate_source": candidate_source,
             "peer_destination_flow_observed": peer_flow_observed,
             "peer_destination_reuses_observer_mapping": peer_mapping_matches,
@@ -306,6 +317,8 @@ def _transparent_udp_reference_evidence(
         "mapping_lifetime_seconds": lifetime_seconds,
         "observer_candidate_matches_live_mapping_by_side": {
             side: bool(row["observer_candidate_matches_live_mapping"]) for side, row in by_side.items()},
+        "prediction_matches_peer_mapping_by_side": {
+            side: row["prediction_matches_peer_mapping"] for side, row in by_side.items()},
         "peer_mapping_behavior_matches_profile_by_side": {
             side: bool(row["mapping_profile_consistent"]) for side, row in by_side.items()},
         "peer_tuple_capture_counts_by_side": capture_counts,
@@ -381,8 +394,8 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
                             observer_ip: str | None = None) -> Path:
     path = run_root / "core-namespaces.json"
     if coordinator_relay:
-        prefix = invite_protocol if invite_protocol in {"v4", "v5"} else "v3"
-        if invite_protocol in {"v4", "v5"}:
+        prefix = invite_protocol if invite_protocol in {"v4", "v5", "v6"} else "v3"
+        if invite_protocol in {"v4", "v5", "v6"}:
             profiles = []
             for direction in ("a-to-b", "b-to-a"):
                 profiles.extend(((f"{prefix}-relay-{direction}-a", "peer-a"),
@@ -395,7 +408,7 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
                           stable_mapping_control=stable_mapping_control, observer_ip=observer_ip)
     else:
         profiles = []
-        if invite_protocol in {"v4", "v5"}:
+        if invite_protocol in {"v4", "v5", "v6"}:
             for direction in ("a-to-b", "b-to-a"):
                 profiles.extend(((f"{invite_protocol}-{direction}-a", "peer-a"),
                                  (f"{invite_protocol}-{direction}-b", "peer-b")))
@@ -423,7 +436,7 @@ def _read_harness_result(path: Path) -> list[dict[str, Any]]:
 
 def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     final = next((item for item in reversed(records)
-                  if item.get("stage") in {"local-v3", "local-v4", "local-v5"}), None)
+                  if item.get("stage") in {"local-v3", "local-v4", "local-v5", "local-v6"}), None)
     auth = [item for item in records if str(item.get("stage", "")).endswith(".authentication")]
     chats = [item for item in records if str(item.get("stage", "")).endswith(".chat")]
     failures = [item for item in records
@@ -508,6 +521,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         item.get("relay_fallback_after_dcutr_failure") is True for item in auth)
     interactive_version = str(final.get("stage", "").removeprefix("local-v")) if final else ""
     v4_fixture = bool(final and interactive_version in {"4", "5"})
+    v6_fixture = bool(final and interactive_version == "6")
     v4_coordinator_links = any(
         str(item.get("stage", "")).endswith(f".v{interactive_version}.coordinator-links") and item.get("status") == "PASS"
         for item in records
@@ -583,7 +597,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "failure_codes": error_codes,
         "failure_categories": failure_categories,
         "failure_facts": failure_facts,
-        "coordinator_enabled_scenario": (
+        "coordinator_enabled_scenario": ("NOT_APPLICABLE" if v6_fixture else
             "PASS" if v4_coordinator_links and v4_coordinator_entry else
             "NOT_RUN_OR_INCOMPLETE" if v4_fixture else
             "PASS" if final_status == "PASS" and any(
@@ -591,7 +605,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
                 for item in records
             ) else "NOT_RUN_OR_INCOMPLETE"
         ),
-        "coordinator_grant_flow": v4_grant_flow,
+        "coordinator_grant_flow": "NOT_APPLICABLE" if v6_fixture else v4_grant_flow,
         "relay_enabled_scenario": "PASS" if final_status == "PASS" and relay_preserved else "NOT_RUN_OR_INCOMPLETE",
         "relay_preserved_after_connect": relay_preserved if auth else None,
         "dcutr_outcomes": dcutr_results,
@@ -603,7 +617,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
         "peer_assisted_candidates_in_invite": peer_assisted_candidates,
     }
-    result[f"interactive_v{interactive_version}_scenarios" if final and interactive_version in {"4", "5"}
+    result[f"interactive_v{interactive_version}_scenarios" if final and interactive_version in {"4", "5", "6"}
            else "interactive_v3_scenarios"] = len(auth)
     return result
 
@@ -668,16 +682,32 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  require_preinstalled_stable_mapping: bool = False,
                  fixed_quic_listener_ports: bool = False,
                  v5_check_start_barrier: bool = False,
+                 predictive_method: str = "none", predictive_side: str = "both", predictive_seed: int = 0,
                  invite_accept_delay_ms: int = 0,
                  pcp_gateway_mode: str = "disabled",
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
-    if invite_protocol not in {"v3", "v4", "v5"}:
+    if invite_protocol not in {"v3", "v4", "v5", "v6"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
+    if invite_protocol == "v6":
+        if (predictive_method not in {"n_plus_1", "evm", "psm"}
+                or predictive_side not in {"a", "b", "both"}
+                or not 0 <= predictive_seed <= 2**63 - 1
+                or direction not in {"a-to-b", "b-to-a"}
+                or not v5_check_start_barrier or coordinator_relay or coordinator_direct_control
+                or coordinator_remove_before_recovery or wss_relay or tcp_only
+                or fixed_quic_listener_side or warm_recovery or warm_generation_change
+                or fixed_quic_listener_ports or invite_accept_delay_ms
+                or pcp_gateway_mode != "disabled"):
+            raise LabError("laboratory v6 is limited to a paired-check, two-Core cold experiment",
+                           "predictive_fixture_invalid")
+    elif predictive_method != "none" or predictive_side != "both":
+        raise LabError("predictive arguments are available only to isolated laboratory v6",
+                       "predictive_argument_invalid")
     if coordinator_entry_transport not in {"tcp", "quic"}:
         raise LabError("coordinator entry transport is outside the lab allowlist",
                        "coordinator_entry_transport_invalid")
-    if invite_protocol in {"v4", "v5"} and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
-        raise LabError("the v4/v5 lab runners support cold runs only; this fixture is not implemented",
+    if invite_protocol in {"v4", "v5", "v6"} and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
+        raise LabError("the v4/v5/v6 lab runners support cold runs only; this fixture is not implemented",
                        "unsupported_v4_lab_scenario")
     if coordinator_remove_before_recovery and (
             invite_protocol not in {"v4", "v5"} or not coordinator_relay
@@ -688,7 +718,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                                       or wss_relay or tcp_only):
         raise LabError("fixed QUIC listener control is limited to two-Core cold v4/v5 runs",
                        "unsupported_v4_lab_scenario")
-    harness_protocol = "v4" if invite_protocol == "v5" else invite_protocol
+    harness_protocol = "v4" if invite_protocol in {"v5", "v6"} else invite_protocol
     command = [
         sys.executable, "-B", str(HARNESS), f"local-{harness_protocol}",
         "--binary", str(binary), "--results", str(results),
@@ -698,6 +728,12 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     ]
     if harness_protocol == "v4":
         command.extend(["--invite-protocol", invite_protocol])
+    if invite_protocol == "v6":
+        if predictive_method not in {"n_plus_1", "evm", "psm"} or predictive_side not in {"a", "b", "both"} or not 0 <= predictive_seed <= 2**63 - 1:
+            raise LabError("laboratory v6 predictor parameters are outside bounds", "predictive_argument_invalid")
+        command.extend(["--predictive-method", predictive_method,
+                        "--predictive-side", predictive_side,
+                        "--predictive-seed", str(predictive_seed)])
     if invite_accept_delay_ms:
         command.extend(["--invite-accept-delay-ms", str(invite_accept_delay_ms)])
     if pcp_gateway_mode != "disabled":
@@ -743,8 +779,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     if require_preinstalled_stable_mapping:
         env["PRNL_LAB_REQUIRE_STABLE_LISTENER_MAPPING"] = "1"
     if v5_check_start_barrier:
-        if invite_protocol != "v5" or work_dir is None:
-            raise LabError("the test-only v5 ICE start barrier requires an isolated v5 work directory",
+        if invite_protocol not in {"v5", "v6"} or work_dir is None:
+            raise LabError("the test-only v5/v6 ICE start barrier requires an isolated work directory",
                            "invalid_v5_barrier_fixture")
         env["PRNL_LAB_V5_CHECK_BARRIER_DIR"] = str(work_dir / "v5-check-barrier")
         if require_stable_mapping:
@@ -754,7 +790,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         # no lab CA or external trust-root override is required.
         env.pop("SSL_CERT_FILE", None)
         env.pop("SSL_CERT_DIR", None)
-    if work_dir is not None and invite_protocol in {"v4", "v5"}:
+    if work_dir is not None and invite_protocol in {"v4", "v5", "v6"}:
         env["PRNL_LAB_CANDIDATE_EVIDENCE_PATH"] = str(work_dir / "candidate-evidence.json")
     process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1183,7 +1219,7 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
 def _isolated_run(args: argparse.Namespace) -> int:
     invite_pinning = args.invite_pinning or "pinned"
     transparent_profiles = {"stable-eim-apdf-reference", "transparent-udp-reference"}
-    if args.invite_protocol in {"v4", "v5"} and TOPOLOGIES[args.topology].static_port_forward_side:
+    if args.invite_protocol in {"v4", "v5", "v6"} and TOPOLOGIES[args.topology].static_port_forward_side:
         _print({"status": UNSUPPORTED,
                 "reason": "Interactive Invite v4 static-forward fixture is not implemented",
                 "port_forward": "NOT_RUN", "external_network_access": False,
@@ -1242,8 +1278,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["peer_direct_tcp_udp_blocked"] = True
         if args.tcp_only:
             experiment_conditions["transport_mode"] = "tcp-only"
-        if args.invite_protocol in {"v4", "v5"}:
+        if args.invite_protocol in {"v4", "v5", "v6"}:
             experiment_conditions["invite_protocol"] = f"{args.invite_protocol}-unpinned"
+        if args.invite_protocol == "v6":
+            experiment_conditions["predictive_method"] = args.predictive_method
+            experiment_conditions["predictive_side"] = args.predictive_side
         if args.mapping_profile != "kernel-napt-approx":
             if args.mapping_profile == "stable-eim-apdf-reference":
                 mapping_label = ("stable-eim-apdf-fixed-local-listeners" if args.fixed_listener_ports
@@ -1261,7 +1300,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["mapping_profile"] = mapping_label
         if args.direction:
             experiment_conditions.update({"direction": args.direction,
-                                          "invite_pinning": "unpinned-only" if args.invite_protocol in {"v4", "v5"}
+                                          "invite_pinning": "unpinned-only" if args.invite_protocol in {"v4", "v5", "v6"}
                                           else invite_pinning,
                                           "core_start_order": args.core_start_order})
         if args.warm_recovery:
@@ -1315,7 +1354,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if args.stun_observer_placement == "independent-ip":
                 network.add_public_device("stun-observer", "8.8.8.10/24")
                 observer_ip = network.endpoint_public_ips["stun-observer"]
-                network._start_local_stun_observer("stun-observer", observer_ip, 3478)
+                observer_end = 3499 if args.invite_protocol == "v6" else 3478
+                network._start_local_stun_observer("stun-observer", observer_ip, 3478, observer_end)
                 network.assert_isolated_fabric()
                 topology_result["stun_observer"] = {
                     "status": "VERIFIED",
@@ -1425,6 +1465,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                       args.fixed_listener_ports
                                                       and args.mapping_profile == "stable-port-preserving"),
                                                   v5_check_start_barrier=args.v5_check_start_barrier,
+                                                  predictive_method=args.predictive_method,
+                                                  predictive_side=args.predictive_side,
+                                                  predictive_seed=args.seed,
                                                   keep_artifacts=args.keep_artifacts)
             candidate_evidence = _consume_candidate_correlation_sidecar(harness_work_dir)
             summary = _summarize(records)
@@ -1572,11 +1615,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "source_state": source_state,
             "binary_sha256_prefix": hashlib.sha256(binary.read_bytes()).hexdigest()[:16],
             "topology_result": topology_result,
-            "direction": args.direction or ("BOTH_A_TO_B_AND_B_TO_A" if args.invite_protocol in {"v4", "v5"}
+            "direction": args.direction or ("BOTH_A_TO_B_AND_B_TO_A" if args.invite_protocol in {"v4", "v5", "v6"}
                                              else "LEGACY_PAIRED_SUITE"),
-            "invite_protocol": f"Interactive {args.invite_protocol} (unpinned)" if args.invite_protocol in {"v4", "v5"}
+            "invite_protocol": f"Interactive {args.invite_protocol} (unpinned)" if args.invite_protocol in {"v4", "v5", "v6"}
             else "Interactive v3",
-            "invite_pinning": "UNPINNED_ONLY" if args.invite_protocol in {"v4", "v5"} else
+            "invite_pinning": "UNPINNED_ONLY" if args.invite_protocol in {"v4", "v5", "v6"} else
             invite_pinning if args.direction else "LEGACY_PINNED_AND_UNPINNED",
             "core_start_order": args.core_start_order,
             "core_connectivity_status": core_status,
@@ -2280,8 +2323,8 @@ def main() -> int:
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--results", required=True)
     run.add_argument("--connect-timeout", type=int, default=20)
-    run.add_argument("--invite-protocol", choices=("v3", "v4", "v5"), default="v3",
-                     help="use Interactive Invite v3, unpinned v4, or ICE-assisted unpinned v5")
+    run.add_argument("--invite-protocol", choices=("v3", "v4", "v5", "v6"), default="v3",
+                     help="use Interactive Invite v3-v5 or the isolated lab-only predictive v6 wrapper")
     run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving",
                                                    "stable-eim-apdf-reference", "transparent-udp-reference"),
                      default="kernel-napt-approx",
@@ -2298,7 +2341,11 @@ def main() -> int:
     run.add_argument("--fixed-listener-ports-after-observation", action="store_true",
                      help="NAT.6.2 exact timing: fixed QUIC listener ports; install port-preserving egress SNAT after STUN observation")
     run.add_argument("--v5-check-start-barrier", action="store_true",
-                     help="temporary lab-only diagnostic: release both Invite v5 ICE workers after both are ready")
+                     help="lab-only diagnostic: release both v5/v6 ICE workers after both signed candidate exchanges")
+    run.add_argument("--predictive-method", choices=("none", "n_plus_1", "evm", "psm"), default="none",
+                     help="test-only Invite v6 prediction model; requires the isolated independent-observer fixture")
+    run.add_argument("--predictive-side", choices=("a", "b", "both"), default="both",
+                     help="NAT side(s) whose APDM peer mapping may receive a signed unverified prediction")
     run.add_argument("--delay-ms", type=int, default=0)
     run.add_argument("--stun-observer-placement", choices=("peer-ip", "independent-ip", "none"),
                      default="peer-ip",
@@ -2476,10 +2523,10 @@ def main() -> int:
         if args.invite_accept_delay_ms and args.invite_protocol != "v5":
             parser.error("invite-accept-delay-ms is available only for Invite v5")
         if args.stun_observer_placement == "independent-ip" and (
-                args.topology != "nat-nat" or args.invite_protocol != "v5"
+                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v6"}
                 or args.mapping_profile != "transparent-udp-reference" or not args.capture_packets
                 or args.coordinator_relay or args.wss_relay):
-            parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5 with the transparent reference")
+            parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5/v6 with the transparent reference")
         if args.stun_observer_placement == "none" and (
                 args.topology != "nat-nat" or args.invite_protocol != "v5"
                 or args.mapping_profile not in {"transparent-udp-reference", "kernel-napt-approx"}
@@ -2513,11 +2560,11 @@ def main() -> int:
             or TOPOLOGIES[args.topology].static_port_forward_side):
         parser.error("stable-eim-apdf-reference requires cold NAT-NAT Invite v5, packet capture, no coordinator/Relay, and no static forward")
     if args.command == "run" and args.mapping_profile == "transparent-udp-reference" and (
-            args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5"}
+            args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5", "v6"}
             or not args.capture_packets or args.wss_relay or args.tcp_only
             or args.fixed_listener_ports_after_observation
             or TOPOLOGIES[args.topology].static_port_forward_side):
-        parser.error("transparent-udp-reference requires cold NAT-NAT Invite v4/v5, packet capture, no WSS/TCP-only, and no static forward")
+        parser.error("transparent-udp-reference requires cold NAT-NAT Invite v4/v5/v6, packet capture, no WSS/TCP-only, and no static forward")
     if args.command == "run" and args.fixed_listener_ports and (
             args.mapping_profile not in {"stable-port-preserving", "stable-eim-apdf-reference",
                                          "transparent-udp-reference"}
@@ -2532,12 +2579,14 @@ def main() -> int:
             or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
             or TOPOLOGIES[args.topology].static_port_forward_side):
         parser.error("post-observation fixed listeners require cold stable-mapping NAT-NAT v4/v5, packet capture, no Relay, and no port-forward")
-    if args.command == "run" and args.v5_check_start_barrier and (
-            args.invite_protocol != "v5" or not args.fixed_listener_ports_after_observation
+    if args.command == "run" and args.v5_check_start_barrier and args.invite_protocol == "v5" and (
+            not args.fixed_listener_ports_after_observation
             or args.mapping_profile != "stable-port-preserving" or args.topology != "nat-nat"
             or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
             or TOPOLOGIES[args.topology].static_port_forward_side):
-        parser.error("v5 check barrier is limited to the fixed-listener post-observation stable NAT-NAT lab fixture")
+        parser.error("v5 check barrier is limited to the fixed-listener post-observation stable NAT-NAT fixture")
+    if args.command == "run" and args.v5_check_start_barrier and args.invite_protocol not in {"v5", "v6"}:
+        parser.error("the paired ICE check barrier is available only for the test-only v5/v6 paths")
     if args.command == "run" and args.coordinator_direct_control and (
             not args.coordinator_relay or args.topology != "nat-nat"):
         parser.error("--coordinator-direct-control requires --coordinator-relay on nat-nat")
@@ -2552,11 +2601,28 @@ def main() -> int:
         parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")
     if args.command == "run" and args.warm_generation_change and not args.warm_recovery:
         parser.error("--warm-generation-change requires --warm-recovery")
-    if args.command == "run" and args.invite_protocol in {"v4", "v5"} and (
+    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6"} and (
             args.warm_recovery or args.warm_generation_change):
-        parser.error("the initial Invite v4/v5 runner supports two-Core cold scenarios only")
-    if args.command == "run" and args.invite_protocol in {"v4", "v5"} and args.invite_pinning is not None:
-        parser.error("--invite-pinning applies to v3; Invite v4/v5 is always unpinned")
+        parser.error("the initial Invite v4/v5/v6 runner supports two-Core cold scenarios only")
+    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6"} and args.invite_pinning is not None:
+        parser.error("--invite-pinning applies to v3; Invite v4/v5/v6 is unpinned")
+    if args.command == "run" and args.invite_protocol == "v6":
+        selected = ("a", "b") if args.predictive_side == "both" else (args.predictive_side,)
+        if (args.topology != "nat-nat" or args.mapping_profile != "transparent-udp-reference"
+                or args.stun_observer_placement != "independent-ip" or not args.capture_packets
+                or args.coordinator_relay or args.wss_relay or args.pcp_gateway_mode != "disabled"
+                or args.tcp_only or args.fixed_listener_ports or args.fixed_listener_ports_after_observation
+                or args.predictive_method not in {"n_plus_1", "evm", "psm"}
+                or not args.v5_check_start_barrier or args.invite_pinning is not None
+                or args.direction not in {"a-to-b", "b-to-a"}):
+            parser.error("Invite v6 requires one isolated cold NAT-NAT direction, independent local observer, transparent NAT, packet capture, paired-check barrier, no Relay/port mapping/static path, and one bounded predictor")
+        if any((args.nat_a_mapping if side == "a" else args.nat_b_mapping) != "address-port-dependent"
+               for side in selected):
+            parser.error("each predictive side must use the packet-validated address-port-dependent mapping model")
+        if not 0 <= args.seed <= 2**63 - 1:
+            parser.error("Invite v6 seed must be a non-negative signed 64-bit value")
+    elif args.command == "run" and (args.predictive_method != "none" or args.predictive_side != "both"):
+        parser.error("predictive method and side apply only to the isolated laboratory Invite v6 experiment")
     if args.command == "run" and args.tcp_only and (args.invite_protocol != "v3" or args.coordinator_relay):
         parser.error("--tcp-only requires Invite v3 and cannot be combined with coordinator Relay")
     if args.command == "run" and args.topology == "udp-unavailable" and not args.coordinator_relay:

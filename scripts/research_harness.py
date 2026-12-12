@@ -534,6 +534,8 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
     token = path.read_bytes().rstrip(b"\n").decode("ascii")
     document = _decode_session_uri_payload(token)
     ice_candidate_count = 0
+    prediction_candidate_count = 0
+    prediction_models: list[str] = []
     if document.get("type") in {"invite-v5", "accept-v5"}:
         outer = document
         wrapped_key = "core_invite_uri" if outer.get("type") == "invite-v5" else "core_accept_uri"
@@ -544,6 +546,27 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
         ice = outer.get("ice", {})
         candidates = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidate_count = min(16, len(candidates)) if isinstance(candidates, list) else 0
+    elif document.get("type") in {"invite-v6-lab", "accept-v6-lab"}:
+        outer = document
+        wrapped_key = "core_invite_v5_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_v5_uri"
+        wrapped = outer.get(wrapped_key)
+        if not isinstance(wrapped, str):
+            raise HarnessError("v6 laboratory message omitted its signed core envelope", "invite_payload_invalid")
+        v5_document = _decode_session_uri_payload(wrapped)
+        ice = v5_document.get("ice", {})
+        candidates = ice.get("candidates", []) if isinstance(ice, dict) else []
+        ice_candidate_count = min(16, len(candidates)) if isinstance(candidates, list) else 0
+        prediction_candidate_count = int(isinstance(outer.get("prediction"), dict))
+        prediction = outer.get("prediction")
+        if isinstance(prediction, dict):
+            model = prediction.get("model")
+            if model in {"n_plus_1", "evm", "psm"}:
+                prediction_models.append(model)
+        core_key = "core_invite_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_uri"
+        core_uri = v5_document.get(core_key)
+        if not isinstance(core_uri, str):
+            raise HarnessError("v5 message omitted its signed v4 core envelope", "invite_payload_invalid")
+        document = _decode_session_uri_payload(core_uri)
     state = field(document, "state", {})
     candidates = field(state, "candidates", []) or []
     coordinators = field(document, "coordinators", []) or []
@@ -554,6 +577,8 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
             counts[group][value] = counts[group].get(value, 0) + 1
     return {"candidate_count": len(candidates), "coordinator_count": len(coordinators),
             "ice_candidate_count": ice_candidate_count,
+            "prediction_candidate_count": prediction_candidate_count,
+            "prediction_models": prediction_models,
             "candidate_sources": counts["source"],
             "candidate_transports": counts["transport"], "candidate_families": counts["family"]}
 
@@ -565,6 +590,7 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
     token = path.read_bytes().rstrip(b"\n").decode("ascii")
     document = _decode_session_uri_payload(token)
     ice_candidates: list[Any] = []
+    prediction: dict[str, Any] | None = None
     if document.get("type") in {"invite-v5", "accept-v5"}:
         outer = document
         wrapped_key = "core_invite_uri" if outer.get("type") == "invite-v5" else "core_accept_uri"
@@ -575,6 +601,23 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
         ice = outer.get("ice", {})
         values = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidates = values[:16] if isinstance(values, list) else []
+    elif document.get("type") in {"invite-v6-lab", "accept-v6-lab"}:
+        outer = document
+        wrapped_key = "core_invite_v5_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_v5_uri"
+        wrapped = outer.get(wrapped_key)
+        if not isinstance(wrapped, str):
+            raise HarnessError("v6 laboratory message omitted its signed core envelope", "invite_payload_invalid")
+        v5_document = _decode_session_uri_payload(wrapped)
+        ice = v5_document.get("ice", {})
+        values = ice.get("candidates", []) if isinstance(ice, dict) else []
+        ice_candidates = values[:16] if isinstance(values, list) else []
+        outer_prediction = outer.get("prediction")
+        prediction = outer_prediction if isinstance(outer_prediction, dict) else None
+        core_key = "core_invite_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_uri"
+        core_uri = v5_document.get(core_key)
+        if not isinstance(core_uri, str):
+            raise HarnessError("v5 message omitted its signed v4 core envelope", "invite_payload_invalid")
+        document = _decode_session_uri_payload(core_uri)
 
     evidence: list[dict[str, Any]] = []
     state = field(document, "state", {})
@@ -603,7 +646,7 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
         if not isinstance(value, str):
             continue
         parts = value.split()
-        if (len(parts) < 8 or not parts[0].startswith("candidate:")
+        if (len(parts) < 8 or not parts[0] or len(parts[0]) > 64
                 or parts[2].casefold() != "udp" or parts[6].casefold() != "typ"):
             continue
         try:
@@ -616,6 +659,18 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
         if candidate_type not in {"host", "srflx", "prflx", "relay"}:
             candidate_type = "other"
         evidence.append({"kind": "ice", "source": f"ice-{candidate_type}", "port": port})
+
+    if prediction is not None:
+        parts = str(prediction.get("candidate", "")).split()
+        model = str(prediction.get("model", ""))
+        try:
+            port = int(parts[5])
+        except (IndexError, ValueError):
+            port = 0
+        if (model in {"n_plus_1", "evm", "psm"} and len(parts) >= 8
+                and parts[2].casefold() == "udp" and parts[6].casefold() == "typ"
+                and parts[7].casefold() == "srflx" and 1 <= port <= 65535):
+            evidence.append({"kind": "predicted", "source": f"predicted-{model}", "port": port})
 
     unique: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int]] = set()
@@ -762,6 +817,29 @@ class HarnessError(RuntimeError):
         self.partial_output: bytes = b""
 
 
+def v6_prediction_failure_diagnostic(response: dict[str, Any]) -> dict[str, Any]:
+    """Keep only bounded scalar predictor evidence from a failed lab v6 IPC call."""
+    data = field(response, "data", {})
+    prediction = field(data, "prediction", {})
+    if not isinstance(prediction, dict):
+        prediction = {}
+    allowed_models = {"none", "n_plus_1", "evm", "psm"}
+    result = {
+        "model": str(field(prediction, "model", "unknown"))[:16],
+        "status": str(field(prediction, "status", "unknown"))[:32],
+    }
+    if result["model"] not in allowed_models:
+        result["model"] = "unknown"
+    for name in ("sample_count", "signed_host_candidate_count", "signed_srflx_candidate_count",
+                 "shared_socket_port_match_count", "ipv4_shared_socket_match_count"):
+        value = field(prediction, name, 0)
+        result[name] = max(0, min(64, value)) if isinstance(value, int) and not isinstance(value, bool) else 0
+    error = field(response, "_safe_error", {})
+    if isinstance(error, dict):
+        result["error_category"] = str(field(error, "category", "unknown"))[:32]
+    return {"prediction": result}
+
+
 class ResearchHarness:
     def __init__(self, executable: Path, config_root: Path, results: Path, *,
                  create_config: bool = True, payload_root: Path | None = None,
@@ -792,6 +870,9 @@ class ResearchHarness:
         self.core_mode = core_mode
         self.tcp_only = tcp_only
         self.lab_v5_check_barrier_dir: Path | None = None
+        self.lab_predictive_method = "none"
+        self.lab_predictive_side = "both"
+        self.lab_predictive_seed = 0
         self._lab_observed_candidate_ports: dict[str, int] = {}
         self.required_transports = ("tcp",) if tcp_only else ("tcp", "quic")
         self.lab_namespace_map = load_lab_namespace_map(self.env) if core_mode == "lab" else {}
@@ -1169,6 +1250,12 @@ class ResearchHarness:
                 raise HarnessError("configured Core launcher is not a regular file", "core_launcher_missing")
             process_env = self.env.copy()
             process_env["PRNL_HARNESS_CORE_PROFILE"] = profile
+            if self.core_mode == "lab":
+                side = "a" if profile.endswith("-a") else "b" if profile.endswith("-b") else ""
+                active_model = (self.lab_predictive_method
+                                if side and self.lab_predictive_side in {"both", side} else "none")
+                process_env["PRNL_LAB_PREDICTOR_MODEL"] = active_model
+                process_env["PRNL_LAB_PREDICTOR_SEED"] = str(self.lab_predictive_seed)
             command = [sys.executable, "-B", str(self.core_launcher), *command]
             if mode == "lab":
                 if not trace_profile:
@@ -2232,8 +2319,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 fixed_quic_listener_ports: bool = False,
                 invite_accept_delay_ms: int = 0,
                 pcp_gateway_mode: str = "disabled") -> dict[str, Any]:
-    """Run unpinned Interactive Invite v4 or v5 through isolated Core CLI/IPC."""
-    if protocol not in {"v4", "v5"}:
+    """Run unpinned Interactive Invite v4/v5 or the isolated lab-only v6 envelope."""
+    if protocol not in {"v4", "v5", "v6"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
     stage = protocol
     protocol_version = int(protocol[1:])
@@ -2359,7 +2446,20 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
         invite_path = h.config_root / f"{suffix}.{stage}-invite"
         accept_path = h.config_root / f"{suffix}.{stage}-accept"
-        created = h.cli(initiator, ["invite", protocol, "--output", str(invite_path)], timeout=30)
+        if protocol == "v6":
+            creator_side = "a" if initiator == a else "b"
+            method = (h.lab_predictive_method
+                      if h.lab_predictive_side in {"both", creator_side} else "none")
+            seed = h.lab_predictive_seed
+            create_command = ["invite", "v6", method, str(seed), "--output", str(invite_path)]
+        else:
+            method = "none"
+            create_command = ["invite", protocol, "--output", str(invite_path)]
+        created = h.cli(initiator, create_command, timeout=30, allow_error=protocol == "v6")
+        if protocol == "v6" and not field(created, "ok", False):
+            raise HarnessError("laboratory v6 prediction could not be bound to its signed socket candidates",
+                               str(field(created, "code", "invite_v6_create_failed")),
+                               v6_prediction_failure_diagnostic(created))
         invite_meta = validate_token_file(invite_path, f"prnlconnect://session/{protocol}/invite/")
         invite_candidates = token_candidate_summary(invite_path)
         invite_session = field(field(created, "data", {}), "session", {}) or {}
@@ -2376,6 +2476,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                candidate_transports=invite_candidates["candidate_transports"],
                candidate_families=invite_candidates["candidate_families"],
                ice_candidate_count=invite_candidates["ice_candidate_count"],
+               prediction_candidate_count=invite_candidates.get("prediction_candidate_count", 0),
+               prediction_models=invite_candidates.get("prediction_models", []),
+               prediction_provenance=("signed-predicted-unverified"
+                                      if invite_candidates.get("prediction_candidate_count", 0)
+                                      else "none"),
                coordinator_count=invite_candidates["coordinator_count"],
                recipient_preselected=False, invite_values_and_peer_ids_redacted=True)
 
@@ -2385,7 +2490,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    delay_ms=invite_accept_delay_ms, invite_values_and_peer_ids_redacted=True)
 
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
-                                    "--output", str(accept_path)], timeout=30)
+                                    "--output", str(accept_path)], timeout=30,
+                           allow_error=protocol == "v6")
+        if protocol == "v6" and not field(accepted, "ok", False):
+            raise HarnessError("laboratory v6 prediction could not be bound while accepting signed candidates",
+                               str(field(accepted, "code", "invite_v6_accept_failed")),
+                               v6_prediction_failure_diagnostic(accepted))
         accept_meta = validate_token_file(accept_path, f"prnlconnect://session/{protocol}/accept/")
         accept_candidates = token_candidate_summary(accept_path)
         responder_session = field(field(accepted, "data", {}), "session", {}) or {}
@@ -2403,11 +2513,16 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                candidate_transports=accept_candidates["candidate_transports"],
                candidate_families=accept_candidates["candidate_families"],
                ice_candidate_count=accept_candidates["ice_candidate_count"],
+               prediction_candidate_count=accept_candidates.get("prediction_candidate_count", 0),
+               prediction_models=accept_candidates.get("prediction_models", []),
+               prediction_provenance=("signed-predicted-unverified"
+                                      if accept_candidates.get("prediction_candidate_count", 0)
+                                      else "none"),
                accept_values_and_peer_ids_redacted=True)
 
         connectivity_started = time.monotonic()
         connected = h.cli(initiator, ["connect", accept_uri, "--confirm-peer", responder_id], timeout=30)
-        barrier_dir = h.lab_v5_check_barrier_dir if protocol == "v5" else None
+        barrier_dir = h.lab_v5_check_barrier_dir if protocol in {"v5", "v6"} else None
         if barrier_dir is not None:
             barrier_started = time.monotonic()
             ready_files = [barrier_dir / "invite-initiator.ready", barrier_dir / "invite-responder.ready"]
@@ -2646,8 +2761,21 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
 def local_v4_suite(args: argparse.Namespace) -> int:
     protocol = getattr(args, "invite_protocol", "v4")
-    if protocol not in {"v4", "v5"}:
+    if protocol not in {"v4", "v5", "v6"}:
         raise HarnessError("local interactive suite is outside the allowlist", "invalid_invite_protocol")
+    predictive_method = getattr(args, "predictive_method", "none")
+    predictive_side = getattr(args, "predictive_side", "both")
+    predictive_seed = getattr(args, "predictive_seed", 0)
+    if (predictive_method not in {"none", "n_plus_1", "evm", "psm"}
+            or predictive_side not in {"a", "b", "both"} or not 0 <= predictive_seed <= 2**63 - 1):
+        raise HarnessError("laboratory predictive method, side, or seed is outside bounds",
+                           "predictive_argument_invalid")
+    if protocol == "v6" and (args.core_mode != "lab" or predictive_method == "none"):
+        raise HarnessError("laboratory v6 requires the isolated Core build and one bounded predictor",
+                           "lab_mode_required")
+    if protocol != "v6" and (predictive_method != "none" or predictive_side != "both"):
+        raise HarnessError("predictive arguments apply only to the laboratory v6 protocol",
+                           "predictive_argument_invalid")
     if getattr(args, "coordinator_remove_before_recovery", False) and (
             not args.three_core_relay or not args.coordinator_direct_control or args.wss_relay):
         raise HarnessError("coordinator-free warm Recovery requires the non-Relay direct-control fixture",
@@ -2663,11 +2791,14 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     h = ResearchHarness(binary, config_root, Path(args.results).resolve(),
                         core_launcher=Path(args.core_launcher) if args.core_launcher else None,
                         core_mode=args.core_mode, run_id=args.run_id)
+    h.lab_predictive_method = predictive_method
+    h.lab_predictive_side = predictive_side
+    h.lab_predictive_seed = predictive_seed
     barrier_text = os.environ.get("PRNL_LAB_V5_CHECK_BARRIER_DIR", "")
     if barrier_text:
         expected_barrier = run_root / "v5-check-barrier"
         barrier_dir = Path(barrier_text)
-        if (protocol != "v5" or args.core_mode != "lab" or not barrier_dir.is_absolute()
+        if (protocol not in {"v5", "v6"} or args.core_mode != "lab" or not barrier_dir.is_absolute()
                 or barrier_dir != expected_barrier or barrier_dir.exists() or barrier_dir.is_symlink()):
             raise HarnessError("test-only v5 ICE barrier is outside its isolated work directory",
                                "v5_ice_barrier_path_invalid")
@@ -2678,7 +2809,9 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
            config_isolated=True, max_parallel_cores=3 if args.three_core_relay else 2,
-           invite_protocol=f"{stage}-unpinned",
+           invite_protocol=("laboratory-v6-prediction-envelope" if protocol == "v6" else f"{stage}-unpinned"),
+           predictive_method=predictive_method if protocol == "v6" else "not-applicable",
+           predictive_side=predictive_side if protocol == "v6" else "not-applicable",
            resources=local_resource_summary(binary.parent))
     outcomes: list[dict[str, Any]] = []
     failed = False
@@ -5011,7 +5144,10 @@ def main() -> int:
     local_v3.add_argument("--keep", action="store_true")
     local_v3.set_defaults(func=local_v3_suite)
     local_v4 = subs.add_parser("local-v4", help="run bounded unpinned Interactive Invite v4/v5 CLI/IPC scenarios")
-    local_v4.add_argument("--invite-protocol", choices=("v4", "v5"), default="v4")
+    local_v4.add_argument("--invite-protocol", choices=("v4", "v5", "v6"), default="v4")
+    local_v4.add_argument("--predictive-method", choices=("none", "n_plus_1", "evm", "psm"), default="none")
+    local_v4.add_argument("--predictive-side", choices=("a", "b", "both"), default="both")
+    local_v4.add_argument("--predictive-seed", type=int, default=0)
     local_v4.add_argument("--binary", required=True)
     local_v4.add_argument("--results", required=True)
     local_v4.add_argument("--work-dir")

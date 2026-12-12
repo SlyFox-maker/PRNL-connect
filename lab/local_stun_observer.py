@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import signal
+import selectors
 import socket
 import struct
 import threading
@@ -40,6 +41,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind-ip", required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--port-end", type=int)
     args = parser.parse_args()
     import os
 
@@ -49,37 +51,48 @@ def main() -> int:
     if str(os.stat("/proc/self/ns/net").st_ino) == parent_inode:
         return 65
     address = ipaddress.ip_address(args.bind_ip)
-    if address.version != 4 or address not in LAB_IX_NETWORK or not 1024 <= args.port <= 65535:
+    port_end = args.port if args.port_end is None else args.port_end
+    if (address.version != 4 or address not in LAB_IX_NETWORK or not 1024 <= args.port <= port_end <= 65535
+            or port_end - args.port > 31):
         return 66
     stopping = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stopping.set())
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sockets: list[socket.socket] = []
+    selector = selectors.DefaultSelector()
     try:
-        sock.bind((args.bind_ip, args.port))
-        sock.settimeout(0.1)
+        for port in range(args.port, port_end + 1):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind((args.bind_ip, port))
+            sock.setblocking(False)
+            selector.register(sock, selectors.EVENT_READ)
+            sockets.append(sock)
         print("READY", flush=True)
         requests = 0
         while not stopping.is_set() and requests < MAX_REQUESTS:
-            try:
-                packet, source = sock.recvfrom(MAX_PACKET + 1)
-            except socket.timeout:
-                continue
-            if len(packet) > MAX_PACKET:
-                continue
-            response = response_for(packet, (str(source[0]), int(source[1])))
-            if response is None:
-                continue
-            requests += 1
-            try:
-                sock.sendto(response, source)
-            except OSError:
-                continue
+            for key, _ in selector.select(timeout=0.1):
+                sock = key.fileobj
+                try:
+                    packet, source = sock.recvfrom(MAX_PACKET + 1)
+                except OSError:
+                    continue
+                if len(packet) > MAX_PACKET:
+                    continue
+                response = response_for(packet, (str(source[0]), int(source[1])))
+                if response is None:
+                    continue
+                requests += 1
+                try:
+                    sock.sendto(response, source)
+                except OSError:
+                    continue
         return 0
     except OSError:
         return 67
     finally:
-        sock.close()
+        selector.close()
+        for sock in sockets:
+            sock.close()
 
 
 if __name__ == "__main__":

@@ -738,14 +738,21 @@ table inet prnl_lab_filter {
                 self._start_local_stun_observer(router, self.endpoint_public_ips[endpoint], 3478)
         return device
 
-    def _start_local_stun_observer(self, namespace: str, bind_ip: str, port: int = 3478) -> str:
-        worker_name = f"{namespace}:{port}"
-        if worker_name in self.workers or (bind_ip, port) in self.observer_bindings:
+    def _start_local_stun_observer(self, namespace: str, bind_ip: str, port: int = 3478,
+                                   port_end: int | None = None) -> str:
+        port_end = port if port_end is None else port_end
+        worker_name = f"{namespace}:{port}" if port_end == port else f"{namespace}:{port}-{port_end}"
+        if (worker_name in self.workers or not 1024 <= port <= port_end <= 65535
+                or port_end - port > 31 or any((bind_ip, current) in self.observer_bindings
+                                               for current in range(port, port_end + 1))):
             raise LabError("duplicate local observer worker", "worker_name_conflict")
         script = Path(__file__).with_name("local_stun_observer.py")
+        arguments = ["--bind-ip", bind_ip, "--port", str(port)]
+        if port_end != port:
+            arguments.extend(("--port-end", str(port_end)))
         process = subprocess.Popen(
             ["nsenter", f"--net=/proc/{self.holders[namespace].pid}/ns/net", "--",
-             sys.executable, "-B", str(script), "--bind-ip", bind_ip, "--port", str(port)],
+             sys.executable, "-B", str(script), *arguments],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -772,10 +779,12 @@ table inet prnl_lab_filter {
                 process.stdout.close()
             self.workers.pop(worker_name, None)
             raise
-        self.observer_bindings.add((bind_ip, port))
+        self.observer_bindings.update((bind_ip, current) for current in range(port, port_end + 1))
         return worker_name
 
-    def _stop_local_stun_observer(self, worker_name: str, bind_ip: str, port: int) -> bool:
+    def _stop_local_stun_observer(self, worker_name: str, bind_ip: str, port: int,
+                                  port_end: int | None = None) -> bool:
+        port_end = port if port_end is None else port_end
         process = self.workers.pop(worker_name, None)
         if process is None:
             return False
@@ -792,7 +801,8 @@ table inet prnl_lab_filter {
                     clean = False
         if process.stdout is not None:
             process.stdout.close()
-        self.observer_bindings.discard((bind_ip, port))
+        for current in range(port, port_end + 1):
+            self.observer_bindings.discard((bind_ip, current))
         return clean
 
     def start_transparent_udp_reference(self, endpoint: str, remote_ips: set[str],

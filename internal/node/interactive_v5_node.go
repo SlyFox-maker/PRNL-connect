@@ -67,6 +67,14 @@ func (n *Node) CreateInteractiveInviteV5(ctx context.Context) (string, invite.In
 // AcceptInteractiveInviteV5 preserves v4's identity confirmation and consent
 // transcript, then signs the responder's short-lived ICE offer.
 func (n *Node) AcceptInteractiveInviteV5(ctx context.Context, raw string, confirmedInitiator peer.ID) (string, invite.InteractiveSession, error) {
+	return n.acceptInteractiveInviteV5(ctx, raw, confirmedInitiator, true)
+}
+
+// acceptInteractiveInviteV5 allows the laboratory-only v6 wrapper to install
+// its separately signed, unverified prediction before the shared v4 checks
+// worker snapshots remote ICE parameters. The public v5 lifecycle always
+// starts checks immediately, preserving its wire and runtime behavior.
+func (n *Node) acceptInteractiveInviteV5(ctx context.Context, raw string, confirmedInitiator peer.ID, startChecks bool) (string, invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
 		return "", invite.InteractiveSession{}, errors.New("node is not running")
 	}
@@ -122,8 +130,10 @@ func (n *Node) AcceptInteractiveInviteV5(ctx context.Context, raw string, confir
 	if gatherErr != nil {
 		n.setInteractiveV5ICEStatus(view.ID, "unavailable · v4 fallback", gatherErr)
 	}
-	if err := n.startInteractiveV4Checks(view.ID); err != nil {
-		return "", invite.InteractiveSession{}, err
+	if startChecks {
+		if err := n.startInteractiveV4Checks(view.ID); err != nil {
+			return "", invite.InteractiveSession{}, err
+		}
 	}
 	return uri, n.interactiveSession(view.ID), nil
 }
@@ -132,6 +142,13 @@ func (n *Node) AcceptInteractiveInviteV5(ctx context.Context, raw string, confir
 // signed extension against the exact local Invite, and then starts the shared
 // v4 checks worker with ICE first and existing fallbacks unchanged.
 func (n *Node) ConnectInteractiveInviteV5(ctx context.Context, raw string, confirmedResponder peer.ID) (invite.InteractiveSession, error) {
+	return n.connectInteractiveInviteV5(ctx, raw, confirmedResponder, true)
+}
+
+// connectInteractiveInviteV5 is the shared v5 validation path; only the
+// lab-only v6 wrapper may defer starting the worker until it installs its
+// signed prediction. Ordinary v5 calls retain immediate start semantics.
+func (n *Node) connectInteractiveInviteV5(ctx context.Context, raw string, confirmedResponder peer.ID, startChecks bool) (invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil || ctx == nil {
 		return invite.InteractiveSession{}, errors.New("node and bounded connection context are required")
 	}
@@ -168,8 +185,10 @@ func (n *Node) ConnectInteractiveInviteV5(ctx context.Context, raw string, confi
 	if err := n.attachInteractiveV5Remote(answer.SessionID, inviteDigest, invite.InteractiveV5Digest(raw), raw, answer.Responder, answer.ICE); err != nil {
 		return view, err
 	}
-	if err := n.startInteractiveV4Checks(answer.SessionID); err != nil {
-		return view, err
+	if startChecks {
+		if err := n.startInteractiveV4Checks(answer.SessionID); err != nil {
+			return view, err
+		}
 	}
 	return n.interactiveSession(answer.SessionID), nil
 }
@@ -455,6 +474,7 @@ func (n *Node) expireInteractiveV5ICE(sessionID, reason string) {
 	engine, timer := state.engine, state.expiryTimer
 	state.engine, state.expiryTimer = nil, nil
 	state.localICE, state.remoteICE = invite.InteractiveICEParametersV5{}, invite.InteractiveICEParametersV5{}
+	state.labInviteV6Digest = ""
 	if entry.view.ICEQUICPathMatched {
 		state.status = "completed · ICE credentials cleared"
 	} else if entry.view.ICENominated {

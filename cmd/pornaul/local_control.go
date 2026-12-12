@@ -76,6 +76,9 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			return response
 		}
 		ok := func(data any) localapi.Response { return localapi.Response{OK: true, Data: data} }
+		if response, handled := labPredictiveAutomationHandler(core, ctx, request); handled {
+			return response
+		}
 		args := request.Args
 		switch request.Command {
 		case "daemon.stop":
@@ -912,7 +915,7 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 	if options.input != "" && strings.HasPrefix(requestCommand, "invite.") && !automationCommandConsumesToken(requestCommand) {
 		return &automationExitError{code: 2, err: errors.New("--input is not used by this invitation command")}
 	}
-	if options.output != "" && strings.HasPrefix(requestCommand, "invite.") && !automationCommandReturnsToken(requestCommand) {
+	if options.output != "" && strings.HasPrefix(requestCommand, "invite.") && !automationCommandReturnsToken(requestCommand) && !labPredictiveCommandReturnsToken(requestCommand) {
 		return &automationExitError{code: 2, err: errors.New("--output is not used by this invitation command")}
 	}
 	if requestCommand == "chat.send" {
@@ -981,7 +984,7 @@ func prepareAutomationToken(response *localapi.Response, options automationOptio
 		return nil
 	}
 	if options.output == "" {
-		if data, ok := response.Data.(map[string]any); ok && (data["protocol_version"] == invite.InteractiveSessionV3Schema || data["protocol_version"] == invite.InteractiveSessionV4Schema) {
+		if data, ok := response.Data.(map[string]any); ok && (data["protocol_version"] == invite.InteractiveSessionV3Schema || data["protocol_version"] == invite.InteractiveSessionV4Schema || isLabPredictiveProtocolVersion(data["protocol_version"])) {
 			hasToken := token != ""
 			safe := redactAutomationToken(data)
 			if hasToken {
@@ -1101,6 +1104,9 @@ func parseAutomationOptions(values []string) (automationOptions, []string, error
 }
 
 func mapAutomationCommand(command string, args []string) (string, []string, error) {
+	if mapped, mappedArgs, handled, err := mapLabPredictiveAutomationCommand(command, args); handled {
+		return mapped, mappedArgs, err
+	}
 	if command == "invite" {
 		if len(args) == 0 {
 			return "", nil, errors.New("usage: invite v4|v5|create|import|accept|import-accept|confirm-responder|decline|connect|update")
@@ -1326,7 +1332,7 @@ func readAutomationInput(input string, positional []string) (string, error) {
 			return "", fmt.Errorf("input token exceeds %d bytes", invite.InvitationTextMaxBytes)
 		}
 		if strings.Contains(strings.ToLower(value), "prnlconnect://") {
-			return invite.NormalizeInvitationText(value)
+			return normalizeLabAutomationInvitation(value)
 		}
 		return strings.TrimSpace(value), nil
 	}
@@ -1356,7 +1362,7 @@ func readAutomationInput(input string, positional []string) (string, error) {
 	}
 	value := string(data)
 	if strings.Contains(strings.ToLower(value), "prnlconnect://") {
-		return invite.NormalizeInvitationText(value)
+		return normalizeLabAutomationInvitation(value)
 	}
 	if bytes.HasSuffix(data, []byte("\r\n")) {
 		data = bytes.TrimSuffix(data, []byte("\r\n"))

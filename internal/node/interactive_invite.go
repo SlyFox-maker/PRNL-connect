@@ -62,6 +62,7 @@ type interactiveSessionEntry struct {
 // the logical dispatcher endpoint independently of the longer Invite TTL.
 type interactiveV5Session struct {
 	inviteDigest          string
+	labInviteV6Digest     string
 	acceptDigest          string
 	acceptURI             string
 	localICE              invite.InteractiveICEParametersV5

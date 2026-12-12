@@ -214,6 +214,20 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** pre-fix NAT.5.1 base `e1fee42713d4734ac133eb9a4a774ada748e205e`; corrective checkpoint and evidence are in [`reports/nat-5-https-wss-relay.md`](reports/nat-5-https-wss-relay.md).
 - **Experimental status:** reproduced locally before the fix; targeted production-path regression passes with `ShareTCPListener`. Final full suite and isolated NAT↔NAT WSS validation pass after the correction. Public WAN validation of this current checkpoint is pending authorized publication for Git-native remote build.
 
+## NAT.6.4.1 laboratory diagnostic finding
+
+### PRNL-REG-LAB-PREDICT-001 — Lab candidate correlation dropped model names containing underscore
+
+- **Symptoms:** sanitized experiment summaries attributed a signed predicted candidate to the observer model or omitted its prediction provenance, even though the signed Invite/Accept contained the model name.
+- **Reproduction conditions:** run the isolated test-only Invite v6 predictor flow with the model label `predicted_n_plus_1`, then consume its candidate-correlation sidecar. The sidecar source-name regular expression accepted lowercase letters, digits, and hyphens, but not underscore.
+- **Root cause:** `lab/cli.py` used a narrower source-name character class than the bounded model identifiers used by the predictive test fixture. The lab evidence parser silently discarded the sidecar record, causing reporting attribution to be wrong. This did not change candidate construction, packet transmission, Core dialing, or production behavior.
+- **Affected components:** test-only sidecar parsing in `lab/cli.py` and sanitized experiment stage summaries in `scripts/research_harness.py`.
+- **Fix:** admit `_` in the bounded model-name grammar and derive the summary's prediction model/provenance from the signed Invite/Accept envelope rather than optional CLI response fields stripped by `--output FILE`.
+- **Invariant:** lab correlation metadata may describe but never alter the candidate set or dial decision; malformed/unknown source names remain rejected. Machine-readable output remains sanitized and contains no raw tokens, Peer IDs, addresses, or ports.
+- **Regression tests:** `ExperimentModelTests.test_lab_v6_candidate_sidecar_keeps_predictions_distinct_and_prefers_them_for_correlation`; targeted prediction-summary tests in `scripts/research_harness.py`; full `python3 -B -m unittest lab.test_lab -v`.
+- **Related revisions/reports:** NAT.6.4.1 local branch from base `a38875a1350ddcaab0378e150fadad96c5ac1717`; [`reports/nat-6-4-1-predictive-probabilistic.md`](reports/nat-6-4-1-predictive-probabilistic.md), NAT-PROB-017.
+- **Experimental status:** reproduced in sanitized result attribution, corrected and regression-tested. Re-reading retained signed envelopes and packet captures confirmed both predictions were present in the two-APDM run; the corrected packet tuple analysis still showed TIMEOUT/no ICE nomination. This was a lab diagnostic defect, not a product connectivity regression.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.
