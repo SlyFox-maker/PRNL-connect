@@ -1935,10 +1935,11 @@ def _sanitized_ice_worker_diagnostics(run_root: Path, processes: dict[str, Any])
 
 
 def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
+    scope = "WEBRTC_DATA_CHANNEL_POC" if args.engine == "webrtc-datachannel" else "ICE_CHECKS_ONLY"
     resources_ok, resource_reason, resources = _resources_allowed()
     if not resources_ok:
         _print({"status": UNSUPPORTED, "reason": resource_reason, "resources": resources,
-                "scope": "ICE_CHECKS_ONLY", "external_network_access": False,
+                "scope": scope, "external_network_access": False,
                 "host_network_namespace_modified": False})
         return 0
     test_binary = Path(args.test_binary).expanduser().resolve(strict=False)
@@ -1946,7 +1947,7 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
             or test_binary.stat().st_uid != os.geteuid()
             or not os.access(test_binary, os.X_OK)):
         _print({"status": UNSUPPORTED, "reason_code": "task_owned_test_binary_unavailable",
-                "scope": "ICE_CHECKS_ONLY", "external_network_access": False,
+                "scope": scope, "external_network_access": False,
                 "host_network_namespace_modified": False})
         return 0
 
@@ -2018,9 +2019,18 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
         else:
             topology["mapping_profile"] = "kernel-stateful-napt"
             topology["mapping_filtering_fidelity"] = APPROXIMATED if network.nat_routers else "NOT_APPLICABLE"
-        topology["socket_under_test"] = "libp2p-quic-shared-nonquic-view"
-        topology["signaling"] = "private-test-only-file-exchange"
-        topology["production_invite_signaling"] = False
+        if args.engine == "webrtc-datachannel":
+            topology["experiment"] = "signed-v5-pion-webrtc-datachannel-poc"
+            topology["socket_under_test"] = "independent-pion-webrtc-udp-socket"
+            topology["signaling"] = "signed-v5-invite-accept-plus-private-test-file-exchange"
+            topology["production_connect_lifecycle"] = False
+            topology["relay_or_turn_in_data_path"] = False
+            topology["invite_orientation"] = "a-to-b" if args.controlling_side == "a" else "b-to-a"
+        else:
+            topology["experiment"] = "nat62-shared-socket-ice-engine"
+            topology["socket_under_test"] = "libp2p-quic-shared-nonquic-view"
+            topology["signaling"] = "private-test-only-file-exchange"
+            topology["production_invite_signaling"] = False
         topology["ice_check_start_order"] = "controlled-role-first" if args.responder_first else "concurrent-release"
         if network.nat_routers:
             topology["packet_capture"] = network.start_packet_captures(run_root)
@@ -2043,6 +2053,8 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
                 "PRNL_LAB_ICE_PORT": ("0" if args.dynamic_listeners else
                                       "41101" if side == "a" else "41102"),
                 "PRNL_LAB_ICE_ROLE": "controlling" if side == controlling else "controlled",
+                "PRNL_LAB_ICE_ENGINE": args.engine,
+                "PRNL_LAB_ICE_OFFER_SIDE": args.controlling_side,
                 "GOMAXPROCS": "1",
                 "GOMEMLIMIT": "384MiB",
             })
@@ -2272,6 +2284,25 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
     for side, item in results.items():
         candidates = item.get("local_candidates", {})
         dispatcher = item.get("dispatcher", {})
+        if args.engine == "webrtc-datachannel":
+            sanitized_peers[side] = {
+                "status": item.get("status", "INCONCLUSIVE"),
+                "failure": item.get("failure", "unknown"),
+                "experiment": item.get("experiment", "unknown"),
+                "signed_invite_accept_verified": bool(item.get("signed_invite_accept_verified")),
+                "peer_identity_verified": bool(item.get("peer_identity_verified")),
+                "session_proof_verified": bool(item.get("session_proof_verified")),
+                "data_channel_connected": bool(item.get("data_channel_connected")),
+                "direct_candidate_pair": bool(item.get("direct_candidate_pair")),
+                "nomination_confirmed": bool(item.get("nomination_confirmed")),
+                "local_pair_address_matches_fixture": bool(item.get("local_pair_address_matches_fixture")),
+                "remote_pair_address_matches_fixture": bool(item.get("remote_pair_address_matches_fixture")),
+                "candidate_pair_types": item.get("candidate_pair_types", []),
+                "candidate_counts": {key: int(candidates.get(key, 0))
+                                     for key in ("total", "host", "srflx", "prflx", "relay")},
+                "elapsed_ms": int(item.get("elapsed_ms", 0)),
+            }
+            continue
         sanitized_peers[side] = {
             "status": item.get("status", "INCONCLUSIVE"),
             "failure": item.get("failure", "unknown"),
@@ -2288,7 +2319,7 @@ def _isolated_ice_engine_run(args: argparse.Namespace) -> int:
         }
     result = {
         "status": process_status,
-        "scope": "ICE_CHECKS_ONLY",
+        "scope": scope,
         "topology": topology,
         "peer_results": sanitized_peers,
         "packet_evidence": capture_result,
@@ -2382,9 +2413,11 @@ def main() -> int:
                      help="two-Core Invite v3 run with TCP-only listeners and no UDP socket")
     run.add_argument("--keep-artifacts", action="store_true",
                      help="retain this task-owned run directory for diagnosis; remove it manually after review")
-    ice_run = sub.add_parser("ice-engine-run", help="run the test-only ICE engine over each Core's shared QUIC UDP socket")
+    ice_run = sub.add_parser("ice-engine-run", help="run the isolated shared-socket ICE engine or signed Pion WebRTC PoC")
     ice_run.add_argument("--test-binary", required=True,
                          help="task-owned executable produced by go test -c ./internal/node")
+    ice_run.add_argument("--engine", choices=("shared-socket-ice", "webrtc-datachannel"), default="shared-socket-ice",
+                         help="bounded test-only experiment; WebRTC mode does not create a libp2p/Core connection")
     ice_run.add_argument("--topology", choices=("public-public", "nat-public", "public-nat", "nat-nat"), required=True)
     ice_run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving",
                                                          "destination-port-mismatch",

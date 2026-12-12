@@ -38,6 +38,13 @@ func TestLabICEPeer(t *testing.T) {
 		localIP == nil || publicIP == nil || remoteIP == nil || remoteObserver == nil {
 		t.Fatal("test-only ICE controller configuration is invalid")
 	}
+	if os.Getenv("PRNL_LAB_ICE_ENGINE") == "webrtc-datachannel" {
+		runLabWebRTCPeer(t, directory, side, localIP, publicIP, remoteIP, remoteObserver)
+		return
+	}
+	if engine := os.Getenv("PRNL_LAB_ICE_ENGINE"); engine != "" && engine != "shared-socket-ice" {
+		t.Fatal("test-only ICE engine selection is invalid")
+	}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal("create task-owned ICE exchange directory")
 	}

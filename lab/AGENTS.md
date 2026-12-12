@@ -4,7 +4,7 @@
 
 - `lab/` is development tooling. The application and production Core must not import it.
 - Keep portable experiment descriptions in `models.py`; Linux namespace and router work belongs in `linux_backend.py`.
-- Use the existing PRNL `scripts/research_harness.py` Automation CLI/IPC paths for application/Core Invite tests. The namespace launcher may wrap only harness-owned `daemon start` processes. Do not parse or rewrite Invite values. The scoped `ice-engine-run` exception is test-binary-only: it runs only `TestLabICEPeer` on two real `Node` Hosts to validate the NAT.6.2 path-check engine over each Host's existing dispatcher socket. It exchanges ephemeral ICE parameters through a private task file, does not create an Invite/Accept or application connection, and is not a production signaling interface. Keep it confined to the existing isolated namespace backend and bounded candidate allowlist.
+- Use the existing PRNL `scripts/research_harness.py` Automation CLI/IPC paths for application/Core Invite tests. The namespace launcher may wrap only harness-owned `daemon start` processes. Do not parse or rewrite Invite values. The scoped `ice-engine-run` command is test-binary-only and has two explicitly separate modes: `shared-socket-ice` runs `TestLabICEPeer` on two real `Node` Hosts over their existing dispatcher sockets for NAT.6.2 path checks; `webrtc-datachannel` runs the Linux-only NAT.6.5 Pion DataChannel PoC on separate UDP sockets with signed test-file signaling and does not create a Core connection. Neither mode is production signaling. Keep both confined to the existing isolated namespace backend and bounded candidate allowlist.
 - Do not add dependencies unless a later task authorizes and audits them. Current code uses the Python standard library and system `ip`, `unshare`, `nsenter`, `nft`, `tc`, and `ping` tools. The isolated WSS Relay fixture uses the production Peer-ID-bound ephemeral certificate path and does not create or inject a CA.
 
 ## Isolation and cleanup
@@ -23,6 +23,7 @@
 - Linux nftables masquerade plus conntrack is an approximation. Never label it a complete mapping/filtering model.
 - Unsupported and approximated cases must remain explicit in the scenario matrix and experiment output. Do not infer mapping/filtering from a single successful packet.
 - Do not add optimizer behavior or modify user profiles, identities, system settings, Core source, Data Plane checkpoints, or network policy.
+- `ice-engine-run --engine webrtc-datachannel` is a test-only Pion ICE/DataChannel PoC using a separate UDP socket and signed test-file SDP exchange. It checks signed Invite/Accept identity and session proof but does not create a PRNL libp2p Host connection, Noise-authenticated Core Direct, production Invite signaling, or Core application lifecycle. Never report it as a production WebRTC transport or authenticated PRNL connection.
 
 ## Permanent validation workflow
 
