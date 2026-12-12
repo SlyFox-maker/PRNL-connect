@@ -67,7 +67,9 @@ Before the semantic explorer, an earlier local snapshot indexed 244 files and re
 
 ## Completion boundary
 
+- **Disposition:** Graphify Semantic Navigation is **IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS**. The Firefox 159.0.1 interaction results and benchmark proxy measurements above are retained. They do not establish token or elapsed-time savings.
 - Changed only Graphify tooling, its focused test, instructions, handoff, and this documentation; no Connectivity Core or user `.vscode/` changes.
 - Graphify outputs and browser profiles/screenshots remain local task artifacts.
-- No Go tests/builds, Race, vet, platform cross-build, WAN, SSH, or external connectivity probes were run.
-- This is a local feature-branch checkpoint only. No merge, push, production integration, Freeze tag, or Data Plane ref change is authorized or performed.
+- No Go tests/builds, Race, vet, platform cross-build, WAN, SSH, or external connectivity probes were run; these checks are not needed for Graphify-only changes.
+- The original community renderer retains its external `vis-network@9.1.6` dependency from `unpkg.com`; the local architecture explorer works independently, while offline validation could only verify the original-view toggle, not render that dependency. Resolving this dependency is outside this closure.
+- Fast-forward integration and push are authorized by the closure request. No production integration, Freeze tag, or Data Plane ref change is part of this task.

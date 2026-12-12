@@ -1,10 +1,10 @@
 # PRNL Connect Handoff
 
-## Graphify Semantic Navigation & Usability — completion
+## Graphify Semantic Navigation — closure
 
-**Objective/result:** complete source-derived community labels, hierarchical architecture navigation, filters/search/dependency and impact views, compact machine-readable navigation, a five-task benchmark, and Firefox validation. This is Graphify/tooling and documentation only; no Connectivity Core changes.
+**Objective/result:** Graphify Semantic Navigation is **IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS**. Source-derived community labels, hierarchical architecture navigation, filters/search/dependency and impact views, compact machine-readable navigation, a five-task benchmark, and Firefox validation are complete. This is Graphify/tooling and documentation only; no Connectivity Core changes.
 
-**Worktree:** `/home/sly/PRNL Connect-graphify`; branch `feature/graphify-semantic-navigation`; base `f9b9b3f00c28f9eebe31c0de445465cd5b44d088`; interim accepted checkpoint `acdee887e2a2a891a73f61c952d297374371cdf2`. Keep `.vscode/`, Freeze tags, and Data Plane refs untouched. Do not merge or push.
+**Worktree:** `/home/sly/PRNL Connect-graphify`; branch `feature/graphify-semantic-navigation`; accepted checkpoint `265de88015c1756e174a287d9b1638d6935e2047`, based on `f9b9b3f00c28f9eebe31c0de445465cd5b44d088`. This closure permits fast-forward merge and push. Keep `.vscode/`, Freeze tags, and Data Plane refs untouched.
 
 **Completed:** Graphify's `graph.html` opens on source hierarchy Project→Subsystem→Package→File→Symbol with eight top-level cards, including an explicit group for graph nodes without indexed source. It supports Production/Lab/Experimental/Tests/Documentation/Developer tools/Unlocated facets; symbol/type/path search ranked by exactness; incoming/outgoing relationships with relation/confidence; one/two-hop neighborhood; bounded reverse potential impact; and the existing mechanism index panel with visual maturity statuses and unresolved-blocker filter. Toggle to/from native Graphify community view is present. Community labels derive from actual package/file membership and preserve `C<ID>`. `navigation.json` is generated from the exported graph and preserves all IDs and directed relationship tuples; structural comparison found 6,008/6,008 node IDs and 16,166/16,166 edge tuples identical. Root `AGENTS.md`, project Graphify skill, this handoff, and integration documentation describe use and limits.
 
@@ -16,4 +16,8 @@
 
 **Bounded setup notes:** Firefox ignores the attempted non-default Marionette port in this build and listens on 2828; tests ran only after verifying that port was free. Browser assertions were corrected for OR semantics across selected facets and for clearing search before returning to the root level. These were test-setup corrections, not product defects. No task-owned browser process should remain; remove only the exact temporary `/var/tmp/pgn-*` directories created in this task after checking them.
 
-**Completion boundary:** create one local checkpoint on `feature/graphify-semantic-navigation`, refresh the ignored Graphify artifacts against that exact commit, verify `CURRENT`, and stop. No merge, push, production integration, NAT.6.6, or `.vscode/` changes.
+**Workflow rule:** begin architecture navigation with scoped Graphify/Explorer, use `rg` to check result completeness, then inspect targeted source/tests to confirm behavior. Graphify is not the only search tool or source of truth; inferred edges are leads only. Benchmark values are proxy metrics and do not prove token or elapsed-time savings.
+
+**Known limitation:** the original Graphify community renderer loads `vis-network@9.1.6` from `unpkg.com`; offline Firefox verified the toggle but could not render that remote-dependent view. Keep this limitation; resolving it is outside scope.
+
+**Closure sequence:** update AGENTS/docs/HANDOFF once, run `git diff --check`, run Graphify `--check/build/--freshness` once against the closure commit, commit one coherent closure checkpoint, then fast-forward `main` and push as authorized. Do not repeat Go suite, WAN, or cross-build. Do not start Research-to-Production Integration Gate or NAT.6.6, and do not change `.vscode/`, Connectivity Core, Freeze tags, or Data Plane refs.
