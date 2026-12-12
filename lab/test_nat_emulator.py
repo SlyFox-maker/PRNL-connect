@@ -6,6 +6,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import random
 import socket
 import threading
 import time
@@ -16,6 +17,8 @@ from lab.nat_emulator import (MAX_ALLOWED_ENDPOINTS, MAX_MAPPINGS, NATConfig,
                               stable_eim_apdf_reference_config)
 from lab.tun_nat_reference import (StableEIMAPDFReference, TransparentUDPReference,
                                    parse_ipv4_udp)
+from lab.predictive_nat_models import (estimate_poisson_rate, evm_prediction_offset,
+                                      poisson_count, psm_prediction_offset)
 
 
 class PacketVectorTests(unittest.TestCase):
@@ -488,6 +491,118 @@ class PacketVectorTests(unittest.TestCase):
         self.assertEqual(predicted_filtered, 0, "predicted mapping packets were unexpectedly filtered")
         self.assertIn(b"retry-b", predicted_received["a"])
         self.assertIn(b"retry-a", predicted_received["b"])
+
+    def test_bounded_predictor_packet_pairs_on_asymmetric_apdm_eim(self) -> None:
+        """Compare one N+1/EVM/PSM candidate on real UDP test NAT endpoints.
+
+        APDM/APDF is used only on A; B is EIM/EIF. Each method gets the same
+        deterministic per-seed allocation history in a fresh NAT state. The
+        traffic generator and rate values are synthetic controls, not device
+        observations or a traversal-rate estimate.
+        """
+        trials = 20
+        interval_seconds = 0.020
+        delay_seconds = 0.080
+        true_rate = 30.0
+        methods = ("n_plus_1", "evm", "psm")
+        successful = {method: 0 for method in methods}
+        count_observations = {method: 0 for method in methods}
+
+        def run_pair(method: str, trial_seed: int) -> tuple[bool, bool]:
+            socket_start = len(self.sockets)
+            seed_offset = trial_seed - 641401
+            try:
+                with (UDPNATEmulator(NATConfig(
+                          mapping="address-port-dependent", filtering="address-port-dependent",
+                          allocation="seeded-sequential", port_first=43000, port_last=43127,
+                          seed=31 + seed_offset, external_ip="127.0.0.4", ingress_port=39301)) as nat_a,
+                      UDPNATEmulator(NATConfig(
+                          mapping="endpoint-independent", filtering="endpoint-independent",
+                          allocation="seeded-sequential", port_first=43000, port_last=43127,
+                          seed=71 + seed_offset, external_ip="127.0.0.5", ingress_port=39302)) as nat_b):
+                    client_a = self.bind("127.0.0.2", 41300 + seed_offset)
+                    client_b = self.bind("127.0.0.3", 41400 + seed_offset)
+                    observer_b = self.bind("127.0.0.11", 46000 + seed_offset)
+                    mapped_b = self.outbound(nat_b, client_b, observer_b, b"b-observer")
+
+                    traffic_rng = random.Random(trial_seed)
+                    sample_ports: list[int] = []
+                    observer_index = 0
+
+                    def allocate_hidden(count: int, label: bytes) -> None:
+                        nonlocal observer_index
+                        for hidden_index in range(count):
+                            observer = self.bind("127.0.0.10", 47000 + observer_index)
+                            observer_index += 1
+                            self.outbound(nat_a, client_a, observer,
+                                          label + str(hidden_index).encode())
+
+                    initial_observer = self.bind("127.0.0.10", 47000 + observer_index)
+                    observer_index += 1
+                    first_sample = self.outbound(nat_a, client_a, initial_observer, b"training-anchor")
+                    sample_ports.append(first_sample[1])
+                    for sample_index in range(1, 21):
+                        hidden = poisson_count(true_rate * interval_seconds, traffic_rng)
+                        allocate_hidden(hidden, b"training-hidden-")
+                        observer = self.bind("127.0.0.10", 47000 + observer_index)
+                        observer_index += 1
+                        sample = self.outbound(nat_a, client_a, observer,
+                                               f"training-sample-{sample_index}".encode())
+                        sample_ports.append(sample[1])
+
+                    deltas = [right - left for left, right in zip(sample_ports, sample_ports[1:])]
+                    lambda_hat = estimate_poisson_rate(deltas, interval_seconds)
+                    delay_hidden = poisson_count(true_rate * delay_seconds, traffic_rng)
+                    allocate_hidden(delay_hidden, b"delay-hidden-")
+                    actual_offset = 1 + delay_hidden
+                    if method == "n_plus_1":
+                        predicted_offset = 1
+                    elif method == "evm":
+                        predicted_offset = evm_prediction_offset(lambda_hat, interval_seconds, delay_seconds)
+                    else:
+                        predicted_offset = psm_prediction_offset(
+                            lambda_hat, interval_seconds, delay_seconds,
+                            random.Random(trial_seed + 10000))
+
+                    candidate = ("127.0.0.4", sample_ports[-1] + predicted_offset)
+                    if not 1024 <= candidate[1] <= 65535:
+                        self.fail("bounded predictor produced an out-of-range test candidate")
+
+                    # A creates its peer-specific APDM mapping; B's EIM/EIF
+                    # mapped endpoint already exists and receives the packet.
+                    nat_a.send(client_a, mapped_b, b"peer-a")
+                    self.assertEqual(self.receive(client_b)[0], b"peer-a")
+                    key = (str(client_a.getsockname()[0]), int(client_a.getsockname()[1]),
+                           mapped_b[0], mapped_b[1])
+                    with nat_a._lock:
+                        peer_mapping = nat_a._entries.get(key)
+                        self.assertIsNotNone(peer_mapping, "peer-specific APDM mapping was not created")
+                        actual_mapping_port = peer_mapping.external[1]
+                    self.assertEqual(actual_mapping_port - sample_ports[-1], actual_offset)
+
+                    nat_b.send(client_b, candidate, b"peer-b")
+                    try:
+                        self.assertEqual(self.receive(client_a)[0], b"peer-b")
+                        delivered = True
+                    except (TimeoutError, socket.timeout):
+                        delivered = False
+                    self.assertEqual(delivered, predicted_offset == actual_offset,
+                                     "packet outcome disagreed with calibrated mapping tuple")
+                    return delivered, predicted_offset == actual_offset
+            finally:
+                self.release_since(socket_start)
+
+        for seed in range(641401, 641401 + trials):
+            for method in methods:
+                delivered, exact_match = run_pair(method, seed)
+                successful[method] += int(delivered)
+                count_observations[method] += int(exact_match)
+
+        self.assertEqual(successful, count_observations,
+                         "packet delivery must match the independent mapping tuple check")
+        # These fixed-seed results are a deterministic calibration record only.
+        # They intentionally make no population or real-NAT success claim.
+        self.assertEqual(count_observations, {"n_plus_1": 2, "evm": 1, "psm": 8})
 
     def hairpin_vector(self, enabled: bool) -> bool:
         socket_start = len(self.sockets)

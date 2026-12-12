@@ -514,8 +514,8 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 			n.externalSTUN.providerOK[provider.address] = time.Now()
 			n.externalSTUN.mu.Unlock()
 			if n.natProfiler != nil {
-				n.natProfiler.recordMapping("external-stun", noteExternalObservation.Endpoint, noteExternalObservation.ProbeTarget, "udp",
-					noteExternalObservation.SocketID, noteExternalObservation.SocketGeneration, noteExternalObservation.NetworkGeneration, noteExternalObservation.Checked)
+				n.natProfiler.recordMappingWithLocalPort("external-stun", noteExternalObservation.Endpoint, noteExternalObservation.ProbeTarget, "udp",
+					noteExternalObservation.SocketID, noteExternalObservation.SocketGeneration, noteExternalObservation.NetworkGeneration, n.stunLocalPort(socketIndex), noteExternalObservation.Checked)
 			}
 			socketDone[socketIndex] = true
 		}

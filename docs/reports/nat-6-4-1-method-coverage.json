@@ -1,0 +1,780 @@
+{
+  "adaptive_rate_shift": {
+    "candidate_budget": 4,
+    "candidate_portfolio_order": [
+      "N+1",
+      "EVM all-history",
+      "PSM all-history",
+      "EVM recent",
+      "PSM recent"
+    ],
+    "dependent_nat_count": 1,
+    "distinct_candidates_mean": 2.6444,
+    "estimated_lambda_mean": 3.21375,
+    "exchange_delay_seconds": 0.08,
+    "future_rate_multiplier": 10.0,
+    "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+    "interval_seconds": 0.01,
+    "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+    "one_dependent_nat_exact_offset_match_fraction": {
+      "bounded_union": 0.58195,
+      "evm_all_history": 0.4017,
+      "evm_recent": 0.2996,
+      "n_plus_1": 0.4075,
+      "psm_all_history": 0.06485,
+      "psm_recent": 0.0966
+    },
+    "prediction_age_seconds": 0.09,
+    "recent_rate_multiplier": 10.0,
+    "recent_window_intervals": 5,
+    "seed": 641702,
+    "stale_trials": 0,
+    "training_intervals": 20,
+    "trials": 20000,
+    "true_rate_per_second": 1.0,
+    "two_independent_dependent_nats_joint_match_fraction": {
+      "bounded_union": 0.33866580249999995,
+      "evm_all_history": 0.16136289,
+      "evm_recent": 0.08976015999999999,
+      "n_plus_1": 0.16605625,
+      "psm_all_history": 0.0042055225,
+      "psm_recent": 0.009331560000000001
+    }
+  },
+  "asymmetric_upper_bounds": [
+    {
+      "candidate_budget": 1,
+      "dependent_nat_count": 1,
+      "exact_match_probability": 1.5501232347971662e-05
+    },
+    {
+      "candidate_budget": 4,
+      "dependent_nat_count": 1,
+      "exact_match_probability": 6.200492939188665e-05
+    },
+    {
+      "candidate_budget": 16,
+      "dependent_nat_count": 1,
+      "exact_match_probability": 0.0002480197175675466
+    },
+    {
+      "candidate_budget": 1,
+      "dependent_nat_count": 2,
+      "exact_match_probability": 2.4028820430580306e-10
+    },
+    {
+      "candidate_budget": 4,
+      "dependent_nat_count": 2,
+      "exact_match_probability": 3.844611268892849e-09
+    },
+    {
+      "candidate_budget": 16,
+      "dependent_nat_count": 2,
+      "exact_match_probability": 6.151378030228558e-08
+    }
+  ],
+  "birthday_set_intersection": [
+    {
+      "candidate_set_sizes": [
+        256,
+        256
+      ],
+      "nat_count": 1,
+      "probability": 0.6393801611082146
+    },
+    {
+      "candidate_set_sizes": [
+        256,
+        1024
+      ],
+      "nat_count": 1,
+      "probability": 0.9834989943862873
+    },
+    {
+      "candidate_set_sizes": [
+        256,
+        2048
+      ],
+      "nat_count": 1,
+      "probability": 0.9997453306743388
+    },
+    {
+      "candidate_set_sizes": [
+        256,
+        256
+      ],
+      "nat_count": 2,
+      "probability": 1.5747404732503568e-05
+    },
+    {
+      "candidate_set_sizes": [
+        2048,
+        2048
+      ],
+      "nat_count": 2,
+      "probability": 0.0010073345698738212
+    },
+    {
+      "candidate_set_sizes": [
+        65536,
+        65536
+      ],
+      "nat_count": 2,
+      "probability": 0.643722811317737
+    },
+    {
+      "candidate_set_sizes": [
+        170000,
+        170000
+      ],
+      "nat_count": 2,
+      "probability": 0.9990361865377672
+    }
+  ],
+  "limits": [
+    "The EVM/PSM source formulas are implemented as printed; the paper leaves port quantization and some PSM indices ambiguous, and its exponential inter-arrival pseudocode is not executable as written.",
+    "Poisson simulations assume unit-step allocation and independent homogeneous interleaving; no real NAT allocation stream is observed.",
+    "Two-NAT simulated exact-match results square a single-side rate only under independence and identical conditions.",
+    "Birthday and random-allocation numbers are mathematical bounds, never an active scan or a safe PRNL attempt budget.",
+    "Filtering, packet delivery, ICE, authentication, consent, candidate lifecycle, concurrent Core behavior and mapping rebinding are not represented by these offline models."
+  ],
+  "mapping_lifetime": [
+    {
+      "anchor_mapping_fresh_with_keepalive": false,
+      "anchor_mapping_fresh_without_keepalive": false,
+      "keepalive_interval_seconds": null,
+      "mapping_lifetime_seconds": 0.05,
+      "prediction_age_seconds": 0.09,
+      "warning": "Keeping an observer-facing mapping alive does not prove a destination-dependent peer mapping is unchanged."
+    },
+    {
+      "anchor_mapping_fresh_with_keepalive": true,
+      "anchor_mapping_fresh_without_keepalive": false,
+      "keepalive_interval_seconds": 0.02,
+      "mapping_lifetime_seconds": 0.05,
+      "prediction_age_seconds": 0.09,
+      "warning": "Keeping an observer-facing mapping alive does not prove a destination-dependent peer mapping is unchanged."
+    }
+  ],
+  "method_status_matrix": [
+    {
+      "method": "Sequential N+1",
+      "reason": "RFC 5128 conditional model; one existing seeded sequential APDM/APDF real-UDP packet vector; no Core result.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "LAB VALIDATED"
+      ]
+    },
+    {
+      "method": "Variable increment / repeated-cycle prediction",
+      "reason": "Synthetic periodic cycle is exact only while hidden-allocation phase is known; no packet-level allocator profile or production provenance source.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Port preservation",
+      "reason": "Existing packet calibration exercises preserve allocation; Core now retains low-confidence local-vs-mapped equality observations only. It is not a mapping-behavior class or predictor.",
+      "statuses": [
+        "RESEARCHED",
+        "LAB VALIDATED",
+        "INTEGRATED"
+      ]
+    },
+    {
+      "method": "Original EVM formula",
+      "reason": "Equation 3 implemented literally with explicit integer quantization; no standalone packet/Core test beyond the synthetic Poisson allocator.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Original PSM formula",
+      "reason": "Equation 4 sampled via its Poisson count definition; paper pseudocode/index/rounding are ambiguous. No packet/Core test.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Birthday/set-intersection probability",
+      "reason": "Exact finite-domain bound; two independent endpoint-dependent mappings square the search burden. Practical active candidate volume conflicts with bounded checks and anti-scan policy.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "REJECTED"
+      ]
+    },
+    {
+      "method": "Adaptive Poisson statistics",
+      "reason": "Recent-window sensitivity modeled; no target-specific NAT allocation event stream exists to estimate rate, and a distribution shift can mislead.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Asymmetric mapping traversal",
+      "reason": "One endpoint-dependent side reduces prediction to one mapping; two independent endpoint-dependent sides require joint compatibility. Existing matrices test NAT behavior, not predictive strategy.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Peer-reflexive discovery / triggered checks",
+      "reason": "Pinned Pion ICE exposes the standards mechanism; prior isolated ICE/Core reports did not observe a peer-reflexive candidate in successful cells. It reacts to an arriving authenticated check and cannot predict an unseen mapping.",
+      "statuses": [
+        "RESEARCHED",
+        "LAB VALIDATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Adaptive candidate refresh",
+      "reason": "Freshness/generation rules and mapping-age sensitivity are modeled; v5 is a signed snapshot with no incremental predicted-candidate update exchange.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Bounded combination of prediction models",
+      "reason": "Offline union measured under a fixed candidate budget; candidate attempts can themselves allocate mappings and no Core candidate semantics exists in v5.",
+      "statuses": [
+        "RESEARCHED",
+        "SIMULATED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "Double-delay EVM/PSM and random-NAT heuristic",
+      "reason": "2022 mobile-network paper is endpoint/provider-specific and uses many active attempts; no safe bounded packet hypothesis established for PRNL.",
+      "statuses": [
+        "RESEARCHED",
+        "NOT RUN"
+      ]
+    },
+    {
+      "method": "PCP / automatic port mapping",
+      "reason": "Existing NAT.6.4 fixture has a Core Direct result through lease-bound port-mapping candidate and ordinary Genesis fallback; this is a distinct gateway-assisted mechanism, not predictive traversal.",
+      "statuses": [
+        "RESEARCHED",
+        "CORE VALIDATED"
+      ]
+    }
+  ],
+  "offline_only": true,
+  "poisson_scenarios": [
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 1,
+      "distinct_candidates_mean": 2.0,
+      "estimated_lambda_mean": 0.0,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 1.0,
+        "evm_all_history": 1.0,
+        "evm_recent": 1.0,
+        "n_plus_1": 1.0,
+        "psm_all_history": 0.0,
+        "psm_recent": 0.0
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641402,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 0.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 1.0,
+        "evm_all_history": 1.0,
+        "evm_recent": 1.0,
+        "n_plus_1": 1.0,
+        "psm_all_history": 0.0,
+        "psm_recent": 0.0
+      }
+    },
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 2,
+      "distinct_candidates_mean": 2.0,
+      "estimated_lambda_mean": 0.0,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 1.0,
+        "evm_all_history": 1.0,
+        "evm_recent": 1.0,
+        "n_plus_1": 1.0,
+        "psm_all_history": 0.0,
+        "psm_recent": 0.0
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641403,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 0.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 1.0,
+        "evm_all_history": 1.0,
+        "evm_recent": 1.0,
+        "n_plus_1": 1.0,
+        "psm_all_history": 0.0,
+        "psm_recent": 0.0
+      }
+    },
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 1,
+      "distinct_candidates_mean": 2.086,
+      "estimated_lambda_mean": 1.01475,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 0.9163,
+        "evm_all_history": 0.89725,
+        "evm_recent": 0.86785,
+        "n_plus_1": 0.91305,
+        "psm_all_history": 0.0267,
+        "psm_recent": 0.0022
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641412,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 1.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 0.83960569,
+        "evm_all_history": 0.8050575624999999,
+        "evm_recent": 0.7531636225,
+        "n_plus_1": 0.8336603025,
+        "psm_all_history": 0.0007128900000000001,
+        "psm_recent": 4.84e-06
+      }
+    },
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 2,
+      "distinct_candidates_mean": 2.08665,
+      "estimated_lambda_mean": 0.977,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 0.91735,
+        "evm_all_history": 0.899,
+        "evm_recent": 0.86865,
+        "n_plus_1": 0.91325,
+        "psm_all_history": 0.02595,
+        "psm_recent": 0.0029
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641413,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 1.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 0.8415310225,
+        "evm_all_history": 0.8082010000000001,
+        "evm_recent": 0.7545528225000001,
+        "n_plus_1": 0.8340255625,
+        "psm_all_history": 0.0006734025000000001,
+        "psm_recent": 8.409999999999999e-06
+      }
+    },
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 1,
+      "distinct_candidates_mean": 2.83235,
+      "estimated_lambda_mean": 10.03875,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 0.6951,
+        "evm_all_history": 0.3494,
+        "evm_recent": 0.29595,
+        "n_plus_1": 0.40285,
+        "psm_all_history": 0.23035,
+        "psm_recent": 0.0969
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641422,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 10.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 0.4831640100000001,
+        "evm_all_history": 0.12208035999999998,
+        "evm_recent": 0.0875864025,
+        "n_plus_1": 0.1622881225,
+        "psm_all_history": 0.0530611225,
+        "psm_recent": 0.00938961
+      }
+    },
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 2,
+      "distinct_candidates_mean": 2.83065,
+      "estimated_lambda_mean": 9.94875,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 0.69795,
+        "evm_all_history": 0.35265,
+        "evm_recent": 0.2975,
+        "n_plus_1": 0.40915,
+        "psm_all_history": 0.2271,
+        "psm_recent": 0.09345
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641423,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 10.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 0.48713420249999995,
+        "evm_all_history": 0.12436202250000002,
+        "evm_recent": 0.08850625,
+        "n_plus_1": 0.16740372250000002,
+        "psm_all_history": 0.05157441,
+        "psm_recent": 0.0087329025
+      }
+    },
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 1,
+      "distinct_candidates_mean": 3.7289,
+      "estimated_lambda_mean": 50.178,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 0.3706,
+        "evm_all_history": 0.1534,
+        "evm_recent": 0.12195,
+        "n_plus_1": 0.0121,
+        "psm_all_history": 0.13815,
+        "psm_recent": 0.10315
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641432,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 50.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 0.13734436,
+        "evm_all_history": 0.023531560000000003,
+        "evm_recent": 0.014871802500000001,
+        "n_plus_1": 0.00014641,
+        "psm_all_history": 0.019085422499999997,
+        "psm_recent": 0.010639922500000001
+      }
+    },
+    {
+      "candidate_budget": 4,
+      "candidate_portfolio_order": [
+        "N+1",
+        "EVM all-history",
+        "PSM all-history",
+        "EVM recent",
+        "PSM recent"
+      ],
+      "dependent_nat_count": 2,
+      "distinct_candidates_mean": 3.7348,
+      "estimated_lambda_mean": 50.1165,
+      "exchange_delay_seconds": 0.08,
+      "future_rate_multiplier": 1.0,
+      "interpretation": "Synthetic exact offset match only; no filtering, packet delivery, ICE, authentication, or claims about real NATs.",
+      "interval_seconds": 0.01,
+      "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
+      "one_dependent_nat_exact_offset_match_fraction": {
+        "bounded_union": 0.3729,
+        "evm_all_history": 0.15715,
+        "evm_recent": 0.12225,
+        "n_plus_1": 0.0107,
+        "psm_all_history": 0.1369,
+        "psm_recent": 0.10615
+      },
+      "prediction_age_seconds": 0.09,
+      "recent_rate_multiplier": 1.0,
+      "recent_window_intervals": 5,
+      "seed": 641433,
+      "stale_trials": 0,
+      "training_intervals": 20,
+      "trials": 20000,
+      "true_rate_per_second": 50.0,
+      "two_independent_dependent_nats_joint_match_fraction": {
+        "bounded_union": 0.13905441000000002,
+        "evm_all_history": 0.024696122500000004,
+        "evm_recent": 0.0149450625,
+        "n_plus_1": 0.00011448999999999998,
+        "psm_all_history": 0.01874161,
+        "psm_recent": 0.011267822499999998
+      }
+    }
+  ],
+  "port_domain": {
+    "first": 1025,
+    "last": 65535,
+    "size": 64511
+  },
+  "port_preservation_observation_example": {
+    "confidence": "low",
+    "matches": 2,
+    "result": "mixed-observations",
+    "samples": 3
+  },
+  "random_allocation_monte_carlo": [
+    {
+      "analytic_exact_match_fraction": 0.0078125,
+      "candidate_count_per_hard_nat": 1,
+      "dependent_nat_count": 1,
+      "interpretation": "Exact tuple match only; excludes filtering, delivery, ICE, and authentication.",
+      "model": "uniform independent random mapping; offline only",
+      "seed": 641412,
+      "simulated_exact_match_fraction": 0.0089,
+      "trials": 20000
+    },
+    {
+      "analytic_exact_match_fraction": 6.103515625e-05,
+      "candidate_count_per_hard_nat": 1,
+      "dependent_nat_count": 2,
+      "interpretation": "Exact tuple match only; excludes filtering, delivery, ICE, and authentication.",
+      "model": "uniform independent random mapping; offline only",
+      "seed": 641413,
+      "simulated_exact_match_fraction": 5e-05,
+      "trials": 20000
+    },
+    {
+      "analytic_exact_match_fraction": 0.03125,
+      "candidate_count_per_hard_nat": 4,
+      "dependent_nat_count": 1,
+      "interpretation": "Exact tuple match only; excludes filtering, delivery, ICE, and authentication.",
+      "model": "uniform independent random mapping; offline only",
+      "seed": 641442,
+      "simulated_exact_match_fraction": 0.0328,
+      "trials": 20000
+    },
+    {
+      "analytic_exact_match_fraction": 0.0009765625,
+      "candidate_count_per_hard_nat": 4,
+      "dependent_nat_count": 2,
+      "interpretation": "Exact tuple match only; excludes filtering, delivery, ICE, and authentication.",
+      "model": "uniform independent random mapping; offline only",
+      "seed": 641443,
+      "simulated_exact_match_fraction": 0.00085,
+      "trials": 20000
+    },
+    {
+      "analytic_exact_match_fraction": 0.125,
+      "candidate_count_per_hard_nat": 16,
+      "dependent_nat_count": 1,
+      "interpretation": "Exact tuple match only; excludes filtering, delivery, ICE, and authentication.",
+      "model": "uniform independent random mapping; offline only",
+      "seed": 641562,
+      "simulated_exact_match_fraction": 0.12875,
+      "trials": 20000
+    },
+    {
+      "analytic_exact_match_fraction": 0.015625,
+      "candidate_count_per_hard_nat": 16,
+      "dependent_nat_count": 2,
+      "interpretation": "Exact tuple match only; excludes filtering, delivery, ICE, and authentication.",
+      "model": "uniform independent random mapping; offline only",
+      "seed": 641563,
+      "simulated_exact_match_fraction": 0.015,
+      "trials": 20000
+    }
+  ],
+  "schema": "prnl-nat-6-4-1-method-coverage-v2",
+  "seed": 641401,
+  "trials_per_poisson_scenario": 20000,
+  "variable_increment_scenarios": [
+    {
+      "actual_target_mapping_offset": 1,
+      "exact_match": {
+        "last_delta": false,
+        "n_plus_1": true,
+        "repeated_cycle": true
+      },
+      "hidden_allocations_per_delay": 0,
+      "interpretation": "Cycle fit does not survive unobserved allocations unless allocator phase is known.",
+      "model": "periodic variable-increment allocator with synthetic hidden allocations",
+      "observed_deltas": [
+        1,
+        3,
+        2,
+        1,
+        3,
+        2
+      ],
+      "pattern": [
+        1,
+        3,
+        2
+      ],
+      "predicted_offsets": {
+        "last_delta": 2,
+        "n_plus_1": 1,
+        "repeated_cycle": 1
+      }
+    },
+    {
+      "actual_target_mapping_offset": 4,
+      "exact_match": {
+        "last_delta": false,
+        "n_plus_1": false,
+        "repeated_cycle": false
+      },
+      "hidden_allocations_per_delay": 1,
+      "interpretation": "Cycle fit does not survive unobserved allocations unless allocator phase is known.",
+      "model": "periodic variable-increment allocator with synthetic hidden allocations",
+      "observed_deltas": [
+        1,
+        3,
+        2,
+        1,
+        3,
+        2
+      ],
+      "pattern": [
+        1,
+        3,
+        2
+      ],
+      "predicted_offsets": {
+        "last_delta": 2,
+        "n_plus_1": 1,
+        "repeated_cycle": 1
+      }
+    },
+    {
+      "actual_target_mapping_offset": 7,
+      "exact_match": {
+        "last_delta": false,
+        "n_plus_1": false,
+        "repeated_cycle": false
+      },
+      "hidden_allocations_per_delay": 3,
+      "interpretation": "Cycle fit does not survive unobserved allocations unless allocator phase is known.",
+      "model": "periodic variable-increment allocator with synthetic hidden allocations",
+      "observed_deltas": [
+        1,
+        3,
+        2,
+        1,
+        3,
+        2
+      ],
+      "pattern": [
+        1,
+        3,
+        2
+      ],
+      "predicted_offsets": {
+        "last_delta": 2,
+        "n_plus_1": 1,
+        "repeated_cycle": 1
+      }
+    }
+  ]
+}

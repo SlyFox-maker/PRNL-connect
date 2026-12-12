@@ -87,6 +87,11 @@ func recordNATTestSample(p *natBehaviorProfiler, targetIP string, targetPort int
 		"shared-udp-0-test", 1, generation, at)
 }
 
+func recordNATTestSampleWithLocalPort(p *natBehaviorProfiler, targetPort, mappedPort, localPort int, at time.Time, generation uint64) {
+	p.recordMappingWithLocalPort("external-stun", natTestUDP("72.56.124.34", mappedPort), natTestUDP("1.1.1.1", targetPort), "udp",
+		"shared-udp-0-test", 1, generation, uint16(localPort), at)
+}
+
 func TestNATBehaviorClassificationRequiresComparableCurrentSamples(t *testing.T) {
 	now := time.Now()
 	tests := []struct {
@@ -150,6 +155,45 @@ func TestNATBehaviorStabilityAndNetworkGenerationAreIndependent(t *testing.T) {
 	oldGeneration := p.snapshot(now.Add(2*time.Second), 3, nil, nil).IPv4.Mapping[1]
 	if oldGeneration.MappingBehavior != "unknown" || oldGeneration.SampleCount != 0 || len(oldGeneration.RecentSamples) != 2 || oldGeneration.RecentSamples[0].Current {
 		t.Fatalf("old-generation evidence was used as current: %+v", oldGeneration)
+	}
+}
+
+func TestNATAllocatorSequenceRemainsUnknownWithoutAllocationEventProvenance(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name  string
+		ports []int
+	}{
+		{name: "constant increment", ports: []int{42000, 42001, 42002, 42003}},
+		{name: "variable increment", ports: []int{42000, 42002, 42005, 42009}},
+		{name: "non monotonic", ports: []int{42000, 42002, 42001, 42004}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newNATBehaviorProfiler()
+			for index, port := range tt.ports {
+				recordNATTestSampleWithLocalPort(p, 3478+index, port, 41000, now.Add(time.Duration(index)*time.Second), 7)
+			}
+			got := p.snapshot(now.Add(time.Minute), 7, nil, nil).IPv4.Mapping[1].AllocatorEvidence
+			if got.ObservedSequence != "unknown" || got.EvidenceSufficient || got.Confidence != "unknown" ||
+				got.PredictionEligible || got.SequenceSampleCount != 0 {
+				t.Fatalf("unattributed observation sequence was classified: %+v", got)
+			}
+			if got.PreservationObservation != "no-match-in-observed-samples" || got.PreservationConfidence != "low" {
+				t.Fatalf("observed local/mapped port comparison was not retained: %+v", got)
+			}
+		})
+	}
+}
+
+func TestNATAllocatorEvidenceDoesNotInferSequenceFromOnePreservedPort(t *testing.T) {
+	now := time.Now()
+	p := newNATBehaviorProfiler()
+	recordNATTestSampleWithLocalPort(p, 3478, 41000, 41000, now, 3)
+	got := p.snapshot(now.Add(time.Second), 3, nil, nil).IPv4.Mapping[1].AllocatorEvidence
+	if got.ObservedSequence != "unknown" || got.EvidenceSufficient || got.PredictionEligible ||
+		got.PreservationObservation != "matched-in-all-observed-samples" || got.PreservationConfidence != "low" || got.PreservationMatchCount != 1 {
+		t.Fatalf("one port-preserving sample was over-interpreted: %+v", got)
 	}
 }
 

@@ -361,8 +361,8 @@ func (n *Node) ProbeSTUNPeer(ctx context.Context, id peer.ID) (STUNObservation, 
 		n.stunUpdated = observation.Checked
 		n.stunMu.Unlock()
 		if n.natProfiler != nil {
-			n.natProfiler.recordMapping("distributed-stun-diagnostic", observation.Endpoint, observation.ProbeTarget, "udp",
-				observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, observation.Checked)
+			n.natProfiler.recordMappingWithLocalPort("distributed-stun-diagnostic", observation.Endpoint, observation.ProbeTarget, "udp",
+				observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, n.stunLocalPort(socket), observation.Checked)
 		}
 		n.emit(Event{Kind: "stun-diagnostic-probe-succeeded", PeerID: id, RTT: rtt, Connections: n.ConnectionCount()})
 		return observation, nil
@@ -426,8 +426,8 @@ func (n *Node) runSTUNProbes() {
 			} else {
 				observation.Endpoint = mapped.String()
 				if n.natProfiler != nil {
-					n.natProfiler.recordMapping("distributed-stun", observation.Endpoint, observation.ProbeTarget, "udp",
-						observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, observation.Checked)
+					n.natProfiler.recordMappingWithLocalPort("distributed-stun", observation.Endpoint, observation.ProbeTarget, "udp",
+						observation.SocketID, observation.SocketGeneration, observation.NetworkGeneration, n.stunLocalPort(local), observation.Checked)
 				}
 			}
 			if n.networkMonitor != nil && n.networkMonitor.Snapshot().Generation != probe.networkGeneration {
@@ -450,6 +450,21 @@ func (n *Node) runSTUNProbes() {
 			n.wakeRecovery()
 		}
 	}
+}
+
+func (n *Node) stunLocalPort(socket int) uint16 {
+	if n == nil || n.stun == nil {
+		return 0
+	}
+	address, err := n.stun.LocalAddr(socket)
+	if err != nil {
+		return 0
+	}
+	udp, ok := address.(*net.UDPAddr)
+	if !ok || udp.Port < 1 || udp.Port > 65535 {
+		return 0
+	}
+	return uint16(udp.Port)
 }
 
 func (n *Node) stunSocketID(index int) string {

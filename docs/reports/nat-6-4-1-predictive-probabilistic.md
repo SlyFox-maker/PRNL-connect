@@ -1,139 +1,115 @@
-# NAT.6.4.1 — Predictive & Probabilistic NAT Traversal
+# NAT.6.4.1 — Predictive and Probabilistic NAT Traversal
 
-**Disposition:** Research checkpoint complete; **RESEARCH-ONLY / PARTIALLY VALIDATED**. A bounded packet-level N+1 prediction succeeded in the deterministic test NAT, but no predicted candidate was carried through signed Invite v5 and no authenticated Core Direct result was obtained. No production code, default, dependency, or security policy changed. Recommend closing the research checkpoint without integrating a predictor; revisit candidate signaling only as part of a separately authorized protocol design.
+**Disposition:** Extended method-coverage block completed; stage remains **IMPLEMENTED / PARTIALLY VALIDATED**. Passive NAT-profile evidence and isolated offline/UDP research were added. No prediction strategy was enabled in production. Authenticated Core Direct using a predicted candidate, Invite proof, ICE nomination, WAN, public probes, and physical Windows runtime are **NOT RUN**.
 
-## Scope and evidence boundaries
+## Scope and evidence boundary
 
-- Base checkpoint: `6be7b39cab86b3caf346b936e3620804c748d8a0`.
-- Branch/worktree: `feature/nat-6-4-1-predictive-probabilistic`, `/home/sly/PRNL Connect-nat641`.
-- Primary protocol: Invite v5. The new tests use two task-owned UDP endpoints and the existing isolated test NAT only; no third PRNL peer, coordinator, Relay, TURN, public probe, WAN, or SSH was used.
-- Historical Core results below are reused from the unchanged NAT.6.4 report and are not new runs. Packet-match probability, model simulation, UDP delivery, ICE nomination, and authenticated Direct are kept distinct.
-- The only implementation additions are an offline research model and packet-level lab test. Production Go code, dependencies, Freeze refs, Data Plane refs, and runtime defaults are unchanged.
+- Base checkpoint: `6721982c387905c904c1546e59e20a51d4fbe4fe` on `feature/nat-6-4-1-predictive-probabilistic`.
+- This extension evaluated methods beyond N+1, including the published EVM/PSM equations, under an offline model and a bounded real-UDP lab packet experiment.
+- No candidate was fabricated as an observed endpoint. All prediction experiments used only synthetic mappings inside the task-owned isolated laboratory. No public endpoint, port scan, manual mapping, Relay, TURN, or production Core process was used.
+- The measured quantities below are allocator-offset matches or delivered lab UDP markers. They are not ICE nominations, authenticated PRNL connections, or general NAT success rates.
+- Historical NAT.6.2/6.3/6.4 Core results are reused only as prior context and are not new predictor validation.
 
-## Existing PRNL mechanisms and limits
+## Architecture audit and implementation
 
-| Existing mechanism | What it already provides | Remaining gap for prediction |
-|---|---|---|
-| `NATBehaviorProfile` in `internal/node/nat_profile.go` | Bounded, local, generation-scoped mapping samples; compares observed mapped endpoints across destinations and classifies EIM/ADM/APDM at limited confidence. Filtering remains UNKNOWN. Peer-path evidence and expiry are bounded. | It does not record a verified NAT allocation sequence or whether unrelated mappings consumed ports. Samples lack the local source endpoint/port needed to establish which mapping allocation event a response represents. A few observed mapped ports therefore cannot safely justify a future-port prediction. |
-| STUN observations and shared UDP dispatcher | Existing STUN observations retain provider/target, mapped endpoint, socket and network generations, freshness, and status. PRNL STUN and ICE share the controlled socket receive path. | A mapped endpoint is specific to the observed destination and time. It is not proof of the peer-destination mapping or its future port. No additional observer is required or introduced here. |
-| Invite v5 candidate contract | v5 ICE parameters are identity-signed and bound to the exact wrapped v4 Invite/Accept. Candidate addresses must match the signed v4 candidate set; `gatherInteractiveV5ICE` also filters gathered host/srflx candidates through that set. Candidate counts, credentials, TTL, generations, and authentication remain bounded. | A predicted address is not an observation. The existing source/claim vocabulary has no signed `predicted-unverified` meaning. Mislabeling a guess as STUN/observed would falsify provenance; adding guessed addresses only to the v5 extension is rejected by the existing binding validator. Safe Core integration therefore needs explicit signed candidate semantics and lifecycle/signaling design, not a local ranking tweak. |
-| Pion ICE v4.0.10 on the dispatcher | Existing ICE checks, triggered checks, peer-reflexive learning and nomination are available over the shared socket. | Peer-reflexive candidates are learned from an actual authenticated inbound check; they do not predict an unseen NAT mapping. NAT.6.4's successful ICE-only role runs reported zero peer-reflexive candidates, and APDM-containing rows did not nominate in that matrix. |
-| PCP/NAT-PMP/UPnP support | Existing optional, bounded gateway mapping support can produce lease-bound candidates when a compatible gateway allows it. | This is a separate gateway-assisted mechanism, not probabilistic traversal. It cannot be presumed available through an unmanaged upstream NAT/CGNAT. Existing NAT.6.4 results are reused; no PCP experiment was repeated. |
+`NATBehaviorProfile` already separates mapping behavior, freshness, socket/network generations, and peer-specific authenticated path evidence. This change adds the local socket port to the bounded mapping sample and exposes a low-confidence local-port versus mapped-port comparison. It does **not** infer endpoint-independent mapping from port preservation, and it never marks a prediction eligible.
 
-The signed v4/v5 binding and exact candidate allowlist were verified in `internal/invite/interactive_v5.go` (`validateInteractiveICEBindingV5`) and `internal/node/interactive_v5_node.go` (`gatherInteractiveV5ICE`). The Invite v4 candidate source/claim validation is in `internal/invite/advanced_invite.go`. These are security boundaries, not incidental test constraints.
+Allocator sequence now remains `unknown` in production profile output. Passive STUN and Identify observations do not prove that each observation created a new NAT mapping, do not reveal mappings created by unrelated applications, and cannot distinguish a reused mapping from a new allocation. Sorting such observations by time and calling the result sequential would overstate the evidence. A complete allocation-event source would be required before classifying sequential or variable-increment allocation.
 
-## Research review
+Filtering remains `unknown`; absence of an unsolicited response is not used to classify filtering. The profile stays bounded by its existing sample count, TTL, and generation rules and remains local in-memory diagnostics. No candidate ranking, dial order, attempt budget, or production policy changed.
 
-| Method | Evidence and applicability | Disposition |
-|---|---|---|
-| Sequential N+1 port prediction | [RFC 5128 §3.5](https://datatracker.ietf.org/doc/html/rfc5128#section-3.5) describes prediction when allocation is sequential and warns that intervening allocations can consume the expected port. This is a conditional allocator property, not a consequence of ADM/APDM alone. | Tested once as a tightly bounded packet-level model. Potentially useful only when a sequential allocator is independently evidenced, mapping state remains current, and both peers exchange signed candidate intent. Not safe to infer from one STUN result. |
-| EVM / PSM | Huang et al. propose expected-value and Poisson-sampling approaches in a Mininet traffic-generator study ([2019 paper](https://doi.org/10.2991/iccia-19.2019.49)). The result depends on the assumed allocation process and traffic rate. The offline code here uses rounded-mean and Poisson-draw sensitivity heuristics, not a line-for-line reproduction of their algorithms. | No production integration. PRNL has no independently validated rate sample for unrelated NAT allocations, and a short training window can become stale before the peer checks. The model only exposes sensitivity to assumptions. |
-| Birthday/set-intersection search | The [APNIC/Tailscale explanation](https://blog.apnic.net/2022/04/26/how-nat-traversal-works-nat-notes-for-nerds/) and its [calculator model](https://github.com/danderson/nat-birthday-paradox) illustrate the difference between one destination-dependent NAT and two: one-hard search has a one-dimensional port space, while two-hard search must match a source-port/destination-port tuple space. These are model probabilities, not delivered packets. | Reproduced as exact finite-domain set-intersection arithmetic. Large search sets needed for high modeled two-hard probability are incompatible with the PRNL bounded candidate/check budgets and would create scan-like traffic; rejected for production. |
-| Randomized allocation | [RFC 6056](https://datatracker.ietf.org/doc/html/rfc6056) recommends source-port randomization as a security measure for transports to which it applies. Random allocation defeats reliable N+1 inference; a blind guess has only the modeled finite-domain chance. | No port-guess experiment was run against random public endpoints. The offline model does not assume a real device follows a particular random distribution. |
-| NAT behavior and observers | [RFC 5780](https://www.rfc-editor.org/rfc/rfc5780) defines controlled behavior discovery and notes that NAT behavior may vary with time/load; it observes current behavior and requires suitable test-server placement/capabilities. It cannot certify a future destination-specific mapping. | Existing local/approved observation paths are reused. No new external or mandatory centralized observer was introduced. |
-| Field evidence | Keller et al.'s controlled 4G study reports allocator differences across the tested operators and method-specific outcomes ([2022 paper](https://downloads.hci.informatik.uni-wuerzburg.de/2022-icce-keller.pdf)); its packet counts and success figures belong to those particular configurations. | Supports treating allocator behavior as heterogeneous and measuring load/overhead. It does not establish PRNL effectiveness. |
-| Maintained implementation lead | The current [Saorsa transport predictor source](https://docs.rs/saorsa-transport/latest/src/saorsa_transport/connection/port_prediction.rs.html) uses a bounded sample history and delta-based guesses. It is not PRNL's pinned dependency, and the inspected source is not an authenticated PRNL end-to-end validation. | No dependency or copied implementation. The assumption that sample order predicts future allocation still requires evidence and a matching candidate-signaling contract. |
+The pinned Invite v5 path was rechecked. Its ICE candidates are bound to the signed v4 candidate set. That v5 rule is unchanged. A separate signed v6 prediction envelope could carry explicit `predicted-unverified` provenance, but it was not implemented: the packet experiment validates only a synthetic allocator profile, while PRNL has no target-scoped allocation trace or validated rate estimator that can safely generate a real Core prediction. A v6 message by itself would not solve that evidence gap. Core Direct remains unvalidated for predicted candidates; this is not reported as a v5 regression.
 
-The source distinction remains important: RFC 4787 and RFC 7857 separate mapping behavior from port assignment/preservation; RFC 8445 peer-reflexive behavior is reactive to received connectivity checks. Neither stable mappings nor a sequential port allocator should be inferred from the other.
+## Method coverage matrix
 
-## Offline probability and sensitivity model
+Status labels are scoped to the method and evidence layer in each row. `INTEGRATED` means passive evidence support only where stated, not active prediction policy.
 
-`lab/predictive_nat_models.py` runs without sockets or external access. The finite port domain is 1025–65535 (64,511 values). The Birthday calculation is exact for independently selected distinct tuple sets under this model; for two destination-dependent NATs the tuple domain is the square of the port domain. It does not model NAT filters, successful delivery, nomination, consent, or authentication.
-
-| Modeled search sets | One destination-dependent NAT | Two destination-dependent NATs |
-|---|---:|---:|
-| 256 × 174 | 49.982% | — |
-| 256 × 256 | 63.938% | 0.001575% |
-| 256 × 1,024 | 98.350% | 0.012597% |
-| 256 × 2,048 | 99.975% | — |
-| 2,048 × 2,048 | — | 0.100733% |
-| 65,536 × 65,536 | — | 64.372% |
-| 170,000 × 170,000 | — | 99.904% |
-
-The last two two-NAT rows require enormous tuple sets; they are theoretical comparisons only and explicitly not an implementation recommendation. The code also records a 16×16 tuple-set control (`0.3961%` for one hard NAT; `0.00000615%` for two). This is a math control, not the number of PRNL dial attempts.
-
-The progressive-allocation Monte Carlo used 20,000 trials per assumed rate, a 5 s training window, an 80 ms exchange delay, and seeds `641401`–`641404`. Under the deliberately simplified stationary Poisson interleaving model:
-
-| Assumed unrelated allocations/s | N+1 exact-next heuristic | Rounded-mean heuristic | Poisson-draw heuristic |
-|---:|---:|---:|---:|
-| 0 | 100.000% | 100.000% | 100.000% |
-| 1 | 92.020% | 92.020% | 85.545% |
-| 10 | 44.730% | 36.075% | 34.985% |
-| 50 | 1.890% | 18.880% | 14.440% |
-
-These are simulated matches to an assumed allocator offset, not network-measured prediction accuracy. At low/moderate rates the heuristics can underperform simple N+1; the high-rate result only demonstrates that an accurate traffic-rate model could matter. The training estimate, stationarity and Poisson assumptions are not evidenced for user NATs. There is no claim that EVM/PSM as published would produce these exact values.
-
-## Isolated packet-level PoC
-
-The existing transparent UDP NAT emulator was used with two independently seeded `address-port-dependent` mapping plus `address-port-dependent` filtering profiles and `seeded-sequential` allocation. Observer endpoints used different local IPs from both targets. Each condition used fresh emulator state; no static inbound mapping, Relay, firewall exception, or production process was involved.
-
-| Condition | Candidate used | Result | What it establishes |
+| Method | Status | Preconditions and evidence | Disposition / limits |
 |---|---|---|---|
-| Baseline | Observer-facing mapped endpoint `p` | Packets were filtered; no bidirectional marker payload reached the endpoint sockets. | A third-destination observation did not match the peer-specific mapping in this synthetic APDM/APDF setup. |
-| Bounded prediction | Exactly one next-port candidate `p+1`; after both peer-specific mappings had been created, one retransmission each | Both marker payloads were delivered; the expected peer mappings were present. | A single N+1 candidate can match this seeded sequential emulator's next peer mapping. It does not validate any Core candidate exchange or real NAT allocator. |
+| Sequential N+1 | **RESEARCHED, SIMULATED, LAB VALIDATED** | Requires sequential, non-preserving allocation and no intervening mapping that consumes the predicted port. Existing strict APDM/APDF packet control plus the matched asymmetric packet series below. | Conditional test-model result only. It is not inferred from ADM/APDM or a STUN sample. **CORE VALIDATED: NOT RUN.** |
+| Variable increment allocation | **RESEARCHED, SIMULATED, NOT RUN** | A repeating increment cycle needs at least two exact cycles and stable phase. The bounded model shows one hidden concurrent allocation breaks phase alignment. | No validated lab allocator fixture or observation source. Extending the production classifier from generic STUN samples would be misleading. |
+| Port preservation | **RESEARCHED, LAB VALIDATED, INTEGRATED (passive observation)** | Existing packet calibration verifies the emulator's preserve-allocation mode. Core now records observed equality/mismatch between local and mapped ports with low confidence. | Port preservation is independent of mapping/filtering class; one match is not an allocator classification. It authorizes no candidate prediction. |
+| Original EVM equation | **RESEARCHED, SIMULATED, LAB VALIDATED (packet model)** | Huang et al. Eq. 3 is evaluated as printed with explicit nearest-integer quantization. In the 20-seed asymmetric UDP series it delivered the reverse marker in 1/20 runs. | Result depends on a Poisson rate estimated from synthetic allocation gaps; no Core or real-NAT evidence. **CORE VALIDATED: NOT RUN.** |
+| Original PSM equation | **RESEARCHED, SIMULATED, LAB VALIDATED (packet model)** | Huang et al. Eq. 4 is evaluated as printed; interval counts use the mathematically equivalent bounded Poisson count sampler. It delivered the reverse marker in 8/20 runs in the same synthetic profile. | The publication's pseudocode resets the elapsed time and omits the negative sign for `log(U)`; Eq. 4 also leaves integer quantization and some indices unclear. The implementation records those ambiguities rather than claiming a line-for-line reproduction. **CORE VALIDATED: NOT RUN.** |
+| Birthday/set-intersection models | **RESEARCHED, SIMULATED, REJECTED for active traversal** | Exact finite-domain set-intersection math; a single endpoint-dependent mapping is one-dimensional in the model, two independent mappings require a tuple-space intersection. | Useful as an upper-bound explanation only. Candidate sets needed for high two-NAT probability exceed bounded connectivity checks and become scan-like. No active probing performed. |
+| Adaptive statistical prediction | **RESEARCHED, SIMULATED, NOT RUN** | MLE rate, recent-window sensitivity, and over-dispersion moments were evaluated under stationary and shifted Poisson streams. | Recent windows did not robustly improve the fixed synthetic rate-shift case. The real Core cannot observe unrelated NAT allocations, so no reliable target allocation rate is available. |
+| Asymmetric NAT traversal | **RESEARCHED, SIMULATED, LAB VALIDATED (one profile)** | Packet series: A APDM/APDF, B EIM/EIF, independent observer IP, fixed synthetic allocation stream. Historical Core matrices are separate. | Demonstrates a one-sided prediction case only. Two endpoint-dependent NATs need both mapping predictions to align; **predictive two-hard-NAT packet/Core validation: NOT RUN**. |
+| Peer-reflexive discovery / triggered checks | **RESEARCHED, NOT RUN as a predictive strategy** | RFC 8445 and pinned Pion ICE define reactive peer-reflexive learning from an arriving authenticated check. Historical NAT.6 runs did not report a peer-reflexive candidate in successful cells. | Not a predictor for an unseen mapping. No new candidate or Core experiment was needed for this question. |
+| Adaptive candidate refresh / revisions | **RESEARCHED, SIMULATED, NOT RUN** | Mapping-age sensitivity was modeled; existing profile freshness and network/socket generation invalidation were audited. | Refreshing an observer mapping does not reveal an APDM peer mapping. Invite v5 is a signed snapshot and has no predicted-candidate revision exchange. Broader revision/readiness belongs to NAT.7.2. |
+| Combined model portfolio | **RESEARCHED, SIMULATED, NOT RUN at packet/Core level** | Offline union of N+1, EVM, PSM and a recent EVM under a fixed four-distinct-candidate budget. | Synthetic match improves at higher modeled rates, but active attempts alter APDM allocation state; ordering and candidate-pair feedback must be validated before any packet/Core claim. No attempt budget was raised. |
+| Double-delay EVM/PSM and randomized-NAT heuristics | **RESEARCHED, NOT RUN** | 2022 paper includes provider-specific delay adjustments and a random-allocation heuristic that opens many ports in chunks. | Their operator assumptions and attempt costs do not establish a safe PRNL strategy. Broad probing is out of scope. |
+| PCP / automatic mapping | **CORE VALIDATED historically; not a predictor** | NAT.6.4 reported one Core Direct result through a lease-bound port-mapping candidate and ordinary Genesis fallback. | Kept distinct from prediction and not repeated. Gateway support is conditional. |
 
-This is a deterministic mechanism PoC, not an estimate of success probability. It exercised one baseline and one predicted condition at fixed seeds. It did not test Invite v5 signatures, ICE nomination, a real PRNL Core Host, authentication, session proof, or application protocols.
+## Offline comparisons
 
-## NAT profile matrix and attribution
+The reproducible JSON is [`nat-6-4-1-method-coverage.json`](nat-6-4-1-method-coverage.json). Command: `python3 -B -m lab.predictive_nat_models --trials 20000 --seed 641401`. The simulation uses a unit-step allocator plus independently interleaved homogeneous Poisson allocations, 20 training intervals, and an 80 ms signaling delay. It is a stated synthetic model, not evidence that a particular NAT follows it.
 
-The stage did not repeat NAT.6.4's 90 ICE-only role runs, 19 Core v5 runs, independent-observer rows, or PCP tests. They remain historical controls at the exact checkpoint/results documented in [`nat-6-4-adaptive-mapping.md`](nat-6-4-adaptive-mapping.md). Their composition was:
+| Assumed background allocation rate | N+1 exact offset | EVM exact offset | PSM exact offset | Four-candidate union | Two-hard-NAT union under independence |
+|---:|---:|---:|---:|---:|---:|
+| 0/s | 100.00% | 100.00% | 0.00% | 100.00% | 100.00% |
+| 1/s | 91.31% | 89.72% | 2.67% | 91.63% | 83.96% |
+| 10/s | 40.28% | 34.94% | 23.03% | 69.51% | 48.32% |
+| 50/s | 1.21% | 15.34% | 13.81% | 37.06% | 13.73% |
 
-- In the 90-run ICE-only factorial, selected EIM↔ADM and ADM↔ADM combinations nominated; all 54 trials containing APDM timed out in that matrix. Successful nominated results reported no peer-reflexive candidates.
-- The selected full Core v5 screen had 13 PASS and 6 timeout outcomes; this was not a balanced prediction comparison. Eight calibrated independent-observer Core runs timed out. Observer-free runs produced zero candidates and zero attempts, so traversal was not exercised.
-- Existing validated PCP support had one Core Direct PASS in an approximate single-layer gateway fixture, attributed to ordinary Genesis direct dial rather than ICE; packet correlation was incomplete. This is gateway-assisted, not probabilistic traversal.
+The union is not a free improvement: it uses up to four distinct guesses, depends on a stationary-rate assumption, and ignores the fact that attempts themselves may allocate new APDM mappings. Under rate shift, recent-window estimates were not consistently closer to the next mapping. For two hard NATs, the table squares the one-side match fraction only as an explicit independent/equal-distribution assumption.
 
-| Mapping pair | Existing NAT.6.4 baseline | New prediction result | Stage conclusion |
-|---|---|---|---|
-| EIM↔ADM | Selected Core v5 rows passed with peer-IP observer placement; independent-observer rows timed out in both orientations. | Not run as a new predicted Core/packet pairing. | No predictive benefit shown; EIM does not require a destination-specific port guess on its side. |
-| ADM↔ADM | Selected Core rows passed with peer-IP observer; independent-observer rows timed out. | Not run as a new predictor comparison. | Mapping reuse depends on destination IP; N+1 source-port prediction does not repair a different mapping IP if the IP also changes. |
-| EIM↔APDM | Included in prior factorial; APDM-containing ICE-only cells did not nominate. | Not tested with a new N+1 packet/Core comparison. | Unresolved. Existing evidence does not show that a port prediction alone can satisfy APDM filtering and the target tuple. |
-| ADM↔APDM | Included in prior factorial and selected Core rows; no new matched predictor comparison. | Not tested. | Unresolved; would require the observed destination IP and target port semantics to align. |
-| APDM↔APDM | APDM/APDF Core and ICE controls timed out in prior model. | One synthetic seeded-sequential APDM/APDF UDP N+1 pair delivered payload. | The packet model can be helped by exact N+1; Core benefit is NOT RUN because signed candidate semantics block honest injection. |
+The original paper's small Mininet/D-ITG experiments report EVM/PSM outcomes under its own allocation traffic and timing assumptions. Those published results were not treated as transferable PRNL rates. PSM's pseudocode ambiguity is retained in the machine-readable report and below.
 
-This matrix is intentionally explicit about `NOT RUN`; the single APDM packet PoC does not overturn the earlier authenticated Core outcomes.
+## Research sources checked
 
-### Coverage of the requested variables
+- Huang et al., [the original EVM/PSM paper](https://doi.org/10.2991/iccia-19.2019.49) ([publisher copy](https://www.atlantis-press.com/article/125913141.pdf)): the offline implementation evaluates the printed EVM Eq. 3 and PSM Eq. 4; it records the PSM pseudocode/index and integer-quantization ambiguities instead of claiming exact reproduction of an underspecified implementation.
+- [RFC 4787](https://www.rfc-editor.org/rfc/rfc4787) and [RFC 7857](https://www.rfc-editor.org/rfc/rfc7857): mapping and filtering behavior are separate dimensions. The test model labels are not treated as universal implementation conformance.
+- [RFC 5780](https://www.rfc-editor.org/rfc/rfc5780): behavior-discovery observations describe the tested path and do not prove that an endpoint-dependent mapping is reusable toward a different peer.
+- [RFC 5128](https://datatracker.ietf.org/doc/html/rfc5128#section-3.5) and Guha et al., [the 2005 USENIX NAT traversal study](https://www.usenix.org/legacy/event/imc05/tech/full_papers/guha/guha_html/index.html): prior NAT traversal work motivates explicit mapping assumptions and distinguishes traversal mechanisms from general reachability guarantees.
+- [RFC 8445](https://www.rfc-editor.org/rfc/rfc8445): peer-reflexive candidates and triggered checks are reactive ICE behavior; they cannot predict a mapping before an authenticated connectivity check arrives.
+- [RFC 6056](https://www.rfc-editor.org/rfc/rfc6056): transport port randomization is relevant evidence that port sequences may resist prediction, but operating-system ephemeral-port allocation is not a NAT mapping model and was not conflated with one.
+- Keller et al., [Edge-Case Integration into Established NAT Traversal Techniques](https://downloads.hci.informatik.uni-wuerzburg.de/2022-icce-keller.pdf), and the [Pion ICE implementation](https://github.com/pion/ice): used as comparative research/implementation references; neither substitutes for validating the particular PRNL Core path and test NAT profile.
 
-| Direction | Evidence in this checkpoint | Result |
-|---|---|---|
-| EIM↔ADM, independent observer | Reused four NAT.6.4 Core v5 runs (two filter profiles × two Invite directions); no new run. | **TIMEOUT** in those historical cells; not a predictor comparison. |
-| ADM↔ADM, independent observer | Reused four NAT.6.4 Core v5 runs; no new run. | **TIMEOUT** in those historical cells; not a predictor comparison. |
-| EIM↔APDM; ADM↔APDM | Reused the NAT.6.4 ICE-only factorial and selected Core results. | APDM-containing ICE-only profiles timed out; no new predictive PoC. |
-| APDM↔APDM | Reused the APDM Core/ICE failure baseline; added one packet-level baseline/prediction pair. | Baseline observer port filtered; exact N+1 packet condition delivered. Core v5 prediction **NOT RUN**. |
-| EIF/ADF/APDF variation | Historical v5 factorial varied both sides independently; new packet vector uses APDF/APDF only. | No new predictor conclusion for EIF/ADF. |
-| Observer-free | Reused two prior v5 rows. | Zero signed candidates and zero dials; traversal was **NOT RUN**. |
-| Mapping lifetime / adaptive keepalive / delayed Invite | Reused two prior 500 ms mapping / 1,500 ms delay rows. | **TIMEOUT**, peer-flow attribution **INCONCLUSIVE**; no new keepalive effect tested. |
-| PCP / automatic port mapping | Reused prior supported and unsupported PCP controls. | Existing approximate fixture had a Core Direct PASS through normal Genesis fallback; no predictive-method attribution and no new PCP run. |
-| Concurrent allocation, random allocator, nested NAT/CGNAT | Addressed only as offline assumptions/cost boundaries; no predictive packet/Core run. | **NOT RUN**; no verified source to estimate a real network's allocator rate or distribution. |
+## Isolated UDP packet comparison
 
-This closes the bounded research question without claiming the full requested traversal matrix passed. Further Core experiments would require an explicit signed prediction/update contract and a controlled allocator-observation path; the current v5 candidate binding rejects such guesses by design.
+`PacketVectorTests.test_bounded_predictor_packet_pairs_on_asymmetric_apdm_eim` ran inside the supported isolated lab launcher as part of `python3 -B -m lab.cli calibrate`.
 
-## Integration, security, and cost assessment
+- 20 fixed seeds (`641401`–`641420`) per method; each method used the same synthetic training and delay allocation history for a given seed, with fresh emulator/NAT state between runs.
+- A: APDM/APDF, seeded-sequential mapped ports. B: EIM/EIF. The STUN-style observation actor had an IP different from both peers.
+- One predicted endpoint was tried per run. The packet outcome was independently checked against the actual peer-specific APDM socket mapping. No spray or multi-candidate retry loop was used.
+- Bidirectional UDP marker delivery: **N+1 2/20; EVM 1/20; PSM 8/20**. The mapping check and packet delivery agreed in all runs. A→B on the EIM/EIF side was available; the tested predicted return path depended on matching A's peer-specific mapped port.
+- These are deterministic outcomes for 20 selected synthetic seeds. They are not a statistical result, not an authenticated connection, and not a two-hard-NAT result. The PSM count is useful evidence that a non-N+1 method can match a controlled allocator model; it is insufficient to justify production activation or a general efficacy claim.
 
-No production change is justified at this checkpoint:
+The pre-existing observer-facing APDM/APDF control still failed while a single exact-next candidate passed in its seeded sequential packet vector (NAT-PROB-015). The new batch varies controlled background allocation and one-sided mapping behavior; it does not replace the previous baseline.
 
-1. **No reliable local classifier for prediction.** Mapping classification is not port allocation classification. Current samples cannot prove which allocation event produced an observed port or whether background mappings intervened; stale/contradictory evidence must stay UNKNOWN.
-2. **No honest signed candidate representation.** A predicted endpoint must be signed as a prediction with provenance, expiry, peer/session binding and confidence, rather than mislabeled as STUN-observed. Current Invite v5 verifies ICE addresses against the exact signed v4 endpoint set. Weakening that equality or using a false source label would violate current policy.
-3. **No candidate-update exchange.** EVM/PSM and revisions need coordinated candidate exchange/readiness and bounded consented checks. Invite v5 carries signed Invite/Accept candidate snapshots, not an authenticated live prediction-update stream. That design belongs with Unified Invite/protocol redesign, not an unsafe local exception.
-4. **Unacceptable search scaling.** Birthday success for two hard NATs rises only with very large tuple sets. Those costs conflict with bounded attempts, anti-abuse controls, and the ban on scan-like port spraying. The math is not a reason to raise current budgets.
-5. **Freshness and concurrency.** Mapping lifetime, unrelated traffic, socket reuse and network generation can invalidate a prediction. No keepalive is sent before authentication and no historical guess can establish current availability.
+## Asymmetry, lifecycle, and candidate signaling
 
-If future protocol work revisits the idea, the smallest safe design would require explicit signed `predicted-unverified` semantics, strict candidate-count/check limits, exact participant/session/socket/network-generation binding, a short monotonic expiry, consent, cancellation/cleanup, no delay to working Relay, and retention of all existing ICE/Direct/Relay paths. It must first obtain calibrated evidence from an allocator model that represents the intended claim. This is a design constraint, not authorization to implement that protocol here.
+One endpoint-dependent mapping can make candidate prediction a one-sided problem if the other side's mapping and filtering are permissive. With two independent endpoint-dependent allocators, each side needs a candidate that matches the other's peer-specific mapping at the same time. The offline square is only an upper-bound product model; this stage did not produce a packet-validated or authenticated two-hard-NAT predictor result.
 
-## Validation record
+Peer-reflexive discovery is reactive: an authenticated ICE check must first arrive. Candidate refresh can renew evidence freshness, but cannot turn an observer-facing APDM mapping into a target-facing mapping. A candidate revision requires a signed update/readiness lifecycle. NAT.7.2 remains the place to design that lifecycle; no wire schema was changed here.
+
+The EVM/PSM packet result is a lab-only mathematical predictor with synthetic `lambda`. PRNL's current Core sees its own STUN/Identify observations, not every unrelated mapping allocated by the NAT. The new `NATBehaviorProfile` therefore exposes low-confidence preservation observations and keeps allocator sequence UNKNOWN. It does not derive a synthetic rate or emit prediction candidates. This is the concrete blocker to honest Core v6 population at this stage—not merely v5's current allowlist. v5 remains unchanged. A future v6 must carry signed, explicitly unverified prediction provenance, exact participant/session binding, short monotonic freshness, generation, confidence/basis, bounded count, and cancellation without changing authentication or Invite proof.
+
+## Security, cost, and integration disposition
+
+- No blind port spraying, arbitrary endpoint claims, public probes, external STUN, Relay/TURN, or static mappings were used.
+- Offline portfolio size is capped at four unique candidates; UDP packet trials used one candidate per method per run. No production attempt budget changed.
+- Predictions remain untrusted hints. Signature origin does not prove endpoint ownership or reachability; only ICE delivery plus subsequent expected-Peer-ID authentication and valid Invite proof can establish PRNL success.
+- No EVM, PSM, random, Birthday, or combined strategy is integrated into production selection. The bounded profile observation code is diagnostic only.
+- No Invite v5 behavior, v5 allowlist, candidate validation, consent, authentication, session proof, deadlines, cancellation, Relay fallback, dependency, Freeze tag, or Data Plane ref was changed.
+
+## Validation
 
 | Check | Result |
 |---|---|
-| `python3 -B -m lab.cli preflight` | **PASS** before packet work: isolated namespace allowed; external access disabled; host namespace unchanged; OOM count 0. At that preflight `MemAvailable` was about 2.04 GB, free swap about 8.69 GB, `/var/tmp` about 14.2 GB free; work was run sequentially. |
-| `python3 -B -m lab.cli calibrate` | **PASS**, 15 real-UDP packet vectors including mapping/filtering, allocation, expiry, hairpin, and the new bounded N+1 control; external network disabled, production runtime false, host namespace unchanged, cleanup passed. |
-| `python3 -B -m unittest lab.test_predictive_nat_models -v` | **PASS**, 6 tests: exact finite-domain cases, squared two-NAT space, monotonic set-size behavior, deterministic seeded simulation, and set/trial/Poisson work bounds. |
-| `python3 -B -m lab.predictive_nat_models --trials 20000 --seed 641401` | **PASS**, emitted the tables above. Model output explicitly marks itself model-only and the EVM/PSM-inspired variants as heuristics. |
-| `git diff --check` | **PASS** before documentation finalization; rerun at checkpoint. |
-| Go suite, Race, vet, Linux/Windows builds | **NOT RUN**: production Go source and dependencies did not change. |
-| Full Core v5 predicted-candidate run, WAN, public probes | **NOT RUN**: Core cannot truthfully bind a guessed endpoint under the current signed v4/v5 candidate contract, and no protocol change is justified by the synthetic PoC. WAN/public probes are outside task scope. |
+| `python3 -B -m lab.cli preflight` | **PASS** — rootless isolated namespace available; external access disabled; host namespace unchanged; OOM counter 0. `MemAvailable` ~1.23 GB, swap free ~7.11 GB, memory PSI avg10 0.29%, task filesystem free ~14.12 GB. |
+| `python3 -B -m lab.cli calibrate` | **PASS**, 16 real-UDP packet vectors, including the 60 bounded predictor pair trials (20 seeds × 3 methods); cleanup PASS, external network disabled, production runtime false, host namespace unchanged. Post-run OOM counter 0. |
+| `python3 -B -m unittest lab.test_predictive_nat_models -v` | **PASS**, 9 tests for finite-domain bounds, original equation transcription, deterministic PSM, rate estimation/dispersion, sequence/preservation limits, rate shift, mapping freshness, variable-cycle phase, and bounded random guess probability. |
+| `python3 -B -m lab.predictive_nat_models --trials 20000 --seed 641401` | **PASS** — emitted reproducible, offline-only JSON at `docs/reports/nat-6-4-1-method-coverage.json`. |
+| `GOMAXPROCS=1 GOMEMLIMIT=1200MiB go test -p 1 ./internal/node -run 'TestNATAllocator|TestNATBehaviorClassification|TestNATBehaviorStability|TestNATBehaviorExpiredSamples|TestNATProfilerBounds' -count=1` | **PASS**, package compiled; focused NAT profile tests passed. |
+| Race, full Go suite, vet, Linux/Windows builds | **NOT RUN** — no new goroutines, protocol, transport, lifecycle, dependency, or platform-specific code was added; this is a bounded profile-field change. |
+| Invite v6/Core Direct, ICE nomination, proof, Control/Ping/Chat | **NOT RUN** — no candidate prediction source is available in production without inventing allocation/rate evidence. |
+| WAN/public predictive probes/physical Windows | **NOT RUN** — excluded by authorization and scope. |
 
-No setup failures, external probes, or user processes were involved. Repeated builds/tests and elapsed wall time were not measured; no Go build was started.
+No Go build was run concurrently with the lab calibration. No setup failure or task-owned process remains. Elapsed time and repeated historical build counts were not measured.
 
-## Recommendation
+## Result and next gate
 
-Close NAT.6.4.1 as **RESEARCH COMPLETE / PARTIALLY VALIDATED, no production integration** if the owner accepts the explicit Core/signaling limitation. Keep N+1 as a narrowly conditional research lead for allocators independently observed to be sequential; do not enable it by default. Do not integrate EVM/PSM or Birthday search into Core. Preserve the prior Core baseline and this packet-level control for any future protocol design. No conclusion here applies to physical routers, ISP CGNAT, WAN, or a generalized authenticated-Direct rate.
+The experiment demonstrates that PSM can match more peer-specific mappings than N+1 in a constrained, one-sided synthetic profile, while EVM did not in this 20-seed packet batch. The offline comparison also shows that any gain depends strongly on the assumed traffic rate and PSM/EVM interpretation. This is enough to keep the methods in research, not enough to claim Core Direct improvement or safely enable prediction. Variable-increment, active model portfolios, two-hard-NAT prediction, and authenticated predicted-candidate Core runs remain open.
+
+Keep NAT.6.4.1 **PARTIALLY VALIDATED / NO ACTIVE PRODUCTION PREDICTOR**. A future Core experiment needs an isolated signed v6 prototype and a bounded, independently evidenced synthetic allocation trace; it must compare against the same v5/N+1 baseline and verify ICE nomination, exact socket/path match, expected Peer ID, Invite proof, Direct transport, Control, bidirectional Ping/Chat, and cleanup. Do not start NAT.6.5 or claim a generalized prediction success rate from this checkpoint.

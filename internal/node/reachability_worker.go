@@ -72,7 +72,8 @@ func (n *Node) runReachability(sub event.Subscription) {
 					destination := value.Conn.RemoteMultiaddr().String()
 					changed = n.reachability.observeOnSocketWithEvidence(value.ObservedAddr, value.Peer, transport, socketID, generation, "identify", destination, direction, now)
 					if n.natProfiler != nil && transport != "libp2p-relay-v2" {
-						n.natProfiler.recordMapping("identify", value.ObservedAddr.String(), destination, transport, socketID, generation, n.reachability.snapshot(now).NetworkGeneration, now)
+						n.natProfiler.recordMappingWithLocalPort("identify", value.ObservedAddr.String(), destination, transport, socketID, generation,
+							n.reachability.snapshot(now).NetworkGeneration, natLocalPortFromMultiaddr(value.Conn.LocalMultiaddr(), transport), now)
 					}
 					if !changed {
 						// A duplicate observation refreshes its age without emitting a

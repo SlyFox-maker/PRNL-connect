@@ -111,15 +111,33 @@ type NATTransportProfile struct {
 	DistinctMappedEndpoints int                       `json:"distinct_mapped_endpoints"`
 	LastObserved            time.Time                 `json:"last_observed,omitempty"`
 	LastChanged             time.Time                 `json:"last_changed,omitempty"`
+	AllocatorEvidence       NATAllocatorEvidence      `json:"allocator_evidence"`
 	Reason                  string                    `json:"reason"`
 	RecentSamples           []NATMappingSampleSummary `json:"recent_samples,omitempty"`
 	currentSamples          []natMappingSample
+}
+
+// NATAllocatorEvidence describes only the port sequence visible in the
+// profiler's bounded observations. It is not a classification of all NAT
+// allocations and never authorizes candidate prediction.
+type NATAllocatorEvidence struct {
+	ObservedSequence        string `json:"observed_sequence"`
+	SequenceSampleCount     int    `json:"sequence_sample_count"`
+	Confidence              string `json:"confidence"`
+	EvidenceSufficient      bool   `json:"evidence_sufficient"`
+	PreservationObservation string `json:"port_preservation_observation"`
+	PreservationConfidence  string `json:"port_preservation_confidence"`
+	PreservationSampleCount int    `json:"port_preservation_sample_count"`
+	PreservationMatchCount  int    `json:"port_preservation_match_count"`
+	PredictionEligible      bool   `json:"prediction_eligible"`
+	Reason                  string `json:"reason"`
 }
 
 type NATMappingSampleSummary struct {
 	Source            string    `json:"source"`
 	Destination       string    `json:"destination,omitempty"`
 	MappedEndpoint    string    `json:"mapped_endpoint"`
+	LocalPort         uint16    `json:"local_port,omitempty"`
 	ObservedAt        time.Time `json:"observed_at"`
 	NetworkGeneration uint64    `json:"network_generation"`
 	SocketGeneration  uint64    `json:"socket_generation,omitempty"`
@@ -163,6 +181,7 @@ type natMappingSample struct {
 	Source            string
 	Destination       netip.AddrPort
 	Mapped            netip.AddrPort
+	LocalPort         uint16
 	SocketID          string
 	SocketGeneration  uint64
 	NetworkGeneration uint64
@@ -185,6 +204,10 @@ func newNATBehaviorProfiler() *natBehaviorProfiler {
 }
 
 func (p *natBehaviorProfiler) recordMapping(source, mappedAddress, targetAddress, transport, socketID string, socketGeneration, networkGeneration uint64, at time.Time) {
+	p.recordMappingWithLocalPort(source, mappedAddress, targetAddress, transport, socketID, socketGeneration, networkGeneration, 0, at)
+}
+
+func (p *natBehaviorProfiler) recordMappingWithLocalPort(source, mappedAddress, targetAddress, transport, socketID string, socketGeneration, networkGeneration uint64, localPort uint16, at time.Time) {
 	if p == nil {
 		return
 	}
@@ -198,7 +221,7 @@ func (p *natBehaviorProfiler) recordMapping(source, mappedAddress, targetAddress
 	}
 	p.mu.Lock()
 	p.samples = append(p.samples, natMappingSample{Family: family, Transport: normalizedTransport, Source: source,
-		Destination: destination, Mapped: mapped, SocketID: socketID, SocketGeneration: socketGeneration,
+		Destination: destination, Mapped: mapped, LocalPort: localPort, SocketID: socketID, SocketGeneration: socketGeneration,
 		NetworkGeneration: networkGeneration, At: at})
 	if len(p.samples) > maxNATProfileSamples {
 		p.samples = append([]natMappingSample(nil), p.samples[len(p.samples)-maxNATProfileSamples:]...)
@@ -265,6 +288,22 @@ func natEndpoint(raw, transport string) (netip.AddrPort, string, string, bool) {
 		family = "ipv4"
 	}
 	return netip.AddrPortFrom(ip, uint16(port)), family, normalizedTransport, true
+}
+
+func natLocalPortFromMultiaddr(address multiaddr.Multiaddr, transport string) uint16 {
+	if address == nil {
+		return 0
+	}
+	protocol := multiaddr.P_UDP
+	if transport == "tcp" || transport == "libp2p-tcp" {
+		protocol = multiaddr.P_TCP
+	}
+	text, err := address.ValueForProtocol(protocol)
+	port, parseErr := strconv.ParseUint(text, 10, 16)
+	if err != nil || parseErr != nil || port == 0 {
+		return 0
+	}
+	return uint16(port)
 }
 
 func isPublicNATEndpoint(endpoint netip.AddrPort) bool {
@@ -582,7 +621,7 @@ func (p *natBehaviorProfiler) snapshot(now time.Time, networkGeneration uint64, 
 			status = "socket-generation-stale"
 		}
 		transport.RecentSamples = append(transport.RecentSamples, NATMappingSampleSummary{Source: sample.Source,
-			Destination: sample.Destination.String(), MappedEndpoint: sample.Mapped.String(), ObservedAt: sample.At,
+			Destination: sample.Destination.String(), MappedEndpoint: sample.Mapped.String(), LocalPort: sample.LocalPort, ObservedAt: sample.At,
 			NetworkGeneration: sample.NetworkGeneration, SocketGeneration: sample.SocketGeneration, SocketID: sample.SocketID, Status: status, Current: current})
 		if !current || !isPublicNATEndpoint(sample.Destination) || !isPublicNATEndpoint(sample.Mapped) {
 			continue
@@ -718,6 +757,8 @@ func enrichNATBehaviorProfile(profile *NATBehaviorProfile, reachability Reachabi
 func emptyNATTransport(transport string) NATTransportProfile {
 	return NATTransportProfile{Transport: transport, MappingBehavior: "unknown", MappingConfidence: "unknown",
 		FilteringBehavior: "unknown", FilteringConfidence: "unknown", EndpointStability: "unknown",
+		AllocatorEvidence: NATAllocatorEvidence{ObservedSequence: "unknown", Confidence: "unknown", PreservationObservation: "unknown", PreservationConfidence: "unknown", PredictionEligible: false,
+			Reason: "current observations do not identify each NAT allocation event or exclude concurrent allocations"},
 		Reason: "insufficient comparable destination and mapped-endpoint observations"}
 }
 
@@ -776,6 +817,7 @@ func classifyNATTransport(profile *NATTransportProfile, now time.Time) {
 	profile.DistinctDestinations = len(destinations)
 	profile.DistinctMappedEndpoints = len(mapped)
 	profile.EndpointStability = endpointStability(chosen, &profile.LastChanged)
+	profile.AllocatorEvidence = analyzeNATAllocatorEvidence(chosen)
 	if profile.EndpointStability == "changed" {
 		profile.MappingBehavior = "unknown"
 		profile.MappingConfidence = "unknown"
@@ -837,6 +879,49 @@ func classifyNATTransport(profile *NATTransportProfile, now time.Time) {
 	if profile.LastObserved.IsZero() {
 		profile.LastObserved = now
 	}
+}
+
+func analyzeNATAllocatorEvidence(samples []natMappingSample) NATAllocatorEvidence {
+	evidence := NATAllocatorEvidence{
+		ObservedSequence: "unknown", Confidence: "unknown", PreservationObservation: "unknown",
+		PreservationConfidence: "unknown",
+		PredictionEligible:     false,
+		Reason:                 "passive STUN and connection observations do not identify each new NAT allocation or exclude concurrent allocations; allocator sequence remains unknown",
+	}
+	if len(samples) == 0 {
+		return evidence
+	}
+	localPortSamples := 0
+	preserved := 0
+	for _, sample := range samples {
+		if sample.LocalPort == 0 {
+			continue
+		}
+		localPortSamples++
+		if sample.Mapped.Port() == sample.LocalPort {
+			preserved++
+		}
+	}
+	evidence.PreservationSampleCount = localPortSamples
+	evidence.PreservationMatchCount = preserved
+	switch {
+	case localPortSamples == 0:
+		evidence.PreservationObservation = "unknown"
+	case preserved == localPortSamples:
+		evidence.PreservationObservation = "matched-in-all-observed-samples"
+		evidence.PreservationConfidence = "low"
+	case preserved == 0:
+		evidence.PreservationObservation = "no-match-in-observed-samples"
+		evidence.PreservationConfidence = "low"
+	default:
+		evidence.PreservationObservation = "mixed-observations"
+		evidence.PreservationConfidence = "low"
+	}
+	// STUN/Identify observations are not an allocation-event trace. They may
+	// reuse an existing mapping, target different destinations, or omit NAT
+	// allocations created by other applications. Keep the sequence unknown
+	// until a source can establish a complete, ordered allocation trace.
+	return evidence
 }
 
 func endpointStability(samples []natMappingSample, lastChanged *time.Time) string {
