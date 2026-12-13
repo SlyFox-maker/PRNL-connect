@@ -70,10 +70,10 @@ func (n *Node) AcceptInteractiveInviteV5(ctx context.Context, raw string, confir
 	return n.acceptInteractiveInviteV5(ctx, raw, confirmedInitiator, true)
 }
 
-// acceptInteractiveInviteV5 allows the laboratory-only v6 wrapper to install
-// its separately signed, unverified prediction before the shared v4 checks
-// worker snapshots remote ICE parameters. The public v5 lifecycle always
-// starts checks immediately, preserving its wire and runtime behavior.
+// acceptInteractiveInviteV5 allows the separately signed v6 wrapper to install
+// its optional unverified prediction before the shared v4 checks worker
+// snapshots remote ICE parameters. Public v5 calls still start checks
+// immediately and preserve their wire and runtime behavior.
 func (n *Node) acceptInteractiveInviteV5(ctx context.Context, raw string, confirmedInitiator peer.ID, startChecks bool) (string, invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
 		return "", invite.InteractiveSession{}, errors.New("node is not running")
@@ -145,9 +145,9 @@ func (n *Node) ConnectInteractiveInviteV5(ctx context.Context, raw string, confi
 	return n.connectInteractiveInviteV5(ctx, raw, confirmedResponder, true)
 }
 
-// connectInteractiveInviteV5 is the shared v5 validation path; only the
-// lab-only v6 wrapper may defer starting the worker until it installs its
-// signed prediction. Ordinary v5 calls retain immediate start semantics.
+// connectInteractiveInviteV5 is the shared v5 validation path; the v6 wrapper
+// may defer starting the worker until it installs its signed prediction.
+// Ordinary v5 calls retain immediate start semantics.
 func (n *Node) connectInteractiveInviteV5(ctx context.Context, raw string, confirmedResponder peer.ID, startChecks bool) (invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil || ctx == nil {
 		return invite.InteractiveSession{}, errors.New("node and bounded connection context are required")
@@ -443,6 +443,9 @@ func (n *Node) interactiveV5STUNServers() []string {
 		return nil
 	}
 	providers := runtimeExternalSTUNProviders(n.labSTUNProvider, snapshot.Policy, snapshot.Policy.Mode == "manual")
+	if snapshot.Policy.Mode == "auto" {
+		providers = externalSTUNPredictiveProviders(snapshot.Policy)
+	}
 	for _, observation := range snapshot.Observations {
 		if observation.Status != "observed · unverified" || observation.SocketGeneration != 1 || observation.NetworkGeneration != generation ||
 			now.Sub(observation.Checked) < 0 || now.Sub(observation.Checked) > externalSTUNCandidateTTL {
@@ -474,7 +477,8 @@ func (n *Node) expireInteractiveV5ICE(sessionID, reason string) {
 	engine, timer := state.engine, state.expiryTimer
 	state.engine, state.expiryTimer = nil, nil
 	state.localICE, state.remoteICE = invite.InteractiveICEParametersV5{}, invite.InteractiveICEParametersV5{}
-	state.labInviteV6Digest = ""
+	state.inviteV6Digest = ""
+	state.acceptV6URI = ""
 	if entry.view.ICEQUICPathMatched {
 		state.status = "completed · ICE credentials cleared"
 	} else if entry.view.ICENominated {

@@ -15,7 +15,7 @@ import (
 )
 
 func mapLabPredictiveAutomationCommand(command string, args []string) (string, []string, bool, error) {
-	if command != "invite" || len(args) == 0 || !strings.EqualFold(args[0], "v6") {
+	if command != "invite" || len(args) == 0 || !strings.EqualFold(args[0], "v6") || len(args) == 1 {
 		return "", nil, false, nil
 	}
 	if len(args) != 3 {
@@ -33,6 +33,9 @@ func mapLabPredictiveAutomationCommand(command string, args []string) (string, [
 func normalizeLabAutomationInvitation(raw string) (string, error) {
 	if invite.InteractiveV6LabURIType(raw) != "" {
 		return invite.NormalizeInteractiveV6LabText(raw)
+	}
+	if invite.InteractiveV6URIType(raw) != "" {
+		return invite.NormalizeInteractiveV6Text(raw)
 	}
 	return invite.NormalizeInvitationText(raw)
 }
@@ -57,7 +60,7 @@ func labPredictiveAutomationHandler(core *node.Node, ctx context.Context, reques
 	if core == nil {
 		return failure("daemon_unavailable", errors.New("laboratory Core is unavailable"), nil)
 	}
-	if request.Command == "invite.v6.create" {
+	if request.Command == "invite.v6.create" && len(request.Args) == 2 {
 		if len(request.Args) != 2 {
 			return failure("usage", errors.New("laboratory v6 requires one model and seed"), nil)
 		}
@@ -70,6 +73,8 @@ func labPredictiveAutomationHandler(core *node.Node, ctx context.Context, reques
 			return failure("invite_v6_create_failed", err, interactiveV6LabPredictionDiagnostic(prediction))
 		}
 		return ok(interactiveV6LabResult(session, prediction, map[string]any{"token": token}))
+	} else if request.Command == "invite.v6.create" && len(request.Args) != 0 {
+		return failure("usage", errors.New("production Invite v6 does not accept arguments"), nil)
 	}
 	if request.Command != "invite.connect" || invite.InteractiveV6LabURIType(request.Input) == "" {
 		return localapi.Response{}, false

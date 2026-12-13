@@ -1,5 +1,6 @@
 """Dependency-free tests for portable lab models and safety limits."""
 
+import argparse
 import unittest
 import os
 import signal
@@ -17,6 +18,7 @@ from unittest import mock
 from lab import cli as lab_cli
 from lab.cli import (_first_peer_binding_request_order, _fixed_mapping_egress_summary,
                      _candidate_ports_from_records, _consume_candidate_correlation_sidecar,
+                     _parse_predictive_observer_drop_ports,
                      _install_prebound_ice_listener_mappings,
                      _stable_mapping_run_evidence, _summarize, _summarize_dial_traces,
                      _topology_probe_target, _prepare_dynamic_ice_listener_mappings,
@@ -24,7 +26,7 @@ from lab.cli import (_first_peer_binding_request_order, _fixed_mapping_egress_su
 from lab.core_launcher import namespace_command
 from lab.linux_backend import (LabError, NamespaceLab, _summarize_conntrack, _summarize_pcap,
                                stable_udp_egress_rule)
-from lab.local_stun_observer import MAGIC_COOKIE, response_for
+from lab.local_stun_observer import MAGIC_COOKIE, drop_observer_response, response_for
 from lab.local_stun_probe import decode_binding_response
 from lab.udp_nat_reproducer import (PORTS, SEQUENCES, _delete_outer_lab_links, summarize_nft_trace,
                                     summarize_udp_conntrack)
@@ -51,10 +53,46 @@ from scripts.research_harness import (
     token_candidate_port_evidence,
     write_candidate_correlation_sidecar,
     verify_startup_config,
+    verify_core_experiment_binary,
+    verify_standard_binary,
 )
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_predictive_observer_drop_control_is_bounded_and_deterministic(self):
+        self.assertEqual(_parse_predictive_observer_drop_ports("3479,3482"), (3479, 3482))
+        for invalid in ("", "3479,3479", "3477", "3478,3480,3482", "abc,3482"):
+            with self.subTest(invalid=invalid), self.assertRaises(argparse.ArgumentTypeError):
+                _parse_predictive_observer_drop_ports(invalid)
+
+    def test_standard_core_binary_verification_requires_exact_clean_non_lab_build(self):
+        with tempfile.TemporaryDirectory(prefix="prnl-standard-bin-") as directory:
+            binary = Path(directory) / "pornaul"
+            binary.write_bytes(b"owned test executable")
+            binary.chmod(0o700)
+            help_output = b"pornaul flags: -external-stun-provider <host:port>\n"
+            metadata_output = (b"/tmp/pornaul: go1.25\n\tbuild\tvcs.revision=" + b"a" * 40
+                              + b"\n\tbuild\tvcs.modified=false\n")
+            with mock.patch("scripts.research_harness.subprocess.run", side_effect=[
+                    subprocess.CompletedProcess([], 0, help_output),
+                    subprocess.CompletedProcess([], 0, metadata_output)]):
+                verify_standard_binary(binary, "a" * 40)
+
+            with mock.patch("scripts.research_harness.subprocess.run", side_effect=[
+                    subprocess.CompletedProcess([], 0, help_output),
+                    subprocess.CompletedProcess([], 0, metadata_output.replace(b"modified=false", b"modified=true"))]):
+                with self.assertRaises(HarnessError):
+                    verify_standard_binary(binary, "a" * 40)
+
+            with mock.patch("scripts.research_harness.subprocess.run", return_value=
+                            subprocess.CompletedProcess([], 0, b"Pornaul laboratory build only")):
+                with self.assertRaises(HarnessError):
+                    verify_standard_binary(binary, "a" * 40)
+
+            with self.assertRaises(HarnessError) as raised:
+                verify_core_experiment_binary(binary, "a" * 40, lab_only_required=True)
+            self.assertEqual(raised.exception.code, "lab_binary_required")
+
     def test_plain_udp_conntrack_summary_preserves_symbolic_original_and_reply_tuples(self):
         aliases = {"A_LAN": "10.64.11.2", "A_WAN": "8.8.8.21",
                    "B_LAN": "10.64.12.2", "B_WAN": "8.8.8.22"}
@@ -272,6 +310,21 @@ class ExperimentModelTests(unittest.TestCase):
                 invite_protocol="v4",
             )
         self.assertFalse(recorder.enable_stun)
+
+    def test_one_sided_nat_profile_maps_stun_only_for_nat_participant(self):
+        class MapRecorder:
+            def namespace_map(self, _path, _profiles, *, enable_stun=True, stun_endpoints=None, **_kwargs):
+                self.enable_stun = enable_stun
+                self.stun_endpoints = stun_endpoints
+
+        lab = MapRecorder()
+        lab.nat_routers = {"peer-a": [object()]}
+        with tempfile.TemporaryDirectory() as directory:
+            lab_cli._write_profile_seed_map(
+                lab, Path(directory), invite_protocol="v5", enable_stun=True,
+            )
+        self.assertTrue(lab.enable_stun)
+        self.assertEqual(lab.stun_endpoints, {"peer-a"})
 
     def test_coordinator_relay_fixture_includes_direct_path_control(self):
         self.assertTrue(lab_cli._supports_coordinator_relay_fixture("public-public"))
@@ -1312,6 +1365,28 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertTrue(environment["PRNL_LAB_V5_CHECK_BARRIER_DIR"].endswith("/v5-check-barrier"))
         self.assertTrue(environment["PRNL_LAB_CANDIDATE_EVIDENCE_PATH"].endswith("/candidate-evidence.json"))
 
+    def test_v6_observation_driven_harness_uses_standard_core_without_synthetic_controls(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with tempfile.TemporaryDirectory() as directory:
+            work_dir = Path(directory) / "harness"
+            work_dir.mkdir(mode=0o700)
+            with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+                 mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+                lab_cli._harness_run(
+                    Path("/task/bin/pornaul"), Path("/unused/result.jsonl"), "a" * 40,
+                    "0123456789abcdef0123", Path("/unused/map.json"), 30, work_dir,
+                    direction="a-to-b", invite_protocol="v6", predictive_method="none",
+                    predictive_side="both", predictive_seed=0, v5_check_start_barrier=False)
+        command = popen.call_args.args[0]
+        environment = popen.call_args.kwargs["env"]
+        self.assertEqual(command[command.index("--invite-protocol") + 1], "v6")
+        self.assertNotIn("--predictive-method", command)
+        self.assertNotIn("--predictive-side", command)
+        self.assertNotIn("PRNL_LAB_V5_CHECK_BARRIER_DIR", environment)
+        self.assertTrue(environment["PRNL_LAB_CANDIDATE_EVIDENCE_PATH"].endswith("/candidate-evidence.json"))
+
     def test_v6_predictor_arguments_are_rejected_outside_isolated_mapping_fixture(self):
         argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/tmp/lab",
                 "--commit", "a" * 40, "--results", "/tmp/results", "--invite-protocol", "v6",
@@ -1399,6 +1474,7 @@ class ExperimentModelTests(unittest.TestCase):
             sidecar = root / "candidate-evidence.json"
             with mock.patch.dict(os.environ, {"PRNL_LAB_CANDIDATE_EVIDENCE_PATH": str(sidecar)}):
                 write_candidate_correlation_sidecar(root, "a-to-b", invite, accept)
+                write_candidate_correlation_sidecar(root, "b-to-a", invite, accept)
             self.assertEqual(sidecar.stat().st_mode & 0o777, 0o600)
             raw = sidecar.read_text(encoding="ascii")
             self.assertNotIn("203.0.113.9", raw)
@@ -1406,8 +1482,12 @@ class ExperimentModelTests(unittest.TestCase):
             self.assertNotIn(v5_path_payload, raw)
             consumed = _consume_candidate_correlation_sidecar(root)
             self.assertFalse(sidecar.exists())
-            self.assertEqual(consumed["a"], [{"kind": "core", "source": "identify", "port": 42001}])
-            self.assertEqual(consumed["b"], evidence)
+            expected = [
+                {"kind": "core", "source": "identify", "port": 42001},
+                {"kind": "ice", "source": "ice-srflx", "port": 42002},
+            ]
+            self.assertEqual(consumed["a"], expected)
+            self.assertEqual(consumed["b"], expected)
 
     def test_lab_v6_candidate_sidecar_keeps_predictions_distinct_and_prefers_them_for_correlation(self):
         def uri(kind, payload):
@@ -1705,6 +1785,31 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(value["a"]["observer_ip"], "8.8.8.22")
         self.assertEqual(value["b"]["observer_ip"], "8.8.8.21")
         self.assertNotIn("observer_ip", value["coord"])
+
+    def test_predictive_v6_namespace_map_binds_six_observer_ports_to_each_target(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.holders = {name: SimpleNamespace(pid=index + 10)
+                       for index, name in enumerate(("peer-a", "peer-b", "coordinator"))}
+        lab.endpoint_ips = {"peer-a": "10.64.11.2", "peer-b": "10.64.12.2",
+                            "coordinator": "8.8.8.10"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22",
+                                   "coordinator": "8.8.8.10"}
+        ports = list(range(3478, 3486))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "namespace-map.json"
+            lab.namespace_map(path, [("a", "peer-a"), ("b", "peer-b")],
+                              stun_endpoints={"peer-a", "peer-b"}, observer_ip="8.8.8.10",
+                              observer_ports=ports)
+            value = json.loads(path.read_text(encoding="ascii"))
+        self.assertEqual(value["a"]["observer_ip"], "8.8.8.10")
+        self.assertEqual(value["b"]["observer_ip"], "8.8.8.10")
+        self.assertEqual(value["a"]["observer_ports"], ports)
+        self.assertEqual(value["b"]["observer_ports"], ports)
+        self.assertNotIn("observer_ports", value)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(LabError):
+                lab.namespace_map(Path(directory) / "bad-map.json", [("a", "peer-a")],
+                                  observer_ports=[3478, 3479, 3480, 3481, 3482, 3483, 3484, 3484])
 
     def test_two_core_namespace_map_covers_both_v4_directions(self):
         lab = NamespaceLab.__new__(NamespaceLab)
@@ -2080,22 +2185,68 @@ class ExperimentModelTests(unittest.TestCase):
         versioned_lab_binary = ["/lab/artifacts/pornaul-lab-nat63-eim", *arguments[1:]]
         self.assertIsNotNone(namespace_command(versioned_lab_binary, "pair-a", mapping))
         self.assertIsNone(namespace_command(
-            ["/tmp/pornaul", *arguments[1:]], "pair-a", mapping))
-        self.assertIsNone(namespace_command(
             [*arguments, "-external-stun-provider", "stun.example.net:3478"], "pair-a", mapping))
         self.assertIsNone(namespace_command(
             ["/lab/artifacts/pornaul-lab", *arguments[1:4], "-profile", "pair-a",
              "-external-stun-mode", "auto", "-listen", "/ip4/0.0.0.0/tcp/0",
              "-listen", "/ip4/0.0.0.0/udp/0/quic-v1"], "pair-a", mapping))
 
-    def test_lab_operation_guard_accepts_checkpoint_named_lab_binary_only_with_local_observer(self):
+    def test_namespace_launcher_injects_only_isolated_observer_for_standard_core(self):
+        arguments = ["/task/bin/pornaul", "daemon", "start", "-profile", "pair-a",
+                     "-external-stun-mode", "manual", "-listen", "/ip4/0.0.0.0/tcp/0",
+                     "-listen", "/ip4/0.0.0.0/udp/0/quic-v1"]
+        mapping = {"pair-a": {"pid": os.getpid(), "listen_ip": "10.64.11.2",
+                               "observer_ip": "8.8.8.9", "expected_mapped_ip": "8.8.8.8"}}
+        result = namespace_command(arguments, "pair-a", mapping)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertIn("-external-stun-provider", result)
+        self.assertIn("-external-stun-only-provider", result)
+        self.assertIn("8.8.8.9:3478", result)
+        self.assertEqual(result.count("-external-stun-provider"), 1)
+        self.assertEqual(result.count("-external-stun-only-provider"), 1)
+        self.assertNotIn("-lab-local-stun-provider", result)
+
+        # This remains an ordinary standard Core start. Observer ports come
+        # only from the protected namespace map; no lab-only predictor flag or
+        # altered production policy enters the argument vector.
+        mapped = {"pair-a": {**mapping["pair-a"], "observer_ports": list(range(3478, 3486))}}
+        predictive = namespace_command(arguments, "pair-a", mapped)
+        self.assertIsNotNone(predictive)
+        assert predictive is not None
+        self.assertIn("-external-stun-mode", predictive)
+        self.assertEqual(predictive[predictive.index("-external-stun-mode") + 1], "auto")
+        self.assertEqual(predictive.count("-external-stun-provider"), 8)
+        for port in range(3478, 3486):
+            self.assertIn(f"8.8.8.9:{port}", predictive)
+        self.assertNotIn("-external-stun-only-provider", predictive)
+        self.assertNotIn("-lab-local-stun-provider", predictive)
+
+        auto = ["/task/bin/pornaul", "daemon", "start", "-profile", "pair-a",
+                "-external-stun-mode=auto", "-listen", "/ip4/0.0.0.0/tcp/0"]
+        caller_provider = [*arguments, "-external-stun-provider", "1.1.1.1:3478"]
+        caller_inline_provider = [*arguments, "-external-stun-provider=8.8.8.9:3478"]
+        caller_provider_only = [*arguments, "-external-stun-only-provider", "1.1.1.1:3478"]
+        outside = {"pair-a": {**mapping["pair-a"], "observer_ip": "1.1.1.1"}}
+        for rejected, supplied_map in ((auto, mapping), (caller_provider, mapping),
+                                       (caller_inline_provider, mapping), (caller_provider_only, mapping),
+                                       (arguments, outside)):
+            self.assertIsNone(namespace_command(rejected, "pair-a", supplied_map))
+        for invalid_ports in ([3478] * 8, [3478, 3479, 3480, 3481, 3482, 3483, 3484, 3500],
+                              [3478, 3479, 3480, 3481, 3482, 3483, 3484, True], "3478-3485"):
+            invalid_map = {"pair-a": {**mapping["pair-a"], "observer_ports": invalid_ports}}
+            self.assertIsNone(namespace_command(arguments, "pair-a", invalid_map))
+
+    def test_lab_operation_guard_accepts_only_isolated_observer_for_standard_or_lab_core(self):
         validate_lab_operation("lab", "pornaul-lab-nat63-eim", ["stun", "external"],
-                               {"observer_ip": "8.8.8.9"})
-        with self.assertRaises(HarnessError):
-            validate_lab_operation("lab", "pornaul", ["stun", "external"],
-                                   {"observer_ip": "8.8.8.9"})
+                               {"observer_ip": "8.8.8.9", "expected_mapped_ip": "8.8.8.8"})
+        validate_lab_operation("lab", "pornaul", ["stun", "external"],
+                               {"observer_ip": "8.8.8.9", "expected_mapped_ip": "8.8.8.8"})
         with self.assertRaises(HarnessError):
             validate_lab_operation("lab", "pornaul-lab-nat63-eim", ["stun", "external"], None)
+        with self.assertRaises(HarnessError):
+            validate_lab_operation("lab", "pornaul", ["stun", "external"],
+                                   {"observer_ip": "1.1.1.1", "expected_mapped_ip": "8.8.8.8"})
 
     def test_local_stun_observer_reports_the_actual_packet_source(self):
         transaction = bytes(range(12))
@@ -2106,6 +2257,8 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(response[:2], bytes.fromhex("0101"))
         self.assertEqual(response[8:20], transaction)
         self.assertEqual(response[25], 0x01)
+        self.assertTrue(drop_observer_response(3479, {3479, 3482}))
+        self.assertFalse(drop_observer_response(3480, {3479, 3482}))
         self.assertEqual(response[26:28], (42000 ^ (MAGIC_COOKIE >> 16)).to_bytes(2, "big"))
         encoded_address = int.from_bytes(response[28:32], "big")
         self.assertEqual(encoded_address ^ MAGIC_COOKIE, int.from_bytes(bytes((198, 18, 0, 20)), "big"))

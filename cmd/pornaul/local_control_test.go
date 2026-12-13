@@ -82,6 +82,9 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 		{[]string{"invite", "create", "v4"}, "invite.v4.create", nil},
 		{[]string{"invite", "v5"}, "invite.v5.create", nil},
 		{[]string{"invite", "create", "v5"}, "invite.v5.create", nil},
+		{[]string{"invite", "v6"}, "invite.v6.create", nil},
+		{[]string{"invite", "create", "v6"}, "invite.v6.create", nil},
+		{[]string{"connect", "prnlconnect://session/v6/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v6/invite/payload"}},
 		{[]string{"connect", "prnlconnect://session/v5/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v5/invite/payload"}},
 		{[]string{"connect", "prnlconnect://session/v4/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v4/invite/payload"}},
 	}
@@ -102,6 +105,9 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 	}
 	if !automationCommandReturnsToken("invite.v5.create") {
 		t.Fatal("v5 Invite creation must return its token through the protected output flow")
+	}
+	if !automationCommandReturnsToken("invite.v6.create") {
+		t.Fatal("v6 Invite creation must return its token through the protected output flow")
 	}
 	options, args, err := parseAutomationOptions([]string{"connect", "prnlconnect://session/v4/accept/payload", "--confirm-peer", confirmedPeer})
 	if err != nil || options.confirmPeer != confirmedPeer || strings.Join(args, " ") != "connect prnlconnect://session/v4/accept/payload" {
@@ -142,6 +148,22 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 	encoded, err := json.Marshal(response)
 	if err != nil || strings.Contains(string(encoded), secret) || !strings.Contains(string(encoded), `"token_available":true`) {
 		t.Fatalf("v3 JSON result leaked or lost token availability: %s %v", encoded, err)
+	}
+}
+
+func TestInteractiveInviteV6AutomationTokenIsRedactedByDefault(t *testing.T) {
+	const secret = "prnlconnect://session/v6/invite/signed-private-token"
+	response := localapi.Response{OK: true, Data: map[string]any{
+		"protocol_version": invite.InteractiveSessionV6Schema,
+		"token":            secret,
+		"session":          map[string]any{"id": "session-v6"},
+	}}
+	if err := prepareAutomationToken(&response, automationOptions{json: true}); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil || strings.Contains(string(encoded), secret) || !strings.Contains(string(encoded), `"token_available":true`) {
+		t.Fatalf("v6 JSON response leaked or lost token availability: %s %v", encoded, err)
 	}
 }
 
@@ -714,6 +736,119 @@ func TestInteractiveInviteV5AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 	}
 	if !completed.ICENominated || !completed.ICEQUICPathMatched || completed.Transport == "" {
 		t.Fatalf("v5 session did not report nominated ICE-to-QUIC endpoint evidence: %+v", completed)
+	}
+}
+
+func TestInteractiveInviteV6AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	userConfig, err := os.MkdirTemp(os.TempDir(), "p-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	t.Setenv("XDG_CONFIG_HOME", userConfig)
+	t.Setenv("APPDATA", userConfig)
+	keyA, idA := cliNodeKey(t)
+	keyB, idB := cliNodeKey(t)
+	startCore := func(keyIndex int) *node.Node {
+		t.Helper()
+		key := keyA
+		if keyIndex == 1 {
+			key = keyB
+		}
+		core, err := node.StartWithOptions(ctx, key, node.Options{
+			ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, RelayMode: "disabled", STUNMode: "disabled", PortMappingMode: "disabled",
+			DisableHolePunching: true, Version: version,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		return core
+	}
+	a, b := startCore(0), startCore(1)
+	var servers []*localapi.Server
+	var serveWG sync.WaitGroup
+	serverCtx, stopServers := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		stopServers()
+		for _, server := range servers {
+			_ = server.Close()
+		}
+		serveWG.Wait()
+	})
+	for name, core := range map[string]*node.Node{"v6-cli-a": a, "v6-cli-b": b} {
+		profileDir, err := config.ProfileDir(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := localapi.Listen(profileDir, automationHandler(core, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, server)
+		serveWG.Add(1)
+		go func(server *localapi.Server) { defer serveWG.Done(); _ = server.Serve(serverCtx) }(server)
+	}
+	sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = sink
+	t.Cleanup(func() { os.Stdout = oldStdout; _ = sink.Close() })
+	out := t.TempDir()
+	inviteFile, acceptFile := filepath.Join(out, "invite-v6.txt"), filepath.Join(out, "accept-v6.txt")
+	if err := runAutomationCLI(ctx, []string{"--profile", "v6-cli-a", "invite", "v6", "--output", inviteFile, "--json"}); err != nil {
+		t.Fatalf("invite v6 CLI: %v", err)
+	}
+	inviteURI, err := readAutomationInput(inviteFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := invite.ParseInteractiveInviteV6URI(inviteURI)
+	if err != nil || value.Initiator != idA.String() {
+		t.Fatalf("standard CLI did not create a signed v6 envelope for the local identity: %v", err)
+	}
+	input := filepath.Join(out, "invite-input.txt")
+	if err := os.WriteFile(input, []byte(inviteURI+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstPass := runAutomationCLI(ctx, []string{"--profile", "v6-cli-b", "connect", "--input", input, "--json"})
+	var exitErr *automationExitError
+	if !errors.As(firstPass, &exitErr) || exitErr.code != 4 || b.Connected(idA) {
+		t.Fatalf("v6 Invite did not stop for explicit identity confirmation before dialing: %v", firstPass)
+	}
+	if err := runAutomationCLI(ctx, []string{"--profile", "v6-cli-b", "connect", "--input", input,
+		"--confirm-peer", idA.String(), "--output", acceptFile, "--json"}); err != nil {
+		t.Fatalf("connect v6 Invite with explicit identity confirmation: %v", err)
+	}
+	acceptURI, err := readAutomationInput(acceptFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := invite.ParseInteractiveAcceptV6URI(acceptURI)
+	if err != nil || answer.Initiator != idA.String() || answer.Responder != idB.String() || answer.InviteDigest != invite.InteractiveV5Digest(inviteURI) {
+		t.Fatalf("standard CLI Accept was not bound to the exact signed v6 Invite: %v", err)
+	}
+	acceptInput := filepath.Join(out, "accept-input.txt")
+	if err := os.WriteFile(acceptInput, []byte(acceptURI+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runAutomationCLI(ctx, []string{"--profile", "v6-cli-a", "connect", "--input", acceptInput,
+		"--confirm-peer", idB.String(), "--json"}); err != nil {
+		t.Fatalf("connect v6 Accept with explicit responder confirmation: %v", err)
+	}
+	if err := waitForCLISession(ctx, a, answer.SessionID, "session authenticated"); err != nil {
+		t.Fatalf("standard CLI/IPC v6 proof did not complete: %v", err)
+	}
+	if !a.Connected(idB) || !b.Connected(idA) {
+		t.Fatal("v6 CLI did not establish both authenticated connection views")
+	}
+	if _, err := a.Ping(ctx, idB); err != nil {
+		t.Fatalf("v6 authenticated connection did not support Ping: %v", err)
 	}
 }
 

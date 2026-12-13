@@ -11,6 +11,9 @@ import (
 )
 
 func normalizeLabAutomationInvitation(raw string) (string, error) {
+	if invite.InteractiveV6URIType(raw) != "" {
+		return invite.NormalizeInteractiveV6Text(raw)
+	}
 	return invite.NormalizeInvitationText(raw)
 }
 

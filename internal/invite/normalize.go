@@ -52,6 +52,8 @@ func NormalizeInvitationText(raw string) (string, error) {
 		normalized = normalizeSessionURI(raw, InteractiveSessionV3URIPath, "invite", "accept", "candidate-update")
 	case strings.HasPrefix(raw, InteractiveSessionV4URIPath):
 		normalized = normalizeSessionURI(raw, InteractiveSessionV4URIPath, "invite", "accept")
+	case strings.HasPrefix(raw, InteractiveV6URIPath):
+		normalized = normalizeSessionURI(raw, InteractiveV6URIPath, "invite", "accept")
 	case strings.HasPrefix(raw, InteractiveSessionV5URIPath):
 		normalized = normalizeSessionURI(raw, InteractiveSessionV5URIPath, "invite", "accept")
 	default:
@@ -61,7 +63,9 @@ func NormalizeInvitationText(raw string) (string, error) {
 		return "", errors.New("formatting whitespace is allowed only inside supported encoded URI values")
 	}
 	maxURIBytes := InteractiveSessionV3MaxBytes
-	if strings.HasPrefix(normalized, InteractiveSessionV5URIPath) {
+	if strings.HasPrefix(normalized, InteractiveV6URIPath) {
+		maxURIBytes = InteractiveV6MaxBytes
+	} else if strings.HasPrefix(normalized, InteractiveSessionV5URIPath) {
 		maxURIBytes = InteractiveSessionV5MaxBytes
 	}
 	if normalized == "" || len(normalized) > maxURIBytes {

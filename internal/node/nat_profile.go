@@ -119,7 +119,8 @@ type NATTransportProfile struct {
 
 // NATAllocatorEvidence describes only the port sequence visible in the
 // profiler's bounded observations. It is not a classification of all NAT
-// allocations and never authorizes candidate prediction.
+// allocations or a complete allocation trace; observed patterns remain
+// hypotheses and must never be reported as certain NAT behavior.
 type NATAllocatorEvidence struct {
 	ObservedSequence        string `json:"observed_sequence"`
 	SequenceSampleCount     int    `json:"sequence_sample_count"`

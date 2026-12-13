@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -310,6 +311,75 @@ func TestExternalSTUNUsesSharedQUICSocketAndKeepsObservationUnverified(t *testin
 	}
 	if snapshot.Requests != 1 {
 		t.Fatalf("queried another provider after obtaining a fresh endpoint: %d requests", snapshot.Requests)
+	}
+}
+
+func TestPredictiveSTUNCollectionUsesBoundedDistinctApprovedDestinations(t *testing.T) {
+	n := startExternalSTUNTestNode(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	providers := make([]externalSTUNProvider, 0, 6)
+	responders := make([]*localExternalSTUNResponder, 0, 6)
+	for index := 0; index < 6; index++ {
+		responder := newLocalExternalSTUNResponder(t, net.IPv4(8, 8, 8, 8))
+		responders = append(responders, responder)
+		providers = append(providers, externalSTUNProvider{address: responder.endpoint, group: ExternalSTUNGroupOptional})
+	}
+	if err := n.performExternalSTUNWithProviderOptions(ctx, ExternalSTUNPolicy{Mode: "auto"}, providers, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.Snapshot().ExternalSTUN.Requests; got != uint64(len(responders)) {
+		t.Fatalf("predictive discovery sent %d requests, want one bounded request per distinct observer", got)
+	}
+	n.natProfiler.mu.RLock()
+	var samples []natMappingSample
+	for _, sample := range n.natProfiler.samples {
+		if sample.Source == "external-stun" && sample.SocketID == n.stunSocketID(0) {
+			samples = append(samples, sample)
+		}
+	}
+	n.natProfiler.mu.RUnlock()
+	if len(samples) != len(responders) {
+		t.Fatalf("recorded %d same-socket mapping observations, want %d", len(samples), len(responders))
+	}
+	seen := make(map[netip.AddrPort]struct{}, len(samples))
+	for _, sample := range samples {
+		seen[sample.Destination] = struct{}{}
+		if sample.Source != "external-stun" || sample.Transport != "udp" || sample.NetworkGeneration == 0 || sample.SocketGeneration == 0 {
+			t.Fatalf("mapping sample lost production provenance: %+v", sample)
+		}
+	}
+	if len(seen) != len(responders) {
+		t.Fatalf("only %d distinct STUN destinations were recorded, want %d", len(seen), len(responders))
+	}
+}
+
+func TestPredictiveSTUNProvidersIncludeOnlyExplicitCustomAndHonorRussianPolicy(t *testing.T) {
+	policy := ExternalSTUNPolicy{Mode: "auto", CustomServers: []string{"lab-observer.example:3478", "ru@custom.ru:3478"}}
+	providers := externalSTUNPredictiveProviders(policy)
+	var customFound, russianFound bool
+	for _, provider := range providers {
+		customFound = customFound || provider.address == "lab-observer.example:3478"
+		russianFound = russianFound || provider.address == "custom.ru:3478"
+	}
+	if !customFound || russianFound || len(providers) != 1 {
+		t.Fatalf("explicit custom/Russian policy was not preserved: %+v", providers)
+	}
+	policy.AllowRussian = true
+	providers = externalSTUNPredictiveProviders(policy)
+	russianFound = false
+	for _, provider := range providers {
+		russianFound = russianFound || provider.address == "custom.ru:3478"
+	}
+	if !russianFound || len(providers) != 2 {
+		t.Fatalf("explicitly permitted Russian custom provider was not included: %+v", providers)
+	}
+	policy.DenyRussian = true
+	providers = externalSTUNPredictiveProviders(policy)
+	for _, provider := range providers {
+		if provider.address == "custom.ru:3478" {
+			t.Fatal("Russian deny did not take precedence")
+		}
 	}
 }
 

@@ -739,17 +739,23 @@ table inet prnl_lab_filter {
         return device
 
     def _start_local_stun_observer(self, namespace: str, bind_ip: str, port: int = 3478,
-                                   port_end: int | None = None) -> str:
+                                   port_end: int | None = None,
+                                   drop_ports: tuple[int, ...] | list[int] = ()) -> str:
         port_end = port if port_end is None else port_end
         worker_name = f"{namespace}:{port}" if port_end == port else f"{namespace}:{port}-{port_end}"
         if (worker_name in self.workers or not 1024 <= port <= port_end <= 65535
                 or port_end - port > 31 or any((bind_ip, current) in self.observer_bindings
-                                               for current in range(port, port_end + 1))):
+                                               for current in range(port, port_end + 1))
+                or len(drop_ports) > 2 or len(set(drop_ports)) != len(drop_ports)
+                or any(isinstance(value, bool) or not isinstance(value, int)
+                       or value < port or value > port_end for value in drop_ports)):
             raise LabError("duplicate local observer worker", "worker_name_conflict")
         script = Path(__file__).with_name("local_stun_observer.py")
         arguments = ["--bind-ip", bind_ip, "--port", str(port)]
         if port_end != port:
             arguments.extend(("--port-end", str(port_end)))
+        for drop_port in sorted(drop_ports):
+            arguments.extend(("--drop-port", str(drop_port)))
         process = subprocess.Popen(
             ["nsenter", f"--net=/proc/{self.holders[namespace].pid}/ns/net", "--",
              sys.executable, "-B", str(script), *arguments],
@@ -1921,9 +1927,16 @@ table inet prnl_lab_filter {
     def namespace_map(self, path: Path, profiles: list[tuple[str, str]], *, enable_stun: bool = True,
                       stun_endpoints: set[str] | None = None,
                       stable_mapping_control: bool = False,
-                      observer_ip: str | None = None) -> None:
+                      observer_ip: str | None = None,
+                      observer_ports: list[int] | None = None) -> None:
         if len(profiles) > 6:
             raise LabError("profile-to-namespace map exceeds the lab limit", "profile_limit")
+        if observer_ports is not None and (
+                len(observer_ports) != 8 or len(set(observer_ports)) != 8
+                or any(isinstance(port, bool) or not isinstance(port, int) or not 3478 <= port <= 3499
+                       for port in observer_ports)):
+            raise LabError("predictive observer port set is outside its isolated fixture bounds",
+                           "namespace_map_invalid")
         mapping = {}
         for profile, endpoint in profiles:
             if endpoint not in self.holders:
@@ -1936,6 +1949,8 @@ table inet prnl_lab_filter {
                 target = "peer-b" if endpoint == "peer-a" else "peer-a"
                 item["observer_ip"] = observer_ip or self.endpoint_public_ips[target]
                 item["expected_mapped_ip"] = self.endpoint_public_ips[endpoint]
+                if observer_ports is not None:
+                    item["observer_ports"] = list(observer_ports)
             if stable_mapping_control and endpoint in {"peer-a", "peer-b"}:
                 routers = self.nat_routers.get(endpoint, [])
                 if len(routers) != 1:

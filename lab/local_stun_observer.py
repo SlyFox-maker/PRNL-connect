@@ -37,11 +37,17 @@ def response_for(request: bytes, source: tuple[str, int]) -> bytes | None:
     return header + attribute
 
 
+def drop_observer_response(local_port: int, drop_ports: set[int]) -> bool:
+    """Model an isolated observer that receives a request but drops selected replies."""
+    return local_port in drop_ports
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind-ip", required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--port-end", type=int)
+    parser.add_argument("--drop-port", action="append", type=int, default=[])
     args = parser.parse_args()
     import os
 
@@ -52,8 +58,10 @@ def main() -> int:
         return 65
     address = ipaddress.ip_address(args.bind_ip)
     port_end = args.port if args.port_end is None else args.port_end
+    drop_ports = set(args.drop_port)
     if (address.version != 4 or address not in LAB_IX_NETWORK or not 1024 <= args.port <= port_end <= 65535
-            or port_end - args.port > 31):
+            or port_end - args.port > 31 or len(drop_ports) > 2
+            or any(port < args.port or port > port_end for port in drop_ports)):
         return 66
     stopping = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
@@ -82,6 +90,8 @@ def main() -> int:
                 if response is None:
                     continue
                 requests += 1
+                if drop_observer_response(sock.getsockname()[1], drop_ports):
+                    continue
                 try:
                     sock.sendto(response, source)
                 except OSError:

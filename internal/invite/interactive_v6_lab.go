@@ -24,7 +24,7 @@ import (
 // unverified prediction per participant. It is not a production protocol.
 const (
 	InteractiveSessionV6LabSchema = 6
-	InteractiveV6LabURIPath       = "prnlconnect://session/v6/"
+	InteractiveV6LabURIPath       = "prnlconnect://session/v6-lab/"
 	InteractiveV6LabMaxBytes      = 64 << 10
 	InteractiveV6LabMaxPayload    = 48 << 10
 	InteractiveV6LabMaxTTL        = 15 * time.Second

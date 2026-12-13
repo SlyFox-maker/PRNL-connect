@@ -287,6 +287,21 @@ func (n *Node) RequestExternalSTUN(ctx context.Context) error {
 }
 
 func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string) error {
+	return n.runExternalSTUNMode(parent, manual, cause, -1)
+}
+
+// runExternalSTUNForPrediction collects a bounded set of additional mapping
+// observations on one shared socket when v6 has no usable internal candidate.
+// It uses the same provider policy, single-flight lock, cooldown, 8-probe cap,
+// and request deadline as ordinary External STUN.
+func (n *Node) runExternalSTUNForPrediction(parent context.Context, socketIndex int) error {
+	if socketIndex < 0 || n == nil || socketIndex >= len(n.stunLocalSockets) {
+		return errors.New("predictive STUN socket is unavailable")
+	}
+	return n.runExternalSTUNMode(parent, false, "v6 bounded NAT mapping discovery", socketIndex)
+}
+
+func (n *Node) runExternalSTUNMode(parent context.Context, manual bool, cause string, predictionSocketIndex int) error {
 	if n == nil || n.stun == nil || n.externalSTUN == nil {
 		return errors.New("shared QUIC UDP socket is unavailable; external STUN cannot run")
 	}
@@ -342,7 +357,7 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 	}
 	s.mu.Unlock()
 	n.emit(Event{Kind: "external-stun-started", ConnectionDetail: cause})
-	err := n.performExternalSTUN(ctx, policy, manual)
+	err := n.performExternalSTUN(ctx, policy, manual, predictionSocketIndex)
 	requestErr := ctx.Err()
 	parentErr := parent.Err()
 	cancel()
@@ -390,15 +405,69 @@ func (n *Node) runExternalSTUN(parent context.Context, manual bool, cause string
 	return nil
 }
 
-func (n *Node) performExternalSTUN(ctx context.Context, policy ExternalSTUNPolicy, explicitRequest bool) error {
-	providers := runtimeExternalSTUNProviders(n.labSTUNProvider, policy, explicitRequest)
+func (n *Node) performExternalSTUN(ctx context.Context, policy ExternalSTUNPolicy, explicitRequest bool, predictionSocketIndex int) error {
+	var providers []externalSTUNProvider
+	if predictionSocketIndex >= 0 {
+		providers = externalSTUNPredictiveProviders(policy)
+	} else {
+		providers = runtimeExternalSTUNProviders(n.labSTUNProvider, policy, explicitRequest)
+	}
 	if n != nil && n.externalSTUN != nil {
 		providers = n.externalSTUN.preferRecentSuccess(providers, time.Now())
 	}
-	return n.performExternalSTUNWithProviders(ctx, policy, providers)
+	return n.performExternalSTUNWithProviderOptions(ctx, policy, providers, predictionSocketIndex)
+}
+
+// externalSTUNPredictiveProviders preserves the automatic catalog and adds
+// only custom endpoints that the user explicitly configured. Russian entries
+// remain opt-in and deny always wins. It does not add the optional catalog.
+func externalSTUNPredictiveProviders(policy ExternalSTUNPolicy) []externalSTUNProvider {
+	if policy.Mode != "auto" {
+		return nil
+	}
+	providers := externalSTUNAutomaticProviders(ExternalSTUNPolicy{Mode: "auto", DenyRussian: policy.DenyRussian})
+	if len(policy.CustomServers) > 0 {
+		// Explicit custom configuration is an allowlist for v6 behavior
+		// discovery. Do not mix its task/user-selected endpoints with public
+		// catalog providers that the caller did not request for this mode.
+		providers = nil
+	}
+	seen := make(map[string]struct{}, len(providers)+len(policy.CustomServers))
+	for _, provider := range providers {
+		seen[externalSTUNEndpointKey(provider.address)] = struct{}{}
+	}
+	for _, raw := range policy.CustomServers {
+		declaredRussian := strings.HasPrefix(raw, "ru@")
+		address := strings.TrimPrefix(raw, "ru@")
+		key := externalSTUNEndpointKey(address)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		russian := declaredRussian || knownRussianSTUNProvider(address)
+		if (policy.DenyRussian || !policy.AllowRussian) && russian {
+			continue
+		}
+		providers = append(providers, externalSTUNProvider{address: address, russian: russian, group: ExternalSTUNGroupOptional})
+	}
+	if policy.ProviderOnly != "" {
+		selected := providers[:0]
+		only := externalSTUNEndpointKey(policy.ProviderOnly)
+		for _, provider := range providers {
+			if externalSTUNEndpointKey(provider.address) == only {
+				selected = append(selected, provider)
+			}
+		}
+		providers = selected
+	}
+	return providers
 }
 
 func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy ExternalSTUNPolicy, providers []externalSTUNProvider) error {
+	return n.performExternalSTUNWithProviderOptions(ctx, policy, providers, -1)
+}
+
+func (n *Node) performExternalSTUNWithProviderOptions(ctx context.Context, policy ExternalSTUNPolicy, providers []externalSTUNProvider, predictionSocketIndex int) error {
 	if len(providers) == 0 {
 		if n.hasFreshInternalAdvancedInviteCandidate() {
 			return errInternalInviteCandidateAvailable
@@ -411,20 +480,26 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 	socketCount := len(n.stunLocalSockets)
 	socketFamilies := make([]int, socketCount)
 	socketDone := make([]bool, socketCount)
+	if predictionSocketIndex >= socketCount {
+		return errors.New("predictive STUN socket is outside the shared socket set")
+	}
 	for index := range socketFamilies {
 		local, err := n.stun.LocalAddr(index)
 		if err == nil {
 			socketFamilies[index] = packetConnFamily(local)
 		}
-		socketDone[index] = socketFamilies[index] == 0
+		socketDone[index] = socketFamilies[index] == 0 || (predictionSocketIndex >= 0 && index != predictionSocketIndex)
 	}
-	for _, observation := range n.externalSTUN.snapshot(time.Now(), generation).Observations {
-		for index := range socketDone {
-			if observation.SocketID == n.stunSocketID(index) && observation.Status == "observed · unverified" {
-				socketDone[index] = true
+	if predictionSocketIndex < 0 {
+		for _, observation := range n.externalSTUN.snapshot(time.Now(), generation).Observations {
+			for index := range socketDone {
+				if observation.SocketID == n.stunSocketID(index) && observation.Status == "observed · unverified" {
+					socketDone[index] = true
+				}
 			}
 		}
 	}
+	seenTargets := make(map[netip.AddrPort]struct{}, externalSTUNMaxProbes)
 	allSocketFamiliesObserved := func() bool {
 		usable := false
 		for index, family := range socketFamilies {
@@ -486,6 +561,11 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 			if target == nil {
 				continue
 			}
+			targetTuple := target.AddrPort()
+			if _, seen := seenTargets[targetTuple]; seen {
+				continue
+			}
+			seenTargets[targetTuple] = struct{}{}
 			probes++
 			n.externalSTUN.mu.Lock()
 			n.externalSTUN.requests++
@@ -517,7 +597,9 @@ func (n *Node) performExternalSTUNWithProviders(ctx context.Context, policy Exte
 				n.natProfiler.recordMappingWithLocalPort("external-stun", noteExternalObservation.Endpoint, noteExternalObservation.ProbeTarget, "udp",
 					noteExternalObservation.SocketID, noteExternalObservation.SocketGeneration, noteExternalObservation.NetworkGeneration, n.stunLocalPort(socketIndex), noteExternalObservation.Checked)
 			}
-			socketDone[socketIndex] = true
+			if predictionSocketIndex < 0 {
+				socketDone[socketIndex] = true
+			}
 		}
 	}
 	snapshot := n.externalSTUN.snapshot(time.Now(), generation)

@@ -73,7 +73,7 @@ func (n *Node) CreateInteractiveInviteV6Lab(ctx context.Context, model string, s
 		n.expireInteractiveV5ICE(session.ID, "laboratory v6 session changed")
 		return "", session, summary, errors.New("laboratory v6 session changed while creating Invite")
 	}
-	entry.v5.labInviteV6Digest = invite.InteractiveV5Digest(wrapped)
+	entry.v5.inviteV6Digest = invite.InteractiveV5Digest(wrapped)
 	entry.view.ProtocolVersion = invite.InteractiveSessionV6LabSchema
 	entry.view.UpdatedAt = n.wallNow()
 	view := entry.view
@@ -119,17 +119,17 @@ func (n *Node) AcceptInteractiveInviteV6Lab(ctx context.Context, raw string, con
 		n.expireInteractiveV5ICE(view.ID, "laboratory v6 Accept formatting failed")
 		return "", view, summary, err
 	}
-	if err := n.bindInteractiveV6Invite(view.ID, invite.InteractiveV5Digest(raw)); err != nil {
+	if err := n.bindInteractiveV6LabInvite(view.ID, invite.InteractiveV5Digest(raw)); err != nil {
 		return "", view, summary, err
 	}
-	if err := n.installInteractiveV6Prediction(view.ID, invite.InteractiveV5Digest(v.CoreInviteURI), invite.InteractiveV5Digest(n.interactiveV5AcceptURI(view.ID)), v.Initiator, v.Prediction); err != nil {
+	if err := n.installInteractiveV6LabPrediction(view.ID, invite.InteractiveV5Digest(v.CoreInviteURI), invite.InteractiveV5Digest(n.interactiveV5AcceptURI(view.ID)), v.Initiator, v.Prediction); err != nil {
 		n.expireInteractiveV5ICE(view.ID, "laboratory v6 prediction rejected")
 		return "", view, summary, err
 	}
 	if err := n.startInteractiveV4Checks(view.ID); err != nil {
 		return "", view, summary, err
 	}
-	n.setInteractiveV6Version(view.ID)
+	n.setInteractiveV6LabVersion(view.ID)
 	return acceptURI, n.interactiveSession(view.ID), summary, nil
 }
 
@@ -146,11 +146,11 @@ func (n *Node) ConnectInteractiveInviteV6Lab(ctx context.Context, raw string, co
 	}
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[answer.SessionID]
-	if entry == nil || entry.v5 == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5.labInviteV6Digest == "" {
+	if entry == nil || entry.v5 == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5.inviteV6Digest == "" {
 		n.interactiveMu.Unlock()
 		return invite.InteractiveSession{}, LabPredictionSummary{}, errors.New("no active laboratory v6 Invite matches this Accept")
 	}
-	expectedDigest := entry.v5.labInviteV6Digest
+	expectedDigest := entry.v5.inviteV6Digest
 	coreDigest := entry.v5.inviteDigest
 	n.interactiveMu.Unlock()
 	// Recreate the canonical v5 wrapper only to verify its exact digest. The
@@ -168,17 +168,17 @@ func (n *Node) ConnectInteractiveInviteV6Lab(ctx context.Context, raw string, co
 	if view.State == "session authenticated" {
 		return view, LabPredictionSummary{Model: "none", Status: "already-authenticated", Confidence: "unknown"}, nil
 	}
-	if err := n.bindInteractiveV6Invite(answer.SessionID, expectedDigest); err != nil {
+	if err := n.bindInteractiveV6LabInvite(answer.SessionID, expectedDigest); err != nil {
 		return view, LabPredictionSummary{}, err
 	}
-	if err := n.installInteractiveV6Prediction(answer.SessionID, coreDigest, invite.InteractiveV5Digest(answer.CoreAcceptURI), answer.Responder, answer.Prediction); err != nil {
+	if err := n.installInteractiveV6LabPrediction(answer.SessionID, coreDigest, invite.InteractiveV5Digest(answer.CoreAcceptURI), answer.Responder, answer.Prediction); err != nil {
 		n.expireInteractiveV5ICE(answer.SessionID, "laboratory v6 prediction rejected")
 		return view, LabPredictionSummary{}, err
 	}
 	if err := n.startInteractiveV4Checks(answer.SessionID); err != nil {
 		return view, LabPredictionSummary{}, err
 	}
-	n.setInteractiveV6Version(answer.SessionID)
+	n.setInteractiveV6LabVersion(answer.SessionID)
 	return n.interactiveSession(answer.SessionID), LabPredictionSummary{Model: modelOfPrediction(answer.Prediction), Status: predictionStatus(answer.Prediction), Provenance: "predicted-unverified", CandidateCount: boolCount(answer.Prediction != nil), Confidence: "low"}, nil
 }
 
@@ -191,21 +191,21 @@ func (n *Node) interactiveV5AcceptURI(sessionID string) string {
 	return ""
 }
 
-func (n *Node) bindInteractiveV6Invite(sessionID, digest string) error {
+func (n *Node) bindInteractiveV6LabInvite(sessionID, digest string) error {
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v5 == nil || digest == "" {
 		return errors.New("laboratory v6 session is unavailable")
 	}
-	if entry.v5.labInviteV6Digest != "" && entry.v5.labInviteV6Digest != digest {
+	if entry.v5.inviteV6Digest != "" && entry.v5.inviteV6Digest != digest {
 		return errors.New("laboratory v6 session is bound to a different Invite")
 	}
-	entry.v5.labInviteV6Digest = digest
+	entry.v5.inviteV6Digest = digest
 	return nil
 }
 
-func (n *Node) installInteractiveV6Prediction(sessionID, inviteDigest, acceptDigest, target string, prediction *invite.PredictedCandidateV6Lab) error {
+func (n *Node) installInteractiveV6LabPrediction(sessionID, inviteDigest, acceptDigest, target string, prediction *invite.PredictedCandidateV6Lab) error {
 	if prediction == nil {
 		return nil
 	}
@@ -246,7 +246,7 @@ func (n *Node) installInteractiveV6Prediction(sessionID, inviteDigest, acceptDig
 	return nil
 }
 
-func (n *Node) setInteractiveV6Version(sessionID string) {
+func (n *Node) setInteractiveV6LabVersion(sessionID string) {
 	n.interactiveMu.Lock()
 	if entry := n.interactiveSessions[sessionID]; entry != nil {
 		entry.view.ProtocolVersion = invite.InteractiveSessionV6LabSchema

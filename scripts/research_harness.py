@@ -20,6 +20,7 @@ import secrets
 import shlex
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -379,14 +380,81 @@ def verify_lab_binary(binary: Path) -> None:
         raise HarnessError("selected Core binary lacks the compile-time laboratory interface", "lab_binary_invalid")
 
 
+def verify_standard_binary(binary: Path, expected_revision: str) -> None:
+    """Verify an exact, unmodified standard Linux Core build for isolated lab use."""
+    requested = Path(binary).expanduser()
+    if requested.is_symlink():
+        raise HarnessError("standard Core experiments reject symlinked binaries", "standard_binary_invalid")
+    try:
+        resolved = requested.resolve(strict=True)
+        info = resolved.stat()
+    except OSError as exc:
+        raise HarnessError("standard Core binary is unavailable", "standard_binary_invalid") from exc
+    artifact_dir = (Path(__file__).resolve().parents[1] / "lab" / "artifacts").resolve()
+    if (not resolved.is_file() or info.st_uid != os.geteuid() or not os.access(resolved, os.X_OK)
+            or resolved.parent == artifact_dir or resolved.name == "pornaul-lab"
+            or resolved.name.startswith("pornaul-lab-")):
+        raise HarnessError("selected path is not an owned standard Core executable", "standard_binary_invalid")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", expected_revision):
+        raise HarnessError("standard Core validation requires a full source revision", "standard_revision_invalid")
+    try:
+        help_result = subprocess.run([str(resolved), "--help"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     timeout=5, check=False)
+        build_result = subprocess.run(["go", "version", "-m", str(resolved)], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HarnessError("standard Core build metadata could not be checked", "standard_binary_invalid") from exc
+    if (help_result.returncode != 0 or b"Pornaul laboratory build only" in help_result.stdout
+            or b"-lab-local-stun-provider" in help_result.stdout
+            or b"-external-stun-provider" not in help_result.stdout):
+        raise HarnessError("binary does not expose the standard Core CLI surface", "standard_binary_invalid")
+    if build_result.returncode != 0 or b"pornaul_lab" in build_result.stdout:
+        raise HarnessError("standard Core build tags could not be verified", "standard_binary_invalid")
+    metadata = build_result.stdout.decode("utf-8", errors="replace").splitlines()
+    revision = next((line.split("=", 1)[1] for line in metadata if line.strip().startswith("build\tvcs.revision=")), "")
+    modified = next((line.split("=", 1)[1] for line in metadata if line.strip().startswith("build\tvcs.modified=")), "")
+    if revision.lower() != expected_revision.lower() or modified != "false":
+        raise HarnessError("standard Core revision or source cleanliness does not match the requested checkpoint",
+                           "standard_revision_mismatch")
+
+
+def verify_core_experiment_binary(binary: Path, expected_revision: str, *,
+                                  lab_only_required: bool = False) -> None:
+    """Accept an exact lab build or standard build, as the scenario requires."""
+    name = Path(binary).name
+    is_lab_binary = name == "pornaul-lab" or name.startswith("pornaul-lab-")
+    if is_lab_binary:
+        verify_lab_binary(binary)
+        return
+    if lab_only_required:
+        raise HarnessError("this scenario requires compile-time laboratory Core interfaces",
+                           "lab_binary_required")
+    verify_standard_binary(binary, expected_revision)
+
+
 def validate_lab_operation(core_mode: str, binary_name: str, args: list[str],
                            profile: dict[str, Any] | None) -> None:
     if core_mode != "lab":
         return
     if args[:1] == ["stun"] and args[1:2] == ["external"]:
         is_lab_binary = (binary_name == "pornaul-lab" or binary_name.startswith("pornaul-lab-"))
-        if (args != ["stun", "external"] or not is_lab_binary
-                or not profile or not profile.get("observer_ip")):
+        observer_ip = profile.get("observer_ip") if profile else None
+        mapped_ip = profile.get("expected_mapped_ip") if profile else None
+        try:
+            observer = ipaddress.ip_address(observer_ip)
+            mapped = ipaddress.ip_address(mapped_ip)
+        except (TypeError, ValueError):
+            observer = mapped = None
+        valid_local_observer = (
+            observer is not None and mapped is not None
+            and observer.version == 4 and mapped.version == 4
+            and observer in ipaddress.ip_network("8.8.8.0/24")
+            and mapped in ipaddress.ip_network("8.8.8.0/24")
+            and observer != mapped
+        )
+        if args != ["stun", "external"] or not valid_local_observer:
             raise HarnessError("External STUN is blocked unless the isolated local observer is configured",
                                "lab_operation_blocked")
     elif args[:1] == ["stun"] and args[1:2] not in (["status"],):
@@ -546,12 +614,13 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
         ice = outer.get("ice", {})
         candidates = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidate_count = min(16, len(candidates)) if isinstance(candidates, list) else 0
-    elif document.get("type") in {"invite-v6-lab", "accept-v6-lab"}:
+    elif document.get("type") in {"invite-v6", "accept-v6", "invite-v6-lab", "accept-v6-lab"}:
         outer = document
-        wrapped_key = "core_invite_v5_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_v5_uri"
+        is_invite = str(outer.get("type", "")).startswith("invite-")
+        wrapped_key = "core_invite_v5_uri" if is_invite else "core_accept_v5_uri"
         wrapped = outer.get(wrapped_key)
         if not isinstance(wrapped, str):
-            raise HarnessError("v6 laboratory message omitted its signed core envelope", "invite_payload_invalid")
+            raise HarnessError("v6 message omitted its signed core envelope", "invite_payload_invalid")
         v5_document = _decode_session_uri_payload(wrapped)
         ice = v5_document.get("ice", {})
         candidates = ice.get("candidates", []) if isinstance(ice, dict) else []
@@ -562,7 +631,7 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
             model = prediction.get("model")
             if model in {"n_plus_1", "evm", "psm"}:
                 prediction_models.append(model)
-        core_key = "core_invite_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_uri"
+        core_key = "core_invite_uri" if is_invite else "core_accept_uri"
         core_uri = v5_document.get(core_key)
         if not isinstance(core_uri, str):
             raise HarnessError("v5 message omitted its signed v4 core envelope", "invite_payload_invalid")
@@ -601,19 +670,20 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
         ice = outer.get("ice", {})
         values = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidates = values[:16] if isinstance(values, list) else []
-    elif document.get("type") in {"invite-v6-lab", "accept-v6-lab"}:
+    elif document.get("type") in {"invite-v6", "accept-v6", "invite-v6-lab", "accept-v6-lab"}:
         outer = document
-        wrapped_key = "core_invite_v5_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_v5_uri"
+        is_invite = str(outer.get("type", "")).startswith("invite-")
+        wrapped_key = "core_invite_v5_uri" if is_invite else "core_accept_v5_uri"
         wrapped = outer.get(wrapped_key)
         if not isinstance(wrapped, str):
-            raise HarnessError("v6 laboratory message omitted its signed core envelope", "invite_payload_invalid")
+            raise HarnessError("v6 message omitted its signed core envelope", "invite_payload_invalid")
         v5_document = _decode_session_uri_payload(wrapped)
         ice = v5_document.get("ice", {})
         values = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidates = values[:16] if isinstance(values, list) else []
         outer_prediction = outer.get("prediction")
         prediction = outer_prediction if isinstance(outer_prediction, dict) else None
-        core_key = "core_invite_uri" if outer.get("type") == "invite-v6-lab" else "core_accept_uri"
+        core_key = "core_invite_uri" if is_invite else "core_accept_uri"
         core_uri = v5_document.get(core_key)
         if not isinstance(core_uri, str):
             raise HarnessError("v5 message omitted its signed v4 core envelope", "invite_payload_invalid")
@@ -695,13 +765,53 @@ def write_candidate_correlation_sidecar(run_root: Path, direction: str,
     expected = root / "candidate-evidence.json"
     if (target != expected or root.is_symlink() or not root.is_dir()
             or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077
-            or target.exists() or target.is_symlink()):
+            or target.is_symlink()):
         raise HarnessError("candidate correlation sidecar path failed ownership checks",
                            "candidate_evidence_path_invalid")
     invite_side, accept_side = ("a", "b") if direction == "a-to-b" else ("b", "a")
-    value = {"schema": "prnl-lab-candidate-ports-v1",
-             "candidates": {invite_side: token_candidate_port_evidence(invite_path),
-                            accept_side: token_candidate_port_evidence(accept_path)}}
+    candidates: dict[str, list[dict[str, Any]]] = {"a": [], "b": []}
+    if target.exists():
+        info = target.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o777 != 0o600 or info.st_size > 4096):
+            raise HarnessError("existing candidate correlation sidecar failed ownership checks",
+                               "candidate_evidence_path_invalid")
+        try:
+            prior = json.loads(target.read_text(encoding="ascii"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise HarnessError("existing candidate correlation sidecar is invalid",
+                               "candidate_evidence_input_invalid") from exc
+        if (not isinstance(prior, dict) or set(prior) != {"schema", "candidates"}
+                or prior.get("schema") != "prnl-lab-candidate-ports-v1"
+                or not isinstance(prior.get("candidates"), dict)
+                or set(prior["candidates"]) != {"a", "b"}):
+            raise HarnessError("existing candidate correlation sidecar has an invalid schema",
+                               "candidate_evidence_input_invalid")
+        for side in ("a", "b"):
+            items = prior["candidates"][side]
+            if not isinstance(items, list) or len(items) > 32:
+                raise HarnessError("existing candidate correlation sidecar exceeded its bounds",
+                                   "candidate_evidence_input_invalid")
+            for item in items:
+                if (not isinstance(item, dict) or set(item) != {"kind", "source", "port"}
+                        or item.get("kind") not in {"core", "ice", "predicted"}
+                        or not isinstance(item.get("source"), str)
+                        or not re.fullmatch(r"[a-z0-9_-]{1,32}", item["source"])
+                        or not isinstance(item.get("port"), int)
+                        or not 1 <= item["port"] <= 65535):
+                    raise HarnessError("existing candidate correlation sidecar contains invalid evidence",
+                                       "candidate_evidence_input_invalid")
+                candidates[side].append(item)
+    incoming = {invite_side: token_candidate_port_evidence(invite_path),
+                accept_side: token_candidate_port_evidence(accept_path)}
+    for side in ("a", "b"):
+        seen = {(item["kind"], item["source"], item["port"]) for item in candidates[side]}
+        for item in incoming[side]:
+            key = (item["kind"], item["source"], item["port"])
+            if key not in seen and len(candidates[side]) < 32:
+                candidates[side].append(item)
+                seen.add(key)
+    value = {"schema": "prnl-lab-candidate-ports-v1", "candidates": candidates}
     encoded = json.dumps(value, separators=(",", ":")).encode("ascii")
     if len(encoded) > 4096:
         raise HarnessError("candidate correlation sidecar exceeded its size bound",
@@ -709,13 +819,18 @@ def write_candidate_correlation_sidecar(run_root: Path, direction: str,
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
-    descriptor = os.open(target, flags, 0o600)
+    temporary = root / f".candidate-evidence-{secrets.token_hex(8)}.tmp"
+    descriptor = os.open(temporary, flags, 0o600)
     try:
         remaining = memoryview(encoded)
         while remaining:
             remaining = remaining[os.write(descriptor, remaining):]
     finally:
         os.close(descriptor)
+    try:
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def has_control_capability(snapshot: dict[str, Any], remote: str, capability: str) -> bool:
@@ -2319,10 +2434,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 fixed_quic_listener_ports: bool = False,
                 invite_accept_delay_ms: int = 0,
                 pcp_gateway_mode: str = "disabled") -> dict[str, Any]:
-    """Run unpinned Interactive Invite v4/v5 or the isolated lab-only v6 envelope."""
+    """Run an unpinned v4/v5/production-v6 flow or the isolated predictive v6 wrapper."""
     if protocol not in {"v4", "v5", "v6"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
-    stage = protocol
+    v6_lab_predictor = protocol == "v6" and getattr(h, "lab_predictive_method", "none") != "none"
+    stage = "v6-lab" if v6_lab_predictor else protocol
+    wire_protocol = "v6-lab" if v6_lab_predictor else protocol
     protocol_version = int(protocol[1:])
     if direction not in {"a-to-b", "b-to-a"}:
         raise HarnessError("v4 direction is outside the allowlist", "invalid_connection_direction")
@@ -2446,7 +2563,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
         invite_path = h.config_root / f"{suffix}.{stage}-invite"
         accept_path = h.config_root / f"{suffix}.{stage}-accept"
-        if protocol == "v6":
+        if v6_lab_predictor:
             creator_side = "a" if initiator == a else "b"
             method = (h.lab_predictive_method
                       if h.lab_predictive_side in {"both", creator_side} else "none")
@@ -2455,12 +2572,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         else:
             method = "none"
             create_command = ["invite", protocol, "--output", str(invite_path)]
-        created = h.cli(initiator, create_command, timeout=30, allow_error=protocol == "v6")
-        if protocol == "v6" and not field(created, "ok", False):
+        created = h.cli(initiator, create_command, timeout=30, allow_error=v6_lab_predictor)
+        if v6_lab_predictor and not field(created, "ok", False):
             raise HarnessError("laboratory v6 prediction could not be bound to its signed socket candidates",
                                str(field(created, "code", "invite_v6_create_failed")),
                                v6_prediction_failure_diagnostic(created))
-        invite_meta = validate_token_file(invite_path, f"prnlconnect://session/{protocol}/invite/")
+        invite_meta = validate_token_file(invite_path, f"prnlconnect://session/{wire_protocol}/invite/")
         invite_candidates = token_candidate_summary(invite_path)
         invite_session = field(field(created, "data", {}), "session", {}) or {}
         session_id = str(field(invite_session, "id", ""))
@@ -2491,12 +2608,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
                                     "--output", str(accept_path)], timeout=30,
-                           allow_error=protocol == "v6")
-        if protocol == "v6" and not field(accepted, "ok", False):
+                           allow_error=v6_lab_predictor)
+        if v6_lab_predictor and not field(accepted, "ok", False):
             raise HarnessError("laboratory v6 prediction could not be bound while accepting signed candidates",
                                str(field(accepted, "code", "invite_v6_accept_failed")),
                                v6_prediction_failure_diagnostic(accepted))
-        accept_meta = validate_token_file(accept_path, f"prnlconnect://session/{protocol}/accept/")
+        accept_meta = validate_token_file(accept_path, f"prnlconnect://session/{wire_protocol}/accept/")
         accept_candidates = token_candidate_summary(accept_path)
         responder_session = field(field(accepted, "data", {}), "session", {}) or {}
         if (field(responder_session, "id", "") != session_id
@@ -2770,8 +2887,11 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             or predictive_side not in {"a", "b", "both"} or not 0 <= predictive_seed <= 2**63 - 1):
         raise HarnessError("laboratory predictive method, side, or seed is outside bounds",
                            "predictive_argument_invalid")
-    if protocol == "v6" and (args.core_mode != "lab" or predictive_method == "none"):
-        raise HarnessError("laboratory v6 requires the isolated Core build and one bounded predictor",
+    if protocol == "v6" and args.core_mode != "lab":
+        raise HarnessError("Invite v6 Core validation requires an isolated laboratory network",
+                           "lab_mode_required")
+    if protocol == "v6" and predictive_method != "none" and args.core_mode != "lab":
+        raise HarnessError("test-only predictive inputs require the isolated Core build",
                            "lab_mode_required")
     if protocol != "v6" and (predictive_method != "none" or predictive_side != "both"):
         raise HarnessError("predictive arguments apply only to the laboratory v6 protocol",
@@ -2787,7 +2907,11 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     config_root = run_root / "config"
     binary = Path(args.binary).resolve()
     if args.core_mode == "lab":
-        verify_lab_binary(binary)
+        barrier_text = os.environ.get("PRNL_LAB_V5_CHECK_BARRIER_DIR", "")
+        verify_core_experiment_binary(
+            binary, args.commit,
+            lab_only_required=(predictive_method != "none" or bool(barrier_text)),
+        )
     h = ResearchHarness(binary, config_root, Path(args.results).resolve(),
                         core_launcher=Path(args.core_launcher) if args.core_launcher else None,
                         core_mode=args.core_mode, run_id=args.run_id)
@@ -2809,7 +2933,9 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     h.emit("environment", "PASS", started, commit=args.commit, source_state=args.source_state,
            binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), architecture=platform.machine(),
            config_isolated=True, max_parallel_cores=3 if args.three_core_relay else 2,
-           invite_protocol=("laboratory-v6-prediction-envelope" if protocol == "v6" else f"{stage}-unpinned"),
+           invite_protocol=("laboratory-v6-synthetic-predictor" if protocol == "v6" and predictive_method != "none"
+                            else "v6-standard-core-observation-driven" if protocol == "v6"
+                            else f"{stage}-unpinned"),
            predictive_method=predictive_method if protocol == "v6" else "not-applicable",
            predictive_side=predictive_side if protocol == "v6" else "not-applicable",
            resources=local_resource_summary(binary.parent))
@@ -2931,7 +3057,7 @@ def local_v3_suite(args: argparse.Namespace) -> int:
     config_root = run_root / "config"
     binary = Path(args.binary).resolve()
     if args.core_mode == "lab":
-        verify_lab_binary(binary)
+        verify_core_experiment_binary(binary, args.commit)
     h = ResearchHarness(binary, config_root, Path(args.results).resolve(),
                         core_launcher=Path(args.core_launcher) if args.core_launcher else None,
                         core_mode=args.core_mode, run_id=args.run_id, tcp_only=args.tcp_only)

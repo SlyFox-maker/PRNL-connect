@@ -36,12 +36,15 @@ func TestLaboratoryInviteV6CommandIsBoundedAndExplicit(t *testing.T) {
 	}
 }
 
-func TestLaboratoryAutomationNormalizerAcceptsOnlyLabV6EnvelopePath(t *testing.T) {
+func TestLaboratoryAutomationNormalizerSeparatesProductionAndLabV6Paths(t *testing.T) {
 	uri := invite.InteractiveV6LabURIPath + "invite/QUJDREVGR0hJSktMTU5PUA"
 	if got, err := normalizeLabAutomationInvitation(uri); err != nil || got != uri {
 		t.Fatalf("laboratory normalizer rejected v6 URI: %q, %v", got, err)
 	}
-	if _, err := normalizeLabAutomationInvitation("prnlconnect://session/v6/unknown/QUJD"); err == nil {
+	if _, err := normalizeLabAutomationInvitation("prnlconnect://session/v6-lab/unknown/QUJD"); err == nil {
 		t.Fatal("laboratory normalizer accepted an unknown v6 message kind")
+	}
+	if invite.InteractiveV6URIPath == invite.InteractiveV6LabURIPath {
+		t.Fatal("production and laboratory v6 URI namespaces overlap")
 	}
 }

@@ -31,15 +31,31 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
     if parsed_ip.version != 4 or parsed_ip.is_loopback or parsed_ip.is_unspecified:
         return None
     prepared = list(arguments)
-    if any(argument in {"-external-stun-provider", "--external-stun-provider"}
+    # Provider selection is owned by the protected namespace map. Never accept
+    # caller-supplied external providers, provider restrictions, or lab-only
+    # provider flags here.
+    if any(argument in {"-external-stun-provider", "--external-stun-provider",
+                        "-external-stun-only-provider", "--external-stun-only-provider",
+                        "-lab-local-stun-provider", "--lab-local-stun-provider"}
+           or argument.startswith(("-external-stun-provider=", "--external-stun-provider=",
+                                   "-external-stun-only-provider=", "--external-stun-only-provider=",
+                                   "-lab-local-stun-provider=", "--lab-local-stun-provider="))
            for argument in prepared):
         return None
-    external_mode = "disabled"
-    for index, argument in enumerate(prepared[:-1]):
+    external_modes = []
+    for index, argument in enumerate(prepared):
         if argument in {"-external-stun-mode", "--external-stun-mode"}:
-            external_mode = prepared[index + 1]
+            if index + 1 >= len(prepared):
+                return None
+            external_modes.append(prepared[index + 1])
+        elif argument.startswith(("-external-stun-mode=", "--external-stun-mode=")):
+            external_modes.append(argument.split("=", 1)[1])
+    if len(external_modes) > 1:
+        return None
+    external_mode = external_modes[0] if external_modes else "disabled"
     observer_ip = value.get("observer_ip")
     expected_mapped_ip = value.get("expected_mapped_ip")
+    observer_ports = value.get("observer_ports")
     if observer_ip is not None:
         try:
             observer = ipaddress.ip_address(observer_ip)
@@ -49,16 +65,32 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
         executable_name = Path(prepared[0]).name
         is_lab_binary = (executable_name == "pornaul-lab"
                          or executable_name.startswith("pornaul-lab-"))
-        if (not is_lab_binary or observer.version != 4 or mapped.version != 4
+        if (observer.version != 4 or mapped.version != 4
                 or observer not in LAB_IX_NETWORK or mapped not in LAB_IX_NETWORK
-                or external_mode != "manual"
-                or any(argument in {"-lab-local-stun-provider", "--lab-local-stun-provider"}
-                       for argument in prepared)):
+                or observer == parsed_ip or observer == mapped):
             return None
-        prepared.extend(["-lab-local-stun-provider", f"{observer}:3478"])
-    elif external_mode != "disabled" or any(
-            argument in {"-lab-local-stun-provider", "--lab-local-stun-provider"}
-            for argument in prepared):
+        if observer_ports is not None:
+            if (is_lab_binary or not isinstance(observer_ports, list) or len(observer_ports) != 8
+                    or any(isinstance(port, bool) or not isinstance(port, int) or not 3478 <= port <= 3499
+                           for port in observer_ports)
+                    or external_mode not in {"manual", "auto"}):
+                return None
+            if len(set(observer_ports)) != 8:
+                return None
+            prepared = replace_external_stun_mode(prepared, "auto")
+            for port in observer_ports:
+                prepared.extend(["-external-stun-provider", f"{observer}:{port}"])
+        elif external_mode != "manual":
+            return None
+        elif is_lab_binary:
+            prepared.extend(["-lab-local-stun-provider", f"{observer}:3478"])
+        else:
+            # Standard Core uses its ordinary options, constrained to exactly
+            # the observer injected from the validated isolated namespace map.
+            endpoint = f"{observer}:3478"
+            prepared.extend(["-external-stun-provider", endpoint,
+                             "-external-stun-only-provider", endpoint])
+    elif external_mode != "disabled":
         return None
     listen_indices = [index for index, argument in enumerate(prepared[:-1]) if argument == "-listen"]
     if not 1 <= len(listen_indices) <= 2:
@@ -73,6 +105,24 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
     if replaced != len(listen_indices) or not Path(f"/proc/{pid}/ns/net").exists():
         return None
     return ["nsenter", f"--net=/proc/{pid}/ns/net", "--", *prepared]
+
+
+def replace_external_stun_mode(arguments: list[str], value: str) -> list[str]:
+    """Replace the single already-validated mode flag without duplicate CLI flags."""
+    result: list[str] = []
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if argument in {"-external-stun-mode", "--external-stun-mode"}:
+            result.extend([argument, value])
+            index += 2
+            continue
+        if argument.startswith(("-external-stun-mode=", "--external-stun-mode=")):
+            result.append(argument.split("=", 1)[0] + "=" + value)
+        else:
+            result.append(argument)
+        index += 1
+    return result
 
 
 def main() -> int:

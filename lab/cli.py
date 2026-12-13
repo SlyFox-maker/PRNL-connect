@@ -78,6 +78,18 @@ def _needs_local_stun_observer(topology: str) -> bool:
     return topology not in {"public-public", "no-route"}
 
 
+def _parse_predictive_observer_drop_ports(raw: str) -> tuple[int, ...]:
+    """Parse a one/two-port reply-loss control for the task-owned STUN observer."""
+    try:
+        values = tuple(int(item, 10) for item in raw.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("observer drop ports must be comma-separated integers") from exc
+    if (not 1 <= len(values) <= 2 or len(set(values)) != len(values)
+            or any(value < 3478 or value > 3485 for value in values)):
+        raise argparse.ArgumentTypeError("observer drop control is limited to one or two unique ports in 3478..3485")
+    return values
+
+
 def _supports_coordinator_relay_fixture(topology: str) -> bool:
     """Keep the target-NAT case and direct-path-with-coordinator control available."""
     return topology in {"nat-nat", "udp-unavailable", "public-public"}
@@ -410,7 +422,8 @@ def _fixed_mapping_egress_summary(before: dict[str, Any], after: dict[str, Any])
 def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True,
                             coordinator_relay: bool = False, invite_protocol: str = "v3",
                             stable_mapping_control: bool = False,
-                            observer_ip: str | None = None) -> Path:
+                            observer_ip: str | None = None,
+                            observer_ports: list[int] | None = None) -> Path:
     path = run_root / "core-namespaces.json"
     if coordinator_relay:
         prefix = invite_protocol if invite_protocol in {"v4", "v5", "v6"} else "v3"
@@ -424,7 +437,8 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
             profiles = [(f"{prefix}-relay-a", "peer-a"), (f"{prefix}-relay-b", "peer-b"),
                         (f"{prefix}-relay-coordinator", "coordinator")]
         lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"},
-                          stable_mapping_control=stable_mapping_control, observer_ip=observer_ip)
+                          stable_mapping_control=stable_mapping_control, observer_ip=observer_ip,
+                          observer_ports=observer_ports)
     else:
         profiles = []
         if invite_protocol in {"v4", "v5", "v6"}:
@@ -434,8 +448,14 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
         else:
             for scenario in ("pinned", "unpinned"):
                 profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
+        # Only NAT-side peers need a mapped external candidate. In a
+        # one-sided fixture, the public peer does not need STUN and its
+        # synthetic opposite-peer address may not host an observer.
+        nat_participants = set(getattr(lab, "nat_routers", {}))
         lab.namespace_map(path, profiles, enable_stun=enable_stun,
-                          stable_mapping_control=stable_mapping_control, observer_ip=observer_ip)
+                          stun_endpoints=nat_participants,
+                          stable_mapping_control=stable_mapping_control, observer_ip=observer_ip,
+                          observer_ports=observer_ports)
     return path
 
 
@@ -707,7 +727,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5", "v6"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
-    if invite_protocol == "v6":
+    predictive_v6 = invite_protocol == "v6" and predictive_method != "none"
+    if predictive_v6:
         if (predictive_method not in {"n_plus_1", "evm", "psm"}
                 or predictive_side not in {"a", "b", "both"}
                 or not 0 <= predictive_seed <= 2**63 - 1
@@ -747,7 +768,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     ]
     if harness_protocol == "v4":
         command.extend(["--invite-protocol", invite_protocol])
-    if invite_protocol == "v6":
+    if predictive_v6:
         if predictive_method not in {"n_plus_1", "evm", "psm"} or predictive_side not in {"a", "b", "both"} or not 0 <= predictive_seed <= 2**63 - 1:
             raise LabError("laboratory v6 predictor parameters are outside bounds", "predictive_argument_invalid")
         command.extend(["--predictive-method", predictive_method,
@@ -1255,11 +1276,17 @@ def _isolated_run(args: argparse.Namespace) -> int:
         results = _safe_results_path(args.results)
         binary = Path(args.binary).expanduser().resolve(strict=True)
         try:
-            from scripts.research_harness import verify_lab_binary
-            verify_lab_binary(binary)
+            from scripts.research_harness import verify_core_experiment_binary
+            verify_core_experiment_binary(
+                binary, args.commit,
+                lab_only_required=(args.predictive_method != "none"
+                                   or args.v5_check_start_barrier),
+            )
         except Exception as exc:
-            raise LabError("Core NAT experiments require the isolated pornaul-lab build",
-                           "lab_binary_required") from exc
+            if isinstance(exc, LabError):
+                raise
+            raise LabError("Core experiment binary failed build-isolation checks",
+                           "core_binary_invalid") from exc
         if not re.fullmatch(r"[0-9a-fA-F]{7,64}", args.commit):
             raise LabError("commit must be a 7..64 digit hexadecimal revision", "commit_invalid")
         core_topologies = {"public-public", "nat-public", "public-nat", "nat-nat", "udp-unavailable",
@@ -1302,6 +1329,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
         if args.invite_protocol == "v6":
             experiment_conditions["predictive_method"] = args.predictive_method
             experiment_conditions["predictive_side"] = args.predictive_side
+            if args.predictive_observer_drop_ports:
+                experiment_conditions["observer_reply_drop_count"] = len(args.predictive_observer_drop_ports)
         if args.mapping_profile != "kernel-napt-approx":
             if args.mapping_profile == "stable-eim-apdf-reference":
                 mapping_label = ("stable-eim-apdf-fixed-local-listeners" if args.fixed_listener_ports
@@ -1374,7 +1403,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 network.add_public_device("stun-observer", "8.8.8.10/24")
                 observer_ip = network.endpoint_public_ips["stun-observer"]
                 observer_end = 3499 if args.invite_protocol == "v6" else 3478
-                network._start_local_stun_observer("stun-observer", observer_ip, 3478, observer_end)
+                network._start_local_stun_observer(
+                    "stun-observer", observer_ip, 3478, observer_end,
+                    drop_ports=args.predictive_observer_drop_ports)
                 network.assert_isolated_fabric()
                 topology_result["stun_observer"] = {
                     "status": "VERIFIED",
@@ -1455,7 +1486,12 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                     stable_mapping_control=(args.mapping_profile
                                                                             == "stable-port-preserving"
                                                                             and not args.fixed_listener_ports),
-                                                    observer_ip=observer_ip)
+                                                    observer_ip=observer_ip,
+                                                    observer_ports=(list(range(3478, 3486))
+                                                                    if args.invite_protocol == "v6"
+                                                                    and args.predictive_method == "none"
+                                                                    and args.stun_observer_placement == "independent-ip"
+                                                                    else None))
             harness_work_dir = run_root / "harness"
             harness_work_dir.mkdir(mode=0o700)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,
@@ -2409,6 +2445,8 @@ def main() -> int:
                      help="lab-only diagnostic: release both v5/v6 ICE workers after both signed candidate exchanges")
     run.add_argument("--predictive-method", choices=("none", "n_plus_1", "evm", "psm"), default="none",
                      help="test-only Invite v6 prediction model; requires the isolated independent-observer fixture")
+    run.add_argument("--predictive-observer-drop-ports", type=_parse_predictive_observer_drop_ports,
+                     default=(), help="isolated v6 control: drop replies on 1..2 observer ports after receiving Binding requests")
     run.add_argument("--predictive-side", choices=("a", "b", "both"), default="both",
                      help="NAT side(s) whose APDM peer mapping may receive a signed unverified prediction")
     run.add_argument("--delay-ms", type=int, default=0)
@@ -2682,7 +2720,7 @@ def main() -> int:
         parser.error("the initial Invite v4/v5/v6 runner supports two-Core cold scenarios only")
     if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6"} and args.invite_pinning is not None:
         parser.error("--invite-pinning applies to v3; Invite v4/v5/v6 is unpinned")
-    if args.command == "run" and args.invite_protocol == "v6":
+    if args.command == "run" and args.invite_protocol == "v6" and args.predictive_method != "none":
         selected = ("a", "b") if args.predictive_side == "both" else (args.predictive_side,)
         if (args.topology != "nat-nat" or args.mapping_profile != "transparent-udp-reference"
                 or args.stun_observer_placement != "independent-ip" or not args.capture_packets
@@ -2699,6 +2737,13 @@ def main() -> int:
             parser.error("Invite v6 seed must be a non-negative signed 64-bit value")
     elif args.command == "run" and (args.predictive_method != "none" or args.predictive_side != "both"):
         parser.error("predictive method and side apply only to the isolated laboratory Invite v6 experiment")
+    if args.command == "run" and args.predictive_observer_drop_ports and (
+            args.invite_protocol != "v6" or args.predictive_method != "none"
+            or args.topology != "nat-nat" or args.mapping_profile != "transparent-udp-reference"
+            or args.stun_observer_placement != "independent-ip" or not args.capture_packets
+            or args.coordinator_relay or args.wss_relay or args.pcp_gateway_mode != "disabled"
+            or args.nat_a_mapping != "address-port-dependent"):
+        parser.error("observer reply drops are restricted to standard-v6 EVM evidence on captured APDM NAT-NAT runs")
     if args.command == "run" and args.tcp_only and (args.invite_protocol != "v3" or args.coordinator_relay):
         parser.error("--tcp-only requires Invite v3 and cannot be combined with coordinator Relay")
     if args.command == "run" and args.topology == "udp-unavailable" and not args.coordinator_relay:

@@ -135,6 +135,11 @@ type interactiveInviteV5Core interface {
 	AcceptInteractiveInviteV5(context.Context, string, peer.ID) (string, invite.InteractiveSession, error)
 	ConnectInteractiveInviteV5(context.Context, string, peer.ID) (invite.InteractiveSession, error)
 }
+type interactiveInviteV6Core interface {
+	CreateInteractiveInviteV6(context.Context) (string, invite.InteractiveSession, error)
+	AcceptInteractiveInviteV6(context.Context, string, peer.ID) (string, invite.InteractiveSession, error)
+	ConnectInteractiveInviteV6(context.Context, string, peer.ID) (invite.InteractiveSession, error)
+}
 type interactiveAcceptV2Importer interface {
 	ImportInteractiveAcceptV2(context.Context, string) (string, invite.InteractiveSession, error)
 }
@@ -249,6 +254,7 @@ func commandHelp(topic string) []string {
 	case "invite":
 		return []string{
 			"invite v5 — create a signed ICE-assisted unpinned Invite; the Core tries ICE on its shared QUIC socket, then preserves existing Direct/coordinator/Relay paths.",
+			"invite v6 — create a signed v5-compatible Invite with an optional fresh, low-priority unverified prediction; it preserves the same ICE/Genesis lifecycle.",
 			"Both participants use `connect <URL>` and confirm the full Peer ID. ICE is connectivity evidence only; libp2p authentication and Invite proof are still required.",
 			"invite v4 — create a real unpinned Interactive Invite v4 with available permitted coordinator entries.",
 			"The recipient uses `connect <URL>`, reviews the full signer Peer ID, and confirms. The signed Accept is returned for delivery.",
@@ -266,7 +272,7 @@ func commandHelp(topic string) []string {
 	case "connect":
 		return []string{
 			"Usage: `connect <multiaddress-or-invitation-URI>`",
-			"Supported: libp2p multiaddress, Connect Link v1, signed Advanced Invite v2, Interactive Invite v1/v2/v3/v4/v5, Accept, legacy Confirm, and v3 Candidate Update.",
+			"Supported: libp2p multiaddress, Connect Link v1, signed Advanced Invite v2, Interactive Invite v1/v2/v3/v4/v5/v6, Accept, legacy Confirm, and v3 Candidate Update.",
 			"For v5, `connect <URL>` detects Invite or Accept, reviews the full participant Peer ID, then runs ICE-assisted QUIC before existing fallbacks.",
 			"For v4, `connect <URL>` detects Invite or Accept. It shows the full participant Peer ID and waits for explicit confirmation before any acceptance or dial.",
 			"Signed Interactive Invites and Advanced Invite v2 show the full signer Peer ID before consent. Candidate Updates need approval; the Core verifies signature/transcript/freshness before dialing.",
@@ -718,6 +724,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addOutput("No additional exchange is required. Check progress with `session status`.")
 			return m, nil
 		}
+		if msg.operation == "interactive-v6-created" || msg.operation == "interactive-v6-accepted" {
+			label := strings.TrimPrefix(msg.operation, "interactive-v6-")
+			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v6 %s · ICE %s · %d candidate(s) · session expires in %s", label, msg.session.ICEStatus, msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt))))
+			if msg.operation == "interactive-v6-created" {
+				m.addOutput("Share this unpinned Invite. Predicted candidates, when present, are unverified hints; the same `connect <URL>` and full Peer ID confirmation remain required.")
+			} else {
+				m.addOutput("Share this signed Accept with the Invite creator. They use the same `connect <URL>` and confirm the full responder Peer ID.")
+			}
+			m.lastInvitationToken = msg.token
+			return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.token)
+		}
 		if msg.operation == "interactive-v5-created" || msg.operation == "interactive-v5-accepted" {
 			label := strings.TrimPrefix(msg.operation, "interactive-v5-")
 			m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v5 %s · ICE %s · %d candidate(s) · session expires in %s", label, msg.session.ICEStatus, msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt))))
@@ -1021,7 +1038,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					canceller.CancelInteractiveSession(action.session.ID)
 				}
 				m.addOutput("Interactive Invite action declined; no new connection was authorized.")
-			} else if action.kind == "legacy-v1-invite" || action.kind == "legacy-v2-invite" || action.kind == "v4-invite" || action.kind == "v4-accept" || action.kind == "v5-invite" || action.kind == "v5-accept" {
+			} else if action.kind == "legacy-v1-invite" || action.kind == "legacy-v2-invite" || action.kind == "v4-invite" || action.kind == "v4-accept" || action.kind == "v5-invite" || action.kind == "v5-accept" || action.kind == "v6-invite" || action.kind == "v6-accept" {
 				m.addOutput("Interactive Invite declined; no signed Accept was created.")
 			} else if action.kind == "legacy-v2-candidate-update" {
 				m.addOutput("Candidate Update left pending; no new candidates were applied or dialed.")
@@ -1034,6 +1051,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			action := *m.pendingInvitationReview
 			m.pendingInvitationReview = nil
 			switch action.kind {
+			case "v6-invite":
+				return *m, m.interactiveV6AcceptCommand(action.raw, action.session.PeerID)
+			case "v6-accept":
+				return *m, m.interactiveV6ConnectCommand(action.raw, action.session.PeerID)
 			case "v5-invite":
 				return *m, m.interactiveV5AcceptCommand(action.raw, action.session.PeerID)
 			case "v5-accept":
@@ -2104,6 +2125,46 @@ func (m *model) submit() tea.Cmd {
 			}
 			address = normalized
 		}
+		if kind := invite.InteractiveV6URIType(address); kind != "" {
+			switch kind {
+			case "invite":
+				value, parseErr := invite.ParseInteractiveInviteV6URI(address)
+				if parseErr != nil {
+					m.addOutput(errorStyle.Render("Interactive Invite v6 rejected: " + parseErr.Error()))
+					return nil
+				}
+				core, parseErr := invite.ParseInteractiveInviteV5URI(value.CoreInviteURI)
+				if parseErr != nil {
+					m.addOutput(errorStyle.Render("Wrapped v5 Invite rejected: " + parseErr.Error()))
+					return nil
+				}
+				predictionCount := 0
+				if value.Prediction != nil {
+					predictionCount = 1
+				}
+				m.pendingInvitationReview = &invitationReview{kind: "v6-invite", raw: address, session: invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: value.Initiator, Direction: "responder", State: "awaiting explicit consent", CandidateCount: len(core.ICE.Candidates) + predictionCount}}
+				m.addOutput("Review the full v6 Invite signer Peer ID. Any predicted endpoint remains an unverified hint; press Y to accept and start the same bounded v5 lifecycle, or Esc to decline.")
+				return nil
+			case "accept":
+				value, parseErr := invite.ParseInteractiveAcceptV6URI(address)
+				if parseErr != nil {
+					m.addOutput(errorStyle.Render("Interactive Accept v6 rejected: " + parseErr.Error()))
+					return nil
+				}
+				core, parseErr := invite.ParseInteractiveAcceptV5URI(value.CoreAcceptURI)
+				if parseErr != nil {
+					m.addOutput(errorStyle.Render("Wrapped v5 Accept rejected: " + parseErr.Error()))
+					return nil
+				}
+				predictionCount := 0
+				if value.Prediction != nil {
+					predictionCount = 1
+				}
+				m.pendingInvitationReview = &invitationReview{kind: "v6-accept", raw: address, session: invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: value.Responder, Direction: "initiator", State: "awaiting responder identity confirmation", CandidateCount: len(core.ICE.Candidates) + predictionCount, ExpiresAt: time.Now().Add(invite.InteractiveSessionV4MaxLifetime)}}
+				m.addOutput("Review the full responder Peer ID in the signed v6 Accept. Press Y to confirm and start bounded ICE/connectivity checks, or Esc to decline.")
+				return nil
+			}
+		}
 		if kind := invite.InteractiveInviteV5URIType(address); kind != "" {
 			switch kind {
 			case "invite":
@@ -2328,6 +2389,24 @@ func (m *model) submit() tea.Cmd {
 				defer cancel()
 				token, session, err := api.CreateInteractiveInviteV5(ctx)
 				return inviteCreateResultMsg{operation: "interactive-v5-created", token: token, session: session, err: err}
+			}
+		}
+		if len(args) >= 1 && strings.EqualFold(args[0], "v6") {
+			if len(args) != 1 {
+				m.addOutput(errorStyle.Render("Usage: invite v6"))
+				return nil
+			}
+			api, ok := m.core.(interactiveInviteV6Core)
+			if !ok {
+				m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v6."))
+				return nil
+			}
+			m.addOutput("Preparing signed Interactive Invite v6; the Core adds one short-lived low-priority prediction only when current same-socket evidence supports it, then preserves the bounded v5 lifecycle.")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(m.ctx, 45*time.Second)
+				defer cancel()
+				token, session, err := api.CreateInteractiveInviteV6(ctx)
+				return inviteCreateResultMsg{operation: "interactive-v6-created", token: token, session: session, err: err}
 			}
 		}
 		if len(args) >= 1 && strings.EqualFold(args[0], "interactive-v3") {
@@ -2786,6 +2865,46 @@ func (m *model) interactiveV5ConnectCommand(raw, responderText string) tea.Cmd {
 	}
 }
 
+func (m *model) interactiveV6AcceptCommand(raw, signerText string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV6Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v6."))
+		return nil
+	}
+	signer, err := peer.Decode(signerText)
+	if err != nil {
+		m.addOutput(errorStyle.Render("Invalid confirmed Invite signer Peer ID: " + err.Error()))
+		return nil
+	}
+	m.addOutput("Accepting the signed v6 Invite after explicit identity confirmation; any fresh prediction is an unverified low-priority hint and the existing v5 checks and proof remain authoritative.")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV4ActionLimit)
+		defer cancel()
+		token, session, err := api.AcceptInteractiveInviteV6(ctx, raw, signer)
+		return inviteCreateResultMsg{operation: "interactive-v6-accepted", token: token, session: session, err: err}
+	}
+}
+
+func (m *model) interactiveV6ConnectCommand(raw, responderText string) tea.Cmd {
+	api, ok := m.core.(interactiveInviteV6Core)
+	if !ok {
+		m.addOutput(errorStyle.Render("The active network core does not support Interactive Invite v6."))
+		return nil
+	}
+	responder, err := peer.Decode(responderText)
+	if err != nil {
+		m.addOutput(errorStyle.Render("Invalid confirmed responder Peer ID: " + err.Error()))
+		return nil
+	}
+	m.addOutput("Confirming the exact v6 responder identity and starting ICE-assisted bounded checks with the existing connectivity fallbacks.")
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, invite.InteractiveSessionV4ActionLimit)
+		defer cancel()
+		session, err := api.ConnectInteractiveInviteV6(ctx, raw, responder)
+		return interactiveSessionResultMsg{operation: "interactive-v6-connect", session: session, err: err}
+	}
+}
+
 func (m *model) interactiveV3ImportInviteCommand(raw string) tea.Cmd {
 	return m.interactiveV3ImportInvite(raw, "interactive-v3-import-invite")
 }
@@ -3224,6 +3343,12 @@ func (m *model) renderInteractiveV3PendingReview(width int) []string {
 	session := action.session
 	title, description := "INTERACTIVE INVITE REVIEW", "This signed Invite names the participant whose Peer ID is shown below."
 	switch action.kind {
+	case "v6-invite":
+		title = "INTERACTIVE INVITE V6 REVIEW"
+		description = "This signed unpinned Invite wraps the unchanged v5 transcript. A predicted endpoint, if present, is a short-lived unverified hint and cannot replace libp2p Peer ID authentication or Invite proof."
+	case "v6-accept":
+		title = "INTERACTIVE ACCEPT V6 REVIEW"
+		description = "This signed Accept is bound to the exact v6 Invite and the existing v5 proof transcript. Confirm the full responder identity before checks can begin."
 	case "v5-invite":
 		title = "INTERACTIVE INVITE V5 REVIEW"
 		description = "This signed unpinned Invite contains a bounded ICE offer tied to its signed v4 transcript. ICE does not authenticate the participant or replace the existing session proof."
@@ -3254,6 +3379,10 @@ func (m *model) renderInteractiveV3PendingReview(width int) []string {
 	}
 	lines := []string{headingStyle.Render(title), "Peer ID  " + session.PeerID, "Session  " + session.ID, "State    " + session.State, fmt.Sprintf("Candidates %d · expires %s", session.CandidateCount, remainingDuration(session.ExpiresAt)), warningStyle.Render(description)}
 	switch action.kind {
+	case "v6-invite":
+		lines = append(lines, "Y/Enter accepts this Invite and copies the signed Accept. Stale predictions are ignored; Esc declines without creating a response.")
+	case "v6-accept":
+		lines = append(lines, "Y/Enter confirms this exact responder and starts the bounded v5 connectivity lifecycle. Esc declines without dialing.")
 	case "v5-invite":
 		lines = append(lines, "Y/Enter accepts this unpinned Invite and copies the signed Accept. Esc declines without creating a response.")
 	case "v5-accept":
@@ -4485,7 +4614,7 @@ func clockJumpLabel(at time.Time, delta time.Duration) string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Invite       invite v4 or invite v5 creates an unpinned Interactive Invite; invite v3 stays one-way Advanced v2; invite interactive-v3 remains supported", "Connect      connect <URL> (legacy form: connect <URI>) detects Invite/Accept formats and shows required consent panels", "Sessions     help session · status v3 · update review", "Help         help invite · help connect · help session", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Invite       invite v4, v5, or v6 creates an unpinned Interactive Invite; invite v3 stays one-way Advanced v2; invite interactive-v3 remains supported", "Connect      connect <URL> (legacy form: connect <URI>) detects Invite/Accept formats and shows required consent panels", "Sessions     help session · status v3 · update review", "Help         help invite · help connect · help session", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	lines = append(lines, "D           Toggle technical Settings details")
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")

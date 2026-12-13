@@ -147,6 +147,17 @@ func (f *interactiveInviteV5FakeCore) ConnectInteractiveInviteV5(_ context.Conte
 	f.connectedTo = append(f.connectedTo, id)
 	return f.connectedSession, nil
 }
+func (f *interactiveInviteV5FakeCore) CreateInteractiveInviteV6(context.Context) (string, invite.InteractiveSession, error) {
+	return f.createdToken, f.inviteSession, nil
+}
+func (f *interactiveInviteV5FakeCore) AcceptInteractiveInviteV6(_ context.Context, _ string, id peer.ID) (string, invite.InteractiveSession, error) {
+	f.acceptedBy = append(f.acceptedBy, id)
+	return f.acceptToken, f.acceptSession, nil
+}
+func (f *interactiveInviteV5FakeCore) ConnectInteractiveInviteV6(_ context.Context, _ string, id peer.ID) (invite.InteractiveSession, error) {
+	f.connectedTo = append(f.connectedTo, id)
+	return f.connectedSession, nil
+}
 
 func (f *interactiveInviteV4FakeCore) CreateInteractiveInviteV4(context.Context) (string, invite.InteractiveSession, error) {
 	return f.createdToken, f.inviteSession, nil
@@ -1677,6 +1688,62 @@ func TestInteractiveInviteV5TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T
 	}
 }
 
+func TestInteractiveInviteV6TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T) {
+	inviteURI, acceptURI, inviterID, responderID := makeInteractiveV6PairForTUI(t)
+	core := &interactiveInviteV5FakeCore{
+		fakeCore: testCore(testPeerID(t)), createdToken: inviteURI, acceptToken: acceptURI,
+		inviteSession:    invite.InteractiveSession{ID: "v6-session", ProtocolVersion: invite.InteractiveSessionV6Schema, Direction: "initiator", State: "awaiting v6 Accept", ExpiresAt: time.Now().Add(time.Minute)},
+		acceptSession:    invite.InteractiveSession{ID: "v6-session", ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: inviterID.String(), Direction: "responder", State: "waiting for v6 initiator", ExpiresAt: time.Now().Add(time.Minute)},
+		connectedSession: invite.InteractiveSession{ID: "v6-session", ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: responderID.String(), Direction: "initiator", State: "bounded connectivity checks", ExpiresAt: time.Now().Add(time.Minute)},
+	}
+
+	creator := newModel(context.Background(), core, "test")
+	create := issueCommandForTUI(t, &creator, "invite v6")
+	if create == nil {
+		t.Fatal("invite v6 did not schedule production v6 Invite creation")
+	}
+	created, ok := create().(inviteCreateResultMsg)
+	if !ok || created.err != nil || created.operation != "interactive-v6-created" || created.token != inviteURI {
+		t.Fatalf("invite v6 did not return the Core-created v6 envelope: %#v", created)
+	}
+	parsed, err := invite.ParseInteractiveInviteV6URI(created.token)
+	if err != nil || parsed.Initiator != inviterID.String() {
+		t.Fatalf("invite v6 did not create a real signed v6 Invite: %v", err)
+	}
+
+	responder := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &responder, "connect "+inviteURI); cmd != nil || responder.pendingInvitationReview == nil || responder.pendingInvitationReview.kind != "v6-invite" {
+		t.Fatal("connect <URL> did not detect v6 Invite and require consent")
+	}
+	if len(core.acceptedBy) != 0 {
+		t.Fatal("v6 Invite was accepted before explicit consent")
+	}
+	acceptCmd := sendKey(&responder, press('y', "y"))
+	if acceptCmd == nil {
+		t.Fatal("explicit v6 consent did not start the Accept operation")
+	}
+	accepted, ok := acceptCmd().(inviteCreateResultMsg)
+	if !ok || accepted.err != nil || accepted.operation != "interactive-v6-accepted" || accepted.token != acceptURI || !slices.Equal(core.acceptedBy, []peer.ID{inviterID}) {
+		t.Fatalf("v6 consent did not produce the signed Accept for the reviewed identity: %#v ids=%v", accepted, core.acceptedBy)
+	}
+
+	initiator := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &initiator, "connect "+acceptURI); cmd != nil || initiator.pendingInvitationReview == nil || initiator.pendingInvitationReview.kind != "v6-accept" {
+		t.Fatal("connect <URL> did not detect v6 Accept and require responder confirmation")
+	}
+	if !strings.Contains(strings.Join(initiator.renderInteractiveV3PendingReview(180), "\n"), responderID.String()) || len(core.connectedTo) != 0 {
+		t.Fatal("v6 Accept review omitted the full responder identity or began dialing early")
+	}
+	connectCmd := sendKey(&initiator, press('y', "y"))
+	if connectCmd == nil {
+		t.Fatal("explicit v6 responder confirmation did not start connection")
+	}
+	connected, ok := connectCmd().(interactiveSessionResultMsg)
+	if !ok || connected.err != nil || connected.operation != "interactive-v6-connect" || !slices.Equal(core.connectedTo, []peer.ID{responderID}) {
+		t.Fatalf("confirmed v6 responder was not passed to Core: %#v peers=%v", connected, core.connectedTo)
+	}
+}
+
 func makeInteractiveV5PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {
 	t.Helper()
 	inviterKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
@@ -1729,6 +1796,80 @@ func makeInteractiveV5PairForTUI(t *testing.T) (inviteURI, acceptURI string, inv
 		t.Fatal(err)
 	}
 	acceptURI, err = invite.FormatInteractiveAcceptV5URI(v5Accept, inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inviteURI, acceptURI, inviterID, responderID
+}
+
+func makeInteractiveV6PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {
+	t.Helper()
+	inviterKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviterID, err = peer.IDFromPrivateKey(inviterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderID, err = peer.IDFromPrivateKey(responderKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := invite.InteractiveCandidateStateV3{NetworkID: invite.InteractiveNetworkID, Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{}, ProxyProtocols: []string{}, Candidates: []invite.InteractiveCandidateV3{}}
+	coreInvite, err := invite.NewInteractiveInviteV4(inviterKey, sessionID, challenge, state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreInviteURI, err := invite.FormatInteractiveInviteV4URI(coreInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreV5Invite, err := invite.NewInteractiveInviteV5(inviterKey, coreInviteURI, invite.InteractiveICEParametersV5{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreV5InviteURI, err := invite.FormatInteractiveInviteV5URI(coreV5Invite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6Invite, err := invite.NewInteractiveInviteV6(inviterKey, coreV5InviteURI, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err = invite.FormatInteractiveInviteV6URI(v6Invite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAccept, err := invite.NewInteractiveAcceptV4(responderKey, coreInvite, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAcceptURI, err := invite.FormatInteractiveAcceptV4URI(coreAccept, coreInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreV5Accept, err := invite.NewInteractiveAcceptV5(responderKey, coreV5InviteURI, coreAcceptURI, invite.InteractiveICEParametersV5{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreV5AcceptURI, err := invite.FormatInteractiveAcceptV5URI(coreV5Accept, coreV5InviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6Accept, err := invite.NewInteractiveAcceptV6(responderKey, inviteURI, coreV5AcceptURI, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, err = invite.FormatInteractiveAcceptV6URI(v6Accept, inviteURI)
 	if err != nil {
 		t.Fatal(err)
 	}

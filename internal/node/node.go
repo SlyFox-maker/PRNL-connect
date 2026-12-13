@@ -323,6 +323,7 @@ type Node struct {
 	coordination          *coordination.Service
 	coordinationV2        *coordination.V2Service
 	interactiveMu         sync.Mutex
+	interactiveV6AcceptMu sync.Mutex
 	interactiveSessions   map[string]*interactiveSessionEntry
 	interactiveStarted    map[string]time.Duration
 	v3Runtime             *interactiveV3Runtime
