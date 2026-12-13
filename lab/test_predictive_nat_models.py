@@ -45,8 +45,9 @@ class PredictiveNATModelTests(unittest.TestCase):
         first = psm_prediction_offset(12.0, 0.01, 0.08, random.Random(641401))
         second = psm_prediction_offset(12.0, 0.01, 0.08, random.Random(641401))
         self.assertEqual(first, second)
-        # Literal Eq. 4 has no explicit base +s term; preserve that ambiguity.
-        self.assertEqual(psm_prediction_offset(0.0, 0.01, 0.08, random.Random(1)), 0)
+        # Eq. 4 includes the base +s progression even when no hidden allocations
+        # are sampled; with s=1 the next sequential mapping is one port ahead.
+        self.assertEqual(psm_prediction_offset(0.0, 0.01, 0.08, random.Random(1)), 1)
         with self.assertRaises(ValueError):
             psm_prediction_offset(1.0, 0.0, 0.08, random.Random(1))
 

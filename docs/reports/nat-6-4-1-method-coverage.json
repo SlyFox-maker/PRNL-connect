@@ -9,7 +9,7 @@
       "PSM recent"
     ],
     "dependent_nat_count": 1,
-    "distinct_candidates_mean": 2.6444,
+    "distinct_candidates_mean": 1.72185,
     "estimated_lambda_mean": 3.21375,
     "exchange_delay_seconds": 0.08,
     "future_rate_multiplier": 10.0,
@@ -17,12 +17,12 @@
     "interval_seconds": 0.01,
     "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
     "one_dependent_nat_exact_offset_match_fraction": {
-      "bounded_union": 0.58195,
+      "bounded_union": 0.52675,
       "evm_all_history": 0.4017,
       "evm_recent": 0.2996,
       "n_plus_1": 0.4075,
-      "psm_all_history": 0.06485,
-      "psm_recent": 0.0966
+      "psm_all_history": 0.3942,
+      "psm_recent": 0.2869
     },
     "prediction_age_seconds": 0.09,
     "recent_rate_multiplier": 10.0,
@@ -33,12 +33,12 @@
     "trials": 20000,
     "true_rate_per_second": 1.0,
     "two_independent_dependent_nats_joint_match_fraction": {
-      "bounded_union": 0.33866580249999995,
+      "bounded_union": 0.27746556250000004,
       "evm_all_history": 0.16136289,
       "evm_recent": 0.08976015999999999,
       "n_plus_1": 0.16605625,
-      "psm_all_history": 0.0042055225,
-      "psm_recent": 0.009331560000000001
+      "psm_all_history": 0.15539364,
+      "psm_recent": 0.08231161
     }
   },
   "asymmetric_upper_bounds": [
@@ -195,11 +195,12 @@
     },
     {
       "method": "Original PSM formula",
-      "reason": "Equation 4 sampled via its Poisson count definition; paper pseudocode/index/rounding are ambiguous. No packet/Core test.",
+      "reason": "Corrected test-only Eq. 4 includes the baseline +s step; packet marker delivered in 1/20 fixed synthetic seeds. The corrected Core attempt exited before IPC readiness, so Core is setup NOT RUN, not a network timeout.",
       "statuses": [
         "RESEARCHED",
         "SIMULATED",
-        "NOT RUN"
+        "LAB VALIDATED",
+        "CORE NOT RUN"
       ]
     },
     {
@@ -285,7 +286,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 1,
-      "distinct_candidates_mean": 2.0,
+      "distinct_candidates_mean": 1.0,
       "estimated_lambda_mean": 0.0,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -297,8 +298,8 @@
         "evm_all_history": 1.0,
         "evm_recent": 1.0,
         "n_plus_1": 1.0,
-        "psm_all_history": 0.0,
-        "psm_recent": 0.0
+        "psm_all_history": 1.0,
+        "psm_recent": 1.0
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -313,8 +314,8 @@
         "evm_all_history": 1.0,
         "evm_recent": 1.0,
         "n_plus_1": 1.0,
-        "psm_all_history": 0.0,
-        "psm_recent": 0.0
+        "psm_all_history": 1.0,
+        "psm_recent": 1.0
       }
     },
     {
@@ -327,7 +328,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 2,
-      "distinct_candidates_mean": 2.0,
+      "distinct_candidates_mean": 1.0,
       "estimated_lambda_mean": 0.0,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -339,8 +340,8 @@
         "evm_all_history": 1.0,
         "evm_recent": 1.0,
         "n_plus_1": 1.0,
-        "psm_all_history": 0.0,
-        "psm_recent": 0.0
+        "psm_all_history": 1.0,
+        "psm_recent": 1.0
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -355,8 +356,8 @@
         "evm_all_history": 1.0,
         "evm_recent": 1.0,
         "n_plus_1": 1.0,
-        "psm_all_history": 0.0,
-        "psm_recent": 0.0
+        "psm_all_history": 1.0,
+        "psm_recent": 1.0
       }
     },
     {
@@ -369,7 +370,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 1,
-      "distinct_candidates_mean": 2.086,
+      "distinct_candidates_mean": 1.10095,
       "estimated_lambda_mean": 1.01475,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -377,12 +378,12 @@
       "interval_seconds": 0.01,
       "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
       "one_dependent_nat_exact_offset_match_fraction": {
-        "bounded_union": 0.9163,
+        "bounded_union": 0.91545,
         "evm_all_history": 0.89725,
         "evm_recent": 0.86785,
         "n_plus_1": 0.91305,
-        "psm_all_history": 0.0267,
-        "psm_recent": 0.0022
+        "psm_all_history": 0.8846,
+        "psm_recent": 0.8678
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -393,12 +394,12 @@
       "trials": 20000,
       "true_rate_per_second": 1.0,
       "two_independent_dependent_nats_joint_match_fraction": {
-        "bounded_union": 0.83960569,
+        "bounded_union": 0.8380487025,
         "evm_all_history": 0.8050575624999999,
         "evm_recent": 0.7531636225,
         "n_plus_1": 0.8336603025,
-        "psm_all_history": 0.0007128900000000001,
-        "psm_recent": 4.84e-06
+        "psm_all_history": 0.78251716,
+        "psm_recent": 0.7530768400000001
       }
     },
     {
@@ -411,7 +412,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 2,
-      "distinct_candidates_mean": 2.08665,
+      "distinct_candidates_mean": 1.1019,
       "estimated_lambda_mean": 0.977,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -419,12 +420,12 @@
       "interval_seconds": 0.01,
       "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
       "one_dependent_nat_exact_offset_match_fraction": {
-        "bounded_union": 0.91735,
+        "bounded_union": 0.9167,
         "evm_all_history": 0.899,
         "evm_recent": 0.86865,
         "n_plus_1": 0.91325,
-        "psm_all_history": 0.02595,
-        "psm_recent": 0.0029
+        "psm_all_history": 0.88685,
+        "psm_recent": 0.8684
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -435,12 +436,12 @@
       "trials": 20000,
       "true_rate_per_second": 1.0,
       "two_independent_dependent_nats_joint_match_fraction": {
-        "bounded_union": 0.8415310225,
+        "bounded_union": 0.84033889,
         "evm_all_history": 0.8082010000000001,
         "evm_recent": 0.7545528225000001,
         "n_plus_1": 0.8340255625,
-        "psm_all_history": 0.0006734025000000001,
-        "psm_recent": 8.409999999999999e-06
+        "psm_all_history": 0.7865029225000001,
+        "psm_recent": 0.7541185599999999
       }
     },
     {
@@ -453,7 +454,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 1,
-      "distinct_candidates_mean": 2.83235,
+      "distinct_candidates_mean": 2.20955,
       "estimated_lambda_mean": 10.03875,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -461,12 +462,12 @@
       "interval_seconds": 0.01,
       "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
       "one_dependent_nat_exact_offset_match_fraction": {
-        "bounded_union": 0.6951,
+        "bounded_union": 0.65795,
         "evm_all_history": 0.3494,
         "evm_recent": 0.29595,
         "n_plus_1": 0.40285,
-        "psm_all_history": 0.23035,
-        "psm_recent": 0.0969
+        "psm_all_history": 0.322,
+        "psm_recent": 0.28465
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -477,12 +478,12 @@
       "trials": 20000,
       "true_rate_per_second": 10.0,
       "two_independent_dependent_nats_joint_match_fraction": {
-        "bounded_union": 0.4831640100000001,
+        "bounded_union": 0.43289820250000005,
         "evm_all_history": 0.12208035999999998,
         "evm_recent": 0.0875864025,
         "n_plus_1": 0.1622881225,
-        "psm_all_history": 0.0530611225,
-        "psm_recent": 0.00938961
+        "psm_all_history": 0.10368400000000001,
+        "psm_recent": 0.0810256225
       }
     },
     {
@@ -495,7 +496,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 2,
-      "distinct_candidates_mean": 2.83065,
+      "distinct_candidates_mean": 2.20505,
       "estimated_lambda_mean": 9.94875,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -503,12 +504,12 @@
       "interval_seconds": 0.01,
       "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
       "one_dependent_nat_exact_offset_match_fraction": {
-        "bounded_union": 0.69795,
+        "bounded_union": 0.6647,
         "evm_all_history": 0.35265,
         "evm_recent": 0.2975,
         "n_plus_1": 0.40915,
-        "psm_all_history": 0.2271,
-        "psm_recent": 0.09345
+        "psm_all_history": 0.3265,
+        "psm_recent": 0.28695
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -519,12 +520,12 @@
       "trials": 20000,
       "true_rate_per_second": 10.0,
       "two_independent_dependent_nats_joint_match_fraction": {
-        "bounded_union": 0.48713420249999995,
+        "bounded_union": 0.44182608999999995,
         "evm_all_history": 0.12436202250000002,
         "evm_recent": 0.08850625,
         "n_plus_1": 0.16740372250000002,
-        "psm_all_history": 0.05157441,
-        "psm_recent": 0.0087329025
+        "psm_all_history": 0.10660225000000001,
+        "psm_recent": 0.08234030249999999
       }
     },
     {
@@ -537,7 +538,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 1,
-      "distinct_candidates_mean": 3.7289,
+      "distinct_candidates_mean": 3.5228,
       "estimated_lambda_mean": 50.178,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -545,12 +546,12 @@
       "interval_seconds": 0.01,
       "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
       "one_dependent_nat_exact_offset_match_fraction": {
-        "bounded_union": 0.3706,
+        "bounded_union": 0.34945,
         "evm_all_history": 0.1534,
         "evm_recent": 0.12195,
         "n_plus_1": 0.0121,
-        "psm_all_history": 0.13815,
-        "psm_recent": 0.10315
+        "psm_all_history": 0.1399,
+        "psm_recent": 0.10685
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -561,12 +562,12 @@
       "trials": 20000,
       "true_rate_per_second": 50.0,
       "two_independent_dependent_nats_joint_match_fraction": {
-        "bounded_union": 0.13734436,
+        "bounded_union": 0.1221153025,
         "evm_all_history": 0.023531560000000003,
         "evm_recent": 0.014871802500000001,
         "n_plus_1": 0.00014641,
-        "psm_all_history": 0.019085422499999997,
-        "psm_recent": 0.010639922500000001
+        "psm_all_history": 0.019572009999999997,
+        "psm_recent": 0.011416922500000001
       }
     },
     {
@@ -579,7 +580,7 @@
         "PSM recent"
       ],
       "dependent_nat_count": 2,
-      "distinct_candidates_mean": 3.7348,
+      "distinct_candidates_mean": 3.5292,
       "estimated_lambda_mean": 50.1165,
       "exchange_delay_seconds": 0.08,
       "future_rate_multiplier": 1.0,
@@ -587,12 +588,12 @@
       "interval_seconds": 0.01,
       "model": "unit-step allocation plus independently interleaved homogeneous Poisson allocations",
       "one_dependent_nat_exact_offset_match_fraction": {
-        "bounded_union": 0.3729,
+        "bounded_union": 0.352,
         "evm_all_history": 0.15715,
         "evm_recent": 0.12225,
         "n_plus_1": 0.0107,
-        "psm_all_history": 0.1369,
-        "psm_recent": 0.10615
+        "psm_all_history": 0.1397,
+        "psm_recent": 0.10545
       },
       "prediction_age_seconds": 0.09,
       "recent_rate_multiplier": 1.0,
@@ -603,12 +604,12 @@
       "trials": 20000,
       "true_rate_per_second": 50.0,
       "two_independent_dependent_nats_joint_match_fraction": {
-        "bounded_union": 0.13905441000000002,
+        "bounded_union": 0.12390399999999999,
         "evm_all_history": 0.024696122500000004,
         "evm_recent": 0.0149450625,
         "n_plus_1": 0.00011448999999999998,
-        "psm_all_history": 0.01874161,
-        "psm_recent": 0.011267822499999998
+        "psm_all_history": 0.019516089999999996,
+        "psm_recent": 0.0111197025
       }
     }
   ],
@@ -776,5 +777,18 @@
         "repeated_cycle": 1
       }
     }
-  ]
+  ],
+  "psm_formula_correction": {
+    "issue": "The previous offline and lab-only implementations omitted the base s term in the printed Eq. 4.",
+    "correction": "Restore s + sum(n_i) + s*lambda*t_s; with s=1 the predicted offset is at least one port step.",
+    "corrected_packet_delivery": "1/20",
+    "matched_packet_controls": {
+      "n_plus_1": "2/20",
+      "evm": "1/20"
+    },
+    "previous_psm_packet_result": "8/20 (INVALIDATED)",
+    "previous_psm_core_result": "TIMEOUT (INVALIDATED: incorrect formula)",
+    "corrected_core_result": "NOT RUN: task-owned Core exited before IPC readiness; no packet or dial evidence",
+    "production_status": "not integrated; no incremental utility demonstrated"
+  }
 }

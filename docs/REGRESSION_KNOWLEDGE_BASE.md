@@ -214,7 +214,7 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** pre-fix NAT.5.1 base `e1fee42713d4734ac133eb9a4a774ada748e205e`; corrective checkpoint and evidence are in [`reports/nat-5-https-wss-relay.md`](reports/nat-5-https-wss-relay.md).
 - **Experimental status:** reproduced locally before the fix; targeted production-path regression passes with `ShareTCPListener`. Final full suite and isolated NAT↔NAT WSS validation pass after the correction. Public WAN validation of this current checkpoint is pending authorized publication for Git-native remote build.
 
-## NAT.6.4.1 laboratory diagnostic finding
+## NAT.6.4.1 laboratory diagnostic findings
 
 ### PRNL-REG-V6-PREDICTIVE-001 — v6 responder skipped adaptive observation gathering
 
@@ -226,7 +226,7 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Invariant:** do not gather before explicit consent/identity confirmation; no synthetic allocator metadata, unbounded probes, extended Invite lifetime, or authentication/proof relaxation; both v6 orientations use the same bounded evidence preparation.
 - **Regression tests:** `TestInteractiveV6AcceptCollectsBoundedLocalSTUNBeforeCandidateSnapshot` uses real local STUN responders and checks the signed Accept's candidate state; `TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback`; targeted `TestInteractiveV6|TestPredictivePortfolio|TestExternalSTUN` and Invite v6 protocol tests.
 - **Related revisions/reports:** production portfolio base `198d50b08cfcee4083b3e4816531a71dc5c2f01b`; correction `b2beedfdc8bd2f73ee7a24bf705938a5f62ff2f7`; detailed comparison will be in the Integration Gate report.
-- **Experimental status:** root cause reproduced in the standard-binary lab lifecycle and the focused production regression passes. Post-fix authenticated standard-binary N+1/EVM lab validation remains pending; pre-fix N+1 and EVM runs timed out before nomination, as did the matched v5 run. Task-owned diagnostic profile data was removed after safe error review; sanitized JSONL evidence remains under `/var/tmp/prnl-intgate-198d50b`.
+- **Experimental status:** root cause reproduced in the standard-binary lab lifecycle; focused production regression and post-fix authenticated standard-binary N+1/EVM lab runs pass in both Invite orientations on the selected one-sided APDM/EIM topology. Matched v5 controls timed out without nomination. Evidence and limitations are in [`reports/research-to-production-integration.md`](reports/research-to-production-integration.md); sanitized JSONL is task-owned under `/var/tmp/prnl-intgate-b2d2369`.
 
 ## NAT.6.4.1 laboratory diagnostic finding
 
@@ -241,6 +241,18 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Regression tests:** `ExperimentModelTests.test_lab_v6_candidate_sidecar_keeps_predictions_distinct_and_prefers_them_for_correlation`; targeted prediction-summary tests in `scripts/research_harness.py`; full `python3 -B -m unittest lab.test_lab -v`.
 - **Related revisions/reports:** NAT.6.4.1 local branch from base `a38875a1350ddcaab0378e150fadad96c5ac1717`; [`reports/nat-6-4-1-predictive-probabilistic.md`](reports/nat-6-4-1-predictive-probabilistic.md), NAT-PROB-017.
 - **Experimental status:** reproduced in sanitized result attribution, corrected and regression-tested. Re-reading retained signed envelopes and packet captures confirmed both predictions were present in the two-APDM run; the corrected packet tuple analysis still showed TIMEOUT/no ICE nomination. This was a lab diagnostic defect, not a product connectivity regression.
+
+### PRNL-REG-LAB-PSM-001 — Test-only PSM predictor omitted the base step
+
+- **Symptoms:** historical PSM packet and Core experiment reports used offsets that could omit the next allocator step; the old synthetic packet result was 8/20 and the old Core row was reported as a timeout.
+- **Reproduction conditions:** evaluate the PSM equation with a zero estimated hidden-allocation rate (`s=1`) in `lab.predictive_nat_models` and the `pornaul_lab && linux` Invite v6 predictor.
+- **Root cause:** both test-only implementations summed Poisson interval counts and delay adjustment but omitted the printed Eq. 4 baseline `+s` term.
+- **Affected components:** offline predictor simulation, packet-vector expectation, and lab-only Invite v6 PSM helper. Standard production code did not contain or use PSM.
+- **Fix:** restore the base step, add bounded-input/result coverage in `TestLaboratoryPSMUsesPublishedBaseStepAndCandidateBound`, update the Python equation test and packet expected result, and regenerate the fixed-seed report.
+- **Invariant:** no production strategy may be activated from a mis-transcribed or synthetic allocator model; setup failure is not a network timeout.
+- **Regression tests:** `python3 -B -m unittest lab.test_predictive_nat_models -v`; `python3 -B -m lab.cli calibrate`; `GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 -tags=pornaul_lab ./internal/node -run '^TestLaboratoryPSMUsesPublishedBaseStepAndCandidateBound$' -count=1`.
+- **Related revisions/reports:** Integration Gate local changes after `b2d2369eb990de3b415e71cb5b5bb20b9195ab4e`; [`NAT Problem Knowledge Base`](NAT_PROBLEM_KNOWLEDGE_BASE.md#nat-prob-016--psm-packet-result-corrected-after-formula-audit); [`nat-6-4-1-predictive-probabilistic.md`](reports/nat-6-4-1-predictive-probabilistic.md).
+- **Experimental status:** corrected packet run passed 17 calibration vectors; corrected PSM was 1/20 versus N+1 2/20/EVM 1/20 in this model. The corrected Core attempt exited before IPC readiness with empty logs and no packets, so Core is `NOT RUN`; the historical PSM Core timeout is withdrawn.
 
 ## NAT.6.5 laboratory build finding
 

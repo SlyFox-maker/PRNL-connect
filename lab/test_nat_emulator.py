@@ -646,7 +646,7 @@ class PacketVectorTests(unittest.TestCase):
                          "packet delivery must match the independent mapping tuple check")
         # These fixed-seed results are a deterministic calibration record only.
         # They intentionally make no population or real-NAT success claim.
-        self.assertEqual(count_observations, {"n_plus_1": 2, "evm": 1, "psm": 8})
+        self.assertEqual(count_observations, {"n_plus_1": 2, "evm": 1, "psm": 1})
 
     def hairpin_vector(self, enabled: bool) -> bool:
         socket_start = len(self.sockets)

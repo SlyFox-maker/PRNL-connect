@@ -1,6 +1,8 @@
 # NAT.6.4.1 — Predictive and Probabilistic NAT Traversal
 
-**Disposition:** **CLOSED — IMPLEMENTED / PARTIALLY VALIDATED; not a full pass.** A Linux-only test build exercised signed, untrusted prediction envelopes through the existing v5/ICE/Genesis lifecycle. Authenticated Core Direct, Invite proof, ICE nomination, Control, bidirectional Ping/Chat, and packet-path evidence passed for bounded one-sided APDM↔EIM profiles using N+1/EVM. PSM timed out in the sequential profile; two APDM sides timed out with both predicted tuples missing packet correlation. No predictor is enabled in the standard runtime. WAN, public probes, and physical Windows runtime are **NOT RUN**.
+**Disposition at NAT.6.4.1 closure:** **CLOSED — IMPLEMENTED / PARTIALLY VALIDATED; not a full pass.** A Linux-only test build exercised signed, untrusted prediction envelopes through the then test-only v5/ICE/Genesis lifecycle. N+1/EVM passed selected authenticated Core Direct cases; the original PSM Core attempt used an incorrect formula and is invalidated. A tested two-APDM case did not nominate. Predictors were not in standard runtime at that checkpoint. WAN, public probes, and physical Windows runtime were **NOT RUN**.
+
+> **Historical-stage note:** the disposition above reflects NAT.6.4.1 at its closure checkpoint. A later Research-to-Production Integration Gate introduced bounded N+1/EVM and a signed Invite v6 envelope in the standard build; see [`research-to-production-integration.md`](research-to-production-integration.md). The PSM packet/Core results in the original report were produced by a test-only formula that omitted the equation's base step and are superseded by the correction below.
 
 ## Scope and evidence boundary
 
@@ -32,7 +34,7 @@ Status labels are scoped to the method and evidence layer in each row. `INTEGRAT
 | Variable increment allocation | **RESEARCHED, SIMULATED, NOT RUN** | A repeating increment cycle needs at least two exact cycles and stable phase. The bounded model shows one hidden concurrent allocation breaks phase alignment. | No packet-validated variable-increment Core fixture or attributable production allocation source. No production classifier added. |
 | Port preservation | **RESEARCHED, LAB VALIDATED, INTEGRATED (passive observation)** | Existing packet calibration verifies the emulator's preserve-allocation mode. Core now records observed equality/mismatch between local and mapped ports with low confidence. | Port preservation is independent of mapping/filtering class; one match is not an allocator classification. It authorizes no candidate prediction. |
 | Original EVM equation | **RESEARCHED, SIMULATED, LAB VALIDATED (packet model), CORE VALIDATED (test-only)** | Huang et al. Eq. 3 uses explicit nearest-integer quantization. It delivered the packet marker in 1/20 synthetic runs. Test-only Invite v6 produced authenticated Direct in three independent seeds across both Invite orientations, always with one APDM/APDF side and one EIM/EIF side. | Small fixed lab series only; no advantage over N+1 is established in the sequential profile. Not production-integrated and not real-NAT evidence. |
-| Original PSM equation | **RESEARCHED, SIMULATED, LAB VALIDATED (packet model), CORE EXPERIMENT: TIMEOUT** | Huang et al. Eq. 4 uses bounded Poisson sampling and delivered the packet marker in 8/20 synthetic runs. The Core experiment ran on one-sided APDM/APDF↔EIM/EIF with an independent observer; packet correlation showed the predicted tuple missed the live peer mapping and ICE did not nominate. | The Core reference profile is smooth sequential allocation with no hidden allocations, unlike the packet batch's interleaved stream. The paper's pseudocode/index/quantization ambiguities remain. No production integration. |
+| Original PSM equation | **RESEARCHED, SIMULATED, LAB VALIDATED (corrected packet model), CORE NOT RUN** | The old `8/20` packet result and Core timeout are invalid: the test-only formula omitted the equation's base `+s` port step. The corrected implementation delivered the marker in **1/20** fixed synthetic seeds. A corrected Core attempt failed before IPC readiness and produced no network evidence. | The corrected packet result does not show incremental utility over N+1/EVM. The Core outcome is setup `NOT RUN`, not connectivity `TIMEOUT`. Formula and source pseudocode ambiguity remain documented; no production PSM activation is justified. |
 | Birthday/set-intersection models | **RESEARCHED, SIMULATED, REJECTED for active traversal** | Exact finite-domain set-intersection math; a single endpoint-dependent mapping is one-dimensional in the model, two independent mappings require a tuple-space intersection. | Useful as an upper-bound explanation only. Candidate sets needed for high two-NAT probability exceed bounded connectivity checks and become scan-like. No active probing performed. |
 | Adaptive statistical prediction | **RESEARCHED, SIMULATED, NOT RUN** | MLE rate, recent-window sensitivity, and over-dispersion moments were evaluated under stationary and shifted Poisson streams. | Recent windows did not robustly improve the fixed synthetic rate-shift case. The real Core cannot observe unrelated NAT allocations, so no reliable target allocation rate is available. |
 | Asymmetric NAT traversal | **RESEARCHED, SIMULATED, LAB VALIDATED, CORE VALIDATED (one-sided); two-sided CORE: TIMEOUT** | One APDM/APDF side and one EIM/EIF side passed in both Invite orientations with EVM; N+1 passed one direction. The tested two-APDM/APDF N+1 run carried signed predictions on both sides but failed ICE nomination. Offline packet inspection found 0/16 exact outbound tuple matches per side and no exact inbound target tuple. | Results apply to this transparent sequential reference and selected seeds. They do not establish universal failure/success for ADM/APDM or physical NATs. Two-sided prediction remains unresolved. |
@@ -46,14 +48,14 @@ Status labels are scoped to the method and evidence layer in each row. `INTEGRAT
 
 The reproducible JSON is [`nat-6-4-1-method-coverage.json`](nat-6-4-1-method-coverage.json). Command: `python3 -B -m lab.predictive_nat_models --trials 20000 --seed 641401`. The simulation uses a unit-step allocator plus independently interleaved homogeneous Poisson allocations, 20 training intervals, and an 80 ms signaling delay. It is a stated synthetic model, not evidence that a particular NAT follows it.
 
-| Assumed background allocation rate | N+1 exact offset | EVM exact offset | PSM exact offset | Four-candidate union | Two-hard-NAT union under independence |
+| Assumed background allocation rate | N+1 exact offset | EVM exact offset | Corrected PSM exact offset | Four-candidate union | Two-hard-NAT union under independence |
 |---:|---:|---:|---:|---:|---:|
-| 0/s | 100.00% | 100.00% | 0.00% | 100.00% | 100.00% |
-| 1/s | 91.31% | 89.72% | 2.67% | 91.63% | 83.96% |
-| 10/s | 40.28% | 34.94% | 23.03% | 69.51% | 48.32% |
-| 50/s | 1.21% | 15.34% | 13.81% | 37.06% | 13.73% |
+| 0/s | 100.00% | 100.00% | 100.00% | 100.00% | 100.00% |
+| 1/s | 91.31% | 89.73% | 88.46% | 91.55% | 84.03% |
+| 10/s | 40.29% | 34.94% | 32.20% | 65.80% | 43.29% |
+| 50/s | 1.21% | 15.34% | 13.99% | 34.95% | 12.21% |
 
-The union is not a free improvement: it uses up to four distinct guesses, depends on a stationary-rate assumption, and ignores the fact that attempts themselves may allocate new APDM mappings. Under rate shift, recent-window estimates were not consistently closer to the next mapping. For two hard NATs, the table squares the one-side match fraction only as an explicit independent/equal-distribution assumption.
+The corrected PSM columns replace, rather than add to, the prior values. The union is not a free improvement: it uses up to four distinct guesses, depends on a stationary-rate assumption, and ignores the fact that attempts themselves may allocate new APDM mappings. Under rate shift, recent-window estimates were not consistently closer to the next mapping. For two hard NATs, the final column is the simulated joint union match fraction under the stated independent allocator assumption.
 
 The original paper's small Mininet/D-ITG experiments report EVM/PSM outcomes under its own allocation traffic and timing assumptions. Those published results were not treated as transferable PRNL rates. PSM's pseudocode ambiguity is retained in the machine-readable report and below.
 
@@ -74,8 +76,8 @@ The original paper's small Mininet/D-ITG experiments report EVM/PSM outcomes und
 - 20 fixed seeds (`641401`–`641420`) per method; each method used the same synthetic training and delay allocation history for a given seed, with fresh emulator/NAT state between runs.
 - A: APDM/APDF, seeded-sequential mapped ports. B: EIM/EIF. The STUN-style observation actor had an IP different from both peers.
 - One predicted endpoint was tried per run. The packet outcome was independently checked against the actual peer-specific APDM socket mapping. No spray or multi-candidate retry loop was used.
-- Bidirectional UDP marker delivery: **N+1 2/20; EVM 1/20; PSM 8/20**. The mapping check and packet delivery agreed in all runs. A→B on the EIM/EIF side was available; the tested predicted return path depended on matching A's peer-specific mapped port.
-- These are deterministic outcomes for 20 selected synthetic seeds. They are not a statistical result, not an authenticated connection, and not a two-hard-NAT result. The PSM count is useful evidence that a non-N+1 method can match a controlled allocator model; it is insufficient to justify production activation or a general efficacy claim.
+- Original recorded bidirectional UDP marker delivery was **N+1 2/20; EVM 1/20; PSM 8/20**. The PSM result is superseded because that implementation omitted `+s`; corrected PSM is **1/20** on the same fixed seed set. N+1/EVM counts are unchanged.
+- These are deterministic outcomes for 20 selected synthetic seeds. They are not a statistical result, an authenticated connection, or a two-hard-NAT result. Corrected PSM did not show additional practical utility over the other bounded methods.
 
 The pre-existing observer-facing APDM/APDF control still failed while a single exact-next candidate passed in its seeded sequential packet vector (NAT-PROB-015). The new batch varies controlled background allocation and one-sided mapping behavior; it does not replace the previous baseline.
 
@@ -92,10 +94,10 @@ The authorized test-only Invite v6 wrapper resolved the v5 signed-candidate boun
 | v6 EVM, A APDM/APDF ↔ B EIM/EIF | 641412, A→B | Signed EVM prediction correlated with the peer mapping in capture. | ICE/path match and authenticated Direct QUIC, proof, Control, bidirectional Ping/Chat, cleanup passed (about 2.162 s). | **PASS**. |
 | v6 EVM, same mapping placement, independent seed | 641415, A→B | Prediction mapping match confirmed. | Same authentication, proof, ICE, application, and cleanup checks passed. | **PASS**. |
 | v6 EVM, inverse placement and Invite orientation | 641414, A EIM/EIF ↔ B APDM/APDF | B-side prediction mapping match confirmed. | B→A authenticated Direct QUIC, ICE/path match, proof, Control, bidirectional Ping/Chat, cleanup passed (about 2.169 s). | **PASS**. |
-| v6 PSM, A APDM/APDF ↔ B EIM/EIF | 641411, A→B | Signed PSM hypothesis was present, but its predicted source tuple did not match: A exact outbound 0/44 and exact inbound destination 16/114; B EIM outbound 16/16. | No nomination or authenticated path. | **TIMEOUT** in this smooth sequential profile. |
+| v6 PSM (historical invalid formula), A APDM/APDF ↔ B EIM/EIF | 641411, A→B | Candidate used a formula without Eq. 4's base `+s` term. | No valid PSM conclusion can be drawn. | **INVALIDATED**; do not count as a PSM Core timeout. |
 | v6 N+1, APDM/APDF on both sides | 641413, A→B | Both signed predictions were confirmed in the retained envelopes. Each side had exact predicted outbound source tuple 0/16 and no exact inbound destination tuple (A 0/106, B 0/44). | No nomination or authenticated path. | **TIMEOUT**. One same-seed evidence-retention replay was used to resolve envelope attribution; it is not an independent run. |
 
-The EVM passes show that a test-only predicted-candidate path can reach authenticated Core Direct for selected one-sided APDM/APDF↔EIM/EIF cases, in both Invite orientations across the three EVM runs. They do not show EVM outperforms N+1: N+1 also passed the single matched seed, and the sample is too small for comparative efficacy. PSM's historical 8/20 packet result used interleaved synthetic allocations; in the smooth sequential Core profile its observed `lambda` was zero without hidden allocations and its prediction missed. The two-APDM result is a measured timeout for the tested profile, not a universal impossibility claim.
+The EVM passes show that a predicted-candidate path can reach authenticated Core Direct for selected one-sided APDM/APDF↔EIM/EIF cases. They do not establish that EVM outperforms N+1. The two-APDM result is a measured timeout for the tested profile, not a universal impossibility claim. PSM results in the original report are superseded: after restoring `+s`, its packet outcome was 1/20; a corrected Core run did not start a usable daemon or reach IPC, so there is no corrected PSM Core outcome.
 
 One endpoint-dependent mapping can make prediction a one-sided problem if the other side's mapping and filtering are permissive. With two independent endpoint-dependent allocators, both predictions must match peer-specific mappings at the same time. The offline product estimate is only a model assumption; the Core run confirms that this tested two-APDM candidate pair did not nominate.
 
@@ -113,8 +115,8 @@ For a future NAT Inspector, report the exact observation and confidence/freshnes
 - No blind port spraying, arbitrary endpoint claims, public probes, external STUN, Relay/TURN, or static mappings were used.
 - Offline portfolio size is capped at four unique candidates; UDP packet trials used one candidate per method per run. No production attempt budget changed.
 - Predictions remain untrusted hints. Signature origin does not prove endpoint ownership or reachability; only ICE delivery plus subsequent expected-Peer-ID authentication and valid Invite proof can establish PRNL success.
-- No EVM, PSM, random, Birthday, or combined strategy is integrated into production selection. The low-confidence local/mapped-port comparison remains passive diagnostic evidence only.
-- Invite v6 and active prediction exist only under `pornaul_lab && linux`; a standard-build regression verifies their absence. The shared lifecycle seam preserves the default v5 worker-start behavior, and v5 wire format, candidate policy, consent, authentication, session proof, deadlines, cancellation, Relay fallback, dependency set, Freeze tags, and Data Plane refs remain unchanged.
+- At NAT.6.4.1 closure, no predictor was integrated; the subsequent Integration Gate added only N+1/EVM to the standard lifecycle. PSM, random/Birthday probing, and multi-candidate union remain inactive.
+- At this historical checkpoint, Invite v6 existed only under `pornaul_lab && linux`; the later standard-build lifecycle is described in the Integration Gate report. Invite v5 behavior, consent, authentication, session proof, deadlines, cancellation, Relay fallback, and dependency set remained unchanged.
 
 ## Validation
 
@@ -144,12 +146,12 @@ All Go builds and tests ran sequentially with `GOMAXPROCS=1`, `-p 1`, and the ex
 | Evidence class | Confirmed result | Readiness |
 |---|---|---|
 | Research-only | Original EVM/PSM equations, variable increments, preservation, Birthday/set-intersection, adaptive statistics, asymmetric profiles, refresh/lifetime, peer-reflexive behavior and bounded model combinations reviewed/simulated. | Research evidence only; assumptions and limits are recorded above. |
-| Packet-validated | Historical 60-run batch: N+1 2/20, EVM 1/20, PSM 8/20 in one synthetic one-sided APDM/EIM model. | Reproducible model result; not a general rate or Core result. |
-| Authenticated Core-validated | Test-only v6 completed authenticated Direct for N+1 once and EVM three times across one-sided APDM/EIM, including inverse Invite orientation. PSM one-sided and N+1 two-APDM cells timed out without ICE nomination. | Narrow lab validation only. |
-| Production-ready traversal method | None. Existing passive port-preservation observation is diagnostic, not a predictor or NAT classifier. | No active predictor enabled in standard builds. |
+| Packet-validated | N+1 2/20, EVM 1/20, corrected PSM 1/20 in one synthetic one-sided APDM/EIM model; old PSM 8/20 is invalid. | Deterministic model outcomes; not a general rate or Core result. |
+| Authenticated Core-validated at stage closure | Test-only v6 completed authenticated Direct for N+1 once and EVM three times across one-sided APDM/EIM. The historical PSM timeout used the wrong formula; corrected PSM Core is `NOT RUN`. N+1 two-APDM timed out in the tested fixture. | Narrow lab validation only. Later standard-build evidence is in the Integration Gate report. |
+| Production-ready traversal method at stage closure | None at the NAT.6.4.1 checkpoint. | Subsequent Integration Gate enabled bounded N+1/EVM; this row is historical, not current runtime status. |
 | Rejected / deferred | Blind random/Birthday probing rejected for active use due candidate/check cost; variable-increment, adaptive prediction, portfolios and candidate revisions remain unvalidated; peer-reflexive learning is reactive, not prediction. | No unjustified production activation. |
 
-**Closure disposition:** NAT.6.4.1 is closed as **IMPLEMENTED / PARTIALLY VALIDATED**, not FULL PASS. The v5 boundary was resolved through an isolated test-only v6 and authenticated Core proof, but results validate only selected synthetic profiles; PSM and two-APDM Core cells remain timeouts, and production readiness is not established. Preserve the historical 60 packet results and Core outcomes separately. Further work belongs to the scoped follow-ups below and should use a new evidence-based hypothesis; this closure does not begin NAT.6.5, WAN, public probes, or production predictor policy.
+**Closure disposition:** NAT.6.4.1 is closed as **IMPLEMENTED / PARTIALLY VALIDATED**, not FULL PASS. Results validate selected synthetic profiles only. The original PSM evidence is superseded as described above; it has no corrected Core result. This report preserves the stage's closure state, while the Integration Gate report is authoritative for later production integration and current outcomes.
 
 ### Preserved follow-up scope
 
@@ -158,3 +160,11 @@ All Go builds and tests ran sequentially with `GOMAXPROCS=1`, `-p 1`, and the ex
 - **NAT.7.2 Unified Invite:** incorporate test v6 predicted-candidate semantics and design the required signed candidate revisions/readiness lifecycle as part of the wider Invite redesign and compaction.
 - **NAT.8.1 NAT Inspector:** retain independent mapping/filtering discovery, confidence and freshness, and `UNKNOWN` when observations do not support classification.
 - **Grand Challenge:** compare prediction against a matched baseline and report prediction match, packet delivery, ICE nomination, authenticated Direct, proof, and applications separately. A mathematical port-match probability is not authenticated connectivity evidence.
+
+## Integration Gate correction: PSM formula and standard Invite v6
+
+The test-only PSM implementation omitted the base `s` term in Huang et al. Eq. 4 (`natPORT + s + Σnᵢ + s·λ·tₛ`). With the tested unit-step model (`s=1`), the corrected offset is at least one port step even when the estimated hidden allocation rate is zero. The correction is limited to offline/lab research code; no PSM was added to standard runtime selection.
+
+Validation after correction: `python3 -B -m unittest lab.test_predictive_nat_models -v` passed; isolated `python3 -B -m lab.cli calibrate` passed 17 packet vectors and measured corrected PSM at 1/20 versus unchanged N+1 2/20 and EVM 1/20; `GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 -tags=pornaul_lab ./internal/node -run '^TestLaboratoryPSMUsesPublishedBaseStepAndCandidateBound$' -count=1` passed. A corrected PSM Core invocation exited before IPC readiness with empty logs and no packets; classify that Core result as setup `NOT RUN`, not a network timeout. The old 8/20 and Core timeout claims are invalidated.
+
+The Integration Gate separately added production standard-build Invite v6 and bounded N+1/EVM selection from fresh real socket observations. See [`research-to-production-integration.md`](research-to-production-integration.md) for standard-binary outcomes, signed lifecycle, and limitations.

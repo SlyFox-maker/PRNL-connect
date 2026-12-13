@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+func TestLaboratoryPSMUsesPublishedBaseStepAndCandidateBound(t *testing.T) {
+	offset, err := labPSMOffset(0, labPredictiveInterval.Seconds(), labPredictiveDelay.Seconds(), 641401)
+	if err != nil || offset != 1 {
+		t.Fatalf("zero hidden allocation rate must preserve the Eq. 4 base step: offset=%d err=%v", offset, err)
+	}
+	for seed := int64(0); seed < 16; seed++ {
+		offset, err = labPSMOffset(25, labPredictiveInterval.Seconds(), labPredictiveDelay.Seconds(), seed)
+		if err != nil || offset < 1 || offset > labPredictiveMaxOffset {
+			t.Fatalf("PSM exceeded the single-candidate bound: offset=%d err=%v", offset, err)
+		}
+	}
+}
+
 func TestLaboratoryPredictionUsesSignedSharedSocketHostCandidate(t *testing.T) {
 	candidates := []string{
 		"candidate:host 1 UDP 100 10.64.11.2 41101 typ host",

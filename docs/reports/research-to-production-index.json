@@ -3,64 +3,279 @@
   "inventory": "docs/reports/research-to-production-inventory.md",
   "inventory_range": {
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
-    "through": "b547edcebf3a3c5292387b5144a8d563b500486"
+    "through": "b2d2369eb990de3b415e71cb5b5bb20b9195ab4e"
   },
-  "purpose": "Navigation metadata for the Research-to-Production Integration Gate; the linked inventory and stage evidence remain authoritative.",
-  "statuses": ["Production", "Lab-only", "PoC", "Research-only", "Deferred"],
+  "purpose": "Navigation metadata for the Research-to-Production Integration Gate; canonical inventory and linked evidence remain authoritative.",
+  "statuses": [
+    "Production",
+    "Lab-only",
+    "PoC",
+    "Research-only",
+    "Deferred"
+  ],
   "mechanisms": [
     {
       "id": "candidate-evidence-ranking",
       "name": "Peer-specific evidence and candidate ranking",
       "stage": "NAT.1 / NAT.2.1",
       "status": "Production",
-      "components": ["internal/node/nat_profile.go", "Recovery", "Peer Registry"],
-      "evidence": "Targeted and stage regression evidence; STUN remains evidence, not reachability proof.",
-      "blockers": ["Full independent NAT behavior classification is incomplete."],
-      "next_gate": "Preserve freshness, generation, peer and endpoint binding; do not promote uncertain observations to reachability.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/node/nat_profile.go",
+        "Recovery",
+        "Peer Registry"
+      ],
+      "evidence": "Targeted NAT.1/NAT.2 regressions; exact peer, endpoint, transport, freshness and generations bound.",
+      "blockers": [
+        "STUN observations are not reachability proof; full behavior classification remains incomplete."
+      ],
+      "next_gate": "Preserve source, peer, socket/network generation and freshness; retain UNKNOWN when evidence is insufficient.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
       "id": "adaptive-scheduling-timing",
-      "name": "Adaptive scheduling, timing and cancellation",
+      "name": "Adaptive scheduling, deadlines, fairness and cancellation",
       "stage": "NAT.2.2–2.4",
       "status": "Production",
-      "components": ["internal/node", "libp2p dial scheduler", "Recovery"],
-      "evidence": "Targeted tests and stage regression evidence.",
-      "blockers": [],
-      "next_gate": "Keep existing budgets, fairness, cancellation and fallback behavior.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/node",
+        "libp2p dial scheduler",
+        "Recovery"
+      ],
+      "evidence": "Targeted tests, race evidence and accepted NAT.2 stage validation.",
+      "blockers": [
+        "No current-checkpoint WAN regression run."
+      ],
+      "next_gate": "Keep existing budgets, fairness, deadlines, cancellation and Direct-to-Relay fallback.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
       "id": "stun-observations",
-      "name": "Internal/external STUN observations",
+      "name": "Internal and external STUN observations",
       "stage": "NAT.1 / NAT.2",
       "status": "Production",
-      "components": ["internal/stunservice", "internal/node/external_stun.go"],
-      "evidence": "Production tests and accepted WAN/lab evidence recorded in stage reports.",
-      "blockers": ["Independent NAT behavior classification remains incomplete."],
-      "next_gate": "Keep observations unverified and on-demand; never infer peer-specific mapping from an observer result.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/stunservice",
+        "internal/node/external_stun.go",
+        "internal/config"
+      ],
+      "evidence": "Prior NAT.2 validation and standard v6 lab runs using bounded task-owned observers.",
+      "blockers": [
+        "Observer endpoints do not establish peer-specific reachability."
+      ],
+      "next_gate": "Keep external requests on-demand, catalog-bound and rate-limited; document source-IP/timing privacy.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "nat-behavior-profile",
+      "name": "NAT behavior profile and passive discovery",
+      "stage": "NAT.6.4 / Integration Gate",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/node/nat_profile.go",
+        "internal/natprediction",
+        "internal/stunservice"
+      ],
+      "evidence": "Bounded local profile plus exact same-socket current-generation observations used by standard v6 selection.",
+      "blockers": [
+        "Filtering, allocator rate/history, hidden allocations and unseen peer mappings remain UNKNOWN."
+      ],
+      "next_gate": "NAT.8.1 owns independent behavior classification and diagnostic lifecycle.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
       "id": "automatic-port-mapping",
-      "name": "Automatic port mapping (PCP/NAT-PMP)",
+      "name": "Automatic UPnP, NAT-PMP and PCP mapping",
       "stage": "NAT.6.4",
       "status": "Production",
-      "components": ["internal/portmapping", "internal/node/portmapping.go"],
-      "evidence": "Conditional Core path tested with an approximate test gateway; lease release passed.",
-      "blockers": ["Real-router and CGNAT behavior is unproven."],
-      "next_gate": "Preserve finite leases and cleanup; treat unavailable gateway support as a normal limitation.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/portmapping",
+        "internal/node/portmapping.go",
+        "internal/config/config.go"
+      ],
+      "evidence": "Bounded CLI default and lease-bound PCP Core result with cleanup; unsupported-gateway control.",
+      "blockers": [
+        "Real-router and CGNAT behavior is not established."
+      ],
+      "next_gate": "Preserve finite leases, exact cleanup and normal no-gateway behavior.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
-      "id": "invite-v4-coordination-v2",
-      "name": "Interactive Invite v4 and Coordination v2",
+      "id": "invite-v3-v4-coordination-v2",
+      "name": "Interactive Invite v3/v4 and Coordination v2 grants",
       "stage": "NAT.3",
       "status": "Production",
-      "components": ["internal/invite/interactive_v4.go", "internal/coordination"],
-      "evidence": "Targeted tests, lab A–L evidence and accepted WAN results.",
-      "blockers": ["Coordination does not repair destination-dependent NAT mapping or provide arbitrary SDP signaling."],
-      "next_gate": "Maintain grant, consent, session binding and target-proof invariants.",
+      "gate_status": "PRODUCTION INTEGRATED / VALIDATED",
+      "components": [
+        "internal/invite/interactive_v3.go",
+        "internal/invite/interactive_v4.go",
+        "internal/coordination"
+      ],
+      "evidence": "Protocol/security tests, A–L lab results and accepted NAT.3 WAN evidence.",
+      "blockers": [
+        "Coordination is not generic SDP signaling and does not fix unknown destination mappings."
+      ],
+      "next_gate": "Keep consent, grant binding, replay protection, target authentication and proof.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "invite-v5-ice-genesis",
+      "name": "Invite v5 ICE-assisted QUIC Genesis",
+      "stage": "NAT.6.3",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/node/interactive_v5_node.go",
+        "internal/invite/interactive_v5.go",
+        "internal/iceconnectivity"
+      ],
+      "evidence": "Stable EIM/APDF authenticated Core Direct plus prior WAN controls; current matched controls retained.",
+      "blockers": [
+        "Mapping mismatch can prevent nomination; no live signed candidate revision lifecycle."
+      ],
+      "next_gate": "Keep exact nominated endpoint, bounded QUIC dial, Peer ID authentication and proof.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "invite-v6-signed-candidate-lifecycle",
+      "name": "Standard Invite v6 signed predicted-candidate lifecycle",
+      "stage": "Research-to-Production Integration Gate",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/invite/interactive_v6.go",
+        "internal/node/interactive_v6_node.go",
+        "cmd/pornaul",
+        "internal/tui"
+      ],
+      "evidence": "Standard build uses normal Invite v6 lifecycle; four authenticated Direct lab runs; responder evidence regression fixed.",
+      "blockers": [
+        "Current-checkpoint WAN and physical Windows runtime are not run; no live candidate revisions."
+      ],
+      "next_gate": "Preserve signed v5 transcript, exact generations, single hint, consent, identity authentication and proof.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "predictive-nplus1",
+      "name": "N+1 predictive candidate",
+      "stage": "NAT.6.4.1 / Integration Gate",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/natprediction/portfolio.go",
+        "internal/node/interactive_v6_node.go"
+      ],
+      "evidence": "Standard binary selected N+1 and passed authenticated Direct in both Invite orientations on one-sided APDM/EIM lab model.",
+      "blockers": [
+        "Narrow synthetic profile; not a physical NAT success rate."
+      ],
+      "next_gate": "Keep four-observation strict unit-step threshold and one low-priority offset-one hint.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "predictive-evm",
+      "name": "Expected Value Method prediction",
+      "stage": "NAT.6.4.1 / Integration Gate",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/natprediction/portfolio.go",
+        "internal/node/interactive_v6_node.go"
+      ],
+      "evidence": "Prior three test-only Core passes and two standard-binary authenticated Direct lab passes over both Invite orientations.",
+      "blockers": [
+        "Narrow synthetic profile; comparative superiority over N+1 is not established."
+      ],
+      "next_gate": "Keep six-observation mixed-gap threshold, TTL, offset cap and one-candidate limit.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "predictive-psm",
+      "name": "Poisson Sampling Method prediction",
+      "stage": "NAT.6.4.1 / Integration Gate",
+      "status": "Research-only",
+      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "lab/predictive_nat_models.py",
+        "internal/node/interactive_v6_lab.go"
+      ],
+      "evidence": "Corrected equation and bounded tests pass; corrected packet outcome 1/20; corrected Core attempt was setup NOT RUN before IPC.",
+      "blockers": [
+        "No added packet utility in the tested model; no attributable production allocator event source or authenticated Core benefit."
+      ],
+      "next_gate": "Do not activate absent new evidence-backed benefit and bounded Core validation.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "variable-increment-prediction",
+      "name": "Variable-increment allocator prediction",
+      "stage": "NAT.6.4.1 / LAB.5",
+      "status": "Research-only",
+      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "lab/predictive_nat_models.py",
+        "docs/reports/nat-6-4-1-method-coverage.json"
+      ],
+      "evidence": "Offline cycle simulation; hidden allocations of one or three events broke phase prediction.",
+      "blockers": [
+        "Standard Core cannot attribute every allocator event or know the hidden cycle phase."
+      ],
+      "next_gate": "Only revisit with an attributable event source and discriminating packet hypothesis.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "adaptive-statistical-prediction",
+      "name": "Adaptive statistical prediction",
+      "stage": "NAT.6.4.1 / LAB.5",
+      "status": "Research-only",
+      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "lab/predictive_nat_models.py",
+        "docs/reports/nat-6-4-1-method-coverage.json"
+      ],
+      "evidence": "Offline stationary/rate-shift models; recent-window estimates were not reliably better.",
+      "blockers": [
+        "No target-NAT allocation stream; external concurrent allocations are unobservable."
+      ],
+      "next_gate": "Keep offline until reliable attributable samples and incremental utility exist.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "combined-predictive-portfolio",
+      "name": "Combined predictive strategy portfolio",
+      "stage": "NAT.6.4.1 / Integration Gate / LAB.5",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED; multi-candidate union DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "internal/natprediction/portfolio.go",
+        "lab/predictive_nat_models.py"
+      ],
+      "evidence": "Standard bounded portfolio chooses one applicable N+1/EVM model; offline multi-guess union only has synthetic tuple-match results.",
+      "blockers": [
+        "Extra candidates spend attempts and change APDM allocation state; no authenticated Core benefit for union."
+      ],
+      "next_gate": "Preserve deterministic one-candidate policy; multi-candidate union is not active.",
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+    },
+    {
+      "id": "birthday-random-port-guessing",
+      "name": "Birthday/set-intersection and random port guesses",
+      "stage": "NAT.6.4.1",
+      "status": "Deferred",
+      "gate_status": "REJECTED WITH EVIDENCE",
+      "components": [
+        "lab/predictive_nat_models.py",
+        "docs/reports/nat-6-4-1-method-coverage.json"
+      ],
+      "evidence": "Finite-domain simulation shows rapidly growing candidate count for two dependent NATs; no authenticated benefit.",
+      "blockers": [
+        "Active candidate volume conflicts with bounded attempt, fairness and anti-scan policy."
+      ],
+      "next_gate": "Keep explanatory math offline; no public probing or spraying.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
@@ -68,21 +283,52 @@
       "name": "TCP transport and DCUtR",
       "stage": "NAT.4",
       "status": "Production",
-      "components": ["internal/node/hole_punch.go", "libp2p TCP", "libp2p DCUtR"],
-      "evidence": "Invite v4 TCP Relay lab scenarios; WAN QUIC controls. TCP Direct upgrade is unconfirmed.",
-      "blockers": ["TCP candidate discovery and unified TCP Genesis remain incomplete; cold TCP setup yielded zero candidates/attempts."],
-      "next_gate": "NAT.7 owns candidate discovery/unified TCP Genesis unless the Integration Gate explicitly absorbs it.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/node/hole_punch.go",
+        "libp2p TCP",
+        "libp2p DCUtR"
+      ],
+      "evidence": "TCP Relay lab controls, QUIC preservation and targeted DCUtR lifecycle tests.",
+      "blockers": [
+        "True TCP simultaneous-open DCUtR Direct remains unconfirmed; TCP-only cold setup had zero candidates/attempts."
+      ],
+      "next_gate": "Preserve as additive libp2p path; NAT.7.1 owns unified candidate/traversal evaluation.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
+      "id": "quic-direct",
+      "name": "Native QUIC Direct connectivity",
+      "stage": "NAT.2–NAT.6",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / VALIDATED",
+      "components": [
+        "libp2p QUIC v1",
+        "internal/node/interactive_v5_node.go",
+        "internal/node/interactive_v6_node.go"
+      ],
+      "evidence": "Accepted prior NAT/Core/WAN results and current standard Invite v6 authenticated QUIC lab paths.",
+      "blockers": [
+        "Not universal across NAT mapping/filtering profiles."
+      ],
+      "next_gate": "Keep default path and proof/authentication checks.",
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+    },
+    {
       "id": "identity-bound-wss",
-      "name": "Peer-identity-bound WSS",
+      "name": "Peer-identity-bound WSS transport",
       "stage": "NAT.5 / NAT.5.1",
       "status": "Production",
-      "components": ["internal/node/wss.go", "internal/node/wss_identity.go"],
-      "evidence": "Lab WSS and limited authorized WAN transport evidence; reverse/WAN Relay and Windows runtime incomplete.",
-      "blockers": ["Requires a reachable candidate; automatic reachability and general Genesis fallback are not provided."],
-      "next_gate": "Keep WSS optional and preserve peer identity verification; do not require public infrastructure.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/node/wss.go",
+        "internal/node/wss_identity.go"
+      ],
+      "evidence": "WSS lab, TLS/Peer ID tests, listener-sharing fix and limited prior WAN transport evidence.",
+      "blockers": [
+        "Needs a reachable WSS candidate; current-checkpoint WSS Relay WAN not run."
+      ],
+      "next_gate": "Keep WSS optional, certificate identity-bound and alongside TCP/QUIC.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
@@ -90,76 +336,174 @@
       "name": "Shared UDP socket dispatcher",
       "stage": "NAT.6.1",
       "status": "Production",
-      "components": ["internal/stunservice/dispatcher.go", "quic-go demultiplexing"],
-      "evidence": "Tests cover routing, bounds, generations, cancellation and shutdown; see stage report for limits.",
-      "blockers": ["Do not add a competing Pion reader or second raw-socket owner."],
-      "next_gate": "Keep one controlled receive owner and transaction/session isolation.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/stunservice/dispatcher.go",
+        "quic-go demultiplexing"
+      ],
+      "evidence": "Bounded transaction/session, generation, cancellation and shutdown tests plus NAT.6 lab results.",
+      "blockers": [
+        "Physical Windows runtime has not been validated."
+      ],
+      "next_gate": "Retain one controlled STUN/ICE receive owner; no competing readers.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
       "id": "ice-connectivity-engine",
-      "name": "ICE connectivity engine",
+      "name": "Pion ICE connectivity engine",
       "stage": "NAT.6.2",
       "status": "Production",
-      "components": ["internal/iceconnectivity", "Pion ICE", "shared UDP dispatcher"],
-      "evidence": "Stable mapping, mapping mismatch and Public↔NAT evidence in NAT.6.2/6.3 reports.",
-      "blockers": ["Effectiveness depends on mapping behavior; ICE checks are not PRNL authentication."],
-      "next_gate": "Preserve QUIC authentication, Invite proof and existing v4 fallback.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/iceconnectivity",
+        "Pion ICE",
+        "shared UDP dispatcher"
+      ],
+      "evidence": "Stable mapping, Public↔NAT, selected mapping mismatch and authenticated v6 nomination/path evidence.",
+      "blockers": [
+        "ICE depends on mapping behavior and does not authenticate PRNL."
+      ],
+      "next_gate": "Keep Peer ID authentication, session proof and v4/Relay fallback.",
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
     },
     {
-      "id": "invite-v5-ice-genesis",
-      "name": "ICE-assisted QUIC Genesis and signed session semantics",
-      "stage": "NAT.6.3",
+      "id": "peer-reflexive-triggered-checks",
+      "name": "Peer-reflexive discovery and triggered checks",
+      "stage": "NAT.6.2",
       "status": "Production",
-      "components": ["internal/node/interactive_v5_node.go", "internal/invite/interactive_v5.go"],
-      "evidence": "Four cold authenticated Core Direct runs on stable EIM/APDF NAT; further evidence in stage reports.",
-      "blockers": [],
-      "next_gate": "Use nomination only to trigger bounded exact-endpoint QUIC; retain v4/legacy compatibility.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/iceconnectivity",
+        "Pion ICE RFC 8445 implementation"
+      ],
+      "evidence": "Pinned ICE engine includes reactive peer-reflexive/triggered-check behavior; no prediction claim.",
+      "blockers": [
+        "Requires an authenticated check to arrive; cannot reveal an unseen mapping proactively."
+      ],
+      "next_gate": "Do not relabel reactive discovery as prediction.",
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+    },
+    {
+      "id": "candidate-refresh-revisions",
+      "name": "Adaptive candidate refresh and signed revisions",
+      "stage": "NAT.6.4 / NAT.7.2",
+      "status": "Deferred",
+      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "internal/node/interactive_v5_node.go",
+        "internal/invite/interactive_v6.go"
+      ],
+      "evidence": "Freshness/generation checks exist; expiry sensitivity modeled; no live signed candidate-revision lifecycle.",
+      "blockers": [
+        "Invite candidate state is a signed snapshot; refreshing observer state cannot fix destination-dependent mappings."
+      ],
+      "next_gate": "NAT.7.2 owns signed revision/readiness and compact protocol design.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
-      "id": "nat-behavior-profile",
-      "name": "NAT profile and behavior discovery",
-      "stage": "NAT.6.4",
+      "id": "coordinator-assisted-genesis",
+      "name": "Peer/coordinator-assisted Genesis",
+      "stage": "NAT.3 / NAT.6.4",
       "status": "Production",
-      "components": ["internal/node/nat_profile.go", "lab NAT backends"],
-      "evidence": "Local profile evidence exists; independent observer, no-observer, PCP packet and real-router evidence are limited.",
-      "blockers": ["Not a reliable standalone NAT Inspector or classification oracle; unknown/stale evidence must remain conservative."],
-      "next_gate": "NAT.8.1: add attributable confidence/freshness and explicit UNKNOWN semantics before expanding classification.",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/coordination",
+        "internal/node/interactive_v4_node.go",
+        "Recovery"
+      ],
+      "evidence": "Signed grant, multi-coordinator failover, coordinator removal and prior WAN/stage evidence.",
+      "blockers": [
+        "Coordinator can wake checks only against authenticated signed candidates; does not solve destination-dependent remapping."
+      ],
+      "next_gate": "Keep coordinator optional; target auth/proof determines Invite completion.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
-      "id": "predictive-candidate-v6",
-      "name": "Predictive candidates and experimental Invite v6",
-      "stage": "NAT.6.4.1",
-      "status": "Lab-only",
-      "components": ["internal/node/interactive_v6_lab.go", "internal/invite/interactive_v6_lab.go"],
-      "evidence": "Test-build only: N+1 one authenticated Core Direct PASS; EVM three; PSM 8/20 packet matches but Core timed out; two-APDM timed out.",
-      "blockers": ["No attributable production allocator sequence or safely signed production candidate-update lifecycle; guessed endpoints can spend dial budget."],
-      "next_gate": "NAT.7 must evaluate bounded additive use only after evidence, confidence and signed revision policy are defined.",
+      "id": "circuit-relay-fallback",
+      "name": "Circuit Relay v2 fallback",
+      "stage": "NAT.2–NAT.5",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / VALIDATED",
+      "components": [
+        "libp2p Circuit Relay v2",
+        "internal/node/relay.go",
+        "Recovery"
+      ],
+      "evidence": "Prior lab fallback, policy and current stage controls; no source change in this gate.",
+      "blockers": [
+        "Relay service and reservations are availability/capacity dependent."
+      ],
+      "next_gate": "Keep Direct and Relayed outcomes distinct; preserve bounded fallback.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
-      "id": "pion-webrtc-private-path",
-      "name": "Independent WebRTC private P2P path",
+      "id": "recovery",
+      "name": "Authenticated connection Recovery",
+      "stage": "NAT.1–NAT.3",
+      "status": "Production",
+      "gate_status": "PRODUCTION INTEGRATED / PARTIALLY VALIDATED",
+      "components": [
+        "internal/node/recovery.go",
+        "Registry",
+        "candidate policy"
+      ],
+      "evidence": "Targeted cancellation/fairness tests, warm recovery and coordinator-removal stage evidence.",
+      "blockers": [
+        "Current feature-checkpoint WAN Recovery is not run."
+      ],
+      "next_gate": "Keep per-peer backoff, bounded concurrency, generations, and authenticated live-neighbor state.",
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+    },
+    {
+      "id": "pion-webrtc-datachannel",
+      "name": "Independent Pion WebRTC DataChannel",
       "stage": "NAT.6.5",
       "status": "PoC",
-      "components": ["Pion test-only DataChannel", "lab/test_webrtc.py"],
-      "evidence": "One EIM/EIM private profile and QUIC-restricted fixture passed DataChannel; no authenticated PRNL Core Direct demonstrated.",
-      "blockers": ["No production signaling or libp2p Host lifecycle; no incremental authenticated private-to-private Core reachability."],
-      "next_gate": "Defer production transport absent optional bounded authenticated signaling and matched Core benefit/security review.",
+      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "test-only Pion DataChannel",
+        "lab/test_webrtc.py",
+        "internal/node/webrtc_lab_test.go"
+      ],
+      "evidence": "Selected DataChannel POC cells passed; matched Core baseline did not prove authenticated incremental Core Direct; APDM did not nominate.",
+      "blockers": [
+        "No production libp2p Host/Noise transport path or matched authenticated private-to-private benefit."
+      ],
+      "next_gate": "Do not promote the POC; require safe transport adapter and incremental authenticated evidence.",
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+    },
+    {
+      "id": "webrtc-peer-signaling",
+      "name": "WebRTC signaling via temporary PRNL peer",
+      "stage": "NAT.6.5",
+      "status": "Deferred",
+      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "internal/coordination/service_v2.go",
+        "test-only Pion signaling"
+      ],
+      "evidence": "No authenticated third-peer SDP/trickle lifecycle or mediator-disconnect persistence run.",
+      "blockers": [
+        "Coordination v2 is not arbitrary SDP signaling; no PeerConnection is attached to libp2p Host lifecycle."
+      ],
+      "next_gate": "Reassess only with an authenticated production WebRTC transport case and optional bounded signaling design.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
       "id": "nat-inspector",
-      "name": "NAT Inspector diagnostics",
+      "name": "NAT Inspector user diagnostics",
       "stage": "NAT.8.1",
       "status": "Deferred",
-      "components": ["planned command and export lifecycle"],
-      "evidence": "Only constituent profile, port-mapping and diagnostic evidence exists; full feature lifecycle not validated.",
-      "blockers": ["No complete nat test/status/export/cancel user lifecycle; inferred mapping/filtering must not be presented as certain."],
-      "next_gate": "Implement only under its roadmap owner with conservative confidence/freshness and UNKNOWN results.",
+      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "components": [
+        "internal/node/nat_profile.go",
+        "planned diagnostic lifecycle"
+      ],
+      "evidence": "Only bounded component profile and known-lab evidence exist.",
+      "blockers": [
+        "No complete nat test/status/export/cancel interface; safe classification requires confidence, freshness and UNKNOWN."
+      ],
+      "next_gate": "Implement under NAT.8.1; do not expose uncertain inference as fact.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     }
   ]

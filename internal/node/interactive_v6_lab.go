@@ -372,15 +372,10 @@ func (n *Node) labPredictCandidate(ctx context.Context, sessionID, model string,
 	case "evm":
 		offset = int(math.Floor(1 + lambda*(interval+labPredictiveDelay.Seconds()) + 0.5))
 	case "psm":
-		rng := rand.New(rand.NewSource(seed))
-		for i := 0; i < 2; i++ {
-			draw, err := labPoissonCount(lambda*interval, rng)
-			if err != nil {
-				return nil, summary, err
-			}
-			offset += draw
+		offset, err = labPSMOffset(lambda, interval, labPredictiveDelay.Seconds(), seed)
+		if err != nil {
+			return nil, summary, err
 		}
-		offset += int(math.Floor(lambda*labPredictiveDelay.Seconds() + 0.5))
 	}
 	if offset < 0 || offset > labPredictiveMaxOffset || ports[len(ports)-1]+offset > 65535 {
 		return nil, summary, errors.New("laboratory prediction exceeded the single-candidate offset bound")
@@ -398,6 +393,31 @@ func (n *Node) labPredictCandidate(ctx context.Context, sessionID, model string,
 	summary.Status, summary.SampleCount, summary.CandidateCount = "generated-low-confidence", len(ports), 1
 	summary.CandidatePort, summary.Offset = ports[len(ports)-1]+offset, offset
 	return prediction, summary, nil
+}
+
+func labPSMOffset(lambda, intervalSeconds, exchangeDelaySeconds float64, seed int64) (int, error) {
+	if math.IsNaN(lambda) || math.IsInf(lambda, 0) || lambda < 0 ||
+		math.IsNaN(intervalSeconds) || math.IsInf(intervalSeconds, 0) || intervalSeconds <= 0 ||
+		math.IsNaN(exchangeDelaySeconds) || math.IsInf(exchangeDelaySeconds, 0) || exchangeDelaySeconds < 0 ||
+		lambda*intervalSeconds > 250 {
+		return 0, errors.New("laboratory PSM parameters are outside bounds")
+	}
+	rng := rand.New(rand.NewSource(seed))
+	// Huang et al. Eq. 4 uses s=1: one baseline port step, two Poisson
+	// interval samples, then the bounded exchange-delay adjustment.
+	offset := 1
+	for i := 0; i < 2; i++ {
+		draw, err := labPoissonCount(lambda*intervalSeconds, rng)
+		if err != nil {
+			return 0, err
+		}
+		offset += draw
+	}
+	offset += int(math.Floor(lambda*exchangeDelaySeconds + 0.5))
+	if offset < 1 || offset > labPredictiveMaxOffset {
+		return 0, errors.New("laboratory PSM result exceeds the single-candidate bound")
+	}
+	return offset, nil
 }
 
 func labPredictionRelatedSocket(encodedCandidates []string, sharedSocketPort int) (*ice.CandidateRelatedAddress, int, int, int, int, error) {

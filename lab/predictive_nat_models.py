@@ -101,7 +101,7 @@ def psm_prediction_offset(lambda_hat: float, interval_seconds: float,
     """Literal Eq. 4 PSM interpretation using Poisson interval counts.
 
     The paper defines each ``n_i`` as a Poisson traffic count in an interval,
-    and prints ``sum(i=0..s, n_i) + s*lambda*t_s``. Its pseudocode resets the
+    and prints ``s + sum(i=0..s, n_i) + s*lambda*t_s``. Its pseudocode resets the
     inter-arrival timer and omits the negative sign on log(U); here each n_i
     is sampled from the mathematically equivalent homogeneous-Poisson count.
     The source does not specify integer rounding or fully disambiguate its
@@ -116,7 +116,7 @@ def psm_prediction_offset(lambda_hat: float, interval_seconds: float,
     sampled_counts = sum(poisson_count(lambda_hat * interval_seconds, rng)
                          for _ in range(step + 1))
     delay_adjustment = round_nonnegative(step * lambda_hat * exchange_delay_seconds)
-    return sampled_counts + delay_adjustment
+    return step + sampled_counts + delay_adjustment
 
 
 def estimate_count_dispersion(counts: list[int]) -> dict[str, object]:
