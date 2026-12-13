@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
   "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, and local NAT.7 delta",
-  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain unchanged; current NAT.7 records below are unmerged local standard-build and shared-socket tests with explicit non-NAT evidence limits.",
-  "as_of_checkpoint": "uncommitted local delta on a1c42aa5713a831d4d35675a771ebc7a16016742",
-  "record_count": 36,
+  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain unchanged; NAT.7 includes standard-build, shared-socket, loopback, exact-checkpoint current-current WAN, and packet-validated standard-v6.1 isolated topology evidence with explicit limits.",
+  "as_of_checkpoint": "feature source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; local harness/test/documentation delta",
+  "record_count": 41,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -2028,6 +2028,328 @@
         "unified-genesis-recovery-planner",
         "webrtc-direct-production"
       ]
+    },
+    {
+      "id": "nat7-current-current-wan-v61",
+      "stage": "NAT.7",
+      "mechanism": "Ordinary Invite v6.1 current-current WAN lifecycle and Recovery",
+      "evidence_layer": "authenticated_core_wan",
+      "implementation_status": "exact source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; Pornaul-native binary vcs.modified=false",
+      "topology": "Authorized Arch workstation ↔ Ubuntu Pornaul research host; NAT profile UNKNOWN",
+      "invite_orientation": "both independent cold orientations; fresh task-owned identities and profiles each direction",
+      "transport": "Direct QUIC v1; no Relay",
+      "candidate_provenance": "ordinary signed v6.1 Invite/Accept; three candidates reported; no predicted strategy activation observed",
+      "lifecycle": "bare invite command; signed participant identity compared and explicitly confirmed on both sides; one controlled disconnect in first orientation followed by Recovery",
+      "path": "Direct",
+      "comparison_group": "nat7-current-current-v61-orientation-pair",
+      "outcomes": {
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_OBSERVED; mapping/allocator UNKNOWN; no predictor activation",
+        "ice_nomination": "NOT_ACTIVATED; credentials expired before checks; bounded v4 fallback proceeded",
+        "transport_establishment": "PASS Direct QUIC in both independent Invite orientations",
+        "authenticated_core_direct": "PASS 2/2; expected target Peer IDs confirmed internally",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "PASS; inviter session reached authenticated after target proof; responder reports proof response sent / receipt unknown",
+        "control": "PASS; target peer-state-changed events observed on both endpoints in both orientations",
+        "ping": "PASS bidirectional in both orientations; post-Recovery Ping also passed",
+        "chat": "PASS delivered in both directions for both sessions; post-Recovery A→B delivered",
+        "recovery": "PASS one controlled disconnect; recovery-connected event and Direct QUIC restored",
+        "cleanup": "PASS; both task-owned daemons stopped with exit code 0 and profile roots removed"
+      },
+      "failure_category": "NONE for connectivity; full remote status command separately returned response_too_large while compact IPC remained responsive",
+      "seed": "NOT_APPLICABLE; WAN",
+      "model_parameters": "standard production defaults; external Russian STUN providers denied; no manual mapping/port forwarding/firewall changes",
+      "latency_ms": {
+        "status": "MEASURED",
+        "definition": "Automation CLI Ping RTT; Recovery elapsed time not measured",
+        "orientation_a_rtt_samples": [
+          252.78,
+          255.65
+        ],
+        "orientation_b_rtt_samples": [
+          255.49,
+          257.01
+        ],
+        "post_recovery_sample": [
+          256.76
+        ]
+      },
+      "attempts": {
+        "status": "OBSERVED",
+        "session_attempt_count": 1,
+        "candidate_count": 3,
+        "prediction_activation": "NOT_OBSERVED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "limitations": [
+        "This is the tested Arch↔Ubuntu WAN route only; endpoint NAT/mapping behavior remains UNKNOWN and this is not private-to-private NAT traversal evidence.",
+        "ICE credentials expired before checks; v4 fallback established QUIC, so this run does not validate ICE nomination or predictive traversal.",
+        "WebRTC, WSS, Relay, physical Windows runtime, and WAN hairpin behavior were not exercised.",
+        "Remote full status snapshot exceeded IPC response size; compact connections/session/events/application commands remained usable."
+      ],
+      "nat_profile": "UNKNOWN",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#evidence-and-completion-matrix"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "quic-direct",
+        "recovery"
+      ]
+    },
+    {
+      "id": "nat7-v61-tcp-only-fallback",
+      "stage": "NAT.7",
+      "mechanism": "Current signed Invite v6.1 authenticated Direct TCP with QUIC unavailable",
+      "evidence_layer": "standard_core_local_integration",
+      "implementation_status": "standard Core Host and ordinary v6.1 lifecycle; test-only controlled TCP-only listeners",
+      "topology": "Two local PRNL Core Hosts; both listen on TCP only; no Relay, STUN, or QUIC listener",
+      "invite_orientation": "one signed v6.1 Invite/Accept exchange; both participant roles exercised",
+      "transport": "Direct TCP",
+      "candidate_provenance": "signed current v6.1 Invite/Accept; TCP listener candidates only",
+      "lifecycle": "Create v6.1 Invite; accept and confirm expected Peer IDs through Core API; complete target proof and application checks",
+      "path": "Direct",
+      "comparison_group": "nat7-v61-transport-fallback-loopback",
+      "outcomes": {
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_APPLICABLE; no UDP/ICE candidates",
+        "ice_nomination": "NOT_AVAILABLE; no QUIC/shared ICE socket",
+        "transport_establishment": "PASS Direct TCP",
+        "authenticated_core_direct": "PASS expected target Peer IDs",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "PASS inviter authenticated; responder proof response sent",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS delivered bidirectional",
+        "cleanup": "PASS test-owned Core Hosts closed"
+      },
+      "failure_category": "NONE",
+      "seed": "NOT_APPLICABLE; local integration test",
+      "model_parameters": "TCP-only listeners; QUIC, STUN, Relay and DCUtR disabled by diagnostic fixture",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "limitations": [
+        "Loopback test validates standard Core v6.1 TCP fallback only; it does not validate public TCP endpoints or NAT traversal."
+      ],
+      "nat_profile": "NOT_APPLICABLE",
+      "source": {
+        "path": "internal/node/interactive_v6_node_test.go#TestInteractiveV61UsesAuthenticatedTCPWhenQUICIsUnavailable"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "tcp-dcutr"
+      ]
+    },
+    {
+      "id": "nat7-v61-transparent-reference-lab",
+      "stage": "NAT.7",
+      "mechanism": "Standard Invite v6.1 Core lifecycle on transparent UDP NAT reference",
+      "evidence_layer": "authenticated_core_lab; NAT-model validation inconclusive",
+      "implementation_status": "clean standard Linux binary at source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; vcs.modified=false; no lab build tags",
+      "topology": "Two isolated Core namespaces behind transparent UDP reference with EIM/APDF per side, independent task-owned STUN observer and packet capture; no PRNL coordinator, Relay, TURN, manual mapping or external network",
+      "invite_orientation": "both independent cold orientations; fresh task-owned profiles",
+      "transport": "Direct QUIC; ICE nominated and nominated QUIC path matched",
+      "candidate_provenance": "Signed standard v6.1 Invite/Accept, no predictor requested. Retained pre-fix harness token summary emitted zero because it did not recognize invite-v6.1; actual candidate counts are UNKNOWN from this retained record.",
+      "lifecycle": "Ordinary production v6.1 Invite/Accept, explicit identity confirmation, target authentication/proof and bidirectional application checks",
+      "path": "Direct in the modeled namespaces",
+      "comparison_group": "nat7-v61-transparent-reference-two-orientations",
+      "outcomes": {
+        "packet_delivery": "Core application payloads delivered; independent peer-specific NAT tuple correlation was inconsistent",
+        "candidate_prediction_match": "NOT_APPLICABLE; predictors disabled",
+        "ice_nomination": "PASS both orientations; nominated QUIC path matched Core path",
+        "transport_establishment": "PASS Direct QUIC both orientations",
+        "authenticated_core_direct": "PASS 2/2 in the isolated Core model",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "PASS both orientations",
+        "control": "PASS both orientations",
+        "ping": "PASS bidirectional both orientations",
+        "chat": "PASS bidirectional both orientations",
+        "cleanup": "PASS; both task-owned Cores stopped and profiles cleaned",
+        "overall_nat_traversal": "INCONCLUSIVE because independent mapping/candidate-to-peer-flow validation did not validate the configured reference model"
+      },
+      "failure_category": "nat_model_validation_inconsistent; no production failure established",
+      "seed": "NOT_RETAINED_IN_SUMMARY",
+      "model_parameters": "transparent-udp-reference; EIM/APDF both sides; independent local observer; packet capture; ordinary Invite v6.1; no coordinator or Relay",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": [
+          2130,
+          2133
+        ],
+        "definition": "harness-reported authenticated connectivity duration"
+      },
+      "attempts": {
+        "status": "UNKNOWN_FROM_RETAINED_RECORD",
+        "session_attempt_count": "NOT_RETAINED",
+        "candidate_count": "UNKNOWN_FROM_RETAINED_RECORD",
+        "ice_candidate_count": "UNKNOWN_FROM_RETAINED_RECORD"
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "Core authentication and ICE nomination passed, but the independent transparent NAT reference mapping/peer-flow validation was inconsistent; this is not a validated NAT traversal PASS.",
+        "Pre-fix v6.1 candidate-summary zeros are known invalid metadata and were not retroactively reconstructed; parser fix was covered by a synthetic regression test without replaying network traffic.",
+        "This transparent reference model does not establish physical-router behavior."
+      ],
+      "nat_profile": "INCONCLUSIVE: independent mapping and candidate-to-peer-flow consistency did not validate the profile for this run",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#validation-record"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "quic-direct",
+        "ice-connectivity-engine"
+      ]
+    },
+    {
+      "id": "nat7-v61-kernel-napt-lab-timeout",
+      "stage": "NAT.7",
+      "mechanism": "Standard Invite v6.1 Core on approximate Linux kernel NAPT model",
+      "evidence_layer": "authenticated_core_lab; timeout",
+      "implementation_status": "clean standard Linux binary at source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; vcs.modified=false; no lab build tags",
+      "topology": "Two isolated Core namespaces behind kernel nftables/conntrack NAPT approximation; packet capture and conntrack collection; no coordinator, Relay, TURN, static inbound mapping or external network",
+      "invite_orientation": "both cold orientations; fresh task-owned profiles",
+      "transport": "No authenticated target path; QUIC ICE failed and bounded v4 checks timed out",
+      "candidate_provenance": "Ordinary signed v6.1 with no predictor request; Core session status reported two candidates and one ICE candidate. Harness signed-token summary zero is invalid for v6.1 and is not used.",
+      "lifecycle": "Ordinary v6.1 Invite/Accept, explicit identity confirmation, bounded connectivity attempt and orderly cleanup",
+      "path": "NONE; no authenticated target connection",
+      "comparison_group": "nat7-v61-kernel-napt-two-orientations",
+      "outcomes": {
+        "packet_delivery": "No authenticated target delivery established; packet capture/conntrack topology evidence collected",
+        "candidate_prediction_match": "NOT_APPLICABLE; predictors disabled",
+        "ice_nomination": "TIMEOUT both orientations; no nomination and no QUIC path match",
+        "transport_establishment": "TIMEOUT both orientations",
+        "authenticated_core_direct": "TIMEOUT 0/2",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "NOT_REACHED",
+        "control": "SKIPPED",
+        "ping": "SKIPPED",
+        "chat": "SKIPPED",
+        "cleanup": "PASS both orientations"
+      },
+      "failure_category": "unknown; sanitized last-error fingerprint 2026548f75232e7b, 58 message bytes",
+      "seed": "NOT_RETAINED_IN_SUMMARY",
+      "model_parameters": "kernel-napt-approx; ordinary v6.1; local STUN observation; packet capture; no coordinator/Relay; fixed inbound mapping absent",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_timeout_ms": [
+          48318,
+          96615
+        ],
+        "definition": "per-orientation bounded harness connectivity wait"
+      },
+      "attempts": {
+        "status": "OBSERVED",
+        "session_attempt_count": 5,
+        "candidate_count": 2,
+        "ice_candidate_count": 1,
+        "ice_nominated": false
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "Linux kernel NAPT is an approximation, not a physical NAT conformance model.",
+        "The sanitized status does not identify the failure boundary beyond no ICE nomination, v4 fallback, bounded timeout and no authenticated path.",
+        "No NAT cause or production defect is established; application checks were correctly skipped."
+      ],
+      "nat_profile": "KERNEL_NFT_CONNTRACK_APPROXIMATED; packet/conntrack setup evidence collected, exact cause unresolved",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#validation-record"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "quic-direct",
+        "ice-connectivity-engine"
+      ]
+    },
+    {
+      "id": "nat7-v61-stun-assisted-eim-apdf-direct-pair",
+      "stage": "NAT.7",
+      "mechanism": "Standard Invite v6.1 STUN-assisted authenticated Direct on independently validated EIM/APDF NAT reference",
+      "evidence_layer": "authenticated_core_lab; packet-validated NAT profile",
+      "implementation_status": "clean standard Linux binary at source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; SHA-256 bebd3f11971666d64db7d89ce62881596803f3a0b0a679c219d673b3c80e6819; vcs.modified=false; no lab build tags",
+      "topology": "Two isolated PRNL Core peers behind independent transparent NAT references; EIM mapping and APDF filtering on each side; one independent task-owned STUN observer with a different IP, not a PRNL peer; no coordinator, Relay, TURN, static inbound mapping, port forwarding or external network",
+      "invite_orientation": "two independent fresh runs: A-to-B and B-to-A",
+      "transport": "Direct QUIC v1 over nominated shared UDP/ICE path; nominated endpoint matched the observed QUIC path",
+      "candidate_provenance": "Each signed Invite and Accept contained one approved observer-derived Core candidate and one ICE candidate; no prediction and no WebRTC candidate. Observer candidate was independently correlated with live mapping and peer-destination flow.",
+      "lifecycle": "Ordinary standard Invite v6.1 lifecycle with explicit target identity confirmation, authenticated target, proof and application checks",
+      "path": "Direct; STUN-assisted, not observer-free",
+      "comparison_group": "nat7-v61-transparent-eim-apdf-direction-pair",
+      "outcomes": {
+        "packet_delivery": "PASS; exact peer UDP tuples captured on both WAN interfaces; 47-53 peer packets per direction/side across the two runs; bidirectional Chat acknowledged",
+        "candidate_prediction_match": "NOT_APPLICABLE; predictors disabled",
+        "ice_nomination": "PASS both orientations; nominated and QUIC paths matched",
+        "transport_establishment": "PASS Direct QUIC both orientations",
+        "authenticated_core_direct": "PASS 2/2",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "PASS both orientations",
+        "control": "PASS both orientations",
+        "ping": "PASS bidirectional both orientations",
+        "chat": "PASS bidirectional, acknowledged both orientations",
+        "mapping_validation": "PASS; independent observer candidate matched live mapping and peer-destination EIM behavior on both NATs",
+        "filtering_validation": "PASS configured APDF filtering remained active; disallowed inbound packets were filtered",
+        "cleanup": "PASS both runs; task-owned Core processes stopped and temporary profiles cleaned"
+      },
+      "failure_category": "NONE for this controlled profile",
+      "seed": "seed 1 in each independent fresh topology",
+      "model_parameters": "transparent-udp-reference; endpoint-independent mapping and address-port-dependent filtering on both sides; independent local observer; no forced port preservation; ordinary v6.1; predictive_method=none",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": [
+          2136,
+          2112
+        ],
+        "definition": "harness-reported time to authenticated connectivity, A-to-B then B-to-A"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "signed_core_candidate_count_per_message": 1,
+        "ice_candidate_count_per_message": 1,
+        "predicted_candidate_count": 0,
+        "connectivity_attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS"
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "This is a controlled transparent userspace EIM/APDF reference, not a physical router or CGNAT conformance result.",
+        "The result is STUN-assisted; it does not establish observer-free connectivity.",
+        "No predictive method was activated or evaluated.",
+        "One controlled profile cannot establish a general success rate or universal reachability."
+      ],
+      "nat_profile": "PACKET_VERIFIED_TRANSPARENT_USERSPACE; EIM mapping / APDF filtering both sides; independent observer candidates matched observer and peer flow",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#validation-record"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "quic-direct",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -2040,7 +2362,8 @@
       "evidence_record_ids": [
         "lab32-core-matrix",
         "nat4-wan-lab",
-        "integration-wan-v6"
+        "integration-wan-v6",
+        "nat7-current-current-wan-v61"
       ],
       "limitation": "No universal NAT reachability claim."
     },
@@ -2053,7 +2376,8 @@
       "evidence_record_ids": [
         "nat25-recovery-relay",
         "nat4-wan-lab",
-        "nat66-dcutr-pair"
+        "nat66-dcutr-pair",
+        "nat7-v61-tcp-only-fallback"
       ],
       "limitation": "One NAT.6.6 DCUtR orientation upgraded; inverse safely retained Relay; TCP-only cold candidate discovery is constrained."
     },
@@ -2149,7 +2473,8 @@
         "nat25-recovery-relay",
         "nat3-v4-wan",
         "integration-wan-v6",
-        "nat7-webrtc-recovery"
+        "nat7-webrtc-recovery",
+        "nat7-current-current-wan-v61"
       ],
       "limitation": "Samples do not define a reliability rate; distinguish warm Recovery from cold Genesis."
     },
@@ -2259,6 +2584,32 @@
         "lab31-packet-calibration"
       ],
       "limitation": "Mapping/filtering/lifetime/hairpin vectors do not establish transparent Core or physical NAT behavior."
+    },
+    {
+      "family": "NAT.7 Invite v6.1 WAN lifecycle",
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle"
+      ],
+      "maturity": "authenticated Core WAN, partially validated",
+      "evidence_record_ids": [
+        "nat7-current-current-wan-v61"
+      ],
+      "limitation": "Two authorized Arch↔Ubuntu runs only; ICE credentials expired before checks and bounded v4 fallback succeeded; not private-to-private predictive NAT traversal evidence."
+    },
+    {
+      "family": "NAT.7 standard Invite v6.1 isolated topology validation",
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "quic-direct",
+        "ice-connectivity-engine"
+      ],
+      "maturity": "standard-binary authenticated Core lab; EIM/APDF controlled reference PASS, approximate kernel NAPT TIMEOUT",
+      "evidence_record_ids": [
+        "nat7-v61-transparent-reference-lab",
+        "nat7-v61-stun-assisted-eim-apdf-direct-pair",
+        "nat7-v61-kernel-napt-lab-timeout"
+      ],
+      "limitation": "The pre-fix transparent-reference pair lacked correct v6.1 sidecar metadata and remains INCONCLUSIVE; two corrected independent orientations pass the packet-validated userspace reference. Kernel NAPT approximation times out without a localized cause. Neither establishes universal or physical-NAT behavior."
     }
   ],
   "feature_evidence": {
@@ -2273,6 +2624,7 @@
   "local_delta": {
     "branch": "feature/nat-7-unified-connectivity-cascade",
     "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
-    "state": "uncommitted; NAT.7 implementation plus focused tests; final gates pending"
+    "state": "source checkpoint published only to authorized feature ref; current-current WAN and standard v6.1 lab evidence recorded; local harness metadata regression fix, targeted test, and docs are uncommitted; NAT.7 remains IN_PROGRESS",
+    "implementation_checkpoint": "9ca9ff150a907d195de8d677c1404e6adad08bdd"
   }
 }

@@ -1570,6 +1570,67 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(consumed_sources, {"a": "predicted-psm", "b": "predicted-n_plus_1"})
         self.assertEqual(set(consumed_ports), {"a", "b"})
 
+    def test_production_v61_candidate_summary_and_sidecar_are_bounded_and_redacted(self):
+        def uri(kind, payload):
+            encoded = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
+            return f"prnlconnect://session/{kind}/{encoded}"
+
+        peer_address = "/ip4/203.0.113.40/udp/42001/quic-v1/p2p/private-peer-id"
+        core_invite = uri("v4/invite", {"type": "invite-v4", "state": {"candidates": [{
+            "source": "stun", "transport": "quic-v1", "family": "ipv4", "multiaddr": peer_address,
+        }]}})
+        core_v5_invite = uri("v5/invite", {"type": "invite-v5", "core_invite_uri": core_invite,
+                                               "ice": {"candidates": [
+                                                   "1 1 udp 100 203.0.113.40 42002 typ srflx"]}})
+        invite_token = uri("v6/invite", {"type": "invite-v6.1", "core_invite_v5_uri": core_v5_invite,
+                                           "predictions": [
+                                               {"model": "n_plus_1", "candidate":
+                                                "candidate:n1 1 UDP 100 203.0.113.40 42003 typ srflx"},
+                                               {"model": "variable_increment", "candidate":
+                                                "candidate:vi 1 UDP 100 203.0.113.40 42004 typ srflx"}],
+                                           "connectivity_profile": {"webrtc_direct_candidates": [
+                                               {"address": "/ip4/203.0.113.40/udp/42005/webrtc-direct/certhash/uEi..."}]}})
+
+        core_accept = uri("v4/accept", {"type": "accept-v4", "state": {"candidates": [{
+            "source": "identify", "transport": "quic-v1", "family": "ipv4", "multiaddr": peer_address,
+        }]}})
+        core_v5_accept = uri("v5/accept", {"type": "accept-v5", "core_accept_uri": core_accept,
+                                             "ice": {"candidates": [
+                                                 "1 1 udp 100 203.0.113.40 42012 typ srflx"]}})
+        accept_token = uri("v6/accept", {"type": "accept-v6.1", "core_accept_v5_uri": core_v5_accept,
+                                           "predictions": [{"model": "evm", "candidate":
+                                                            "candidate:evm 1 UDP 100 203.0.113.40 42013 typ srflx"}]})
+
+        with tempfile.TemporaryDirectory() as directory:
+            invite_path = Path(directory) / "invite.txt"
+            accept_path = Path(directory) / "accept.txt"
+            invite_path.write_text(invite_token + "\n", encoding="ascii")
+            accept_path.write_text(accept_token + "\n", encoding="ascii")
+            invite_summary = token_candidate_summary(invite_path)
+            accept_summary = token_candidate_summary(accept_path)
+            invite_evidence = token_candidate_port_evidence(invite_path)
+            accept_evidence = token_candidate_port_evidence(accept_path)
+
+        self.assertEqual(invite_summary["candidate_count"], 1)
+        self.assertEqual(invite_summary["candidate_sources"], {"stun": 1})
+        self.assertEqual(invite_summary["ice_candidate_count"], 1)
+        self.assertEqual(invite_summary["prediction_candidate_count"], 2)
+        self.assertEqual(invite_summary["prediction_models"], ["n_plus_1", "variable_increment"])
+        self.assertEqual(invite_summary["webrtc_direct_candidate_count"], 1)
+        self.assertEqual(accept_summary["candidate_count"], 1)
+        self.assertEqual(accept_summary["ice_candidate_count"], 1)
+        self.assertEqual(accept_summary["prediction_candidate_count"], 1)
+        self.assertEqual(accept_summary["prediction_models"], ["evm"])
+        self.assertIn({"kind": "core", "source": "stun", "port": 42001}, invite_evidence)
+        self.assertIn({"kind": "ice", "source": "ice-srflx", "port": 42002}, invite_evidence)
+        self.assertIn({"kind": "predicted", "source": "predicted-n_plus_1", "port": 42003}, invite_evidence)
+        self.assertIn({"kind": "predicted", "source": "predicted-variable_increment", "port": 42004}, invite_evidence)
+        self.assertIn({"kind": "core", "source": "identify", "port": 42001}, accept_evidence)
+        self.assertIn({"kind": "predicted", "source": "predicted-evm", "port": 42013}, accept_evidence)
+        safe = json.dumps([invite_summary, accept_summary, invite_evidence, accept_evidence])
+        for secret in ("203.0.113.40", "private-peer-id", "certhash", invite_token, accept_token):
+            self.assertNotIn(secret, safe)
+
     def test_v6_summary_is_not_reported_as_v3_or_coordinator_scenario(self):
         records = [
             {"stage": "scenario.v6.authentication", "status": "PASS", "proof_complete": True,

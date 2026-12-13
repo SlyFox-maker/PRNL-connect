@@ -67,7 +67,7 @@
         "internal/node/external_stun.go",
         "internal/config"
       ],
-      "evidence": "Final e3 WAN: Arch made seven bounded on-demand External STUN requests in each orientation; Ubuntu made none. Counts are requests, not confirmed usable observation counts. Values are intentionally omitted.",
+      "evidence": "Final e3 WAN: Arch made seven bounded on-demand External STUN requests in each orientation; Ubuntu made none. Counts are requests, not confirmed usable observation counts. Values are intentionally omitted. Standard v6.1 isolated EIM/APDF reference: authenticated Direct QUIC, ICE nomination/path match, and packet-correlated STUN candidate passed in both Invite orientations; controlled STUN-assisted model only.",
       "blockers": [
         "Observer endpoints do not establish peer-specific reachability."
       ],
@@ -79,7 +79,8 @@
         "nat64-ice-matrix",
         "nat64-core-matrix",
         "nat64-no-observer",
-        "integration-wan-v6"
+        "integration-wan-v6",
+        "nat7-v61-stun-assisted-eim-apdf-direct-pair"
       ]
     },
     {
@@ -189,7 +190,7 @@
         "cmd/pornaul",
         "internal/tui"
       ],
-      "evidence": "Exact e3 standard binaries: ordinary invite created v6 in both WAN orientations; delayed valid Accept imported 201.7 seconds after transfer after ICE credential expiry but within parent Invite lifetime; both orientations authenticated Direct QUIC, completed proof, Control, bidirectional Ping/Chat. One controlled Recovery passed. Earlier cf99 pre-dial false transcript/replay rejection no longer reproduced. NAT↔Public only; no ICE nomination or predictor activation.",
+      "evidence": "Exact e3 standard binaries: ordinary invite created v6 in both WAN orientations; delayed valid Accept imported 201.7 seconds after transfer after ICE credential expiry but within parent Invite lifetime; both orientations authenticated Direct QUIC, completed proof, Control, bidirectional Ping/Chat. One controlled Recovery passed. Earlier cf99 pre-dial false transcript/replay rejection no longer reproduced. NAT↔Public only; no ICE nomination or predictor activation. Standard-binary v6.1 lab: transparent-reference Core Direct/ICE PASS with NAT-model evidence INCONCLUSIVE; approximate kernel NAPT TIMEOUT both orientations, cause unknown. Standard v6.1 isolated EIM/APDF reference: authenticated Direct QUIC, ICE nomination/path match and packet-correlated STUN candidate passed in both Invite orientations; controlled STUN-assisted model only. Standard v6.1 isolated EIM/APDF reference: authenticated Direct QUIC, ICE nomination/path match, and packet-correlated STUN candidate passed in both Invite orientations; controlled STUN-assisted model only.",
       "blockers": [
         "Physical Windows runtime, predictive private-to-private NAT↔NAT applicability, and signed live candidate revisions/compaction remain unvalidated."
       ],
@@ -197,7 +198,11 @@
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
         "integration-predictive-core",
-        "integration-wan-v6"
+        "integration-wan-v6",
+        "nat7-current-current-wan-v61",
+        "nat7-v61-transparent-reference-lab",
+        "nat7-v61-kernel-napt-lab-timeout",
+        "nat7-v61-stun-assisted-eim-apdf-direct-pair"
       ]
     },
     {
@@ -360,7 +365,8 @@
       "evidence_record_ids": [
         "nat25-recovery-relay",
         "nat4-wan-lab",
-        "nat66-dcutr-pair"
+        "nat66-dcutr-pair",
+        "nat7-v61-tcp-only-fallback"
       ]
     },
     {
@@ -374,7 +380,7 @@
         "internal/node/interactive_v5_node.go",
         "internal/node/interactive_v6_node.go"
       ],
-      "evidence": "Prior NAT.2–NAT.6 lab evidence plus authorized cf99 Ubuntu→Arch authenticated Direct QUIC, proof, Control, bidirectional Ping/Chat and Recovery via ordinary v4 Genesis fallback after v6 ICE expired. NAT↔Public only.",
+      "evidence": "Prior NAT.2–NAT.6 lab evidence plus authorized cf99 Ubuntu→Arch authenticated Direct QUIC, proof, Control, bidirectional Ping/Chat and Recovery via ordinary v4 Genesis fallback after v6 ICE expired. NAT↔Public only. Standard-binary v6.1 lab: transparent-reference Core Direct/ICE PASS with NAT-model evidence INCONCLUSIVE; approximate kernel NAPT TIMEOUT both orientations, cause unknown. Standard v6.1 isolated EIM/APDF reference: authenticated Direct QUIC, ICE nomination/path match and packet-correlated STUN candidate passed in both Invite orientations; controlled STUN-assisted model only. Standard v6.1 isolated EIM/APDF reference: authenticated Direct QUIC, ICE nomination/path match, and packet-correlated STUN candidate passed in both Invite orientations; controlled STUN-assisted model only.",
       "blockers": [
         "Not universal across NAT mapping/filtering profiles."
       ],
@@ -386,7 +392,11 @@
         "nat4-wan-lab",
         "nat5-benchmark",
         "integration-wan-v6",
-        "nat2-mixed-version-direct"
+        "nat2-mixed-version-direct",
+        "nat7-current-current-wan-v61",
+        "nat7-v61-transparent-reference-lab",
+        "nat7-v61-kernel-napt-lab-timeout",
+        "nat7-v61-stun-assisted-eim-apdf-direct-pair"
       ]
     },
     {
@@ -441,7 +451,7 @@
         "Pion ICE",
         "shared UDP dispatcher"
       ],
-      "evidence": "Stable mapping, Public↔NAT, selected mapping mismatch and authenticated v6 nomination/path evidence.",
+      "evidence": "Stable mapping, Public↔NAT, selected mapping mismatch and authenticated v6 nomination/path evidence. Standard v6.1 isolated EIM/APDF reference: authenticated Direct QUIC, ICE nomination/path match and packet-correlated STUN candidate passed in both Invite orientations; controlled STUN-assisted model only. Standard v6.1 isolated EIM/APDF reference: authenticated Direct QUIC, ICE nomination/path match, and packet-correlated STUN candidate passed in both Invite orientations; controlled STUN-assisted model only.",
       "blockers": [
         "ICE depends on mapping behavior and does not authenticate PRNL."
       ],
@@ -453,7 +463,8 @@
         "nat62-ice",
         "nat63-stable-eim-core",
         "nat64-ice-matrix",
-        "nat64-core-matrix"
+        "nat64-core-matrix",
+        "nat7-v61-stun-assisted-eim-apdf-direct-pair"
       ]
     },
     {
@@ -564,7 +575,8 @@
         "nat3-v4-wan",
         "nat4-wan-lab",
         "integration-wan-v6",
-        "nat2-mixed-version-direct"
+        "nat2-mixed-version-direct",
+        "nat7-current-current-wan-v61"
       ]
     },
     {
@@ -708,8 +720,8 @@
   "connectivity_evidence": {
     "path": "docs/reports/connectivity-evidence.json",
     "schema": "prnl.connectivity-evidence.v1",
-    "records": 36,
-    "mechanism_families": 18,
+    "records": 41,
+    "mechanism_families": 31,
     "outcome_dimensions": [
       "packet_delivery",
       "candidate_prediction_match",
@@ -738,13 +750,34 @@
         "lab5-self-hairpin-emulator",
         "lab5-webrtc-temporary-peer-signal"
       ]
+    },
+    {
+      "stage": "NAT.7 — Unified Multi-Transport Genesis & Adaptive Connectivity Cascade",
+      "branch": "feature/nat-7-unified-connectivity-cascade",
+      "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
+      "implementation_checkpoint": "9ca9ff150a907d195de8d677c1404e6adad08bdd",
+      "report": "docs/reports/nat-7-unified-connectivity-cascade.md",
+      "production_sources_changed": true,
+      "evidence_record_ids": [
+        "nat7-webrtc-direct-genesis",
+        "nat7-webrtc-coordinator-loss",
+        "nat7-webrtc-recovery",
+        "nat7-predictive-portfolio-fallthrough",
+        "nat7-active-hairpin-dispatch",
+        "nat7-current-current-wan-v61",
+        "nat7-v61-tcp-only-fallback",
+        "nat7-v61-transparent-reference-lab",
+        "nat7-v61-kernel-napt-lab-timeout",
+        "nat7-v61-stun-assisted-eim-apdf-direct-pair"
+      ],
+      "status": "IN_PROGRESS; standard-binary v6.1 packet-validated EIM/APDF STUN-assisted reference passed both Invite orientations; approximate kernel NAPT timed out both orientations without a localized cause; WAN v6.1 Direct QUIC 2/2; no merge"
     }
   ],
   "local_delta": {
     "branch": "feature/nat-7-unified-connectivity-cascade",
     "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
-    "state": "local-unpublished",
+    "state": "feature branch published for authorized WAN; NAT.7 source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; 2/2 ordinary v6.1 WAN Direct QUIC orientations and one Recovery recorded; stage IN_PROGRESS",
     "report": "docs/reports/nat-7-unified-connectivity-cascade.md",
-    "status": "IN_PROGRESS; implementation and full Go/vet/Race gates pass; final CLI-help-only delta has targeted test and Linux build; namespace v6.1 lab and WAN remain pending; no merge"
+    "status": "IN_PROGRESS; implementation and full Go/vet/Race gates pass; targeted continuation checks pass; standard-binary v6.1 transparent EIM/APDF STUN-assisted lab pair passes both orientations; approximate kernel NAPT times out both orientations without localized cause; WAN Direct QUIC 2/2 plus one Recovery; WebRTC WAN, physical NAT hairpin, broad final lab matrix, and authenticated end-to-end predictor-fallthrough attribution remain unvalidated; no merge"
   }
 }

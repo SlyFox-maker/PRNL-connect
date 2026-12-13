@@ -72,6 +72,62 @@ func TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback(t *testing.T) {
 	}
 }
 
+func TestInteractiveV61UsesAuthenticatedTCPWhenQUICIsUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
+	b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+
+	inviteURI, inviter, err := a.CreateInteractiveInviteV6(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer, err := invite.ParseInteractiveInviteV6URI(inviteURI)
+	if err != nil || outer.Protocol != invite.InteractiveSessionV61ProtocolID || outer.Profile == nil {
+		t.Fatalf("ordinary Invite did not create the signed v6.1 profile: %v", err)
+	}
+	acceptURI, responder, err := b.AcceptInteractiveInviteV6(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectInteractiveInviteV6(ctx, acceptURI, idB); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(15*time.Second, func() bool {
+		return a.interactiveSession(inviter.ID).State == "session authenticated" &&
+			b.interactiveSession(responder.ID).State == "proof response sent · peer receipt unknown" &&
+			a.Connected(idB) && b.Connected(idA)
+	}); err != nil {
+		t.Fatalf("v6.1 did not complete authenticated Genesis with QUIC unavailable: inviter=%+v responder=%+v: %v",
+			a.interactiveSession(inviter.ID), b.interactiveSession(responder.ID), err)
+	}
+	view := a.interactiveSession(inviter.ID)
+	if view.ProtocolVersion != invite.InteractiveSessionV6Schema || view.ICENominated || view.ICEQUICPathMatched || view.Transport != "libp2p-tcp" {
+		t.Fatalf("TCP fallback was not accurately reported for v6.1: %+v", view)
+	}
+	if len(activeConnectionPaths(a.host.Network().ConnsToPeer(idB))) == 0 || a.connectionCounts(idB).direct == 0 {
+		t.Fatal("v6.1 authenticated over TCP without retaining the expected Direct path")
+	}
+	if _, err := a.Ping(ctx, idB); err != nil {
+		t.Fatalf("Control/Ping over authenticated TCP fallback: %v", err)
+	}
+	if _, err := b.Ping(ctx, idA); err != nil {
+		t.Fatalf("reverse Control/Ping over authenticated TCP fallback: %v", err)
+	}
+	for _, pair := range []struct {
+		from *Node
+		to   peer.ID
+		text string
+	}{{a, idB, "v6.1 TCP Invite A to B"}, {b, idA, "v6.1 TCP Invite B to A"}} {
+		message, err := pair.from.SendChat(ctx, pair.to, pair.text)
+		if err != nil || message.Status != "delivered" {
+			t.Fatalf("Chat over authenticated TCP fallback: message=%+v err=%v", message, err)
+		}
+	}
+}
+
 func TestInteractiveV6RetriesAfterFirstDirectAttemptFailure(t *testing.T) {
 	setTestConfigRootForGenesis(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)

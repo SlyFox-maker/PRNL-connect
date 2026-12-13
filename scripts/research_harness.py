@@ -604,6 +604,7 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
     ice_candidate_count = 0
     prediction_candidate_count = 0
     prediction_models: list[str] = []
+    webrtc_direct_candidate_count = 0
     if document.get("type") in {"invite-v5", "accept-v5"}:
         outer = document
         wrapped_key = "core_invite_uri" if outer.get("type") == "invite-v5" else "core_accept_uri"
@@ -614,7 +615,8 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
         ice = outer.get("ice", {})
         candidates = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidate_count = min(16, len(candidates)) if isinstance(candidates, list) else 0
-    elif document.get("type") in {"invite-v6", "accept-v6", "invite-v6-lab", "accept-v6-lab"}:
+    elif document.get("type") in {"invite-v6", "accept-v6", "invite-v6-lab", "accept-v6-lab",
+                                   "invite-v6.1", "accept-v6.1"}:
         outer = document
         is_invite = str(outer.get("type", "")).startswith("invite-")
         wrapped_key = "core_invite_v5_uri" if is_invite else "core_accept_v5_uri"
@@ -625,12 +627,25 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
         ice = v5_document.get("ice", {})
         candidates = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidate_count = min(16, len(candidates)) if isinstance(candidates, list) else 0
-        prediction_candidate_count = int(isinstance(outer.get("prediction"), dict))
+        predictions = outer.get("predictions", [])
+        if not isinstance(predictions, list):
+            predictions = []
         prediction = outer.get("prediction")
         if isinstance(prediction, dict):
-            model = prediction.get("model")
-            if model in {"n_plus_1", "evm", "psm"}:
+            predictions = [prediction]
+        prediction_models_allowed = {"n_plus_1", "evm", "psm", "variable_increment",
+                                     "adaptive_statistical", "combined"}
+        prediction_candidate_count = min(4, len(predictions))
+        for item in predictions[:4]:
+            if not isinstance(item, dict):
+                continue
+            model = item.get("model")
+            if model in prediction_models_allowed:
                 prediction_models.append(model)
+        profile = outer.get("connectivity_profile", {})
+        if isinstance(profile, dict):
+            web_candidates = profile.get("webrtc_direct_candidates", [])
+            webrtc_direct_candidate_count = min(4, len(web_candidates)) if isinstance(web_candidates, list) else 0
         core_key = "core_invite_uri" if is_invite else "core_accept_uri"
         core_uri = v5_document.get(core_key)
         if not isinstance(core_uri, str):
@@ -648,6 +663,7 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
             "ice_candidate_count": ice_candidate_count,
             "prediction_candidate_count": prediction_candidate_count,
             "prediction_models": prediction_models,
+            "webrtc_direct_candidate_count": webrtc_direct_candidate_count,
             "candidate_sources": counts["source"],
             "candidate_transports": counts["transport"], "candidate_families": counts["family"]}
 
@@ -659,7 +675,7 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
     token = path.read_bytes().rstrip(b"\n").decode("ascii")
     document = _decode_session_uri_payload(token)
     ice_candidates: list[Any] = []
-    prediction: dict[str, Any] | None = None
+    predictions: list[Any] = []
     if document.get("type") in {"invite-v5", "accept-v5"}:
         outer = document
         wrapped_key = "core_invite_uri" if outer.get("type") == "invite-v5" else "core_accept_uri"
@@ -670,7 +686,9 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
         ice = outer.get("ice", {})
         values = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidates = values[:16] if isinstance(values, list) else []
-    elif document.get("type") in {"invite-v6", "accept-v6", "invite-v6-lab", "accept-v6-lab"}:
+            # v5 has no signed predicted-candidate extension.
+    elif document.get("type") in {"invite-v6", "accept-v6", "invite-v6-lab", "accept-v6-lab",
+                                   "invite-v6.1", "accept-v6.1"}:
         outer = document
         is_invite = str(outer.get("type", "")).startswith("invite-")
         wrapped_key = "core_invite_v5_uri" if is_invite else "core_accept_v5_uri"
@@ -681,8 +699,16 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
         ice = v5_document.get("ice", {})
         values = ice.get("candidates", []) if isinstance(ice, dict) else []
         ice_candidates = values[:16] if isinstance(values, list) else []
+        outer_predictions = outer.get("predictions", [])
+        if not isinstance(outer_predictions, list):
+            outer_predictions = []
         outer_prediction = outer.get("prediction")
-        prediction = outer_prediction if isinstance(outer_prediction, dict) else None
+        if isinstance(outer_prediction, dict):
+            outer_predictions = [outer_prediction]
+        prediction_models_allowed = {"n_plus_1", "evm", "psm", "variable_increment",
+                                     "adaptive_statistical", "combined"}
+        predictions = [item for item in outer_predictions[:4]
+                       if isinstance(item, dict) and item.get("model") in prediction_models_allowed]
         core_key = "core_invite_uri" if is_invite else "core_accept_uri"
         core_uri = v5_document.get(core_key)
         if not isinstance(core_uri, str):
@@ -730,14 +756,15 @@ def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
             candidate_type = "other"
         evidence.append({"kind": "ice", "source": f"ice-{candidate_type}", "port": port})
 
-    if prediction is not None:
+    for prediction in predictions:
         parts = str(prediction.get("candidate", "")).split()
         model = str(prediction.get("model", ""))
         try:
             port = int(parts[5])
         except (IndexError, ValueError):
             port = 0
-        if (model in {"n_plus_1", "evm", "psm"} and len(parts) >= 8
+        if (model in {"n_plus_1", "evm", "psm", "variable_increment",
+                      "adaptive_statistical", "combined"} and len(parts) >= 8
                 and parts[2].casefold() == "udp" and parts[6].casefold() == "typ"
                 and parts[7].casefold() == "srflx" and 1 <= port <= 65535):
             evidence.append({"kind": "predicted", "source": f"predicted-{model}", "port": port})
@@ -2614,6 +2641,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                ice_candidate_count=invite_candidates["ice_candidate_count"],
                prediction_candidate_count=invite_candidates.get("prediction_candidate_count", 0),
                prediction_models=invite_candidates.get("prediction_models", []),
+               webrtc_direct_candidate_count=invite_candidates.get("webrtc_direct_candidate_count", 0),
                prediction_provenance=("signed-predicted-unverified"
                                       if invite_candidates.get("prediction_candidate_count", 0)
                                       else "none"),
@@ -2651,6 +2679,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                ice_candidate_count=accept_candidates["ice_candidate_count"],
                prediction_candidate_count=accept_candidates.get("prediction_candidate_count", 0),
                prediction_models=accept_candidates.get("prediction_models", []),
+               webrtc_direct_candidate_count=accept_candidates.get("webrtc_direct_candidate_count", 0),
                prediction_provenance=("signed-predicted-unverified"
                                       if accept_candidates.get("prediction_candidate_count", 0)
                                       else "none"),
