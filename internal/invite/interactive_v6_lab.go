@@ -354,7 +354,7 @@ func parseInteractiveV6LabURI(raw, kind string, target any) error {
 	if err != nil || u.Scheme != "prnlconnect" || u.Host != "session" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" {
 		return errors.New("expected a canonical laboratory v6 URI")
 	}
-	path := strings.TrimPrefix(u.Path, "/v6/")
+	path := strings.TrimPrefix(u.Path, "/v6-lab/")
 	prefix := kind + "/"
 	if !strings.HasPrefix(path, prefix) || strings.Contains(strings.TrimPrefix(path, prefix), "/") {
 		return errors.New("laboratory v6 message type does not match URI")

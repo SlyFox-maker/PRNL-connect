@@ -561,6 +561,17 @@ func makeLabWebRTCSignal(key libcrypto.PrivKey, kind, sessionID, initiator, resp
 }
 
 func verifyLabWebRTCSignal(value labWebRTCSignal, expected peer.ID, kind, sessionID, initiator, responder, inviteDigest, acceptDigest string, allowedIP net.IP) error {
+	if err := verifyLabWebRTCSignalIdentity(value, expected, kind, sessionID, initiator, responder, inviteDigest, acceptDigest); err != nil {
+		return err
+	}
+	_, err := stripAndValidateSRFLXCandidates(value.Description, allowedIP)
+	if err != nil {
+		return fmt.Errorf("candidate policy: %w", err)
+	}
+	return nil
+}
+
+func verifyLabWebRTCSignalIdentity(value labWebRTCSignal, expected peer.ID, kind, sessionID, initiator, responder, inviteDigest, acceptDigest string) error {
 	p := value.labWebRTCSignalPayload
 	if p.Schema != 1 || p.Type != kind || p.SessionID != sessionID || p.Initiator != initiator || p.Responder != responder ||
 		p.Sender != expected.String() || p.InviteDigest != inviteDigest || p.AcceptDigest != acceptDigest || len(p.Description) == 0 || len(p.Description) > 48<<10 {
@@ -581,10 +592,6 @@ func verifyLabWebRTCSignal(value labWebRTCSignal, expected peer.ID, kind, sessio
 	valid, err := publicKey.Verify([]byte(labWebRTCSignalDomain+string(encoded)), value.Signature)
 	if err != nil || !valid {
 		return errors.New("WebRTC description signature is invalid")
-	}
-	_, err = stripAndValidateSRFLXCandidates(p.Description, allowedIP)
-	if err != nil {
-		return fmt.Errorf("candidate policy: %w", err)
 	}
 	return nil
 }

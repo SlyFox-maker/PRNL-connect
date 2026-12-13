@@ -33,6 +33,7 @@ class NATConfig:
     filtering: str = "endpoint-independent"
     lifetime_seconds: float = 120.0
     allocation: str = "preserve"
+    allocation_pattern: tuple[int, ...] = (1, 3, 2)
     port_first: int = 40000
     port_last: int = 40999
     seed: int = 1
@@ -48,8 +49,13 @@ class NATConfig:
             raise ValueError("invalid filtering model")
         if not 0.05 <= self.lifetime_seconds <= MAX_LIFETIME_SECONDS:
             raise ValueError("mapping lifetime must be 0.05..3600 seconds")
-        if self.allocation not in {"preserve", "sequential", "seeded-sequential", "random"}:
+        if self.allocation not in {"preserve", "sequential", "seeded-sequential", "random",
+                                   "variable-increment"}:
             raise ValueError("invalid port allocation model")
+        if (not isinstance(self.allocation_pattern, tuple) or not 2 <= len(self.allocation_pattern) <= 8
+                or any(isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= 4096
+                       for step in self.allocation_pattern)):
+            raise ValueError("variable increment cycle must contain 2..8 bounded positive integers")
         if not 1024 <= self.port_first <= self.port_last <= 65535:
             raise ValueError("invalid mapped port range")
         if self.port_last - self.port_first + 1 > MAX_MAPPINGS * 4:
@@ -113,6 +119,7 @@ class UDPNATEmulator:
         self._ports: dict[int, MappingEntry] = {}
         self._stopping = threading.Event()
         self._next_port = config.port_first
+        self._increment_index = 0
         if config.allocation == "seeded-sequential":
             self._next_port += config.seed % (config.port_last - config.port_first + 1)
         self._rng = random.Random(config.seed)
@@ -148,7 +155,7 @@ class UDPNATEmulator:
         candidates: list[int] = []
         if config.allocation == "preserve" and config.port_first <= preferred <= config.port_last:
             candidates.append(preferred)
-        if config.allocation in {"sequential", "seeded-sequential"}:
+        if config.allocation in {"sequential", "seeded-sequential", "variable-increment"}:
             candidates.extend(config.port_first + ((self._next_port - config.port_first + i) % width)
                               for i in range(width))
         elif config.allocation == "random":
@@ -170,6 +177,10 @@ class UDPNATEmulator:
                 continue
             if config.allocation in {"sequential", "seeded-sequential"}:
                 self._next_port = config.port_first + ((port - config.port_first + 1) % width)
+            elif config.allocation == "variable-increment":
+                increment = config.allocation_pattern[self._increment_index]
+                self._next_port = config.port_first + ((port - config.port_first + increment) % width)
+                self._increment_index = (self._increment_index + 1) % len(config.allocation_pattern)
             return port, sock
         raise RuntimeError("mapped UDP port pool is exhausted")
 

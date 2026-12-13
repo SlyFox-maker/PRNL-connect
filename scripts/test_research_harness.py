@@ -747,6 +747,13 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertEqual(summary["listener_transports"], ["quic", "tcp"])
         self.assertNotIn("192.168.100.60", str(summary))
 
+    def test_readiness_summary_reports_early_process_exit_code(self):
+        summary = harness.readiness_summary({}, False, "Arch", "daemon_unavailable", "unknown",
+                                           process_exit_code=66)
+        self.assertFalse(summary["process_alive"])
+        self.assertEqual(summary["process_exit_code"], 66)
+        self.assertNotIn("peer_id", summary)
+
     def test_readiness_sample_combines_process_check_and_status_in_one_bounded_ssh(self):
         remote = harness.SSHProfileAgent(
             "example.invalid", "research", 22, Path("identity"), "/var/tmp/prnl-test", Path("/var/tmp/pornaul")

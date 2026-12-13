@@ -18,7 +18,8 @@ from lab.nat_emulator import (MAX_ALLOWED_ENDPOINTS, MAX_MAPPINGS, NATConfig,
 from lab.tun_nat_reference import (StableEIMAPDFReference, TransparentUDPReference,
                                    parse_ipv4_udp)
 from lab.predictive_nat_models import (estimate_poisson_rate, evm_prediction_offset,
-                                      poisson_count, psm_prediction_offset)
+                                      poisson_count, psm_prediction_offset,
+                                      repeated_cycle_next_increment)
 
 
 class PacketVectorTests(unittest.TestCase):
@@ -465,6 +466,67 @@ class PacketVectorTests(unittest.TestCase):
         self.assertEqual(random_a, random_b)
         self.assertEqual(len(set(random_a)), 3)
 
+    def test_variable_increment_prediction_packet_delivery_and_phase_loss(self) -> None:
+        def run_pair(hidden_allocations: int, seed_offset: int) -> tuple[int, int, bool]:
+            socket_start = len(self.sockets)
+            try:
+                with (UDPNATEmulator(NATConfig(
+                          mapping="address-port-dependent", filtering="address-port-dependent",
+                          allocation="variable-increment", allocation_pattern=(1, 3, 2),
+                          port_first=43200, port_last=43327, seed=seed_offset,
+                          external_ip="127.0.0.4", ingress_port=39411 + seed_offset)) as nat_a,
+                      UDPNATEmulator(NATConfig(
+                          mapping="endpoint-independent", filtering="endpoint-independent",
+                          allocation="seeded-sequential", port_first=43400, port_last=43527,
+                          seed=80 + seed_offset, external_ip="127.0.0.5",
+                          ingress_port=39421 + seed_offset)) as nat_b):
+                    client_a = self.bind("127.0.0.2", 42200 + seed_offset)
+                    client_b = self.bind("127.0.0.3", 42300 + seed_offset)
+                    mapped_samples: list[int] = []
+                    for index in range(7):
+                        observer = self.bind("127.0.0.10", 47200 + index)
+                        mapped_samples.append(self.outbound(
+                            nat_a, client_a, observer, f"cycle-sample-{index}".encode())[1])
+                    deltas = [right - left for left, right in zip(mapped_samples, mapped_samples[1:])]
+                    predicted_increment = repeated_cycle_next_increment(deltas)
+                    self.assertEqual(deltas, [1, 3, 2, 1, 3, 2])
+                    self.assertEqual(predicted_increment, 1)
+                    self.assertEqual(deltas[-1], 2, "last-delta baseline must differ from the cycle prediction")
+
+                    observer_b = self.bind("127.0.0.11", 48201 + seed_offset)
+                    mapped_b = self.outbound(nat_b, client_b, observer_b, b"peer-b-observer")
+                    for index in range(hidden_allocations):
+                        hidden_actor = self.bind("127.0.0.12", 48300 + index)
+                        self.outbound(nat_a, client_a, hidden_actor, b"interleaved-allocation")
+
+                    # The first check creates the target-specific APDM mapping and
+                    # opens exactly the stateful return filter used by this pair.
+                    nat_a.send(client_a, mapped_b, b"open-peer-flow")
+                    self.assertEqual(self.receive(client_b)[0], b"open-peer-flow")
+                    key = (str(client_a.getsockname()[0]), int(client_a.getsockname()[1]),
+                           mapped_b[0], mapped_b[1])
+                    with nat_a._lock:
+                        target = nat_a._entries.get(key)
+                        self.assertIsNotNone(target, "peer-specific mapping was not created")
+                        actual_port = target.external[1]
+                    candidate = ("127.0.0.4", mapped_samples[-1] + int(predicted_increment))
+                    actual_increment = actual_port - mapped_samples[-1]
+                    nat_b.send(client_b, candidate, b"predicted-cycle-candidate")
+                    try:
+                        delivered = self.receive(client_a)[0] == b"predicted-cycle-candidate"
+                    except socket.timeout:
+                        delivered = False
+                    self.assertEqual(delivered, actual_increment == predicted_increment,
+                                     "candidate delivery disagreed with observed peer mapping")
+                    return int(predicted_increment), actual_increment, delivered
+            finally:
+                self.release_since(socket_start)
+
+        stable = run_pair(hidden_allocations=0, seed_offset=1)
+        shifted = run_pair(hidden_allocations=1, seed_offset=2)
+        self.assertEqual(stable, (1, 1, True))
+        self.assertEqual(shifted, (1, 4, False))
+
     def test_single_next_port_prediction_for_seeded_sequential_apdm_pair(self) -> None:
         """A one-port N+1 prediction is packet-tested, not treated as Core proof."""
 
@@ -671,6 +733,33 @@ class PacketVectorTests(unittest.TestCase):
     def test_hairpin_enabled_and_disabled_are_packet_verified(self) -> None:
         self.assertTrue(self.hairpin_vector(True))
         self.assertFalse(self.hairpin_vector(False))
+
+    def self_hairpin_vector(self, enabled: bool) -> tuple[bool, dict[str, int]]:
+        socket_start = len(self.sockets)
+        config = NATConfig(mapping="endpoint-independent", filtering="address-port-dependent",
+                           allocation="sequential", port_first=43600, port_last=43727,
+                           hairpin=enabled, external_ip="127.0.0.6", ingress_port=39531)
+        try:
+            with UDPNATEmulator(config) as nat:
+                endpoint = self.bind("127.0.0.2", 42601)
+                observer = self.bind("127.0.0.10", 47601)
+                mapped = self.outbound(nat, endpoint, observer, b"observe-own-mapping")[1]
+                nat.send(endpoint, (config.external_ip, mapped), b"self-hairpin-probe")
+                try:
+                    delivered = self.receive(endpoint)[0] == b"self-hairpin-probe"
+                except socket.timeout:
+                    delivered = False
+                return delivered, nat.snapshot()
+        finally:
+            self.release_since(socket_start)
+
+    def test_self_hairpin_observation_reports_only_packet_path(self) -> None:
+        enabled, enabled_counters = self.self_hairpin_vector(True)
+        disabled, disabled_counters = self.self_hairpin_vector(False)
+        self.assertTrue(enabled)
+        self.assertFalse(disabled)
+        self.assertEqual(enabled_counters["hairpin_forwarded"], 1)
+        self.assertEqual(disabled_counters["hairpin_dropped"], 1)
 
     def test_mapping_updates_are_safe_under_concurrent_endpoint_changes(self) -> None:
         config = NATConfig(mapping="endpoint-independent", allocation="sequential",

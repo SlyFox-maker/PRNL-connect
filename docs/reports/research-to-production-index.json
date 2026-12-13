@@ -5,7 +5,7 @@
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
     "through": "e66c4e94359a4193fa1ff8df10df6ec7594523f6"
   },
-  "purpose": "Navigation metadata for the canonical mechanism inventory, LAB.4 connectivity evidence index, and existing follow-up stages. Detailed stage reports remain authoritative.",
+  "purpose": "Compact navigation metadata for the canonical mechanism inventory, integrated LAB.4 evidence baseline and completed LAB.5 local evidence extension. Detailed stage reports remain authoritative.",
   "statuses": [
     "Production",
     "Lab-only",
@@ -93,14 +93,15 @@
         "internal/natprediction",
         "internal/stunservice"
       ],
-      "evidence": "Final e3 WAN profile snapshots reported UDP mapping behavior and allocator sequence as unknown and prediction_eligible=false; no predictive candidate activated. Standard-binary lab evidence remains the narrow positive selection evidence.",
+      "evidence": "Profile freshness/generation tests and final e3 WAN snapshots (mapping and allocator sequence unknown, prediction_eligible=false); LAB.5 self-hairpin result applies only to the UDP emulator.",
       "blockers": [
-        "Filtering, allocator rate/history, hidden allocations and unseen peer mappings remain UNKNOWN."
+        "Production does not classify hairpin, filtering, complete allocator sequence/rate, hidden allocations, or unseen destination mappings."
       ],
       "next_gate": "NAT.8.1 owns bounded non-blocking self-discovery; attach confidence, provenance, freshness and socket/network generation, keep UNKNOWN where insufficient, and never treat hairpin as public reachability.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
-        "lab31-packet-calibration"
+        "lab31-packet-calibration",
+        "lab5-self-hairpin-emulator"
       ]
     },
     {
@@ -244,39 +245,42 @@
       "id": "predictive-psm",
       "name": "Poisson Sampling Method prediction",
       "stage": "NAT.6.4.1 / Integration Gate",
-      "status": "Research-only",
+      "status": "Lab-only",
       "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
       "components": [
         "lab/predictive_nat_models.py",
         "internal/node/interactive_v6_lab.go"
       ],
-      "evidence": "Corrected equation and bounded tests pass; corrected packet outcome 1/20; corrected Core attempt was setup NOT RUN before IPC.",
+      "evidence": "Corrected packet result remains 1/20; LAB.5 test-only Core passed both Invite orientations on one selected profile with matched N+1/EVM controls. No added success was observed over those controls.",
       "blockers": [
-        "No added packet utility in the tested model; no attributable production allocator event source or authenticated Core benefit."
+        "No complete attributable production allocator event stream and no incremental authenticated-Core utility in the selected profile. PSM is not in standard selection."
       ],
-      "next_gate": "LAB.5 must use the corrected equation and attributable observations; require packet and matched standard-Core evidence of marginal authenticated benefit before NAT.7.1 activation.",
+      "next_gate": "NAT.7.1 may reconsider only after matched same-cohort evidence shows PSM adds authenticated Direct after an earlier applicable strategy fails under the shared budget.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
-        "predictor-packet-corrected"
+        "predictor-packet-corrected",
+        "lab5-predictor-core-comparison"
       ]
     },
     {
       "id": "variable-increment-prediction",
       "name": "Variable-increment allocator prediction",
       "stage": "NAT.6.4.1 / LAB.5",
-      "status": "Research-only",
+      "status": "Lab-only",
       "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
       "components": [
         "lab/predictive_nat_models.py",
         "docs/reports/nat-6-4-1-method-coverage.json"
       ],
-      "evidence": "Offline cycle simulation; hidden allocations of one or three events broke phase prediction.",
+      "evidence": "Offline cycle analysis plus LAB.5 real-UDP packet control: exact (1,3,2) phase delivered; one hidden allocation shifted the mapping and the stale predicted packet did not arrive.",
       "blockers": [
-        "Standard Core cannot attribute every allocator event or know the hidden cycle phase."
+        "No Core or physical-NAT evidence; production observations cannot attribute all allocations or know hidden cycle phase."
       ],
-      "next_gate": "Only revisit with attributable allocation-event evidence and a discriminating packet/Core hypothesis; integrate only with bounded incremental benefit.",
+      "next_gate": "Do not activate without reliable source-attributed allocation events, phase/freshness/generation binding, and incremental authenticated-Core benefit.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
-      "evidence_record_ids": []
+      "evidence_record_ids": [
+        "lab5-variable-increment-packet-control"
+      ]
     },
     {
       "id": "adaptive-statistical-prediction",
@@ -288,11 +292,11 @@
         "lab/predictive_nat_models.py",
         "docs/reports/nat-6-4-1-method-coverage.json"
       ],
-      "evidence": "Offline stationary/rate-shift models; recent-window estimates were not reliably better.",
+      "evidence": "Bounded offline rate/dispersion and rate-shift simulations only; LAB.5 found no attributable production allocation stream or authenticated Core basis.",
       "blockers": [
-        "No target-NAT allocation stream; external concurrent allocations are unobservable."
+        "Unknown unrelated allocations make the inferred rate ungrounded; recent-window estimates did not show robust benefit."
       ],
-      "next_gate": "Only revisit with reliable attributable samples and matched incremental authenticated-Core benefit; no unconditional statistical probing.",
+      "next_gate": "Remain inactive unless a valid attributable event source and matched authenticated-Core marginal benefit are established.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": []
     },
@@ -306,14 +310,15 @@
         "internal/natprediction/portfolio.go",
         "lab/predictive_nat_models.py"
       ],
-      "evidence": "Standard bounded portfolio chooses one applicable N+1/EVM model; offline multi-guess union only has synthetic tuple-match results.",
+      "evidence": "Production still selects at most one applicable N+1/EVM hint. Offline bounded union is synthetic tuple-match evidence; LAB.5 independent PSM/N+1/EVM Core runs did not measure conditional or cumulative portfolio utility.",
       "blockers": [
-        "Extra candidates spend attempts and change APDM allocation state; no authenticated Core benefit for union."
+        "No same-cohort sequential authenticated Core benefit; candidate attempts may mutate mappings and consume shared budgets."
       ],
-      "next_gate": "LAB.5/LAB.6 evaluate cumulative and marginal success after prior applicable models fail; NAT.7.1 may add validated alternatives only under the shared candidate/attempt/deadline/resource budget. Current production remains a one-hypothesis selector, not a cascade.",
+      "next_gate": "LAB.6/LAB.7 and NAT.7 measure conditional/marginal value under fixed matched cohorts and shared budgets before any multi-candidate activation.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
-        "integration-predictive-core"
+        "integration-predictive-core",
+        "lab5-predictor-core-comparison"
       ]
     },
     {
@@ -572,34 +577,36 @@
         "lab/test_webrtc.py",
         "internal/node/webrtc_lab_test.go"
       ],
-      "evidence": "NAT.6.5 DataChannel POC passed selected EIM/QUIC-restricted UDP fixture, while matched Core v5 timed out in that restricted fixture and APDM did not nominate. Integration Gate inspected pinned Host and transport/upgrader APIs and compared built-in WebRTC Direct against a custom Pion adapter.",
+      "evidence": "NAT.6.5 Pion/NAT POC plus LAB.5 loopback-only DataChannel over production-format signed Invite v6/Accept-bound signaling; DataChannel remained usable after temporary-peer loss and replay was rejected. No target libp2p Host connection, Noise authentication, or NAT traversal was established by LAB.5.",
       "blockers": [
-        "Built-in WebRTC Direct requires an advertised reachable UDP listener and does not provide private-to-private signaling. A custom Pion adapter is technically possible, but there is no authenticated Core-level incremental reachability evidence; the required signed signaling, session/identity/generation binding, consent, replay, cancellation and cleanup lifecycle would be a security-sensitive production protocol change without demonstrated benefit. This is a verified evidence/security blocker, not merely a missing adapter."
+        "No production transport/Host lifecycle or additive authenticated private-to-private Core reachability. Built-in webrtc-direct requires an exclusive reachable UDP listener."
       ],
-      "next_gate": "WebRTC blocker resolution is mandatory within existing NAT.7.1/LAB.6/LAB.7 work through Freeze R3 if technically feasible: prove additive authenticated Core benefit and bounded optional lifecycle, otherwise document a specific verified blocker.",
+      "next_gate": "Continue the mandatory optional-path WebRTC blocker resolution in NAT.7.1/LAB.6/LAB.7 through Freeze R3; require authenticated Core benefit.",
       "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory",
       "evidence_record_ids": [
-        "webrtc-poc"
+        "webrtc-poc",
+        "lab5-webrtc-temporary-peer-signal"
       ]
     },
     {
       "id": "webrtc-peer-signaling",
       "name": "WebRTC signaling via temporary PRNL peer",
       "stage": "NAT.6.5",
-      "status": "Deferred",
+      "status": "Lab-only",
       "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
       "components": [
         "internal/coordination/service_v2.go",
         "test-only Pion signaling"
       ],
-      "evidence": "Coordination v2 was inspected and confirmed to be typed grant/wake-up signaling, not a generic SDP/trickle channel. No authenticated third-peer signaling or mediator-disconnect experiment was performed; existing POC exchanges signed Invite/Accept out of band.",
+      "evidence": "LAB.5 test-only three-host proof: authenticated libp2p streams forwarded bounded signed SDP bound to exact production-format v6 Invite/Accept digests and session through a temporary peer; wrong inviter identity was rejected before Accept creation, signed inner consent=true was verified, replay was rejected, and the loopback DataChannel survived peer loss. No NAT, production Coordination, Core proof, or Recovery was tested.",
       "blockers": [
-        "Optional third-peer signaling needs bounded messages, exact session/Peer ID binding, consent, expiry, replay protection, candidate freshness/generation binding, rate/size limits, cancellation and mediator-loss semantics. No reusable authenticated DataChannel currently exists, and private-to-private authenticated benefit is unproven."
+        "No production SDP/trickle lifecycle; Coordination v2 is typed grant/wake-up. Optional peer availability and authenticated Core connectivity benefit are unproven."
       ],
-      "next_gate": "Do not repurpose Coordination grants. Resolve optional signed signaling/lifecycle blockers within existing NAT.7.1 and LAB.6/LAB.7 before Freeze R3 where technically feasible; a missing adapter alone is not closure.",
+      "next_gate": "Use the LAB.5 proof as a bounded-signaling reference, not production protocol. NAT.7.1/LAB.6/LAB.7 still require secure Host/Core integration and additive authenticated reachability.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
-        "webrtc-poc"
+        "webrtc-poc",
+        "lab5-webrtc-temporary-peer-signal"
       ]
     },
     {
@@ -612,14 +619,15 @@
         "internal/node/nat_profile.go",
         "planned diagnostic lifecycle"
       ],
-      "evidence": "Only bounded component profile and known-lab evidence exist.",
+      "evidence": "Bounded production profile plus known-lab evidence; LAB.5 added only an emulator self-hairpin packet vector, not a production discovery lifecycle.",
       "blockers": [
-        "No complete nat test/status/export/cancel interface; safe classification requires confidence, freshness and UNKNOWN."
+        "No production `nat test/status/export/cancel`; unsupported properties must remain UNKNOWN."
       ],
       "next_gate": "Implement under NAT.8.1; do not expose uncertain inference as fact.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
-        "lab31-packet-calibration"
+        "lab31-packet-calibration",
+        "lab5-self-hairpin-emulator"
       ]
     }
   ],
@@ -642,5 +650,20 @@
       "cleanup"
     ],
     "comparison_rule": "Only matched topology/protocol/candidate/provenance/lifecycle/seed/condition cohorts may be compared; independent records do not form cascade rates."
-  }
+  },
+  "stage_extensions": [
+    {
+      "stage": "LAB.5 — Research Reproduction & Strategy Exploration",
+      "branch": "feature/lab-5-research-strategy-exploration",
+      "base_checkpoint": "e66c4e94359a4193fa1ff8df10df6ec7594523f6",
+      "report": "docs/reports/lab-5-research-strategy-exploration.md",
+      "production_sources_changed": false,
+      "evidence_record_ids": [
+        "lab5-predictor-core-comparison",
+        "lab5-variable-increment-packet-control",
+        "lab5-self-hairpin-emulator",
+        "lab5-webrtc-temporary-peer-signal"
+      ]
+    }
+  ]
 }

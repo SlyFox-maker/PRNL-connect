@@ -1428,8 +1428,10 @@ class ResearchHarness:
         while time.monotonic() < deadline:
             process = self.processes.get(profile)
             if process is not None and process.poll() is not None:
+                exit_code = process.poll()
                 diagnostic = readiness_summary(last_snapshot, False, local_platform_label(),
-                                               last_error_code, last_error_category)
+                                               last_error_code, last_error_category,
+                                               process_exit_code=exit_code)
                 raise HarnessError("Core process exited before profile IPC became ready", "core_start_failed", diagnostic)
             try:
                 response = self.cli(profile, ["status"], timeout=2)
@@ -1683,7 +1685,8 @@ def dcutr_evidence_summary(h: ResearchHarness, profile: str, target_peer: str) -
 
 
 def readiness_summary(snapshot: dict[str, Any], process_alive: bool, endpoint: str,
-                      last_error_code: str = "unknown", last_error_category: str = "unknown") -> dict[str, Any]:
+                      last_error_code: str = "unknown", last_error_category: str = "unknown",
+                      process_exit_code: int | None = None) -> dict[str, Any]:
     """Report Core readiness facts without publishing peer or address data."""
     network = field(snapshot, "network", {}) or {}
     listeners = field(snapshot, "listeningaddresses", []) or []
@@ -1703,6 +1706,7 @@ def readiness_summary(snapshot: dict[str, Any], process_alive: bool, endpoint: s
     return {
         "endpoint": endpoint,
         "process_alive": process_alive,
+        "process_exit_code": process_exit_code,
         "network_monitoring": str(field(network, "monitoring", "unknown")),
         "network_generation": generation,
         "control_ready": bool(field(snapshot, "controlready", False)),

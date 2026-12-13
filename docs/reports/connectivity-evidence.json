@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
-  "title": "Connectivity Evidence Index — LAB.4 curated projection",
-  "purpose": "Privacy-safe source-linked metrics projection; authoritative evidence and limitations remain in the cited reports. This is an index, not a replacement database.",
+  "title": "Connectivity Evidence Index — LAB.4 baseline with LAB.5 extension",
+  "purpose": "Privacy-safe source-linked metrics projection. LAB.4 records preserve the integrated main baseline; LAB.5 records add bounded feature-branch test evidence. Detailed stage reports remain authoritative.",
   "as_of_checkpoint": "e66c4e94359a4193fa1ff8df10df6ec7594523f6",
-  "record_count": 27,
+  "record_count": 31,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -1562,6 +1562,212 @@
         "Coordinator link and grant receipt are signaling/authorization evidence, not peer-assisted candidate exchange or target reachability. NAT mapping/filtering is approximate. No NAT.3 grant defect was confirmed."
       ],
       "seed": "UNKNOWN"
+    },
+    {
+      "id": "lab5-predictor-core-comparison",
+      "stage": "LAB.5",
+      "mechanism": "Corrected PSM compared with matched N+1 and EVM Core predictions",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "test-only Invite v6 lab build; no production policy change",
+      "topology": "isolated one-sided APDM/APDF↔EIM/EIF UDP reference with independent local observer",
+      "nat_profile": "fresh synthetic state per run; one fixed seed and matched model placement",
+      "invite_orientation": "A→B and B→A; each predictor run once per direction",
+      "transport": "Direct QUIC over the existing shared UDP socket",
+      "candidate_provenance": "test-only signed predicted-unverified candidate; mapping tuple independently correlated in capture",
+      "lifecycle": "cold Invite v6 lab session; no coordinator, Relay, TURN, manual mapping, or public endpoint",
+      "path": "authenticated Direct",
+      "comparison_group": "lab5-predictor-method-one-seed-641411",
+      "outcomes": {
+        "packet_delivery": "PASS; predicted tuple correlated with the peer-specific mapping in every run",
+        "candidate_prediction_match": "PASS for all six method/orientation runs",
+        "ice_nomination": "PASS for all six runs",
+        "transport_establishment": "Direct QUIC; nominated endpoint matched QUIC path in all six runs",
+        "authenticated_core_direct": "PASS 6/6; expected Peer ID",
+        "authenticated_relay": "NOT_APPLICABLE",
+        "session_proof": "PASS 6/6",
+        "control": "PASS both peers",
+        "ping": "PASS both directions",
+        "chat": "PASS both directions",
+        "cleanup": "PASS 6/6"
+      },
+      "failure_category": "NONE_IN_THIS_SELECTED_PROFILE",
+      "limitations": [
+        "One synthetic mapping placement and seed; not a general success rate or physical NAT result.",
+        "Separate fresh runs do not establish conditional/marginal portfolio utility. PSM added no observed success over matched N+1/EVM."
+      ],
+      "seed": "641411",
+      "model_parameters": "A APDM/APDF; B EIM/EIF; paired ICE barrier; one candidate per selected model; no extra attempt budget",
+      "source": {
+        "path": "docs/reports/lab-5-research-strategy-exploration.md#corrected-psm-core-validation"
+      },
+      "mechanism_ids": [
+        "predictive-nplus1",
+        "predictive-evm",
+        "predictive-psm"
+      ],
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      }
+    },
+    {
+      "id": "lab5-variable-increment-packet-control",
+      "stage": "LAB.5",
+      "mechanism": "Variable-increment prediction with exact phase and one hidden allocation",
+      "evidence_layer": "packet_level_lab",
+      "implementation_status": "test-only real-UDP NAT emulator; not production code",
+      "topology": "two task-owned UDP endpoints behind isolated emulated NATs",
+      "nat_profile": "A APDM/APDF with configured synthetic cycle (1,3,2); B EIM/EIF; one independent observer",
+      "invite_orientation": "NOT_APPLICABLE",
+      "transport": "UDP datagram",
+      "candidate_provenance": "six observed mapping deltas across two exact cycles; one predicted next offset",
+      "lifecycle": "fresh emulator state per exact-phase and hidden-allocation control",
+      "path": "emulated direct UDP packet",
+      "comparison_group": "lab5-variable-increment-phase-control",
+      "outcomes": {
+        "packet_delivery": "PASS exact-phase control; packet not delivered to stale guess after one hidden allocation (expected phase-loss control)",
+        "candidate_prediction_match": "PASS exact-phase control; FAIL after hidden allocation (predicted offset 1, actual relative offset 4)",
+        "ice_nomination": "NOT_RUN",
+        "transport_establishment": "NOT_RUN",
+        "authenticated_core_direct": "NOT_RUN",
+        "authenticated_relay": "NOT_APPLICABLE",
+        "session_proof": "NOT_RUN",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS"
+      },
+      "failure_category": "EXPECTED_STALE_PREDICTION_AFTER_UNOBSERVED_ALLOCATION",
+      "limitations": [
+        "Configured synthetic allocator only; no physical NAT or Core inference.",
+        "Production STUN/Identify samples do not expose complete allocation history or hidden phase."
+      ],
+      "seed": "independent fresh emulator states; see stage report",
+      "model_parameters": "Seven observer mappings; six increments; one candidate; optional single hidden allocation",
+      "source": {
+        "path": "docs/reports/lab-5-research-strategy-exploration.md#variable-increment-prediction"
+      },
+      "mechanism_ids": [
+        "variable-increment-prediction"
+      ],
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      }
+    },
+    {
+      "id": "lab5-self-hairpin-emulator",
+      "stage": "LAB.5",
+      "mechanism": "Self-hairpin observation of an endpoint mapping",
+      "evidence_layer": "packet_level_lab",
+      "implementation_status": "test-only real-UDP NAT emulator; no production self-discovery API",
+      "topology": "one task-owned UDP endpoint and one local observer behind a single isolated emulator",
+      "nat_profile": "EIM/APDF; hairpin enabled and disabled controls",
+      "invite_orientation": "NOT_APPLICABLE",
+      "transport": "UDP datagram",
+      "candidate_provenance": "mapping observed by task-owned observer; one self-directed packet to observed external tuple",
+      "lifecycle": "fresh emulator per hairpin setting",
+      "path": "emulated self-hairpin loopback",
+      "comparison_group": "lab5-self-hairpin-on-off",
+      "outcomes": {
+        "packet_delivery": "PASS with hairpin enabled; no delivery with hairpin disabled",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "NOT_RUN",
+        "transport_establishment": "NOT_RUN",
+        "authenticated_core_direct": "NOT_ESTABLISHED",
+        "authenticated_relay": "NOT_APPLICABLE",
+        "session_proof": "NOT_RUN",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS"
+      },
+      "failure_category": "NONE; disabled case is a negative control",
+      "limitations": [
+        "Confirms only emulator behavior for the tested socket/path/generation.",
+        "Positive hairpin does not prove external reachability; no response must remain UNKNOWN in production."
+      ],
+      "seed": "fresh task-owned emulator state",
+      "model_parameters": "One socket; EIM/APDF; single packet to its own observed mapped tuple",
+      "source": {
+        "path": "docs/reports/lab-5-research-strategy-exploration.md#nat-self-discovery-and-hairpin-boundary"
+      },
+      "mechanism_ids": [
+        "nat-behavior-profile",
+        "nat-inspector"
+      ],
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      }
+    },
+    {
+      "id": "lab5-webrtc-temporary-peer-signal",
+      "stage": "LAB.5",
+      "mechanism": "Signed WebRTC signaling through a temporary authenticated libp2p peer",
+      "evidence_layer": "test_only_webrtc_poc",
+      "implementation_status": "Linux lab-only test; no standard production WebRTC transport",
+      "topology": "three task-owned libp2p hosts on loopback; two participants have no direct Host connection; Pion candidates restricted to loopback UDP",
+      "nat_profile": "No NAT; loopback-only signaling/DataChannel lifecycle control",
+      "invite_orientation": "A initiates production-format signed v6 Invite; B returns signed v6 Accept after full signer Peer ID confirmation",
+      "transport": "libp2p TCP streams for bounded signaling; independent Pion UDP WebRTC DataChannel for payload",
+      "candidate_provenance": "exact signed v6 Invite/Accept digests and session ID; identity-signed offer/answer; loopback host candidates only; no predicted candidates in this test",
+      "lifecycle": "one in-memory single-use test permit per offer/answer; monotonic 12-second window, bounded stream deadlines and test context; mediator closed after DataChannel opens",
+      "path": "Direct loopback Pion DataChannel; temporary third peer carries signaling only",
+      "comparison_group": "lab5-webrtc-temporary-signal-lifecycle",
+      "outcomes": {
+        "packet_delivery": "PASS DataChannel markers before and after coordinator loss in both directions",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "Pion ICE connected on loopback; not a NAT nomination result",
+        "transport_establishment": "Pion DataChannel PASS; libp2p TCP authenticated signaling streams PASS",
+        "authenticated_core_direct": "NOT_ESTABLISHED; DataChannel is not a libp2p PRNL Core connection",
+        "authenticated_relay": "NOT_APPLICABLE",
+        "session_proof": "Signed v6 Invite/Accept and inner v4 consent=true verified; no target-to-target PRNL session proof over DataChannel",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS",
+        "signal_replay": "REJECTED"
+      },
+      "failure_category": "NONE_IN_LOOPBACK_LIFECYCLE_CONTROL",
+      "limitations": [
+        "No NAT, STUN/TURN, Relay transport, WAN, Core Host upgrade, Noise authentication of DataChannel, Recovery, production Coordination grant, TUI/IPC consent UX, or candidate-freshness/predictor exercise.",
+        "No evidence of additive authenticated private-to-private connectivity."
+      ],
+      "seed": "task-owned ephemeral identities",
+      "model_parameters": "64 KiB frame max; 48 KiB SDP max; one offer and answer; replay rejected",
+      "source": {
+        "path": "docs/reports/lab-5-research-strategy-exploration.md#webrtc-temporary-peer-signaling-poc"
+      },
+      "mechanism_ids": [
+        "pion-webrtc-datachannel",
+        "webrtc-peer-signaling",
+        "invite-v6-signed-candidate-lifecycle"
+      ],
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      }
     }
   ],
   "mechanism_coverage": [
@@ -1788,5 +1994,14 @@
       ],
       "limitation": "Mapping/filtering/lifetime/hairpin vectors do not establish transparent Core or physical NAT behavior."
     }
-  ]
+  ],
+  "feature_evidence": {
+    "stage": "LAB.5",
+    "branch": "feature/lab-5-research-strategy-exploration",
+    "base_checkpoint": "e66c4e94359a4193fa1ff8df10df6ec7594523f6",
+    "tested_core_binary_sha256": "c1d3cf0e2146cecd544885d17c80f5f1dbfaeea6024dcb7b3e7e14cb765658bf",
+    "binary_build": "pornaul_lab test-only Linux binary; not standard production build",
+    "production_sources_changed": false,
+    "report": "docs/reports/lab-5-research-strategy-exploration.md"
+  }
 }

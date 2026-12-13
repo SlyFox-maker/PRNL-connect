@@ -1858,6 +1858,27 @@ class ExperimentModelTests(unittest.TestCase):
                                            ("v5-b-to-a-b", "10.64.2.2")):
             self.assertEqual(value[profile]["listen_ip"], expected_endpoint)
 
+    def test_predictive_v6_namespace_map_matches_lab_core_profile_names(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.holders = {name: SimpleNamespace(pid=index + 20)
+                       for index, name in enumerate(("peer-a", "peer-b"))}
+        lab.endpoint_ips = {"peer-a": "10.64.1.2", "peer-b": "10.64.2.2"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22"}
+        lab.nat_routers = {"peer-a": [object()], "peer-b": [object()]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "core-namespaces.json"
+            lab_cli._write_profile_seed_map(
+                lab, Path(directory), invite_protocol="v6", predictive_lab=True,
+                observer_ip="8.8.8.10",
+            )
+            value = json.loads(path.read_text(encoding="ascii"))
+        self.assertEqual(set(value), {
+            "v6-lab-a-to-b-a", "v6-lab-a-to-b-b",
+            "v6-lab-b-to-a-a", "v6-lab-b-to-a-b",
+        })
+        self.assertEqual(value["v6-lab-a-to-b-a"]["listen_ip"], "10.64.1.2")
+        self.assertEqual(value["v6-lab-a-to-b-b"]["listen_ip"], "10.64.2.2")
+
     def test_three_core_v4_namespace_map_covers_both_directions_and_public_coordinator(self):
         lab = NamespaceLab.__new__(NamespaceLab)
         lab.holders = {name: SimpleNamespace(pid=index + 30)

@@ -421,12 +421,17 @@ def _fixed_mapping_egress_summary(before: dict[str, Any], after: dict[str, Any])
 
 def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: bool = True,
                             coordinator_relay: bool = False, invite_protocol: str = "v3",
+                            predictive_lab: bool = False,
                             stable_mapping_control: bool = False,
                             observer_ip: str | None = None,
                             observer_ports: list[int] | None = None) -> Path:
     path = run_root / "core-namespaces.json"
+    if predictive_lab and invite_protocol != "v6":
+        raise LabError("predictive namespace mapping is limited to the test-only v6 lifecycle",
+                       "namespace_map_invalid")
+    profile_prefix = f"{invite_protocol}-lab" if predictive_lab else invite_protocol
     if coordinator_relay:
-        prefix = invite_protocol if invite_protocol in {"v4", "v5", "v6"} else "v3"
+        prefix = profile_prefix if invite_protocol in {"v4", "v5", "v6"} else "v3"
         if invite_protocol in {"v4", "v5", "v6"}:
             profiles = []
             for direction in ("a-to-b", "b-to-a"):
@@ -443,8 +448,8 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
         profiles = []
         if invite_protocol in {"v4", "v5", "v6"}:
             for direction in ("a-to-b", "b-to-a"):
-                profiles.extend(((f"{invite_protocol}-{direction}-a", "peer-a"),
-                                 (f"{invite_protocol}-{direction}-b", "peer-b")))
+                profiles.extend(((f"{profile_prefix}-{direction}-a", "peer-a"),
+                                 (f"{profile_prefix}-{direction}-b", "peer-b")))
         else:
             for scenario in ("pinned", "unpinned"):
                 profiles.extend(((f"v3-{scenario}-a", "peer-a"), (f"v3-{scenario}-b", "peer-b")))
@@ -1483,6 +1488,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                                  and args.stun_observer_placement != "none"),
                                                     coordinator_relay=args.coordinator_relay,
                                                     invite_protocol=args.invite_protocol,
+                                                    predictive_lab=(args.invite_protocol == "v6"
+                                                                    and args.predictive_method != "none"),
                                                     stable_mapping_control=(args.mapping_profile
                                                                             == "stable-port-preserving"
                                                                             and not args.fixed_listener_ports),
@@ -1865,11 +1872,14 @@ def _isolated_calibrate() -> int:
             "calibration": "real UDP datagrams via lab-only emulator",
             "mapping_models": ["endpoint-independent", "address-dependent", "address-port-dependent"],
             "filtering_models": ["endpoint-independent", "address-dependent", "address-port-dependent"],
-            "port_allocation": ["preserve", "sequential", "seeded-sequential", "seeded-random"],
+            "port_allocation": ["preserve", "sequential", "seeded-sequential", "seeded-random",
+                                "variable-increment"],
             "mapping_lifetime": ("FAIL" if "test_mapping_lifetime_expires_and_new_packet_gets_a_new_mapping" in failed
                                  else "PASS"),
             "hairpinning": ("FAIL" if "test_hairpin_enabled_and_disabled_are_packet_verified" in failed
                             else "PASS"),
+            "self_hairpin_observation": ("FAIL" if "test_self_hairpin_observation_reports_only_packet_path" in failed
+                                         else "PASS"),
             "packet_vectors": result.testsRun,
             "failed_vectors": failed,
             "failure_diagnostics": safe_failures,
