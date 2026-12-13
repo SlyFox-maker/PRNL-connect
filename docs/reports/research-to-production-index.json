@@ -3,7 +3,7 @@
   "inventory": "docs/reports/research-to-production-inventory.md",
   "inventory_range": {
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
-    "through": "e3cbc1d5d723318a967b40157a30b9564da086a4"
+    "through": "d06990dd87dedeb5e81527bc4a9fd475b0b3bcb6"
   },
   "purpose": "Navigation metadata for the Research-to-Production Integration Gate and its existing follow-up stages; canonical inventory and linked evidence remain authoritative.",
   "statuses": [
@@ -289,11 +289,11 @@
         "libp2p TCP",
         "libp2p DCUtR"
       ],
-      "evidence": "TCP Relay lab controls, QUIC preservation and targeted DCUtR lifecycle tests.",
+      "evidence": "TCP Relay lab controls, QUIC preservation and targeted DCUtR lifecycle tests. NAT.6.6 standard-binary isolated pair: A→B Relay-to-Direct TCP/DCUtR PASS; B→A DCUtR failure retained authenticated Relay. Approximate Linux conntrack model; bounded pair only.",
       "blockers": [
-        "True TCP simultaneous-open DCUtR Direct remains unconfirmed; TCP-only cold setup had zero candidates/attempts."
+        "True TCP simultaneous-open DCUtR Direct was confirmed in one isolated standard-binary orientation; broader repeatability/NAT generality remains unconfirmed; TCP-only cold setup had zero candidates/attempts."
       ],
-      "next_gate": "Preserve as additive libp2p path; NAT.7.1 owns unified candidate/traversal evaluation.",
+      "next_gate": "One standard-binary isolated orientation confirmed TCP/DCUtR; inverse direction safely retained Relay. Preserve NAT.7 candidate discovery/Unified Genesis work and validate broader NAT behavior only under authorized gates.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
