@@ -3,7 +3,7 @@
   "inventory": "docs/reports/research-to-production-inventory.md",
   "inventory_range": {
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
-    "through": "b2d2369eb990de3b415e71cb5b5bb20b9195ab4e"
+    "through": "e3cbc1d5d723318a967b40157a30b9564da086a4"
   },
   "purpose": "Navigation metadata for the Research-to-Production Integration Gate; canonical inventory and linked evidence remain authoritative.",
   "statuses": [
@@ -61,7 +61,7 @@
         "internal/node/external_stun.go",
         "internal/config"
       ],
-      "evidence": "Prior NAT.2 validation plus authorized cf99 Ubuntu→Arch WAN: Arch made seven bounded on-demand External STUN requests, observed-unverified; Ubuntu made none. Values are intentionally not included.",
+      "evidence": "Final e3 WAN: Arch made seven bounded on-demand External STUN requests in each orientation; Ubuntu made none. Counts are requests, not confirmed usable observation counts. Values are intentionally omitted.",
       "blockers": [
         "Observer endpoints do not establish peer-specific reachability."
       ],
@@ -79,7 +79,7 @@
         "internal/natprediction",
         "internal/stunservice"
       ],
-      "evidence": "Bounded local profile plus exact same-socket current-generation observations used by standard v6 selection.",
+      "evidence": "Final e3 WAN profile snapshots reported UDP mapping behavior and allocator sequence as unknown and prediction_eligible=false; no predictive candidate activated. Standard-binary lab evidence remains the narrow positive selection evidence.",
       "blockers": [
         "Filtering, allocator rate/history, hidden allocations and unseen peer mappings remain UNKNOWN."
       ],
@@ -152,11 +152,11 @@
         "cmd/pornaul",
         "internal/tui"
       ],
-      "evidence": "Standard build uses normal Invite v6 lifecycle; four authenticated Direct lab runs. Bare invite/invite create select v6. Published cf99: Arch→Ubuntu failed before dial because ICE expiry erased parent transcript binding; Ubuntu→Arch passed authenticated Direct QUIC, proof, Control, bidirectional Ping/Chat and recovery via ordinary v4 Genesis fallback after ICE expired. This is NAT↔Public, not predictive NAT↔NAT evidence. Local fix has targeted and Race regression passes.",
+      "evidence": "Exact e3 standard binaries: ordinary invite created v6 in both WAN orientations; delayed valid Accept imported 201.7 seconds after transfer after ICE credential expiry but within parent Invite lifetime; both orientations authenticated Direct QUIC, completed proof, Control, bidirectional Ping/Chat. One controlled Recovery passed. Earlier cf99 pre-dial false transcript/replay rejection no longer reproduced. NAT↔Public only; no ICE nomination or predictor activation.",
       "blockers": [
-        "Post-fix WAN requires permission to publish the exact corrective SHA for Git-native deployment; full suite/vet/platform builds remain pending on corrective source; physical Windows runtime and live candidate revisions are not run."
+        "Physical Windows runtime, predictive private-to-private NAT↔NAT applicability, and signed live candidate revisions/compaction remain unvalidated."
       ],
-      "next_gate": "Run full local gates and checkpoint; after explicit publication approval, repeat the failed v6 lifecycle on exact corrected SHA. Keep transcript binding through parent-session cleanup while ICE evidence expires normally.",
+      "next_gate": "Preserve parent transcript binding through parent-session cleanup while ICE evidence expires normally; retain bounded evidence, consent, authentication and proof.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
@@ -169,7 +169,7 @@
         "internal/natprediction/portfolio.go",
         "internal/node/interactive_v6_node.go"
       ],
-      "evidence": "Standard binary selected N+1 and passed authenticated Direct in both Invite orientations on one-sided APDM/EIM lab model.",
+      "evidence": "Standard binary selected N+1 and passed authenticated Direct in both Invite orientations on one-sided APDM/EIM lab model. Final e3 WAN snapshots had mapping/allocator sequence unknown and prediction_eligible=false; no N+1 candidate activated.",
       "blockers": [
         "Narrow synthetic profile; not a physical NAT success rate."
       ],
@@ -186,7 +186,7 @@
         "internal/natprediction/portfolio.go",
         "internal/node/interactive_v6_node.go"
       ],
-      "evidence": "Prior three test-only Core passes and two standard-binary authenticated Direct lab passes over both Invite orientations.",
+      "evidence": "Prior three test-only Core passes and two standard-binary authenticated Direct lab passes over both Invite orientations. Final e3 WAN snapshots had mapping/allocator sequence unknown and prediction_eligible=false; no EVM candidate activated.",
       "blockers": [
         "Narrow synthetic profile; comparative superiority over N+1 is not established."
       ],
@@ -411,7 +411,7 @@
         "internal/node/interactive_v4_node.go",
         "Recovery"
       ],
-      "evidence": "Signed grant, multi-coordinator failover, coordinator removal and prior WAN/stage evidence.",
+      "evidence": "Signed grant, multi-coordinator failover, coordinator removal and prior WAN/stage evidence. Final e3 WAN had no successful coordinator path; bounded target coordination attempts did not contribute.",
       "blockers": [
         "Coordinator can wake checks only against authenticated signed candidates; does not solve destination-dependent remapping."
       ],
@@ -429,7 +429,7 @@
         "internal/node/relay.go",
         "Recovery"
       ],
-      "evidence": "Prior lab fallback, policy and current stage controls; no source change in this gate.",
+      "evidence": "Prior lab fallback, policy and current stage controls; final e3 WAN had zero relayed connections in both orientations.",
       "blockers": [
         "Relay service and reservations are availability/capacity dependent."
       ],
@@ -447,9 +447,9 @@
         "Registry",
         "candidate policy"
       ],
-      "evidence": "Prior bounded Recovery regressions plus authorized cf99 Ubuntu→Arch WAN: controlled disconnect was followed by restored Direct QUIC before next poll; recovery elapsed time not measured.",
+      "evidence": "Prior bounded Recovery regressions plus exact e3 WAN: one controlled disconnect was followed by restored authenticated Direct QUIC and a recovery-connected event; elapsed time not measured. NAT↔Public only.",
       "blockers": [
-        "Current WAN confirms one NAT↔Public recovery path only; the opposite Invite orientation failed pre-dial before Recovery."
+        "Current WAN confirms one NAT↔Public recovery path only; the broader Recovery matrix remains in its existing evidence."
       ],
       "next_gate": "Keep per-peer backoff, bounded concurrency, generations, and authenticated live-neighbor state.",
       "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
