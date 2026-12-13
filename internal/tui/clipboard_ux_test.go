@@ -204,6 +204,8 @@ func TestInvitationMessageMapsToExistingWorkflowCommands(t *testing.T) {
 		{"prnlconnect://session/v2/invite/value", "accept"},
 		{"prnlconnect://session/v2/accept/value", "session connect"},
 		{"prnlconnect://session/v2/candidate-update/value", "session update"},
+		{"prnlconnect://session/v6/invite/opaque", "invite connect"},
+		{"prnlconnect://session/v6/accept/opaque", "invite connect"},
 	}
 	for _, test := range tests {
 		got, err := invitationCommandForToken(test.uri)

@@ -477,7 +477,9 @@ func (n *Node) expireInteractiveV5ICE(sessionID, reason string) {
 	engine, timer := state.engine, state.expiryTimer
 	state.engine, state.expiryTimer = nil, nil
 	state.localICE, state.remoteICE = invite.InteractiveICEParametersV5{}, invite.InteractiveICEParametersV5{}
-	state.inviteV6Digest = ""
+	// ICE credentials and candidates have a short TTL, but the exact signed
+	// Invite binding belongs to the enclosing Interactive session. Keep that
+	// binding so a delayed Accept can continue through the existing v4 fallback.
 	state.acceptV6URI = ""
 	if entry.view.ICEQUICPathMatched {
 		state.status = "completed · ICE credentials cleared"

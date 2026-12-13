@@ -1696,6 +1696,17 @@ func TestInteractiveInviteV6TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T
 		acceptSession:    invite.InteractiveSession{ID: "v6-session", ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: inviterID.String(), Direction: "responder", State: "waiting for v6 initiator", ExpiresAt: time.Now().Add(time.Minute)},
 		connectedSession: invite.InteractiveSession{ID: "v6-session", ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: responderID.String(), Direction: "initiator", State: "bounded connectivity checks", ExpiresAt: time.Now().Add(time.Minute)},
 	}
+	for _, command := range []string{"invite", "invite create"} {
+		creator := newModel(context.Background(), core, "test")
+		create := issueCommandForTUI(t, &creator, command)
+		if create == nil {
+			t.Fatalf("ordinary %q did not schedule current Invite creation", command)
+		}
+		created, ok := create().(inviteCreateResultMsg)
+		if !ok || created.err != nil || created.operation != "interactive-v6-created" || created.token != inviteURI {
+			t.Fatalf("ordinary %q did not create the current signed Invite v6: %#v", command, created)
+		}
+	}
 
 	creator := newModel(context.Background(), core, "test")
 	create := issueCommandForTUI(t, &creator, "invite v6")

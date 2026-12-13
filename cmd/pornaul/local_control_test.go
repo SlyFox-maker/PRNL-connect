@@ -42,6 +42,18 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	if _, _, err := mapAutomationCommand("invite", []string{"surprise"}); err == nil {
 		t.Fatal("unknown invite command was accepted")
 	}
+	for _, args := range [][]string{nil, {"create"}} {
+		command, mapped, err := mapAutomationCommand("invite", args)
+		if err != nil || command != "invite.v6.create" || len(mapped) != 0 {
+			t.Fatalf("ordinary invite command must select current v6 by default: args=%v command=%q mapped=%v err=%v", args, command, mapped, err)
+		}
+	}
+	for _, version := range []string{"v1", "v2"} {
+		command, mapped, err := mapAutomationCommand("invite", []string{"create", version})
+		if err != nil || command != "invite.create" || len(mapped) != 1 || mapped[0] != version {
+			t.Fatalf("explicit legacy Invite v%s mapping changed: command=%q mapped=%v err=%v", version, command, mapped, err)
+		}
+	}
 	if command, args, err := mapAutomationCommand("nat-profile", nil); err != nil || command != "nat-profile" || len(args) != 0 {
 		t.Fatalf("NAT profile command mapping: command=%q args=%v err=%v", command, args, err)
 	}
@@ -801,8 +813,8 @@ func TestInteractiveInviteV6AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 	t.Cleanup(func() { os.Stdout = oldStdout; _ = sink.Close() })
 	out := t.TempDir()
 	inviteFile, acceptFile := filepath.Join(out, "invite-v6.txt"), filepath.Join(out, "accept-v6.txt")
-	if err := runAutomationCLI(ctx, []string{"--profile", "v6-cli-a", "invite", "v6", "--output", inviteFile, "--json"}); err != nil {
-		t.Fatalf("invite v6 CLI: %v", err)
+	if err := runAutomationCLI(ctx, []string{"--profile", "v6-cli-a", "invite", "--output", inviteFile, "--json"}); err != nil {
+		t.Fatalf("default invite CLI: %v", err)
 	}
 	inviteURI, err := readAutomationInput(inviteFile, nil)
 	if err != nil {

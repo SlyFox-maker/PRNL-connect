@@ -1170,11 +1170,14 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	}
 	if command == "invite" {
 		if len(args) == 0 {
-			return "", nil, errors.New("usage: invite v4|v5|v6|create|import|accept|import-accept|confirm-responder|decline|connect|update")
+			return "invite.v6.create", nil, nil
 		}
 		verb, rest := args[0], args[1:]
 		switch verb {
 		case "create":
+			if len(rest) == 0 {
+				return "invite.v6.create", nil, nil
+			}
 			if len(rest) == 1 && strings.EqualFold(rest[0], "v5") {
 				return "invite.v5.create", nil, nil
 			}

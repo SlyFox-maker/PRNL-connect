@@ -253,8 +253,9 @@ func commandHelp(topic string) []string {
 		}
 	case "invite":
 		return []string{
+			"invite (or `invite v6`) creates the current signed Interactive Invite v6; `connect <URL>` detects Invite or Accept and runs the consent-reviewed lifecycle.",
 			"invite v5 — create a signed ICE-assisted unpinned Invite; the Core tries ICE on its shared QUIC socket, then preserves existing Direct/coordinator/Relay paths.",
-			"invite v6 — create a signed v5-compatible Invite with an optional fresh, low-priority unverified prediction; it preserves the same ICE/Genesis lifecycle.",
+			"invite create v1|v2 and `invite v3` remain explicit legacy formats; `invite v4` and `invite v5` remain available for protocol-specific compatibility.",
 			"Both participants use `connect <URL>` and confirm the full Peer ID. ICE is connectivity evidence only; libp2p authentication and Invite proof are still required.",
 			"invite v4 — create a real unpinned Interactive Invite v4 with available permitted coordinator entries.",
 			"The recipient uses `connect <URL>`, reviews the full signer Peer ID, and confirms. The signed Accept is returned for delivery.",
@@ -657,6 +658,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.pendingInvitationReview = &invitationReview{kind: "update", session: msg.session}
 					m.addOutput("Review this signed candidate update. Press Y to approve bounded checks, or Esc to leave it pending without approval.")
 				}
+			}
+			m.refresh()
+			return m, nil
+		}
+		if msg.operation == "interactive-v6-connect" {
+			if msg.err != nil {
+				m.addOutput(errorStyle.Render("Interactive Invite v6 " + msg.session.State + ": " + msg.err.Error()))
+			} else {
+				m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v6 · %s · ICE %s · %d candidate(s) · %s", msg.session.State, msg.session.ICEStatus, msg.session.CandidateCount, nonempty(msg.session.Transport))))
 			}
 			m.refresh()
 			return m, nil
@@ -1490,8 +1500,12 @@ func validateInvitationURI(value string) (string, error) {
 	if value == "" || strings.TrimSpace(value) != value || strings.ContainsAny(value, " \t\r\n") {
 		return "", fmt.Errorf("invitation URI must be one complete value without whitespace; signed contents are never normalized")
 	}
-	if len(value) > invite.InteractiveSessionMaxBytes {
-		return "", fmt.Errorf("invitation URI exceeds the %d-byte input limit; import it from a file", invite.InteractiveSessionMaxBytes)
+	maxBytes := invite.InteractiveSessionMaxBytes
+	if strings.HasPrefix(value, invite.InteractiveV6URIPath) {
+		maxBytes = invite.InteractiveV6MaxBytes
+	}
+	if len(value) > maxBytes {
+		return "", fmt.Errorf("invitation URI exceeds the %d-byte input limit; import it from a file", maxBytes)
 	}
 	return invitationCommandForToken(value)
 }
@@ -2347,6 +2361,12 @@ func (m *model) submit() tea.Cmd {
 			}
 			token := m.lastInvitationToken
 			return func() tea.Msg { return inviteExportResultMsg{path: path, err: writeInvitationToken(path, token)} }
+		}
+		if len(args) > 0 && strings.EqualFold(args[0], "create") {
+			args = args[1:]
+		}
+		if len(args) == 0 {
+			args = []string{"v6"}
 		}
 		if len(args) >= 1 && strings.EqualFold(args[0], "v3") {
 			if len(args) != 1 {
@@ -3380,9 +3400,9 @@ func (m *model) renderInteractiveV3PendingReview(width int) []string {
 	lines := []string{headingStyle.Render(title), "Peer ID  " + session.PeerID, "Session  " + session.ID, "State    " + session.State, fmt.Sprintf("Candidates %d · expires %s", session.CandidateCount, remainingDuration(session.ExpiresAt)), warningStyle.Render(description)}
 	switch action.kind {
 	case "v6-invite":
-		lines = append(lines, "Y/Enter accepts this Invite and copies the signed Accept. Stale predictions are ignored; Esc declines without creating a response.")
+		lines = append(lines, "Y/Enter accepts this unpinned Invite and copies the signed Accept. Esc declines without creating a response.")
 	case "v6-accept":
-		lines = append(lines, "Y/Enter confirms this exact responder and starts the bounded v5 connectivity lifecycle. Esc declines without dialing.")
+		lines = append(lines, "Y/Enter confirms this exact responder and starts bounded ICE checks with existing connectivity fallbacks. Esc declines without dialing.")
 	case "v5-invite":
 		lines = append(lines, "Y/Enter accepts this unpinned Invite and copies the signed Accept. Esc declines without creating a response.")
 	case "v5-accept":
@@ -4614,7 +4634,7 @@ func clockJumpLabel(at time.Time, delta time.Duration) string {
 }
 
 func (m model) renderHelp(width int) []string {
-	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Invite       invite v4, v5, or v6 creates an unpinned Interactive Invite; invite v3 stays one-way Advanced v2; invite interactive-v3 remains supported", "Connect      connect <URL> (legacy form: connect <URI>) detects Invite/Accept formats and shows required consent panels", "Sessions     help session · status v3 · update review", "Help         help invite · help connect · help session", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
+	lines := []string{headingStyle.Render("KEYBOARD HELP"), "ARROWS      Switch tabs and move through lists", "Enter       Open selection or confirm", "Esc         Go back or close the current view", "Y           Copy address/link; on YOU offer a manual invite", "MORE COMMANDS", "PgUp/PgDn   Scroll Overview and command output by page", "Tab         Move focus to or from the tab strip", "Shift+Tab   Move focus backwards", "P           Ping selected participant", "A           Ping all connected participants", "C           Connect selected peer; on YOU enter a link", "Invite copy  C verified native · O OSC 52 (unconfirmed) · F file · V view", ":           Open manual command mode (connect or invite)", "Paste       Ctrl+Shift+V/Ctrl+V reads clipboard; terminal paste also works", "Invite       invite [create] defaults to signed Interactive Invite v6; explicit invite v4/v5/v6 and invite interactive-v3 remain available; legacy v1-v3 are explicit", "Connect      connect <URL> (legacy form: connect <URI>) detects Invite/Accept formats and shows required consent panels", "Sessions     help session · status v3 · update review", "Help         help invite · help connect · help session", "Invite token  invite show latest · PgUp/PgDn scroll · Esc close", "M           Stop node and return to startup menu", "Q           Stop node and quit", "?           Close this help"}
 	lines = append(lines, "D           Toggle technical Settings details")
 	if m.activeTab == tabTopology {
 		lines = append(lines, "TOPOLOGY     + / - zoom · 0 fit · Space pause · V animation · H history · Enter details")

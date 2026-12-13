@@ -45,7 +45,7 @@
       ],
       "evidence": "Targeted tests, race evidence and accepted NAT.2 stage validation.",
       "blockers": [
-        "No current-checkpoint WAN regression run."
+        "Current WAN covered one NAT↔Public v6 fallback path and Recovery in one orientation; it is not broad NAT, transport, or predictive traversal evidence."
       ],
       "next_gate": "Keep existing budgets, fairness, deadlines, cancellation and Direct-to-Relay fallback.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
@@ -61,7 +61,7 @@
         "internal/node/external_stun.go",
         "internal/config"
       ],
-      "evidence": "Prior NAT.2 validation and standard v6 lab runs using bounded task-owned observers.",
+      "evidence": "Prior NAT.2 validation plus authorized cf99 Ubuntu→Arch WAN: Arch made seven bounded on-demand External STUN requests, observed-unverified; Ubuntu made none. Values are intentionally not included.",
       "blockers": [
         "Observer endpoints do not establish peer-specific reachability."
       ],
@@ -97,7 +97,7 @@
         "internal/node/portmapping.go",
         "internal/config/config.go"
       ],
-      "evidence": "Bounded CLI default and lease-bound PCP Core result with cleanup; unsupported-gateway control.",
+      "evidence": "Bounded CLI default, lease-bound PCP Core result and cleanup; on cf99 Ubuntu→Arch WAN UPnP reported active mappings on both peers, but causal contribution was not isolated.",
       "blockers": [
         "Real-router and CGNAT behavior is not established."
       ],
@@ -152,11 +152,11 @@
         "cmd/pornaul",
         "internal/tui"
       ],
-      "evidence": "Standard build uses normal Invite v6 lifecycle; four authenticated Direct lab runs; responder evidence regression fixed.",
+      "evidence": "Standard build uses normal Invite v6 lifecycle; four authenticated Direct lab runs. Bare invite/invite create select v6. Published cf99: Arch→Ubuntu failed before dial because ICE expiry erased parent transcript binding; Ubuntu→Arch passed authenticated Direct QUIC, proof, Control, bidirectional Ping/Chat and recovery via ordinary v4 Genesis fallback after ICE expired. This is NAT↔Public, not predictive NAT↔NAT evidence. Local fix has targeted and Race regression passes.",
       "blockers": [
-        "Current-checkpoint WAN and physical Windows runtime are not run; no live candidate revisions."
+        "Post-fix WAN requires permission to publish the exact corrective SHA for Git-native deployment; full suite/vet/platform builds remain pending on corrective source; physical Windows runtime and live candidate revisions are not run."
       ],
-      "next_gate": "Preserve signed v5 transcript, exact generations, single hint, consent, identity authentication and proof.",
+      "next_gate": "Run full local gates and checkpoint; after explicit publication approval, repeat the failed v6 lifecycle on exact corrected SHA. Keep transcript binding through parent-session cleanup while ICE evidence expires normally.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {
@@ -307,7 +307,7 @@
         "internal/node/interactive_v5_node.go",
         "internal/node/interactive_v6_node.go"
       ],
-      "evidence": "Accepted prior NAT/Core/WAN results and current standard Invite v6 authenticated QUIC lab paths.",
+      "evidence": "Prior NAT.2–NAT.6 lab evidence plus authorized cf99 Ubuntu→Arch authenticated Direct QUIC, proof, Control, bidirectional Ping/Chat and Recovery via ordinary v4 Genesis fallback after v6 ICE expired. NAT↔Public only.",
       "blockers": [
         "Not universal across NAT mapping/filtering profiles."
       ],
@@ -447,9 +447,9 @@
         "Registry",
         "candidate policy"
       ],
-      "evidence": "Targeted cancellation/fairness tests, warm recovery and coordinator-removal stage evidence.",
+      "evidence": "Prior bounded Recovery regressions plus authorized cf99 Ubuntu→Arch WAN: controlled disconnect was followed by restored Direct QUIC before next poll; recovery elapsed time not measured.",
       "blockers": [
-        "Current feature-checkpoint WAN Recovery is not run."
+        "Current WAN confirms one NAT↔Public recovery path only; the opposite Invite orientation failed pre-dial before Recovery."
       ],
       "next_gate": "Keep per-peer backoff, bounded concurrency, generations, and authenticated live-neighbor state.",
       "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
@@ -465,11 +465,11 @@
         "lab/test_webrtc.py",
         "internal/node/webrtc_lab_test.go"
       ],
-      "evidence": "Selected DataChannel POC cells passed; matched Core baseline did not prove authenticated incremental Core Direct; APDM did not nominate.",
+      "evidence": "NAT.6.5 DataChannel POC passed selected EIM/QUIC-restricted UDP fixture, while matched Core v5 timed out in that restricted fixture and APDM did not nominate. Integration Gate inspected pinned Host and transport/upgrader APIs and compared built-in WebRTC Direct against a custom Pion adapter.",
       "blockers": [
-        "No production libp2p Host/Noise transport path or matched authenticated private-to-private benefit."
+        "Built-in WebRTC Direct requires an advertised reachable UDP listener and does not provide private-to-private signaling. A custom Pion adapter is technically possible, but there is no authenticated Core-level incremental reachability evidence; the required signed signaling, session/identity/generation binding, consent, replay, cancellation and cleanup lifecycle would be a security-sensitive production protocol change without demonstrated benefit. This is a verified evidence/security blocker, not merely a missing adapter."
       ],
-      "next_gate": "Do not promote the POC; require safe transport adapter and incremental authenticated evidence.",
+      "next_gate": "Keep test-only. A later in-roadmap integration may proceed only after a bounded optional signaling design demonstrates authenticated Core Direct benefit over matched standard Core.",
       "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
     },
     {
@@ -482,11 +482,11 @@
         "internal/coordination/service_v2.go",
         "test-only Pion signaling"
       ],
-      "evidence": "No authenticated third-peer SDP/trickle lifecycle or mediator-disconnect persistence run.",
+      "evidence": "Coordination v2 was inspected and confirmed to be typed grant/wake-up signaling, not a generic SDP/trickle channel. No authenticated third-peer signaling or mediator-disconnect experiment was performed; existing POC exchanges signed Invite/Accept out of band.",
       "blockers": [
-        "Coordination v2 is not arbitrary SDP signaling; no PeerConnection is attached to libp2p Host lifecycle."
+        "Optional third-peer signaling needs bounded messages, exact session/Peer ID binding, consent, expiry, replay protection, candidate freshness/generation binding, rate/size limits, cancellation and mediator-loss semantics. No reusable authenticated DataChannel currently exists, and private-to-private authenticated benefit is unproven."
       ],
-      "next_gate": "Reassess only with an authenticated production WebRTC transport case and optional bounded signaling design.",
+      "next_gate": "Do not repurpose Coordination grants. Validate a separately bounded optional signal channel only alongside an authenticated WebRTC Core transport experiment.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
     },
     {

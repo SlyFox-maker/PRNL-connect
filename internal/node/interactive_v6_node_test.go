@@ -54,6 +54,45 @@ func TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback(t *testing.T) {
 	}
 }
 
+func TestInteractiveV6AcceptAfterICEExpiryKeepsTranscriptBinding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNode(t, ctx, keyA)
+	b := startV3DiagnosticNode(t, ctx, keyB)
+
+	inviteURI, inviter, err := a.CreateInteractiveInviteV6(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, responder, err := b.AcceptInteractiveInviteV6(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ICE credentials are intentionally short lived. Their expiry must not
+	// erase the longer-lived exact Invite binding needed for a delayed Accept.
+	a.expireInteractiveV5ICE(inviter.ID, "test ICE expiry")
+	a.interactiveMu.Lock()
+	bound := a.interactiveSessions[inviter.ID].v5.inviteV6Digest
+	a.interactiveMu.Unlock()
+	if bound == "" {
+		t.Fatal("ICE expiry erased the exact v6 Invite transcript binding")
+	}
+	if _, err := a.ConnectInteractiveInviteV6(ctx, acceptURI, idB); err != nil {
+		t.Fatalf("delayed v6 Accept did not continue through the authenticated v4 fallback: %v", err)
+	}
+	if err := waitFor(20*time.Second, func() bool {
+		return a.interactiveSession(inviter.ID).State == "session authenticated" &&
+			b.interactiveSession(responder.ID).State == "proof response sent · peer receipt unknown" &&
+			a.Connected(idB) && b.Connected(idA)
+	}); err != nil {
+		t.Fatalf("delayed v6 Accept did not complete authenticated fallback: initiator=%+v responder=%+v: %v",
+			a.interactiveSession(inviter.ID), b.interactiveSession(responder.ID), err)
+	}
+}
+
 func TestInteractiveV6AcceptCollectsBoundedLocalSTUNBeforeCandidateSnapshot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()

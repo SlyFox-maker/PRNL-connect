@@ -6,7 +6,19 @@ This guide describes the invitation commands available in the current local deve
 
 Start PRNL on both computers and create or select a profile. At least one usable connection path must exist: a reachable direct endpoint, a Relay path, or another supported entry point. An invitation supplies signed or versioned dial hints; it does not create network reachability by itself.
 
-On participant A, create the simple one-way invitation:
+The current default is signed Interactive Invite v6. On A, enter:
+
+```text
+invite
+```
+
+This creates v6. Core adds at most one short-lived, low-priority N+1/EVM prediction only when current same-socket observations satisfy the bounded model; without eligible evidence it keeps the existing v5/ICE/Genesis candidates and fallbacks. Send the complete URI to B. B enters `connect <URL>`, reviews the full signer Peer ID, and explicitly accepts; PRNL returns a signed Accept. A enters `connect <URL>` with that Accept, reviews the full responder Peer ID, and confirms. Authentication and session proof remain required; a prediction is only an unverified hint.
+
+The Automation CLI uses the same lifecycle: `pornaul --profile alice invite --output invite.txt --json`; B uses `connect --input invite.txt --json`, reviews `identity_confirmation_required`, then repeats with `--confirm-peer <FULL_PEER_ID> --output accept.txt`. A processes the Accept with `connect --input accept.txt --confirm-peer <FULL_PEER_ID> --json`. The current Invite is automatic; no predictor or transport command is needed.
+
+Explicit protocol commands remain available: `invite v4`, `invite v5`, and `invite v6`; CLI `invite create v1|v2|v3` selects legacy formats. The TUI's short `invite v3` remains the one-way Advanced Invite v2 workflow.
+
+For the legacy one-way invitation, participant A can still enter:
 
 ```text
 invite v3

@@ -175,10 +175,12 @@ Commands:
   status, peers, connections, diagnostics, nat-profile, events
   connect <peer-id>, disconnect <peer-id>, ping <peer-id>
   wait peer-connected <peer-id>
-  invite create|accept|confirm|connect|update
+  invite [create] [v6]|accept|confirm|connect|update
+  invite                 create the current signed Interactive Invite v6
   invite v4             create a real unpinned Interactive Invite v4
   invite v5             create a real unpinned ICE-assisted Interactive Invite v5
-  invite v6             create a signed prediction-capable extension of the v5 lifecycle
+  invite v6             create the current signed prediction-capable extension of v5
+  invite create v1|v2   explicitly create a legacy invite format
   connect <URL>         detect Invite or Accept; repeat with --confirm-peer after reviewing the full ID
   invite create v3 [expected-peer-id]
   invite import v3 --input FILE|-

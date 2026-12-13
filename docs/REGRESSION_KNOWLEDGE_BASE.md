@@ -268,6 +268,32 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** introduced by `b547edcebf3a3c5292387b5144a8d563b500486`; fix and suite result recorded in the NAT.6.5 closure checkpoint and [`reports/nat-6-5-independent-webrtc.md`](reports/nat-6-5-independent-webrtc.md).
 - **Experimental status:** reproduced by the full-suite compile failure and corrected with an explicit build-tag stub. The full Go suite passes on the corrected tree; vet and required platform cross-builds also pass. This is a lab/test build regression, not a production connectivity defect.
 
+### PRNL-REG-V6-ACCEPT-EXPIRY-001 — Expired ICE substate erased the parent Invite binding
+
+- **Symptoms:** a valid signed v6 Accept was rejected as replay with `v6 Accept references another exact Invite` before any dial, after the invitation's local ICE credentials had expired. The signed Accept still referenced the exact Invite the user had exchanged.
+- **Reproduction conditions:** create a v6 Invite, allow the bounded ICE substate to expire before importing the returned Accept, and then confirm the exact responder. The authorized WAN run on checkpoint `cf99c867a7a9618389123fb93a91c6a8f3ac50bc` observed this pre-dial failure; the focused local regression test invokes the same expiry transition before applying the valid Accept.
+- **Root cause:** `expireInteractiveV5ICE` cleared `inviteV6Digest` together with short-lived ICE credentials/candidates. That digest binds the enclosing signed v6 Invite/Accept transcript and is needed by the authenticated v5 fallback for the parent session lifetime; it is not ICE material.
+- **Affected components:** `internal/node/interactive_v5_node.go` ICE expiry and `internal/node/interactive_v6_node.go` exact Invite/Accept verification.
+- **Fix:** expire ICE credentials, candidate state, timer and engine as before, but retain the exact v6 Invite digest until the existing parent session cleanup. Continue clearing the cached Accept URI; do not extend the session or candidate deadline.
+- **Invariant:** expiry of an optional transport-attempt substate cannot erase the exact signed parent transcript binding or block the existing authenticated v5 fallback. ICE freshness, candidate freshness, Peer ID confirmation, libp2p authentication and session proof remain unchanged.
+- **Regression tests:** `TestInteractiveV6AcceptAfterICEExpiryKeepsTranscriptBinding`, `TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback`, and targeted Race coverage for `TestInteractiveV6`.
+- **Related revisions/reports:** reproduced on WAN build checkpoint `cf99c867a7a9618389123fb93a91c6a8f3ac50bc`; corrective code is currently uncommitted on `feature/research-to-production-integration`. See [`reports/research-to-production-integration.md`](reports/research-to-production-integration.md).
+- **Experimental status:** WAN failure stage and cause are confirmed as local signed-transcript lifecycle validation before dialing, not a network/NAT failure. The local RED→GREEN production regression passes. Post-fix WAN revalidation is pending authorization to publish the new exact checkpoint for Git-native remote build; no post-fix WAN result is claimed.
+
+
+
+### PRNL-REG-INVITE-UX-001 — TUI help hid explicit Interactive Invite v3
+
+- **Symptoms:** existing `invite interactive-v3` still executed, but the primary TUI help stopped listing it after bare `invite` changed to create v6 by default.
+- **Reproduction conditions:** run `go test -p 1 ./... -count=1`; `TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens` failed because the rendered help omitted the explicit v3 command.
+- **Root cause:** the new help description documented only the default and broad v4/v5/legacy wording, omitting the still-supported explicit `invite interactive-v3` command.
+- **Affected components:** `internal/tui/model.go` help text and Invite UX regression coverage.
+- **Fix:** list explicit `invite interactive-v3` (and v4/v5/v6 forms) while retaining v6 as the default.
+- **Invariant:** changing the current default must not hide or remove explicit legacy protocol commands; CLI and TUI retain their documented compatibility routes.
+- **Regression tests:** `TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens`; `TestInteractiveInviteV6TUIUsesSimpleConsentReviewedConnectFlow`.
+- **Related revisions/reports:** current corrective delta on `feature/research-to-production-integration`; [`reports/research-to-production-integration.md`](reports/research-to-production-integration.md).
+- **Experimental status:** full-suite failure reproduced the documentation/help regression; targeted TUI test passes after the correction. Full-suite rerun is pending.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

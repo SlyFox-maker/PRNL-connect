@@ -42,6 +42,9 @@ func readInvitationTokenFile(path string) (string, error) {
 }
 
 func invitationCommandForToken(token string) (string, error) {
+	if kind := invite.InteractiveV6URIType(token); kind == "invite" || kind == "accept" {
+		return "invite connect", nil
+	}
 	if strings.HasPrefix(token, invite.InteractiveSessionV3URIPath+"invite/") {
 		return "invite import-v3", nil
 	}
