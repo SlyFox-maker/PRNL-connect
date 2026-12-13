@@ -1,17 +1,15 @@
 # PRNL Connect Handoff
 
-## NAT.6.6 — Integration & WAN Validation
+## LAB.4 — Connectivity Metrics & Knowledge Base
 
-**Status:** Audit and targeted validation complete; report disposition is **IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS**. No production defect was established and no production source changed.
+**Objective/result:** completed the source-linked connectivity evidence ledger and comparison contract on `feature/lab-4-connectivity-metrics`. No production behavior or new roadmap stage was added.
 
-**Branch/worktree:** `feature/nat-6-6-integration-wan-validation`, `/home/sly/PRNL Connect-nat66`. Base and production source: `d06990dd87dedeb5e81527bc4a9fd475b0b3bcb6`. Local checkpoint remains to be committed. No push/merge.
+**Branch/worktree/base:** `/home/sly/PRNL Connect-lab4`, based on `e66c4e94359a4193fa1ff8df10df6ec7594523f6`; current branch tip remains that base until the final local checkpoint is created. The primary `/home/sly/PRNL Connect` main worktree and its untracked `.vscode/` remain untouched.
 
-**Reused exact unchanged evidence:** Integration Gate production checkpoint `e3cbc1d5d723318a967b40157a30b9564da086a4`: standard Invite v6 both WAN orientations, Direct QUIC/authentication/proof/Control/Ping/Chat, delayed Accept, one Recovery; full Go suite, vet, targeted Race and Linux/Windows builds. WAN is NAT↔Public and did not activate ICE or N+1/EVM.
+**Deliverables:** `docs/reports/connectivity-evidence.json` contains 27 privacy-safe, source-linked result groups and 18 mechanism/cross-cutting coverage entries. `docs/reports/lab-4-connectivity-metrics.md` documents evidence levels, comparison rules, valid matched baselines, limitations, and follow-up ownership. Canonical inventory/index, NAT Problem Knowledge Base, ROADMAP, `docs/roadmap.md`, and PROJECT_CONTEXT link to this evidence. Historical PSM 8/20 is explicitly invalidated; corrected packet result is 1/20. No cascade rate is inferred from independent experiments.
 
-**New targeted results:** Standard binary SHA-256 `b1d4de3fb62316d4d3833f0166c81e5c1ec833c401abbf7fbe87c04078606922`, embedded revision d069 and `vcs.modified=false`. Existing isolated `udp-unavailable` v5 coordinator/Relay topology: Invite A→B passed authenticated Relay→Direct TCP/DCUtR; inverse B→A DCUtR failed and authenticated Relayed TCP was retained. Both directions passed proof, Control/Ping/Chat and cleanup. Coordinator grant was NOT_RUN in the direct-upgrade direction and PASS in the Relay direction. NAT is a Linux conntrack approximation; this is one matched direction pair, not general NAT/WAN proof. Lab preflight passed and external network was disabled.
+**Validation completed:** Python stdlib schema/content audit passed: 27 records, 18 coverage entries, 28 indexed mechanisms, 22 source files, 11 independently tracked outcomes, and bidirectional mechanism/evidence references. JSON parsing passed. `git diff --check` passed. No production Go source changed; Go suite, builds, WAN, and NAT experiments were correctly NOT RUN. Initial Graphify navigation and focused query are complete; run the final `--check`, `build`, and `--freshness` once after this handoff update.
 
-Ten focused tests passed: six v6/v5 fallback, transcript, freshness, generation and Relay-retention tests; three budget/cancellation tests; one shared ICE dispatcher cancellation/cleanup test. Full suite/vet/Race/cross-build/WAN were not repeated because production source did not change. Commands and matrix are in `docs/reports/nat-6-6-integration-wan-validation.md`. No WebRTC, WSS, predictive NAT↔NAT, or universal transport cascade claim. NAT.7 cascade remains future work; WebRTC blocker work remains in existing NAT.7.1/LAB.6/LAB.7 ownership.
+**Invariants:** preserve source claims and evidence maturity; separate prediction match, packet delivery, ICE, transport, authenticated Direct/Relay, proof and applications; represent missing measurements as `UNKNOWN` / `NOT_MEASURED`; compare only matched conditions; retain Freeze/Data Plane refs and unrelated/user files. Do not push, merge, start LAB.5, or repeat experiments under this task.
 
-**Documentation:** report, canonical mechanism inventory/index, ROADMAP, PROJECT_CONTEXT and HANDOFF updated. Regression KB unchanged because no product defect was confirmed. Graphify 0.9.53 rebuilt once and freshness is CURRENT over 391 inputs; `git diff --check` and JSON parse pass.
-
-**Cleanup/next:** task-owned standard binary, run summaries, and detached build worktree are removed after recording sanitized results. Main worktree and its untracked `.vscode/` are untouched. Freeze tags and Data Plane refs unchanged. Commit one clean local checkpoint; do not push, merge, start LAB.4, NAT.7, or other new stages without separate authorization.
+**Next:** final Graphify cycle, repeat `git diff --check` and scope/status review, then create one clean local checkpoint. No further document edits after Graphify unless freshness is rerun.

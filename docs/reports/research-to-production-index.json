@@ -3,9 +3,9 @@
   "inventory": "docs/reports/research-to-production-inventory.md",
   "inventory_range": {
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
-    "through": "d06990dd87dedeb5e81527bc4a9fd475b0b3bcb6"
+    "through": "e66c4e94359a4193fa1ff8df10df6ec7594523f6"
   },
-  "purpose": "Navigation metadata for the Research-to-Production Integration Gate and its existing follow-up stages; canonical inventory and linked evidence remain authoritative.",
+  "purpose": "Navigation metadata for the canonical mechanism inventory, LAB.4 connectivity evidence index, and existing follow-up stages. Detailed stage reports remain authoritative.",
   "statuses": [
     "Production",
     "Lab-only",
@@ -30,7 +30,10 @@
         "STUN observations are not reachability proof; full behavior classification remains incomplete."
       ],
       "next_gate": "Preserve source, peer, socket/network generation and freshness; retain UNKNOWN when evidence is insufficient.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat21-matched-matrix"
+      ]
     },
     {
       "id": "adaptive-scheduling-timing",
@@ -48,7 +51,10 @@
         "Current WAN covered one NAT↔Public v6 fallback path and Recovery in one orientation; it is not broad NAT, transport, or predictive traversal evidence."
       ],
       "next_gate": "NAT.7 owns one dynamic Genesis/Recovery planner and common attempt/candidate/deadline/resource budgets; fail forward without starving Direct or Relay.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat22-24-matched"
+      ]
     },
     {
       "id": "stun-observations",
@@ -66,7 +72,15 @@
         "Observer endpoints do not establish peer-specific reachability."
       ],
       "next_gate": "Keep external requests on-demand, catalog-bound and rate-limited; document source-IP/timing privacy.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat5-benchmark",
+        "nat61-dispatcher",
+        "nat64-ice-matrix",
+        "nat64-core-matrix",
+        "nat64-no-observer",
+        "integration-wan-v6"
+      ]
     },
     {
       "id": "nat-behavior-profile",
@@ -84,7 +98,10 @@
         "Filtering, allocator rate/history, hidden allocations and unseen peer mappings remain UNKNOWN."
       ],
       "next_gate": "NAT.8.1 owns bounded non-blocking self-discovery; attach confidence, provenance, freshness and socket/network generation, keep UNKNOWN where insufficient, and never treat hairpin as public reachability.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "lab31-packet-calibration"
+      ]
     },
     {
       "id": "automatic-port-mapping",
@@ -102,7 +119,10 @@
         "Real-router and CGNAT behavior is not established."
       ],
       "next_gate": "Keep bounded leases and cleanup; let the NAT.7 planner include gateway mapping only when available and preserve ordinary Direct/Relay when unavailable.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat64-pcp-direct"
+      ]
     },
     {
       "id": "invite-v3-v4-coordination-v2",
@@ -120,7 +140,16 @@
         "Coordination is not generic SDP signaling and does not fix unknown destination mappings."
       ],
       "next_gate": "Keep consent, grant binding, replay protection, target authentication and proof.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "freeze-user-field",
+        "r2-nat1-public-paired",
+        "lab32-core-matrix",
+        "lab33-asymmetry",
+        "nat3-v4-wan",
+        "nat2-mixed-version-direct",
+        "nat5-level2-grant-followup"
+      ]
     },
     {
       "id": "invite-v5-ice-genesis",
@@ -138,7 +167,13 @@
         "Mapping mismatch can prevent nomination; no live signed candidate revision lifecycle."
       ],
       "next_gate": "Keep exact nominated endpoint, bounded QUIC dial, Peer ID authentication and proof.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat63-stable-eim-core",
+        "nat64-core-matrix",
+        "nat64-no-observer",
+        "nat64-pcp-direct"
+      ]
     },
     {
       "id": "invite-v6-signed-candidate-lifecycle",
@@ -157,7 +192,11 @@
         "Physical Windows runtime, predictive private-to-private NAT↔NAT applicability, and signed live candidate revisions/compaction remain unvalidated."
       ],
       "next_gate": "NAT.7.2 defines only minimal signed capability/readiness/revision data, bound to participants, session, freshness/generation and consent; remote capabilities remain unverified.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "integration-predictive-core",
+        "integration-wan-v6"
+      ]
     },
     {
       "id": "predictive-nplus1",
@@ -174,7 +213,11 @@
         "Narrow synthetic profile; not a physical NAT success rate."
       ],
       "next_gate": "Do not repeat completed integration; LAB.5/LAB.6 measure marginal value when later applicable alternatives are considered, and NAT.7.1 may place it in a shared-budget sequential cascade.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "predictor-packet-corrected",
+        "integration-predictive-core"
+      ]
     },
     {
       "id": "predictive-evm",
@@ -191,7 +234,11 @@
         "Narrow synthetic profile; comparative superiority over N+1 is not established."
       ],
       "next_gate": "Do not repeat completed integration; LAB.5/LAB.6 measure marginal value when later applicable alternatives are considered, and NAT.7.1 may place it in a shared-budget sequential cascade.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "predictor-packet-corrected",
+        "integration-predictive-core"
+      ]
     },
     {
       "id": "predictive-psm",
@@ -208,7 +255,10 @@
         "No added packet utility in the tested model; no attributable production allocator event source or authenticated Core benefit."
       ],
       "next_gate": "LAB.5 must use the corrected equation and attributable observations; require packet and matched standard-Core evidence of marginal authenticated benefit before NAT.7.1 activation.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "predictor-packet-corrected"
+      ]
     },
     {
       "id": "variable-increment-prediction",
@@ -225,7 +275,8 @@
         "Standard Core cannot attribute every allocator event or know the hidden cycle phase."
       ],
       "next_gate": "Only revisit with attributable allocation-event evidence and a discriminating packet/Core hypothesis; integrate only with bounded incremental benefit.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": []
     },
     {
       "id": "adaptive-statistical-prediction",
@@ -242,7 +293,8 @@
         "No target-NAT allocation stream; external concurrent allocations are unobservable."
       ],
       "next_gate": "Only revisit with reliable attributable samples and matched incremental authenticated-Core benefit; no unconditional statistical probing.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": []
     },
     {
       "id": "combined-predictive-portfolio",
@@ -259,7 +311,10 @@
         "Extra candidates spend attempts and change APDM allocation state; no authenticated Core benefit for union."
       ],
       "next_gate": "LAB.5/LAB.6 evaluate cumulative and marginal success after prior applicable models fail; NAT.7.1 may add validated alternatives only under the shared candidate/attempt/deadline/resource budget. Current production remains a one-hypothesis selector, not a cascade.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "integration-predictive-core"
+      ]
     },
     {
       "id": "birthday-random-port-guessing",
@@ -276,7 +331,8 @@
         "Active candidate volume conflicts with bounded attempt, fairness and anti-scan policy."
       ],
       "next_gate": "Keep explanatory math offline; no public probing or spraying.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": []
     },
     {
       "id": "tcp-dcutr",
@@ -294,7 +350,12 @@
         "True TCP simultaneous-open DCUtR Direct was confirmed in one isolated standard-binary orientation; broader repeatability/NAT generality remains unconfirmed; TCP-only cold setup had zero candidates/attempts."
       ],
       "next_gate": "One standard-binary isolated orientation confirmed TCP/DCUtR; inverse direction safely retained Relay. Preserve NAT.7 candidate discovery/Unified Genesis work and validate broader NAT behavior only under authorized gates.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat25-recovery-relay",
+        "nat4-wan-lab",
+        "nat66-dcutr-pair"
+      ]
     },
     {
       "id": "quic-direct",
@@ -312,7 +373,15 @@
         "Not universal across NAT mapping/filtering profiles."
       ],
       "next_gate": "Keep default path and proof/authentication checks.",
-      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory",
+      "evidence_record_ids": [
+        "lab33-asymmetry",
+        "nat3-v4-wan",
+        "nat4-wan-lab",
+        "nat5-benchmark",
+        "integration-wan-v6",
+        "nat2-mixed-version-direct"
+      ]
     },
     {
       "id": "identity-bound-wss",
@@ -329,7 +398,10 @@
         "Needs a reachable WSS candidate; current-checkpoint WSS Relay WAN not run."
       ],
       "next_gate": "Keep WSS optional, certificate identity-bound and alongside TCP/QUIC.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat5-wss-relay-lab"
+      ]
     },
     {
       "id": "shared-udp-dispatcher",
@@ -346,7 +418,11 @@
         "Physical Windows runtime has not been validated."
       ],
       "next_gate": "Retain one controlled STUN/ICE receive owner; no competing readers.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat61-dispatcher",
+        "nat62-ice"
+      ]
     },
     {
       "id": "ice-connectivity-engine",
@@ -364,7 +440,15 @@
         "ICE depends on mapping behavior and does not authenticate PRNL."
       ],
       "next_gate": "Keep Peer ID authentication, session proof and v4/Relay fallback.",
-      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory",
+      "evidence_record_ids": [
+        "nat60-pion",
+        "nat61-dispatcher",
+        "nat62-ice",
+        "nat63-stable-eim-core",
+        "nat64-ice-matrix",
+        "nat64-core-matrix"
+      ]
     },
     {
       "id": "peer-reflexive-triggered-checks",
@@ -381,7 +465,10 @@
         "Requires an authenticated check to arrive; cannot reveal an unseen mapping proactively."
       ],
       "next_gate": "Do not relabel reactive discovery as prediction.",
-      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory",
+      "evidence_record_ids": [
+        "nat62-ice"
+      ]
     },
     {
       "id": "candidate-refresh-revisions",
@@ -398,7 +485,8 @@
         "Invite candidate state is a signed snapshot; refreshing observer state cannot fix destination-dependent mappings."
       ],
       "next_gate": "NAT.7.2 owns minimal signed revisions/readiness and connectivity-capability claims; bind session, identity, freshness/generation, consent and replay constraints, and exclude raw diagnostic history.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": []
     },
     {
       "id": "coordinator-assisted-genesis",
@@ -416,7 +504,12 @@
         "Coordinator can wake checks only against authenticated signed candidates; does not solve destination-dependent remapping."
       ],
       "next_gate": "NAT.7 planner may order optional coordinator assistance from authenticated capabilities and remaining budget; coordination never proves target connectivity or replaces Direct/Relay.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "nat5-benchmark",
+        "nat64-ice-matrix",
+        "nat5-level2-grant-followup"
+      ]
     },
     {
       "id": "circuit-relay-fallback",
@@ -434,7 +527,14 @@
         "Relay service and reservations are availability/capacity dependent."
       ],
       "next_gate": "NAT.7 planner must preserve an established Relay while bounded Direct/ICE/WebRTC optimization proceeds; classify Direct, Relay-assisted Direct and Relayed separately.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "lab32-core-matrix",
+        "nat25-recovery-relay",
+        "nat4-wan-lab",
+        "nat5-wss-relay-lab",
+        "nat66-dcutr-pair"
+      ]
     },
     {
       "id": "recovery",
@@ -452,7 +552,14 @@
         "Current WAN confirms one NAT↔Public recovery path only; the broader Recovery matrix remains in its existing evidence."
       ],
       "next_gate": "NAT.7 reuses one planner for Genesis and Recovery with generation invalidation, cancellation, fairness and shared budgets; authenticated connection state remains authoritative.",
-      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory",
+      "evidence_record_ids": [
+        "nat25-recovery-relay",
+        "nat3-v4-wan",
+        "nat4-wan-lab",
+        "integration-wan-v6",
+        "nat2-mixed-version-direct"
+      ]
     },
     {
       "id": "pion-webrtc-datachannel",
@@ -470,7 +577,10 @@
         "Built-in WebRTC Direct requires an advertised reachable UDP listener and does not provide private-to-private signaling. A custom Pion adapter is technically possible, but there is no authenticated Core-level incremental reachability evidence; the required signed signaling, session/identity/generation binding, consent, replay, cancellation and cleanup lifecycle would be a security-sensitive production protocol change without demonstrated benefit. This is a verified evidence/security blocker, not merely a missing adapter."
       ],
       "next_gate": "WebRTC blocker resolution is mandatory within existing NAT.7.1/LAB.6/LAB.7 work through Freeze R3 if technically feasible: prove additive authenticated Core benefit and bounded optional lifecycle, otherwise document a specific verified blocker.",
-      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory"
+      "source": "docs/reports/research-to-production-integration.md#remaining-mechanism-inventory",
+      "evidence_record_ids": [
+        "webrtc-poc"
+      ]
     },
     {
       "id": "webrtc-peer-signaling",
@@ -487,7 +597,10 @@
         "Optional third-peer signaling needs bounded messages, exact session/Peer ID binding, consent, expiry, replay protection, candidate freshness/generation binding, rate/size limits, cancellation and mediator-loss semantics. No reusable authenticated DataChannel currently exists, and private-to-private authenticated benefit is unproven."
       ],
       "next_gate": "Do not repurpose Coordination grants. Resolve optional signed signaling/lifecycle blockers within existing NAT.7.1 and LAB.6/LAB.7 before Freeze R3 where technically feasible; a missing adapter alone is not closure.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "webrtc-poc"
+      ]
     },
     {
       "id": "nat-inspector",
@@ -504,7 +617,30 @@
         "No complete nat test/status/export/cancel interface; safe classification requires confidence, freshness and UNKNOWN."
       ],
       "next_gate": "Implement under NAT.8.1; do not expose uncertain inference as fact.",
-      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory"
+      "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
+      "evidence_record_ids": [
+        "lab31-packet-calibration"
+      ]
     }
-  ]
+  ],
+  "connectivity_evidence": {
+    "path": "docs/reports/connectivity-evidence.json",
+    "schema": "prnl.connectivity-evidence.v1",
+    "records": 27,
+    "mechanism_families": 18,
+    "outcome_dimensions": [
+      "packet_delivery",
+      "candidate_prediction_match",
+      "ice_nomination",
+      "transport_establishment",
+      "authenticated_core_direct",
+      "authenticated_relay",
+      "session_proof",
+      "control",
+      "ping",
+      "chat",
+      "cleanup"
+    ],
+    "comparison_rule": "Only matched topology/protocol/candidate/provenance/lifecycle/seed/condition cohorts may be compared; independent records do not form cascade rates."
+  }
 }

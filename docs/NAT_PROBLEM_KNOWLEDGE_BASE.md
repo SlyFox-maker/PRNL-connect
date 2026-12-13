@@ -227,3 +227,28 @@ NAT.6.4.1 closed as **IMPLEMENTED / PARTIALLY VALIDATED** at its original stage 
 Before measuring the preliminary 60–80% authenticated-Direct target, publish the eligible scenario matrix, model-confidence labels, denominator, roles/directions, and scoring weights. Keep them unchanged across baseline and comparison checkpoints. Report raw counts and per-scenario evidence; the target is aspirational and unmeasured until that fixed matrix is run.
 
 For each run, retain separate fields for cold/warm Genesis state, STUN assistance, coordinator assistance, Relay assistance, and final path. In particular distinguish Relay-assisted Direct (Relay helped introduction or upgrade, but target connection ended Direct) from final Relayed connectivity. Do not combine either into authenticated Direct without the authenticated target path and valid Invite proof.
+
+## LAB.4 cross-stage evidence synthesis
+
+The [LAB.4 report](reports/lab-4-connectivity-metrics.md) and [machine-readable evidence index](reports/connectivity-evidence.json) provide a source-linked projection of completed LAB/NAT evidence through base `e66c4e94359a4193fa1ff8df10df6ec7594523f6`. They do not supersede detailed stage reports, alter a denominator, or add a new connectivity experiment. Evidence is separated into reported field, packet/model, ICE nomination, transport, authenticated Core Direct, authenticated Relay, Invite proof, application checks, and production availability.
+
+### Confirmed cross-stage findings
+
+- Freeze R2 ↔ NAT.1 provides a small matched **Public↔Public** local baseline only. User-reported physical Freeze entries do not contain build, path, transport, NAT, proof, or latency details and are not quantitative evidence.
+- LAB.3.1's nine packet-vector checks verify its explicitly synthetic UDP emulator behaviors; they do not establish transparent Core or physical NAT behavior. The separate accepted NAT.2 mixed-version Direct-only WAN record is **3/4**, with the remaining route/timeout cell and Freeze R2 late-retry state race retained for NAT.8.2.
+- A separately packet-validated stable EIM/APDF reference carried authenticated Invite v5 Direct QUIC in four cold runs across both Invite directions and fixed/dynamic local listeners. The result is specific to that fixture.
+- In the NAT.6.4 Invite v5 matrix, selected EIM↔ADM and ADM↔ADM profiles passed; APDM-containing profiles timed out with peer-destination tuple mismatch evidence. These outcomes do not classify physical APDM devices generally.
+- ICE nomination is not PRNL authentication. Standalone NAT.6.0 Pion had two fully evidenced passes and one timeout; NAT.6.2 separately validates the integrated shared-socket engine, and NAT.6.3 validates the selected full Core path.
+- Existing coordinator grants authorize and wake bounded checks over already signed candidates. A coordinator-facing observation is not assumed usable toward the target. Coordinator links without a triggered grant or target attempt are not coordinator-assisted Direct evidence.
+- NAT.5's targeted Level 2 follow-up confirmed coordinator grant authorization and receipt while target Direct still timed out; Level 7 grant activation remains unobserved. A grant is authorization/evidence of signaling, not target connectivity.
+- One approximate PCP gateway experiment established authenticated Direct QUIC and released its bounded lease. Unsupported-gateway controls produced no candidate and no dial; this does not establish broad gateway support.
+- Relay remains a distinct authenticated fallback. NAT.6.6 recorded one Relay→Direct TCP/DCUtR success and one inverse failed upgrade with Relay retained; neither is generalized beyond its approximate model.
+- Corrected predictive packet results are N+1 `2/20`, EVM `1/20`, PSM `1/20` on one fixed synthetic seed set. The previous PSM `8/20` is invalidated by the corrected formula. Standard Core validation is a separate selected-profile result; it is not derived from packet rates.
+- Production N+1/EVM did not activate in the exact e3 WAN run because allocator/mapping evidence was unknown. That WAN run was a NAT↔Public control, not predictive NAT↔NAT evidence.
+- WebRTC DataChannel results remain test-only POC evidence. They do not establish authenticated PRNL Core Direct or a production signaling/Recovery lifecycle.
+
+### Comparison and metric invariants
+
+Require matching protocol, source/build, topology and verified mapping/filtering profile, candidate provenance, observer/coordinator/Relay conditions, orientation, cold/warm state, seed/impairments, and success definition before calculating a comparative rate. Preserve source-reported counts and link the detailed table. Missing attempts, resources, candidate tuples, or durations remain `NOT_MEASURED`/`UNKNOWN`; do not reconstruct them.
+
+No cumulative, conditional, or marginal Adaptive Connectivity Cascade success rate is available: a fixed production cascade has not yet run a staged matched cohort under a shared candidate/attempt/deadline/resource budget. Independent stage successes must not be combined to synthesize one. LAB.5 owns evidence-backed predictor follow-ups; LAB.6/LAB.7 and NAT.7 own staged cascade metrics and regression fixtures; NAT.7.1/NAT.7.2 own justified production model and signed lifecycle work; NAT.8.1/NAT.8.2 retain self-discovery and the fixed Grand Challenge matrix. This section creates no new roadmap stage and records no newly confirmed production defect.

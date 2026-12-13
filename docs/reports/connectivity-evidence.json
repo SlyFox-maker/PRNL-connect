@@ -1,0 +1,1792 @@
+{
+  "schema": "prnl.connectivity-evidence.v1",
+  "title": "Connectivity Evidence Index — LAB.4 curated projection",
+  "purpose": "Privacy-safe source-linked metrics projection; authoritative evidence and limitations remain in the cited reports. This is an index, not a replacement database.",
+  "as_of_checkpoint": "e66c4e94359a4193fa1ff8df10df6ec7594523f6",
+  "record_count": 27,
+  "metric_dimensions": {
+    "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
+    "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
+    "ice_nomination": "ICE nominated pair only; not PRNL authentication.",
+    "transport_establishment": "Transport/path establishment, not necessarily target identity/proof.",
+    "authenticated_core_direct": "Expected PRNL peer authenticated over Direct.",
+    "authenticated_relay": "Expected PRNL peer authenticated over Relay.",
+    "session_proof": "Invite transcript/session proof.",
+    "control_ping_chat": "Record independently.",
+    "cleanup": "Task-owned process/profile/network cleanup."
+  },
+  "comparability_key": [
+    "evidence layer",
+    "source/binary revision",
+    "protocol",
+    "topology and validated mapping/filtering",
+    "observer/coordinator/Relay conditions",
+    "candidate provenance",
+    "Invite orientation",
+    "cold/warm",
+    "seed and configured impairments",
+    "success definition"
+  ],
+  "cascade_metrics": {
+    "individual_success": "Per mechanism in a declared cohort only.",
+    "conditional_success": "Requires same-run execution after a named earlier strategy failed.",
+    "marginal_contribution": "Requires matched fixed-denominator cohorts.",
+    "cumulative_authenticated_direct": "Requires staged same-cohort runs and one unchanged common budget.",
+    "independent_stage_results": "Must not be combined into conditional, marginal or cumulative rates."
+  },
+  "privacy": {
+    "omit": [
+      "Peer IDs",
+      "Invite/Accept values",
+      "credentials",
+      "private keys",
+      "full endpoints",
+      "profiles",
+      "raw packet payloads"
+    ],
+    "address_policy": "Topology labels only."
+  },
+  "records": [
+    {
+      "id": "freeze-user-field",
+      "stage": "Freeze R1/R2",
+      "mechanism": "Historical field connectivity",
+      "evidence_layer": "user_reported_field",
+      "implementation_status": "historical build unknown",
+      "topology": "Arch↔Ubuntu Mexico↔Russia; Windows↔Ubuntu; mobile and separate-home reports",
+      "invite_orientation": "both directions reported for Arch↔Ubuntu and Windows↔Ubuntu",
+      "lifecycle": "UNKNOWN",
+      "outcomes": {
+        "transport_establishment": "REPORTED_PASS",
+        "authenticated_core_direct": "UNKNOWN",
+        "authenticated_relay": "UNKNOWN",
+        "session_proof": "UNKNOWN",
+        "chat": "REPORTED_PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "control": "NOT_MEASURED",
+        "ping": "NOT_MEASURED",
+        "cleanup": "NOT_MEASURED"
+      },
+      "failure_category": "NONE_REPORTED",
+      "limitations": [
+        "Revision, path, transport, address family, NAT, candidates, RTT and proof traces unavailable; context only, not a quantitative baseline."
+      ],
+      "nat_profile": "UNKNOWN",
+      "transport": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "candidate_provenance": "UNKNOWN",
+      "path": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/connectivity-core-final-validation-freeze.md#user-reported-physical-field-tests"
+      },
+      "mechanism_ids": [
+        "invite-v3-v4-coordination-v2"
+      ]
+    },
+    {
+      "id": "r2-nat1-public-paired",
+      "stage": "Freeze R2 / NAT.1",
+      "mechanism": "Interactive Invite v3 Public↔Public baseline",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard historical binaries",
+      "topology": "isolated Public↔Public IX",
+      "nat_profile": "No NAT",
+      "invite_orientation": "pinned and unpinned v3",
+      "transport": "Direct QUIC / TLS 1.3",
+      "seed": "20261208",
+      "model_parameters": "same topology, seed and delay/loss 0/0; three runs per checkpoint",
+      "candidate_provenance": "signed listener candidates; local observer explicitly enabled",
+      "lifecycle": "cold Genesis",
+      "path": "Direct",
+      "outcomes": {
+        "transport_establishment": "PASS",
+        "authenticated_core_direct": "PASS",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "PASS",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "definition": "Accept import/confirmation to authenticated proof",
+        "R2_pinned": [
+          53,
+          40,
+          40
+        ],
+        "R2_unpinned": [
+          76,
+          59,
+          59
+        ],
+        "NAT1_pinned": [
+          48,
+          39,
+          38
+        ],
+        "NAT1_unpinned": [
+          56,
+          58,
+          55
+        ]
+      },
+      "attempts": {
+        "status": "NOT_MEASURED",
+        "reason": "Core has no reliable attempt count"
+      },
+      "comparison_group": "r2-nat1-public-seed-20261208",
+      "limitations": [
+        "Three runs per checkpoint; descriptive local baseline, not a statistical performance claim or NAT/WAN evidence."
+      ],
+      "failure_category": "UNKNOWN",
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/lab-1-3-virtual-nat-lab.md#connectivity-core-r2-baseline"
+      },
+      "mechanism_ids": [
+        "invite-v3-v4-coordination-v2"
+      ]
+    },
+    {
+      "id": "lab32-core-matrix",
+      "stage": "LAB.3.2",
+      "mechanism": "Interactive Invite v3 Direct and Relay controls",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "lab Core integration",
+      "topology": "Public↔Public; NAT↔Public both placements; NAT↔NAT; double/cascaded NAT↔Public; NAT↔NAT Relay fixture",
+      "nat_profile": "nftables/conntrack approximate on NAT rows",
+      "invite_orientation": "pinned/unpinned where supported",
+      "transport": "Direct QUIC on direct successes; QUIC Circuit Relay v2 on Relay fixture",
+      "candidate_provenance": "ordinary Invite and local STUN; two Relay reservations in three-Core fixture",
+      "lifecycle": "cold Genesis",
+      "outcomes": {
+        "transport_establishment": "Direct PASS on public/public, NAT/public and double/cascaded NAT-public; NAT/NAT TIMEOUT; separate Relay fixture PASS",
+        "authenticated_core_direct": "PASS on direct rows",
+        "authenticated_relay": "PASS in separate Relay row",
+        "session_proof": "PASS on successful rows",
+        "control": "PASS on successful rows",
+        "ping": "PASS on successful rows",
+        "chat": "PASS on successful rows",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "reported": "direct row values 42–64 ms; Relay scenario total 40,772 ms; see source table"
+      },
+      "limitations": [
+        "NAT emulation approximate; no peer-assisted candidate was used in the Relay fixture."
+      ],
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/lab-3-2-core-integration.md#core-experiment-matrix"
+      },
+      "mechanism_ids": [
+        "invite-v3-v4-coordination-v2",
+        "circuit-relay-fallback"
+      ]
+    },
+    {
+      "id": "lab33-asymmetry",
+      "stage": "LAB.3.3",
+      "mechanism": "Asymmetric cold Genesis",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard Core under isolated lab",
+      "topology": "one NAPT layer↔two chained NAPT layers",
+      "nat_profile": "approximate Linux conntrack; no forward in failures; static forward separate control",
+      "invite_orientation": "both directions; two seeds",
+      "transport": "QUIC",
+      "seed": [
+        "20261211",
+        "20261212"
+      ],
+      "candidate_provenance": "local STUN; six router-interface captures per no-forward run",
+      "lifecycle": "cold Genesis",
+      "outcomes": {
+        "transport_establishment": "no-forward TIMEOUT 8/8; static-forward control PASS 6/6",
+        "authenticated_core_direct": "no-forward 0/8; static-forward 6/6",
+        "session_proof": "PASS only on static-forward control",
+        "control": "PASS only on static-forward control",
+        "ping": "PASS only on static-forward control",
+        "chat": "PASS only on static-forward control",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "static_forward_values": [
+          50,
+          39,
+          47,
+          45,
+          43,
+          39
+        ]
+      },
+      "failure_category": "no-forward drop/class UNKNOWN",
+      "limitations": [
+        "Static forward is a positive control, not zero-configuration traversal. One planned pair stopped before setup due to resource guard."
+      ],
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "comparison_group": "NONE",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/lab-3-3-asymmetric-cold-genesis.md#confirmed-experiments"
+      },
+      "mechanism_ids": [
+        "invite-v3-v4-coordination-v2",
+        "quic-direct"
+      ]
+    },
+    {
+      "id": "nat21-matched-matrix",
+      "stage": "NAT.2.1",
+      "mechanism": "Candidate ranking baseline and after",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "baseline and NAT.2.1 lab binaries",
+      "topology": "Public/Public; NAT/Public both placements; NAT/NAT; single/double NAT; static-forward and no-route controls",
+      "nat_profile": "approximate nftables/conntrack on NAT cases",
+      "invite_orientation": "two directions for reported completed cases",
+      "transport": "Direct QUIC",
+      "candidate_provenance": "baseline vs candidate-ranking implementation; actual dialers in report",
+      "lifecycle": "cold Genesis",
+      "outcomes": {
+        "transport_establishment": "Baseline and after match: public and NAT/public PASS; NAT/NAT and single↔double without forward TIMEOUT; static-forward PASS",
+        "authenticated_core_direct": "PASS on corresponding successful rows",
+        "session_proof": "PASS on successful rows",
+        "control": "PASS on successful rows",
+        "ping": "PASS on successful rows",
+        "chat": "PASS on successful rows",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "paired_examples_one_run_each": {
+          "public_public": {
+            "before": [
+              48,
+              70
+            ],
+            "after": [
+              40,
+              56
+            ]
+          },
+          "nat_public_A": {
+            "before": [
+              40,
+              70
+            ],
+            "after": [
+              40,
+              57
+            ]
+          },
+          "public_nat_B": {
+            "before": [
+              50,
+              70
+            ],
+            "after": [
+              38,
+              56
+            ]
+          },
+          "forward_A": {
+            "before": [
+              49,
+              72
+            ],
+            "after": [
+              42,
+              54
+            ]
+          },
+          "forward_B": {
+            "before": [
+              48,
+              71
+            ],
+            "after": [
+              40,
+              57
+            ]
+          }
+        }
+      },
+      "comparison_group": "nat21-matched-seed-20261208",
+      "limitations": [
+        "One run per topology; timing deltas are not evidence of ranking benefit."
+      ],
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/nat-2-1-adaptive-candidate-ranking.md#cold-core-matrix-baseline-and-after"
+      },
+      "mechanism_ids": [
+        "candidate-evidence-ranking"
+      ]
+    },
+    {
+      "id": "nat22-24-matched",
+      "stage": "NAT.2.2–NAT.2.4",
+      "mechanism": "Scheduling, timing and transport-selection paired controls",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "paired Core builds at each checkpoint",
+      "topology": "Public/Public, NAT/Public, NAT/NAT, static-forward and no-route cases",
+      "nat_profile": "approximate Linux NAT on NAT rows",
+      "transport": "Direct QUIC on successful rows",
+      "lifecycle": "cold Genesis; separate Recovery regressions",
+      "outcomes": {
+        "transport_establishment": "Successful baseline paths preserved; public and NAT/public PASS; no-forward NAT/NAT TIMEOUT; static-forward PASS",
+        "authenticated_core_direct": "PASS on corresponding successful rows",
+        "session_proof": "PASS on successes",
+        "control": "PASS on successes",
+        "ping": "PASS on successes",
+        "chat": "PASS on successes",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "examples": "NAT.2.2 public/public 51/54 vs 38/49 ms; NAT.2.3 43/49 vs 45/64 ms; single paired cases"
+      },
+      "comparison_group": "nat22-24-per-checkpoint-paired",
+      "limitations": [
+        "No paired samples establish performance gains. Some coordinator fixture failures were classified as fixture/setup variability."
+      ],
+      "invite_orientation": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "candidate_provenance": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/nat-2-2-adaptive-connection-scheduling.md#laboratory-ab; docs/nat-2-3-adaptive-connection-timing.md#laboratory-ab; docs/nat-2-4-adaptive-network-transport-selection.md#laboratory-ab"
+      },
+      "mechanism_ids": [
+        "adaptive-scheduling-timing"
+      ]
+    },
+    {
+      "id": "nat25-recovery-relay",
+      "stage": "NAT.2.5",
+      "mechanism": "Recovery, alternate transport and Relay preservation",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "baseline and NAT.2.5 standard Core",
+      "topology": "Public↔Public under task namespace UDP block; separate three-Core NAT↔NAT Relay fixture",
+      "nat_profile": "public link in Recovery; approximate NAT in Relay fixture",
+      "transport": "initial QUIC then TCP Recovery; separate QUIC Relay",
+      "lifecycle": "warm Recovery / authenticated Relay session",
+      "outcomes": {
+        "transport_establishment": "PASS",
+        "authenticated_core_direct": "PASS; TCP restoration observed",
+        "authenticated_relay": "PASS in separate scenario",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "PASS",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "recovery_ms": {
+          "baseline": 34,
+          "NAT2.5": 49
+        },
+        "relay_total_ms": {
+          "baseline": 40644,
+          "NAT2.5": 40691
+        }
+      },
+      "comparison_group": "nat25-matched-seed-20261208",
+      "limitations": [
+        "One run per build; times are not statistics. DCUtR failed in Relay pair while authenticated Relay remained."
+      ],
+      "invite_orientation": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "candidate_provenance": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/nat-2-5-integration-validation.md#matched-experiments"
+      },
+      "mechanism_ids": [
+        "recovery",
+        "circuit-relay-fallback",
+        "tcp-dcutr"
+      ]
+    },
+    {
+      "id": "nat3-v4-wan",
+      "stage": "NAT.3",
+      "mechanism": "Invite v4 two-direction Direct Genesis",
+      "evidence_layer": "authenticated_core_wan",
+      "implementation_status": "standard NAT.3 binary",
+      "topology": "Arch Mexico↔Ubuntu Russia",
+      "invite_orientation": "both; independent fresh sessions",
+      "transport": "Direct QUIC IPv4",
+      "candidate_provenance": "signed candidates and permitted STUN; no independent third WAN coordinator",
+      "lifecycle": "cold Genesis",
+      "path": "Direct",
+      "outcomes": {
+        "transport_establishment": "PASS 2/2",
+        "authenticated_core_direct": "PASS 2/2",
+        "session_proof": "PASS 2/2",
+        "control": "PASS",
+        "ping": "PASS both directions",
+        "chat": "PASS both directions",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "limitations": [
+        "Two authorized endpoints; no independent third-peer WAN coordinator proof or NAT↔NAT population claim."
+      ],
+      "nat_profile": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-3-final-integration-wan-validation.md#current-code-nat3-v4-direct-wan-results"
+      },
+      "mechanism_ids": [
+        "invite-v3-v4-coordination-v2",
+        "quic-direct",
+        "recovery"
+      ]
+    },
+    {
+      "id": "nat4-wan-lab",
+      "stage": "NAT.4",
+      "mechanism": "TCP strategy, QUIC baseline and DCUtR",
+      "evidence_layer": "authenticated_core_wan_and_lab",
+      "implementation_status": "standard Core/libp2p transports",
+      "topology": "Arch↔Ubuntu WAN; isolated NAT↔NAT Relay lab",
+      "invite_orientation": "one cold QUIC WAN direction; reverse was warm; Relay lab both directions",
+      "transport": "WAN Direct QUIC; TCP DCUtR in lab",
+      "nat_profile": "WAN profile unknown; lab conntrack approximate",
+      "lifecycle": "cold then warm Recovery; separate Relay upgrade",
+      "outcomes": {
+        "transport_establishment": "WAN Direct QUIC PASS; TCP-only cold Invite had zero candidates/attempts; lab Relay PASS",
+        "authenticated_core_direct": "QUIC WAN PASS; TCP DCUtR Direct FAIL 0/2 in original fixture",
+        "authenticated_relay": "PASS 2/2 lab",
+        "session_proof": "PASS on QUIC and Relay paths",
+        "control": "PASS on successful paths",
+        "ping": "PASS on successful paths",
+        "chat": "PASS on successful paths",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED"
+      },
+      "failure_category": "TCP-only candidate setup absent; DCUtR lab upgrade failure cause unresolved",
+      "limitations": [
+        "Warm reverse Invite is not an independent cold test. Later NAT.6.6 tested a separate model."
+      ],
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "candidate_provenance": "UNKNOWN",
+      "path": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-4-tcp-hole-punching.md#builds-and-wan-validation; docs/reports/nat-4-tcp-hole-punching.md#invite-v4-tcp-relay-laboratory-results"
+      },
+      "mechanism_ids": [
+        "tcp-dcutr",
+        "quic-direct",
+        "circuit-relay-fallback",
+        "recovery"
+      ]
+    },
+    {
+      "id": "nat5-benchmark",
+      "stage": "NAT.5",
+      "mechanism": "Invite v4 Direct benchmark and coordinator comparison",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard Core",
+      "topology": "Levels 0–7; Core tested levels 0,1,2,7; other requested policy combinations unsupported",
+      "nat_profile": "Linux NAPT approximations; Level 7 configured 40 ms + 1% loss (realized loss not reported)",
+      "invite_orientation": "both in supported rows",
+      "transport": "Direct QUIC on successful Level 0/1",
+      "candidate_provenance": "listener candidates at L0; local STUN at L1/L2/L7; Identify-sourced target candidate in coordinator cells; later Level 2 grant receipt is a separate targeted run",
+      "lifecycle": "cold Genesis",
+      "outcomes": {
+        "transport_establishment": "L0/L1 PASS 6/6; L2 peer-only TIMEOUT 0/2; L2 coordinator TIMEOUT 0/2; L7 peer-only and coordinator TIMEOUT; unsupported cells NOT_RUN",
+        "authenticated_core_direct": "PASS only L0/L1",
+        "session_proof": "PASS successful rows",
+        "control": "PASS successful rows",
+        "ping": "PASS successful rows",
+        "chat": "PASS successful rows",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "L0_L1": [
+          96,
+          94,
+          93,
+          74,
+          74,
+          91
+        ]
+      },
+      "attempts": {
+        "status": "MEASURED",
+        "L2_peer_only": "3 per direction",
+        "L2_coordinator": "5 per direction",
+        "L7_peer_only": "3 per direction",
+        "L7_coordinator": "5 per direction"
+      },
+      "limitations": [
+        "No authenticated target Direct in these coordinator-linked rows. The separate targeted Level 2 follow-up confirmed grant authorization and receipt despite Direct timeout; Level 7 grant activation remains unobserved. Do not infer coordinator benefit from more attempts or a coordinator link.",
+        "Levels 3–6 include unsupported profiles; configured loss was not realized-loss measurement."
+      ],
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-5-direct-connectivity-benchmark.md#results"
+      },
+      "mechanism_ids": [
+        "quic-direct",
+        "coordinator-assisted-genesis",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "nat5-wss-relay-lab",
+      "stage": "NAT.5 / NAT.5.1",
+      "mechanism": "Peer-identity-bound WSS and Relay",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard Peer-ID-bound WSS transport",
+      "topology": "isolated NAT↔NAT with task-owned third Relay/coordinator",
+      "invite_orientation": "both",
+      "transport": "WSS coordinator underlay; target Relay v2",
+      "candidate_provenance": "signed v4 coordinator entry and peer-bound TLS certificate",
+      "lifecycle": "cold Invite",
+      "path": "target Relayed",
+      "outcomes": {
+        "transport_establishment": "PASS",
+        "authenticated_relay": "PASS",
+        "authenticated_core_direct": "NOT_MEASURED",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "PASS",
+        "cleanup": "PASS",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED"
+      },
+      "limitations": [
+        "WSS does not create endpoint reachability. WAN Relay and automatic target WSS Genesis are not established."
+      ],
+      "nat_profile": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-5-https-wss-relay.md#isolated-laboratory-evidence"
+      },
+      "mechanism_ids": [
+        "identity-bound-wss",
+        "circuit-relay-fallback"
+      ]
+    },
+    {
+      "id": "nat60-pion",
+      "stage": "NAT.6.0",
+      "mechanism": "Standalone Pion ICE",
+      "evidence_layer": "ice_connectivity_only",
+      "implementation_status": "standalone Pion ICE v4.0.10 control",
+      "topology": "Level 2 approximate Linux NAPT NAT↔NAT",
+      "nat_profile": "fresh state; per-destination UDP mapping varied",
+      "transport": "UDP ICE",
+      "seed": [
+        "20261221",
+        "20261223",
+        "20261224"
+      ],
+      "candidate_provenance": "one srflx candidate per peer; in-memory out-of-band ICE signaling",
+      "lifecycle": "cold ICE",
+      "outcomes": {
+        "packet_delivery": "bidirectional PASS in two runs; no endpoint delivery in failed run",
+        "ice_nomination": "PASS 2/3; one timeout",
+        "transport_establishment": "ICE path only",
+        "authenticated_core_direct": "NOT_RUN",
+        "session_proof": "NOT_RUN",
+        "cleanup": "PASS",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED",
+        "control": "NOT_MEASURED",
+        "ping": "NOT_MEASURED",
+        "chat": "NOT_MEASURED"
+      },
+      "limitations": [
+        "No PRNL authentication or Invite proof; approximate Linux model and small sample."
+      ],
+      "invite_orientation": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-0-cold-genesis-root-cause.md#experiment-results"
+      },
+      "mechanism_ids": [
+        "ice-connectivity-engine"
+      ]
+    },
+    {
+      "id": "nat61-dispatcher",
+      "stage": "NAT.6.1",
+      "mechanism": "Shared UDP dispatcher; QUIC/STUN/ICE ownership",
+      "evidence_layer": "component_and_lab",
+      "implementation_status": "production standard Core",
+      "topology": "isolated socket lifecycle tests",
+      "transport": "shared QUIC UDP socket with PRNL STUN and ICE logical queues",
+      "outcomes": {
+        "packet_delivery": "PASS focused dispatcher cases",
+        "transport_establishment": "QUIC regression checks PASS",
+        "authenticated_core_direct": "NOT_A_STAGE_GATE",
+        "cleanup": "PASS in tested lifecycle",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED",
+        "session_proof": "NOT_MEASURED",
+        "control": "NOT_MEASURED",
+        "ping": "NOT_MEASURED",
+        "chat": "NOT_MEASURED"
+      },
+      "limitations": [
+        "Component/socket ownership validation, not NAT traversal evidence; original broad node suite and physical Windows were incomplete."
+      ],
+      "nat_profile": "UNKNOWN",
+      "invite_orientation": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "candidate_provenance": "UNKNOWN",
+      "lifecycle": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-1-shared-socket-dispatcher.md#architecture-and-validation"
+      },
+      "mechanism_ids": [
+        "shared-udp-dispatcher",
+        "stun-observations",
+        "ice-connectivity-engine"
+      ]
+    },
+    {
+      "id": "nat62-ice",
+      "stage": "NAT.6.2",
+      "mechanism": "Pion ICE over PRNL shared UDP socket",
+      "evidence_layer": "ice_connectivity_only",
+      "implementation_status": "production ICE engine with test-only signaling",
+      "topology": "Public↔NAT both placements; NAT↔NAT stable and mapping-mismatch controls",
+      "nat_profile": "approximate Linux conntrack; stable profile separately approximate",
+      "transport": "UDP ICE over shared QUIC socket",
+      "candidate_provenance": "ephemeral test controller credentials/candidates; no Invite",
+      "lifecycle": "fresh isolated sessions",
+      "outcomes": {
+        "ice_nomination": "Public↔NAT PASS in four role/placement cells; stable NAT↔NAT PASS; default NAPT and deliberate mismatch FAIL",
+        "packet_delivery": "available capture supports selected tuples; one capture incomplete",
+        "authenticated_core_direct": "NOT_RUN",
+        "session_proof": "NOT_RUN",
+        "cleanup": "PASS",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "transport_establishment": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED",
+        "control": "NOT_MEASURED",
+        "ping": "NOT_MEASURED",
+        "chat": "NOT_MEASURED"
+      },
+      "limitations": [
+        "ICE nomination is path evidence only; strict filtering and physical NAT behavior unverified."
+      ],
+      "invite_orientation": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-2-ice-connectivity-engine.md#ice-engine-experiments"
+      },
+      "mechanism_ids": [
+        "ice-connectivity-engine",
+        "shared-udp-dispatcher",
+        "peer-reflexive-triggered-checks"
+      ]
+    },
+    {
+      "id": "nat63-stable-eim-core",
+      "stage": "NAT.6.3",
+      "mechanism": "Invite v5 ICE-assisted QUIC Genesis",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard Invite v5 Core; test-only transparent EIM reference",
+      "topology": "NAT↔NAT with EIM mapping and APDF filtering validated by ordinary UDP",
+      "nat_profile": "external port independently allocated; no port-preservation assumption",
+      "invite_orientation": "A→B and B→A; fixed and dynamic local listener controls",
+      "transport": "ICE nominated then Direct QUIC",
+      "seed": [
+        "20704",
+        "20705",
+        "20706",
+        "20707"
+      ],
+      "candidate_provenance": "one signed ICE candidate each; nomination matched shared QUIC socket",
+      "lifecycle": "four independent cold runs",
+      "path": "Direct",
+      "outcomes": {
+        "packet_delivery": "PASS bidirectional",
+        "ice_nomination": "PASS 4/4",
+        "transport_establishment": "PASS 4/4",
+        "authenticated_core_direct": "PASS 4/4",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "PASS",
+        "cleanup": "PASS",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "values": [
+          2157,
+          2161,
+          2165,
+          2166
+        ]
+      },
+      "limitations": [
+        "Narrow stable EIM/APDF reference; no general physical NAT or WAN claim."
+      ],
+      "model_parameters": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-3-stable-eim-reference.md#full-invite-v5-genesis"
+      },
+      "mechanism_ids": [
+        "invite-v5-ice-genesis",
+        "ice-connectivity-engine"
+      ]
+    },
+    {
+      "id": "nat64-ice-matrix",
+      "stage": "NAT.6.4",
+      "mechanism": "Integrated ICE-only mapping/filtering matrix",
+      "evidence_layer": "ice_connectivity_only",
+      "implementation_status": "production ICE engine in test controller",
+      "topology": "45 mapping/filter configurations × two controlling roles",
+      "nat_profile": "packet-validated approximate profiles; independent observer at peer public IP",
+      "lifecycle": "90 fresh bounded ICE runs",
+      "transport": "UDP ICE",
+      "candidate_provenance": "test-only ICE controller",
+      "outcomes": {
+        "ice_nomination": "PASS 29/90; TIMEOUT 61/90",
+        "authenticated_core_direct": "NOT_RUN",
+        "session_proof": "NOT_RUN",
+        "cleanup": "PASS 90/90",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "transport_establishment": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED",
+        "control": "NOT_MEASURED",
+        "ping": "NOT_MEASURED",
+        "chat": "NOT_MEASURED"
+      },
+      "limitations": [
+        "ICE-only, not authenticated PRNL connectivity; role-sensitive cells and APDM-containing timeouts are profile-scoped."
+      ],
+      "invite_orientation": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-4-adaptive-mapping.md#shared-socket-ice-only-screen"
+      },
+      "mechanism_ids": [
+        "ice-connectivity-engine",
+        "stun-observations",
+        "coordinator-assisted-genesis"
+      ]
+    },
+    {
+      "id": "nat64-core-matrix",
+      "stage": "NAT.6.4",
+      "mechanism": "Invite v5 authenticated Direct with STUN observer",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard binary",
+      "topology": "two peers; fresh NAT state; selected EIM↔ADM and ADM↔ADM pass profiles; APDM-containing timeout profiles",
+      "nat_profile": "packet-validated approximate mapping; independent observer",
+      "invite_orientation": "both for reported cells",
+      "transport": "ICE and Direct QUIC",
+      "candidate_provenance": "signed observer-derived candidates",
+      "lifecycle": "cold Genesis",
+      "outcomes": {
+        "packet_delivery": "PASS on selected profiles; peer-destination mismatch on APDM timeout profiles",
+        "ice_nomination": "PASS on pass profiles; no nomination in APDM cells",
+        "transport_establishment": "PASS 13/19 overall; TIMEOUT 6/19",
+        "authenticated_core_direct": "PASS on selected EIM↔ADM and ADM↔ADM cells",
+        "session_proof": "PASS on successes",
+        "control": "PASS on successes",
+        "ping": "PASS on successes",
+        "chat": "PASS on successes",
+        "cleanup": "PASS",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "successful_range": [
+          2119,
+          2182
+        ]
+      },
+      "attempts": {
+        "status": "NOT_MEASURED",
+        "reason": "reliable count not exposed"
+      },
+      "limitations": [
+        "STUN-assisted. No observer produced zero candidates/dials. 13/19 includes an exploratory repeat, not a general traversal rate."
+      ],
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-4-adaptive-mapping.md#full-two-core-invite-v5-results"
+      },
+      "mechanism_ids": [
+        "invite-v5-ice-genesis",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "nat64-no-observer",
+      "stage": "NAT.6.4",
+      "mechanism": "Invite v5 cold candidate discovery without STUN observer",
+      "evidence_layer": "authenticated_core_lab_setup",
+      "implementation_status": "standard binary",
+      "topology": "two NAT peers, no observer/coordinator/Relay/TURN/forward",
+      "nat_profile": "isolated lab profile",
+      "invite_orientation": "both attempted",
+      "candidate_provenance": "zero usable candidates",
+      "lifecycle": "cold Genesis",
+      "path": "none",
+      "outcomes": {
+        "transport_establishment": "NOT_ATTEMPTED",
+        "authenticated_core_direct": "NOT_ATTEMPTED",
+        "session_proof": "NOT_REACHED",
+        "control": "NOT_REACHED",
+        "ping": "NOT_REACHED",
+        "chat": "NOT_REACHED",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED",
+        "cleanup": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "MEASURED",
+        "value": 0
+      },
+      "failure_category": "candidate discovery setup yielded zero candidates; not a dial failure",
+      "limitations": [
+        "Does not show what would happen if usable candidates existed."
+      ],
+      "transport": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-4-adaptive-mapping.md#infrastructure-free-cold-nat"
+      },
+      "mechanism_ids": [
+        "stun-observations",
+        "invite-v5-ice-genesis"
+      ]
+    },
+    {
+      "id": "nat64-pcp-direct",
+      "stage": "NAT.6.4",
+      "mechanism": "PCP lease-bound candidate plus Genesis fallback",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "production port-mapping path; test gateway",
+      "topology": "NAT↔NAT with task-owned PCP gateway",
+      "nat_profile": "approximate bounded lease, mapping released",
+      "transport": "Direct QUIC fallback; no ICE nomination",
+      "candidate_provenance": "lease-bound port-mapping candidate",
+      "lifecycle": "cold Genesis",
+      "path": "Direct",
+      "outcomes": {
+        "ice_nomination": "NOT_NOMINATED",
+        "transport_establishment": "PASS one run",
+        "authenticated_core_direct": "PASS",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "PASS",
+        "cleanup": "PASS; PCP DELETE observed",
+        "packet_delivery": "NOT_MEASURED",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "value": 92
+      },
+      "limitations": [
+        "One approximate gateway run and one empty packet capture; unsupported PCP correctly returned no candidates/dials."
+      ],
+      "invite_orientation": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-4-adaptive-mapping.md#pcp-strategy-outcomes"
+      },
+      "mechanism_ids": [
+        "automatic-port-mapping",
+        "invite-v5-ice-genesis"
+      ]
+    },
+    {
+      "id": "predictor-packet-corrected",
+      "stage": "NAT.6.4.1",
+      "mechanism": "N+1, EVM and corrected PSM packet predictors",
+      "evidence_layer": "packet_level_lab",
+      "implementation_status": "test-only packet/model code; no standard selection claim from this historical stage",
+      "topology": "synthetic APDM/APDF↔EIM/EIF one-sided UDP model",
+      "nat_profile": "seeded allocator and controlled background allocation",
+      "seed": "641401–641420",
+      "model_parameters": "20 fixed seeds/method; one predicted endpoint per run",
+      "candidate_provenance": "synthetic observer/allocation history",
+      "lifecycle": "packet-only",
+      "outcomes": {
+        "packet_delivery": "N+1 2/20; EVM 1/20; corrected PSM 1/20",
+        "candidate_prediction_match": "reported success counts match tuple checks",
+        "ice_nomination": "NOT_RUN",
+        "transport_establishment": "NOT_RUN",
+        "authenticated_core_direct": "NOT_RUN",
+        "session_proof": "NOT_RUN",
+        "cleanup": "PASS",
+        "authenticated_relay": "NOT_MEASURED",
+        "control": "NOT_MEASURED",
+        "ping": "NOT_MEASURED",
+        "chat": "NOT_MEASURED"
+      },
+      "limitations": [
+        "Synthetic fixed-seed outcomes, not population probabilities. Historical PSM 8/20 is INVALIDATED because Eq. 4 omitted base +s."
+      ],
+      "invite_orientation": "UNKNOWN",
+      "transport": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-4-1-predictive-probabilistic.md#isolated-udp-packet-comparison"
+      },
+      "mechanism_ids": [
+        "predictive-nplus1",
+        "predictive-evm",
+        "predictive-psm"
+      ]
+    },
+    {
+      "id": "integration-predictive-core",
+      "stage": "Research-to-Production Integration Gate",
+      "mechanism": "Production Invite v6 bounded N+1/EVM",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard Linux binary; ordinary invite defaults to signed v6",
+      "topology": "selected one-sided synthetic APDM/APDF↔EIM/EIF profile",
+      "nat_profile": "controlled current/fresh mapped samples",
+      "invite_orientation": "A→B and B→A",
+      "transport": "ICE-nominated shared-socket QUIC",
+      "candidate_provenance": "signed predicted-unverified candidate; matched signed v5 controls",
+      "lifecycle": "cold Genesis",
+      "path": "Direct",
+      "outcomes": {
+        "packet_delivery": "PASS selected tuples",
+        "candidate_prediction_match": "PASS on successful prediction trials",
+        "ice_nomination": "PASS",
+        "transport_establishment": "PASS 4/4 v6",
+        "authenticated_core_direct": "PASS 4/4",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "PASS",
+        "cleanup": "PASS",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "range": [
+          2157,
+          2200
+        ]
+      },
+      "comparison_group": "integration-v5-v6-matched-selected-profile",
+      "limitations": [
+        "Small selected synthetic fixture; matched v5 controls timed out. Not a general rate or WAN NAT↔NAT result."
+      ],
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/research-to-production-integration.md#standard-binary-invite-v6-laboratory-evidence"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "predictive-nplus1",
+        "predictive-evm",
+        "combined-predictive-portfolio"
+      ]
+    },
+    {
+      "id": "integration-wan-v6",
+      "stage": "Research-to-Production Integration Gate",
+      "mechanism": "Production Invite v6 ordinary lifecycle and delayed Accept",
+      "evidence_layer": "authenticated_core_wan",
+      "implementation_status": "exact e3 standard binaries; vcs.modified=false per source report",
+      "topology": "Arch Mexico↔Ubuntu Russia; both Core-classified public",
+      "invite_orientation": "both; fresh profiles",
+      "transport": "Direct QUIC IPv4",
+      "candidate_provenance": "ordinary candidates; mapping/allocator UNKNOWN; ICE/prediction not eligible",
+      "lifecycle": "cold Invite; delayed Accept after ICE expiry; one controlled Recovery",
+      "path": "Direct",
+      "outcomes": {
+        "transport_establishment": "PASS 2/2",
+        "authenticated_core_direct": "PASS 2/2",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS bidirectional",
+        "cleanup": "PASS",
+        "candidate_prediction_match": "NOT_APPLICABLE; no predictor selected",
+        "ice_nomination": "NOT_ACTIVATED",
+        "packet_delivery": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "limitations": [
+        "NAT↔Public control. Recovery is one sample and elapsed recovery time not measured; not predictive NAT↔NAT evidence."
+      ],
+      "nat_profile": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/research-to-production-integration.md#final-post-fix-wan-validation-e3cbc1d"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "quic-direct",
+        "recovery",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "webrtc-poc",
+      "stage": "NAT.6.5",
+      "mechanism": "Pion WebRTC DataChannel POC",
+      "evidence_layer": "test_only_webrtc_poc",
+      "implementation_status": "Linux test-only POC; no production Core transport",
+      "topology": "private NAT↔NAT EIM/EIM APDF/APDF; separate QUIC-restricted UDP fixture",
+      "invite_orientation": "both on permissive profile; selected restricted run",
+      "transport": "WebRTC DataChannel",
+      "candidate_provenance": "test-only signed signal/session metadata",
+      "lifecycle": "fresh lab state",
+      "outcomes": {
+        "packet_delivery": "PASS POC payload in selected fixtures",
+        "ice_nomination": "PASS EIM profile; APDM rerun did not nominate",
+        "transport_establishment": "DataChannel PASS in restricted fixture",
+        "authenticated_core_direct": "NOT_ESTABLISHED_BY_POC",
+        "session_proof": "POC signal proof only; not PRNL Core proof",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED"
+      },
+      "comparison_group": "webrtc-vs-core-v5-matched-profile",
+      "limitations": [
+        "Matched Core succeeded on permissive EIM baseline and timed out under selective block; incremental authenticated Core benefit unproven. WAN POC, mediator signaling, Recovery and Windows NOT_RUN."
+      ],
+      "nat_profile": "UNKNOWN",
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "path": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-5-independent-webrtc.md#follow-up-validation-from-b547edc"
+      },
+      "mechanism_ids": [
+        "pion-webrtc-datachannel",
+        "webrtc-peer-signaling"
+      ]
+    },
+    {
+      "id": "nat66-dcutr-pair",
+      "stage": "NAT.6.6",
+      "mechanism": "Relay preservation and TCP DCUtR Direct upgrade",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard production binary",
+      "topology": "isolated udp-unavailable NAT↔NAT with task-owned coordinator/Relay",
+      "nat_profile": "approximate Linux conntrack",
+      "invite_orientation": "A→B and B→A",
+      "transport": "TCP Relay and libp2p DCUtR simultaneous open",
+      "candidate_provenance": "signed v5 candidates plus authenticated coordinator/Relay path",
+      "lifecycle": "cold Invite then Direct-upgrade attempt",
+      "path": "A→B Relay→Direct; reverse remains Relay",
+      "outcomes": {
+        "packet_delivery": "A→B simultaneous-open evidence PASS; reverse Direct absent",
+        "transport_establishment": "A→B TCP Direct PASS; B→A DCUtR FAIL",
+        "authenticated_core_direct": "PASS 1/2",
+        "authenticated_relay": "PASS 2/2 and retained after failure",
+        "session_proof": "PASS 2/2",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "PASS",
+        "cleanup": "PASS",
+        "candidate_prediction_match": "NOT_MEASURED",
+        "ice_nomination": "NOT_MEASURED"
+      },
+      "limitations": [
+        "One matched two-direction pair on approximate Linux NAT; not broad TCP traversal or full cascade evidence."
+      ],
+      "seed": "UNKNOWN",
+      "model_parameters": "UNKNOWN",
+      "failure_category": "UNKNOWN",
+      "comparison_group": "NONE",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-6-6-integration-wan-validation.md#standard-binary-laboratory-pair"
+      },
+      "mechanism_ids": [
+        "tcp-dcutr",
+        "circuit-relay-fallback"
+      ]
+    },
+    {
+      "id": "lab31-packet-calibration",
+      "stage": "LAB.3.1",
+      "mechanism": "Independent UDP NAT mapping/filtering, allocation, lifetime and hairpin emulator calibration",
+      "source": {
+        "path": "docs/lab-3-1-advanced-nat-lab.md#packet-calibration"
+      },
+      "mechanism_ids": [
+        "nat-behavior-profile",
+        "nat-inspector"
+      ],
+      "implementation_status": "test-only Python UDP emulator; not transparent to production Core",
+      "evidence_layer": "packet_level_lab",
+      "topology": "synthetic IPv4 UDP packet vectors",
+      "nat_profile": "EIM, ADM, APDM mapping; EIF, ADF, APDF filtering; port preserve/sequential/seeded-random; 120 ms lifetime; hairpin on/off",
+      "invite_orientation": "NOT_APPLICABLE",
+      "transport": "UDP datagrams",
+      "seed": "deterministic vectors; exact per-vector seeds not stated in report",
+      "model_parameters": "9 packet-vector tests; max 256 mappings; synthetic destination in test frame; no system NAT or external route",
+      "candidate_provenance": "NOT_APPLICABLE",
+      "lifecycle": "emulator vector calibration",
+      "path": "synthetic UDP forwarding/emulation",
+      "outcomes": {
+        "packet_delivery": "PASS for stated packet assertions",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "NOT_RUN",
+        "transport_establishment": "NOT_RUN",
+        "authenticated_core_direct": "NOT_RUN",
+        "authenticated_relay": "NOT_RUN",
+        "session_proof": "NOT_RUN",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS"
+      },
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_APPLICABLE"
+      },
+      "resource_usage": {
+        "status": "bounded fixture; per-run usage NOT_MEASURED"
+      },
+      "failure_category": "NONE_REPORTED",
+      "comparison_group": "lab31-packet-vector-calibration",
+      "limitations": [
+        "Validates the stated emulator vectors only; not RFC conformance, physical NAT equivalence, IP forwarding, shared CGNAT, a transparent Core path, or Core connectivity. Hairpin assertion does not validate external-source tuple semantics."
+      ]
+    },
+    {
+      "id": "nat2-mixed-version-direct",
+      "stage": "NAT.2 backward compatibility",
+      "mechanism": "Invite v3 mixed-version Direct-only compatibility",
+      "source": {
+        "path": "docs/nat-2-wan-incident.md#mixed-version-compatibility-matrix--2026-12-09"
+      },
+      "mechanism_ids": [
+        "invite-v3-v4-coordination-v2",
+        "quic-direct",
+        "recovery"
+      ],
+      "implementation_status": "standard NAT.2 and exact Freeze R2 binaries; Freeze R2 unchanged",
+      "evidence_layer": "authenticated_core_wan",
+      "topology": "Arch Mexico↔Ubuntu Russia",
+      "nat_profile": "UNKNOWN; authorized built-in External STUN Auto with Russian providers denied; port mapping and Relay disabled",
+      "invite_orientation": "four unique version-placement/Invite-direction cells",
+      "transport": "Direct QUIC on three successful cells",
+      "seed": "fresh task-owned profiles; exact network seed not applicable/reported",
+      "model_parameters": "three passed unique cells, one failed unique cell; one passed direction had a same-direction repeat",
+      "candidate_provenance": "signed Invite candidates; Cloudflare appeared in provider observations, but provider exclusivity per request was not proven",
+      "lifecycle": "cold, fresh-profile runs",
+      "path": "Direct-only matrix",
+      "outcomes": {
+        "packet_delivery": "not independently captured as a metric",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "NOT_MEASURED",
+        "transport_establishment": "PASS 3/4 unique cells",
+        "authenticated_core_direct": "PASS 3/4 unique cells; one cell had no authenticated path",
+        "authenticated_relay": "NOT_RUN; Relay disabled",
+        "session_proof": "PASS on three successful cells; NOT_REACHED on failed cell",
+        "control": "PASS on successful cells",
+        "ping": "PASS on successful cells; SKIPPED on failed cell",
+        "chat": "PASS on successful cells; SKIPPED on failed cell",
+        "cleanup": "PASS"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "metric": "Ping RTT, not connection-establishment latency",
+        "samples_by_cell_ms": {
+          "NAT2_Arch_to_R2_Ubuntu": {
+            "A_to_B": 257.376,
+            "B_to_A": 253.828
+          },
+          "R2_Ubuntu_to_NAT2_Arch": {
+            "A_to_B": 273.897,
+            "B_to_A": 271.033
+          },
+          "R2_Arch_to_NAT2_Ubuntu": {
+            "first_run": [
+              268.38,
+              268.923
+            ],
+            "repeat": [
+              296.531,
+              322.462
+            ]
+          }
+        }
+      },
+      "attempts": {
+        "status": "MEASURED",
+        "failed_cell": "six bounded Direct attempts per side"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "failure_category": "failed cell observed IPv6 route unavailable and Direct timeout; not proof of wire incompatibility",
+      "comparison_group": "nat2-mixed-version-direct-only-matrix-2026-12-09",
+      "limitations": [
+        "Accepted result is 3/4, not full compatibility PASS. R2 had a legacy responder proof-state overwrite after a late retry in one successful cell; source/tag remain unchanged. Relay alternative was not tested in this matrix. Carry the unresolved cell and legacy race to NAT.8.2."
+      ]
+    },
+    {
+      "id": "nat5-level2-grant-followup",
+      "stage": "NAT.5 coordinator grant follow-up",
+      "mechanism": "Invite v4 coordinator-assisted Genesis authorization/readiness",
+      "source": {
+        "path": "docs/reports/nat-5-direct-connectivity-benchmark.md#coordinator-grant-follow-up"
+      },
+      "mechanism_ids": [
+        "coordinator-assisted-genesis",
+        "invite-v3-v4-coordination-v2"
+      ],
+      "implementation_status": "production v4 coordinator grant flow; diagnostic event observation in test-only lab",
+      "evidence_layer": "authenticated_core_lab",
+      "topology": "one Linux NAPT layer per target peer; task-owned third coordinator; target participant Relay disabled",
+      "nat_profile": "approximate Linux NAPT; seed 20261213",
+      "invite_orientation": "A→B and B→A, one run each",
+      "transport": "Direct target attempt; one Identify-sourced TCP/IPv4 candidate per Invite and Accept",
+      "model_parameters": "20-second session budget; coordinator link and signed entry; explicit identity confirmation",
+      "candidate_provenance": "Identify-sourced; no peer-assisted candidate source observed",
+      "lifecycle": "cold Genesis",
+      "path": "Direct-only target policy",
+      "outcomes": {
+        "packet_delivery": "capture not reported for this follow-up",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "NOT_REPORTED",
+        "transport_establishment": "Direct target TIMEOUT both directions",
+        "authenticated_core_direct": "TIMEOUT 0/2",
+        "authenticated_relay": "NOT_RUN; target Relay disabled",
+        "session_proof": "NOT_REACHED",
+        "control": "NOT_REACHED",
+        "ping": "NOT_REACHED",
+        "chat": "NOT_REACHED",
+        "cleanup": "PASS"
+      },
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "bounded lab; per-run usage NOT_MEASURED"
+      },
+      "failure_category": "grant authorized and received after failed Direct attempt; grant did not create a usable target path",
+      "comparison_group": "nat5-level2-coordinator-followup-seed-20261213",
+      "limitations": [
+        "Coordinator link and grant receipt are signaling/authorization evidence, not peer-assisted candidate exchange or target reachability. NAT mapping/filtering is approximate. No NAT.3 grant defect was confirmed."
+      ],
+      "seed": "UNKNOWN"
+    }
+  ],
+  "mechanism_coverage": [
+    {
+      "family": "QUIC",
+      "mechanism_ids": [
+        "quic-direct"
+      ],
+      "maturity": "PRODUCTION; validated in recorded cases",
+      "evidence_record_ids": [
+        "lab32-core-matrix",
+        "nat4-wan-lab",
+        "integration-wan-v6"
+      ],
+      "limitation": "No universal NAT reachability claim."
+    },
+    {
+      "family": "TCP",
+      "mechanism_ids": [
+        "tcp-dcutr"
+      ],
+      "maturity": "PRODUCTION / PARTIALLY VALIDATED",
+      "evidence_record_ids": [
+        "nat25-recovery-relay",
+        "nat4-wan-lab",
+        "nat66-dcutr-pair"
+      ],
+      "limitation": "One NAT.6.6 DCUtR orientation upgraded; inverse safely retained Relay; TCP-only cold candidate discovery is constrained."
+    },
+    {
+      "family": "WSS",
+      "mechanism_ids": [
+        "identity-bound-wss"
+      ],
+      "maturity": "PRODUCTION / PARTIALLY VALIDATED",
+      "evidence_record_ids": [
+        "nat5-wss-relay-lab"
+      ],
+      "limitation": "Requires a reachable candidate; no automatic target WSS fallback claim."
+    },
+    {
+      "family": "ICE",
+      "mechanism_ids": [
+        "ice-connectivity-engine",
+        "shared-udp-dispatcher",
+        "peer-reflexive-triggered-checks"
+      ],
+      "maturity": "PRODUCTION / PARTIALLY VALIDATED",
+      "evidence_record_ids": [
+        "nat60-pion",
+        "nat61-dispatcher",
+        "nat62-ice",
+        "nat63-stable-eim-core",
+        "nat64-ice-matrix"
+      ],
+      "limitation": "Nomination is path evidence, not target authentication or Invite proof."
+    },
+    {
+      "family": "STUN",
+      "mechanism_ids": [
+        "stun-observations"
+      ],
+      "maturity": "PRODUCTION / bounded on-demand discovery",
+      "evidence_record_ids": [
+        "nat21-matched-matrix",
+        "nat64-core-matrix",
+        "nat64-no-observer",
+        "integration-wan-v6"
+      ],
+      "limitation": "Observer-facing endpoint does not prove peer-facing mapping or reachability."
+    },
+    {
+      "family": "Automatic port mapping",
+      "mechanism_ids": [
+        "automatic-port-mapping"
+      ],
+      "maturity": "PRODUCTION / conditional on gateway support",
+      "evidence_record_ids": [
+        "nat64-pcp-direct"
+      ],
+      "limitation": "One approximate PCP gateway Core pass; unsupported gateway has no candidate/dial."
+    },
+    {
+      "family": "Coordination",
+      "mechanism_ids": [
+        "coordinator-assisted-genesis"
+      ],
+      "maturity": "PRODUCTION / partially validated",
+      "evidence_record_ids": [
+        "lab32-core-matrix",
+        "nat5-benchmark",
+        "nat64-core-matrix"
+      ],
+      "limitation": "Grant authorization/wakeup does not repair destination-dependent mappings or prove target connectivity."
+    },
+    {
+      "family": "Relay/DCUtR",
+      "mechanism_ids": [
+        "circuit-relay-fallback",
+        "tcp-dcutr"
+      ],
+      "maturity": "PRODUCTION / partially validated",
+      "evidence_record_ids": [
+        "nat25-recovery-relay",
+        "nat4-wan-lab",
+        "nat5-wss-relay-lab",
+        "nat66-dcutr-pair"
+      ],
+      "limitation": "Keep authenticated Relay and Relay-assisted Direct separate; an upgrade can fail while Relay remains."
+    },
+    {
+      "family": "Recovery",
+      "mechanism_ids": [
+        "recovery"
+      ],
+      "maturity": "PRODUCTION / partially validated",
+      "evidence_record_ids": [
+        "nat25-recovery-relay",
+        "nat3-v4-wan",
+        "integration-wan-v6"
+      ],
+      "limitation": "Samples do not define a reliability rate; distinguish warm Recovery from cold Genesis."
+    },
+    {
+      "family": "N+1",
+      "mechanism_ids": [
+        "predictive-nplus1"
+      ],
+      "maturity": "PRODUCTION selector / partially validated",
+      "evidence_record_ids": [
+        "predictor-packet-corrected",
+        "integration-predictive-core",
+        "integration-wan-v6"
+      ],
+      "limitation": "Synthetic selected-profile lab evidence; not eligible in exact WAN run."
+    },
+    {
+      "family": "EVM",
+      "mechanism_ids": [
+        "predictive-evm"
+      ],
+      "maturity": "PRODUCTION selector / partially validated",
+      "evidence_record_ids": [
+        "predictor-packet-corrected",
+        "integration-predictive-core",
+        "integration-wan-v6"
+      ],
+      "limitation": "No general superiority over N+1 established."
+    },
+    {
+      "family": "Corrected PSM",
+      "mechanism_ids": [
+        "predictive-psm"
+      ],
+      "maturity": "RESEARCH / inactive in standard selection",
+      "evidence_record_ids": [
+        "predictor-packet-corrected"
+      ],
+      "limitation": "Corrected packet 1/20; corrected authenticated Core validation not completed; old 8/20 invalid."
+    },
+    {
+      "family": "Variable Increment",
+      "mechanism_ids": [
+        "variable-increment-prediction"
+      ],
+      "maturity": "RESEARCH ONLY",
+      "evidence_record_ids": [],
+      "limitation": "Simulation/research only; no packet/Core confirmation or attributable production allocation stream."
+    },
+    {
+      "family": "Adaptive Statistical Prediction",
+      "mechanism_ids": [
+        "adaptive-statistical-prediction"
+      ],
+      "maturity": "RESEARCH ONLY",
+      "evidence_record_ids": [],
+      "limitation": "Offline analysis did not establish robust improvement; target-specific allocator history unavailable."
+    },
+    {
+      "family": "Combined Model Portfolio",
+      "mechanism_ids": [
+        "combined-predictive-portfolio"
+      ],
+      "maturity": "N+1/EVM eligibility selector in production; multi-candidate union unvalidated",
+      "evidence_record_ids": [
+        "integration-predictive-core"
+      ],
+      "limitation": "Do not infer conditional/marginal/cumulative success from offline union or independent records."
+    },
+    {
+      "family": "WebRTC",
+      "mechanism_ids": [
+        "pion-webrtc-datachannel",
+        "webrtc-peer-signaling"
+      ],
+      "maturity": "TEST-ONLY POC / PARTIALLY VALIDATED",
+      "evidence_record_ids": [
+        "webrtc-poc"
+      ],
+      "limitation": "No authenticated PRNL Core Direct incremental benefit or production mediator/Recovery lifecycle."
+    },
+    {
+      "family": "NAT Self-Discovery / hairpin",
+      "mechanism_ids": [
+        "nat-behavior-profile",
+        "nat-inspector"
+      ],
+      "maturity": "PARTIAL profile; full Inspector deferred to NAT.8.1",
+      "evidence_record_ids": [
+        "nat21-matched-matrix",
+        "nat64-core-matrix"
+      ],
+      "limitation": "Unknown mapping/filtering and hairpin properties must remain UNKNOWN when observations are insufficient."
+    },
+    {
+      "family": "NAT behavior packet-profile calibration",
+      "mechanism_ids": [
+        "nat-behavior-profile",
+        "nat-inspector"
+      ],
+      "maturity": "TEST-ONLY EMULATOR / packet-vector validated",
+      "evidence_record_ids": [
+        "lab31-packet-calibration"
+      ],
+      "limitation": "Mapping/filtering/lifetime/hairpin vectors do not establish transparent Core or physical NAT behavior."
+    }
+  ]
+}
