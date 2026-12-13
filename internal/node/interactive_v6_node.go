@@ -135,6 +135,13 @@ func (n *Node) AcceptInteractiveInviteV6(ctx context.Context, raw string, confir
 		return "", invite.InteractiveSession{}, invite.ErrReplayDetected
 	}
 	n.interactiveMu.Unlock()
+	// The responder needs its own current evidence before the v5 Accept
+	// snapshots local candidates. This runs only after the signed Invite and
+	// explicitly confirmed initiator identity have been validated. Failure is
+	// optional and preserves the ordinary v5 candidate/fallback path.
+	if err := n.prepareInteractiveV6PredictiveEvidence(ctx); err != nil && ctx.Err() != nil {
+		return "", invite.InteractiveSession{}, err
+	}
 
 	coreAcceptURI, view, err := n.acceptInteractiveInviteV5(ctx, value.CoreInviteURI, confirmedInitiator, false)
 	if err != nil {

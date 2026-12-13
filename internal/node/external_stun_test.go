@@ -512,6 +512,7 @@ func startExternalSTUNTestNode(t *testing.T) *Node {
 	n, err := StartWithOptions(context.Background(), key, Options{
 		ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		STUNMode:        "disabled", RelayMode: "disabled", DisableHolePunching: true,
+		ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"},
 	})
 	if err != nil {
 		t.Fatal(err)

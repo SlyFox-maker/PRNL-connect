@@ -216,6 +216,20 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 
 ## NAT.6.4.1 laboratory diagnostic finding
 
+### PRNL-REG-V6-PREDICTIVE-001 — v6 responder skipped adaptive observation gathering
+
+- **Symptoms:** in the standard-binary cold NAT↔NAT v6 flow, the signed Invite carried a selected N+1/EVM hint, but the signed Accept had no local ICE candidates. No authenticated Genesis path could be nominated from that one-sided candidate exchange.
+- **Reproduction conditions:** packet-captured isolated NAT-NAT with an independent task-owned STUN observer and the standard, non-lab Core. Before the fix, the inviter automatically retained a predicted candidate; the responder went directly into the v5 Accept lifecycle. In the bounded fixture the Accept contained zero candidates, ICE did not nominate, and the session timed out. Matched v5 on the same A→B profile also timed out.
+- **Root cause:** only `CreateInteractiveInviteV6` invoked bounded predictive evidence preparation. After validating the v6 envelope and explicit inviter Peer ID, `AcceptInteractiveInviteV6` immediately called the v5 Accept path, which snapshotted local candidate state before the v6 observer series could run.
+- **Affected components:** `internal/node/interactive_v6_node.go` responder candidate preparation; ordinary v5 candidate collection reused by v6.
+- **Fix:** after signature/session/identity/replay checks and before v5 Accept candidate collection, run the same bounded v6 evidence preparation. It remains optional: non-cancellation errors preserve the ordinary v5 fallback, while cancellation returns immediately. The candidate still comes only from actual permitted STUN responses and remains signed, low-priority, unverified, fresh, and generation/socket bound.
+- **Invariant:** do not gather before explicit consent/identity confirmation; no synthetic allocator metadata, unbounded probes, extended Invite lifetime, or authentication/proof relaxation; both v6 orientations use the same bounded evidence preparation.
+- **Regression tests:** `TestInteractiveV6AcceptCollectsBoundedLocalSTUNBeforeCandidateSnapshot` uses real local STUN responders and checks the signed Accept's candidate state; `TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback`; targeted `TestInteractiveV6|TestPredictivePortfolio|TestExternalSTUN` and Invite v6 protocol tests.
+- **Related revisions/reports:** production portfolio base `198d50b08cfcee4083b3e4816531a71dc5c2f01b`; Integration Gate follow-up checkpoint pending. Standard-binary pre-fix evidence is retained under `/var/tmp/prnl-intgate-198d50b` and will be summarized in the Integration Gate report.
+- **Experimental status:** root cause reproduced in the standard-binary lab lifecycle and the focused production regression passes. Post-fix authenticated standard-binary N+1/EVM lab validation remains pending; the pre-fix N+1 and EVM runs were TIMEOUT, as was the matched v5 run.
+
+## NAT.6.4.1 laboratory diagnostic finding
+
 ### PRNL-REG-LAB-PREDICT-001 — Lab candidate correlation dropped model names containing underscore
 
 - **Symptoms:** sanitized experiment summaries attributed a signed predicted candidate to the observer model or omitted its prediction provenance, even though the signed Invite/Accept contained the model name.

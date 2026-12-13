@@ -998,6 +998,21 @@ class ResearchHarness:
         item = self.lab_namespace_map.get(profile)
         return item if item and item.get("observer_ip") else None
 
+    def expected_external_stun_mode(self, profile: str) -> str:
+        """Return the policy applied by the isolated namespace launcher."""
+        observer = self.lab_observer(profile)
+        if observer is None:
+            return "disabled"
+        # The bounded multi-port fixture needs Auto mode for the production
+        # predictive probe path. The launcher replaces the requested Manual
+        # mode and injects only the task-local observers from the protected map.
+        return "auto" if observer.get("observer_ports") is not None else "manual"
+
+    def needs_pre_invite_observer_probe(self, profile: str) -> bool:
+        """Multi-port v6 evidence is gathered by the ordinary Invite lifecycle."""
+        observer = self.lab_observer(profile)
+        return observer is not None and observer.get("observer_ports") is None
+
     def lab_namespace_action(self, profile: str, action: str,
                              candidate_port: int | None = None, *,
                              peer_profile: str | None = None,
@@ -2078,8 +2093,8 @@ def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
                          trace_profile=participant,
                          trace_role="invite-initiator" if profile_side == initiator_side else "invite-responder")
         sa, sb = h.wait_ready(a), h.wait_ready(b)
-        external_a = "manual" if h.lab_observer(a) is not None else "disabled"
-        external_b = "manual" if h.lab_observer(b) is not None else "disabled"
+        external_a = h.expected_external_stun_mode(a)
+        external_b = h.expected_external_stun_mode(b)
         config_a = verify_startup_config(
             sa, external_a, relay_mode="disabled", hole_punch_enabled=relay_fixture,
             expected_quic_port=(LAB_STATIC_QUIC_FORWARD_PORT if fixed_quic_listener_side == "a" else None),
@@ -2496,8 +2511,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             h.emit(f"{scenario}.{stage}.pcp-gateway", "PASS", started,
                    mode=pcp_gateway_mode, participants=pcp_readiness,
                    endpoints_and_peer_ids_redacted=True)
-        external_a = "manual" if h.lab_observer(a) is not None else "disabled"
-        external_b = "manual" if h.lab_observer(b) is not None else "disabled"
+        external_a = h.expected_external_stun_mode(a)
+        external_b = h.expected_external_stun_mode(b)
         port_mapping_mode = "enabled" if pcp_gateway_mode != "disabled" else "disabled"
         config_a = verify_startup_config(sa, external_a, port_mapping_mode=port_mapping_mode,
                                          relay_mode="disabled",
@@ -2558,7 +2573,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    peer_ids_and_addresses_redacted=True)
         if h.core_mode == "lab":
             for profile in (a, b):
-                if h.lab_observer(profile) is not None:
+                if h.needs_pre_invite_observer_probe(profile):
                     observe_lab_stun(h, profile, started, f"{scenario}.{stage}.local_stun.{profile[-1]}")
 
         invite_path = h.config_root / f"{suffix}.{stage}-invite"

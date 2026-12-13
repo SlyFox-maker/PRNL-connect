@@ -77,7 +77,13 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
                 return None
             if len(set(observer_ports)) != 8:
                 return None
+            if any(argument in {"-external-stun-allow-russian", "--external-stun-allow-russian"}
+                   or argument.startswith(("-external-stun-allow-russian=",
+                                           "--external-stun-allow-russian="))
+                   for argument in prepared):
+                return None
             prepared = replace_external_stun_mode(prepared, "auto")
+            prepared.append("-external-stun-deny-russian")
             for port in observer_ports:
                 prepared.extend(["-external-stun-provider", f"{observer}:{port}"])
         elif external_mode != "manual":

@@ -54,6 +54,54 @@ func TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback(t *testing.T) {
 	}
 }
 
+func TestInteractiveV6AcceptCollectsBoundedLocalSTUNBeforeCandidateSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	a := startExternalSTUNTestNode(t)
+	b := startExternalSTUNTestNode(t)
+	observerA := newLocalExternalSTUNResponder(t, net.IPv4(8, 8, 8, 8))
+	observerB := newLocalExternalSTUNResponder(t, net.IPv4(8, 8, 4, 4))
+	for node, observer := range map[*Node]*localExternalSTUNResponder{a: observerA, b: observerB} {
+		if err := node.SetExternalSTUNPolicy(ctx, ExternalSTUNPolicy{
+			Mode: "auto", CustomServers: []string{observer.endpoint}, ProviderOnly: observer.endpoint,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idA := a.host.ID()
+	inviteURI, _, err := a.CreateInteractiveInviteV6(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, responder, err := b.AcceptInteractiveInviteV6(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observerA.wait(t)
+	observerB.wait(t)
+	answer, err := invite.ParseInteractiveAcceptV6URI(acceptURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v5Accept, err := invite.ParseInteractiveAcceptV5URI(answer.CoreAcceptURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAccept, err := invite.ParseInteractiveAcceptV4URI(v5Accept.CoreAcceptURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(coreAccept.State.Candidates) == 0 || responder.CandidateCount == 0 {
+		t.Fatalf("v6 responder signed Accept before retaining its permitted local observation: candidates=%d session=%+v",
+			len(coreAccept.State.Candidates), responder)
+	}
+	state := b.Snapshot().ExternalSTUN
+	if len(state.Observations) != 1 || observerB.requests.Load() != 1 {
+		t.Fatalf("responder did not retain exactly one real local-observer response: observations=%d local_requests=%d",
+			len(state.Observations), observerB.requests.Load())
+	}
+}
+
 func TestPredictivePortfolioRequiresFreshDistinctSameSocketObservations(t *testing.T) {
 	now := time.Now()
 	baseDest := netip.MustParseAddr("1.1.1.1")

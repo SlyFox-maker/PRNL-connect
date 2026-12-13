@@ -43,6 +43,7 @@ from lab.models import (
 )
 from scripts.research_harness import (
     HarnessError,
+    ResearchHarness,
     bootstrap_coordinator_address,
     bootstrap_tcp_address,
     bootstrap_wss_address,
@@ -1387,6 +1388,20 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertNotIn("PRNL_LAB_V5_CHECK_BARRIER_DIR", environment)
         self.assertTrue(environment["PRNL_LAB_CANDIDATE_EVIDENCE_PATH"].endswith("/candidate-evidence.json"))
 
+    def test_standard_v6_namespace_fixture_expects_auto_stun_and_other_observers_manual(self):
+        harness = ResearchHarness.__new__(ResearchHarness)
+        harness.core_mode = "lab"
+        harness.lab_namespace_map = {
+            "one-port": {"observer_ip": "8.8.8.9"},
+            "predictive": {"observer_ip": "8.8.8.9", "observer_ports": list(range(3478, 3486))},
+            "none": {"listen_ip": "10.64.11.2"},
+        }
+        self.assertEqual(harness.expected_external_stun_mode("one-port"), "manual")
+        self.assertEqual(harness.expected_external_stun_mode("predictive"), "auto")
+        self.assertEqual(harness.expected_external_stun_mode("none"), "disabled")
+        self.assertTrue(harness.needs_pre_invite_observer_probe("one-port"))
+        self.assertFalse(harness.needs_pre_invite_observer_probe("predictive"))
+
     def test_v6_predictor_arguments_are_rejected_outside_isolated_mapping_fixture(self):
         argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/tmp/lab",
                 "--commit", "a" * 40, "--results", "/tmp/results", "--invite-protocol", "v6",
@@ -2216,6 +2231,7 @@ class ExperimentModelTests(unittest.TestCase):
         assert predictive is not None
         self.assertIn("-external-stun-mode", predictive)
         self.assertEqual(predictive[predictive.index("-external-stun-mode") + 1], "auto")
+        self.assertIn("-external-stun-deny-russian", predictive)
         self.assertEqual(predictive.count("-external-stun-provider"), 8)
         for port in range(3478, 3486):
             self.assertIn(f"8.8.8.9:{port}", predictive)
@@ -2227,9 +2243,11 @@ class ExperimentModelTests(unittest.TestCase):
         caller_provider = [*arguments, "-external-stun-provider", "1.1.1.1:3478"]
         caller_inline_provider = [*arguments, "-external-stun-provider=8.8.8.9:3478"]
         caller_provider_only = [*arguments, "-external-stun-only-provider", "1.1.1.1:3478"]
+        caller_russian_opt_in = [*arguments, "-external-stun-allow-russian"]
         outside = {"pair-a": {**mapping["pair-a"], "observer_ip": "1.1.1.1"}}
         for rejected, supplied_map in ((auto, mapping), (caller_provider, mapping),
                                        (caller_inline_provider, mapping), (caller_provider_only, mapping),
+                                       (caller_russian_opt_in, mapped),
                                        (arguments, outside)):
             self.assertIsNone(namespace_command(rejected, "pair-a", supplied_map))
         for invalid_ports in ([3478] * 8, [3478, 3479, 3480, 3481, 3482, 3483, 3484, 3500],
