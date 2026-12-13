@@ -42,6 +42,27 @@ func TestBindingProbeUsesSharedPacketSocket(t *testing.T) {
 	}
 }
 
+func TestHairpinProbeRoutesOneUseNonceToGenerationBoundSharedSocket(t *testing.T) {
+	shared, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewForGeneration(context.Background(), []net.PacketConn{shared}, ModeDisabled, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := svc.ProbeHairpin(ctx, 0, 7, shared.LocalAddr().(*net.UDPAddr)); err != nil {
+		t.Fatalf("returned one-use nonce was not recognized by the sole shared-socket dispatcher: %v", err)
+	}
+	if err := svc.ProbeHairpin(ctx, 0, 8, shared.LocalAddr().(*net.UDPAddr)); !errors.Is(err, ErrNetworkGenerationChanged) {
+		t.Fatalf("stale network generation was not rejected: %v", err)
+	}
+}
+
 func TestBindingProbeIPv6WhenAvailable(t *testing.T) {
 	packet, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.ParseIP("::1")})
 	if err != nil {

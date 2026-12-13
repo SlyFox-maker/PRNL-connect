@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	ice "github.com/pion/ice/v4"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/natprediction"
@@ -25,7 +26,7 @@ func TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	outer, err := invite.ParseInteractiveInviteV6URI(inviteURI)
-	if err != nil || outer.Initiator != idA.String() {
+	if err != nil || outer.Initiator != idA.String() || outer.Protocol != invite.InteractiveSessionV61ProtocolID || outer.Profile == nil {
 		t.Fatalf("v6 Invite did not verify against its signer: %v", err)
 	}
 	acceptURI, responder, err := b.AcceptInteractiveInviteV6(ctx, inviteURI, idA)
@@ -51,6 +52,110 @@ func TestInteractiveV6LifecycleKeepsAuthenticatedV5Fallback(t *testing.T) {
 	}
 	if _, err := a.Ping(ctx, idB); err != nil {
 		t.Fatalf("Control/Ping after v6 fallback connection: %v", err)
+	}
+	if _, err := b.Ping(ctx, idA); err != nil {
+		t.Fatalf("reverse Control/Ping after v6 fallback connection: %v", err)
+	}
+	for _, pair := range []struct {
+		from *Node
+		to   peer.ID
+		text string
+	}{{a, idB, "v6 invite lifecycle A to B"}, {b, idA, "v6 invite lifecycle B to A"}} {
+		message, err := pair.from.SendChat(ctx, pair.to, pair.text)
+		if err != nil || message.Status != "delivered" {
+			t.Fatalf("bidirectional Chat after v6 fallback connection: message=%+v err=%v", message, err)
+		}
+	}
+	if a.connectionCounts(idB).direct == 0 || b.connectionCounts(idA).direct == 0 {
+		t.Fatalf("v6 session did not retain authenticated Direct paths: A=%+v B=%+v",
+			a.connectionCounts(idB), b.connectionCounts(idA))
+	}
+}
+
+func TestInteractiveV6RetriesAfterFirstDirectAttemptFailure(t *testing.T) {
+	setTestConfigRootForGenesis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	gateA := &v4TransientDialGate{target: idB}
+	gateB := &v4TransientDialGate{target: idA}
+	options := Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		PortMappingMode: "disabled", RelayDiagnostic: true,
+		STUNMode: "disabled", ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"},
+		RelayMode: "disabled", DisableHolePunching: true,
+		testConnectionGater: gateA,
+	}
+	a, err := StartWithOptions(ctx, keyA, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	options.testConnectionGater = gateB
+	b, err := StartWithOptions(ctx, keyB, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	inviteURI, inviter, err := a.CreateInteractiveInviteV6(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, responder, err := b.AcceptInteractiveInviteV6(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ConnectInteractiveInviteV6(ctx, acceptURI, idB); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFor(5*time.Second, func() bool {
+		return gateA.attempts.Load() > 0 && gateB.attempts.Load() > 0 &&
+			gateA.denials.Load() > 0 && gateB.denials.Load() > 0
+	}); err != nil {
+		t.Fatalf("both initial v6 Direct attempts were not denied by the test-local gates: A=%d/%d B=%d/%d: %v",
+			gateA.attempts.Load(), gateA.denials.Load(), gateB.attempts.Load(), gateB.denials.Load(), err)
+	}
+	gateA.allowed.Store(true)
+	gateB.allowed.Store(true)
+	if err := waitFor(10*time.Second, func() bool {
+		return a.interactiveSession(inviter.ID).State == "session authenticated" &&
+			b.interactiveSession(responder.ID).State == "proof response sent · peer receipt unknown" &&
+			a.Connected(idB) && b.Connected(idA)
+	}); err != nil {
+		t.Fatalf("v6 did not fall through after the controlled first Direct failures: A=%+v B=%+v: %v",
+			a.interactiveSession(inviter.ID), b.interactiveSession(responder.ID), err)
+	}
+	if gateA.attempts.Load() < 2 || gateB.attempts.Load() < 2 {
+		t.Fatalf("v6 authenticated without exercising the bounded retry: A attempts=%d B attempts=%d",
+			gateA.attempts.Load(), gateB.attempts.Load())
+	}
+}
+
+func TestInteractiveV6RemoteCapabilityClaimIsFreshAndCannotForceICE(t *testing.T) {
+	now := time.Now()
+	n := &Node{interactiveSessions: map[string]*interactiveSessionEntry{
+		"legacy": {v5: &interactiveV5Session{}},
+		"supported": {v5: &interactiveV5Session{remoteProfileRequired: true, remoteProfile: &invite.ConnectivityProfileV61{
+			IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(time.Second / time.Millisecond), Capabilities: []string{"ice-assisted-quic"},
+		}}},
+		"unsupported": {v5: &interactiveV5Session{remoteProfileRequired: true, remoteProfile: &invite.ConnectivityProfileV61{
+			IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(time.Second / time.Millisecond), Capabilities: []string{"direct-genesis"},
+		}}},
+		"stale": {v5: &interactiveV5Session{remoteProfileRequired: true, remoteProfile: &invite.ConnectivityProfileV61{
+			IssuedAtUnixMillis: now.Add(-2 * time.Second).UnixMilli(), TTLMillis: uint32(time.Second / time.Millisecond), Capabilities: []string{"ice-assisted-quic"},
+		}}},
+	}}
+	for _, test := range []struct {
+		name string
+		want bool
+	}{{"legacy", true}, {"supported", true}, {"unsupported", false}, {"stale", false}} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := n.interactiveV6RemoteSupportsICE(test.name); got != test.want {
+				t.Fatalf("remote ICE capability = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 
@@ -157,7 +262,7 @@ func TestPredictivePortfolioRequiresFreshDistinctSameSocketObservations(t *testi
 		t.Fatalf("strict observed sequence did not produce one bounded hypothesis: %+v", got)
 	}
 	candidate, err := ice.UnmarshalCandidate(got.Candidate)
-	if err != nil || candidate.Port() != 43004 || candidate.Priority() != 1 || candidate.RelatedAddress() == nil || candidate.RelatedAddress().Port != 42000 {
+	if err != nil || candidate.Port() != 43004 || candidate.Priority() != 5 || candidate.RelatedAddress() == nil || candidate.RelatedAddress().Port != 42000 {
 		t.Fatalf("prediction is not low priority or socket bound: candidate=%+v err=%v", candidate, err)
 	}
 	for name, mutate := range map[string]func([]natMappingSample){
@@ -182,6 +287,47 @@ func TestPredictivePortfolioRequiresFreshDistinctSameSocketObservations(t *testi
 	}
 }
 
+func TestInteractiveV61SignsMultipleApplicableModelsWithinSharedBudget(t *testing.T) {
+	now := time.Now()
+	ports := []uint16{43000, 43001, 43003, 43004, 43006, 43007}
+	samples := make([]natMappingSample, 0, len(ports))
+	for index, port := range ports {
+		samples = append(samples, natMappingSample{Source: "external-stun", Transport: "udp", LocalPort: 42000,
+			SocketID: "quic-v4", SocketGeneration: 2, NetworkGeneration: 9,
+			Destination: netip.AddrPortFrom(netip.MustParseAddr("1.1.1.1"), uint16(3478+index)),
+			Mapped:      netip.AddrPortFrom(netip.MustParseAddr("9.9.9.9"), port), At: now.Add(-time.Duration(len(ports)-index-1) * time.Second)})
+	}
+	related := &ice.CandidateRelatedAddress{Address: "192.168.1.8", Port: 42000}
+	predictions := interactivePredictionsV61(samples, "quic-v4", 42000, 2, 9, related, now, "0123456789abcdef", invite.InteractiveV6MaxPredictions)
+	models := make(map[string]netip.AddrPort, len(predictions))
+	previousPriority := uint32(^uint32(0))
+	for _, prediction := range predictions {
+		candidate, err := ice.UnmarshalCandidate(prediction.Candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate.Priority() >= previousPriority {
+			t.Fatalf("signed predictive candidates do not preserve model portfolio order: previous=%d current=%d model=%s", previousPriority, candidate.Priority(), prediction.Model)
+		}
+		previousPriority = candidate.Priority()
+		models[prediction.Model] = netip.AddrPortFrom(netip.MustParseAddr(candidate.Address()), uint16(candidate.Port()))
+	}
+	if len(predictions) < 2 || models["evm"] == models["variable_increment"] || models["evm"].Port() == 0 || models["variable_increment"].Port() == 0 {
+		t.Fatalf("v6.1 did not preserve multiple distinct applicable strategy hypotheses: %+v", models)
+	}
+	if len(predictions) > invite.InteractiveV6MaxPredictions {
+		t.Fatalf("shared prediction budget exceeded: %d", len(predictions))
+	}
+
+	legacy := interactivePredictionsV61FromPortfolio(samples, "quic-v4", 42000, 2, 9, related, now,
+		"0123456789abcdef", invite.InteractiveV6MaxPredictions, natprediction.NewPortfolio(natprediction.NPlusOne{}, natprediction.EVM{}))
+	for _, prediction := range legacy {
+		if prediction.Model != "n_plus_1" && prediction.Model != "evm" {
+			t.Fatalf("legacy v6.0 candidate portfolio contains a model unknown to that protocol: %q", prediction.Model)
+		}
+	}
+}
+
 func TestPredictivePortfolioIssuesEVMOnlyFromObservedProductionSampleShape(t *testing.T) {
 	now := time.Now()
 	baseDest := netip.MustParseAddr("1.1.1.1")
@@ -199,7 +345,7 @@ func TestPredictivePortfolioIssuesEVMOnlyFromObservedProductionSampleShape(t *te
 		t.Fatalf("eligible EVM observation series did not produce a signed-hint input: %+v", got)
 	}
 	candidate, err := ice.UnmarshalCandidate(got.Candidate)
-	if err != nil || candidate.Port() != 43010 || candidate.Priority() != 1 {
+	if err != nil || candidate.Port() != 43010 || candidate.Priority() != 5 {
 		t.Fatalf("EVM candidate is not the expected low-priority endpoint: candidate=%+v err=%v", candidate, err)
 	}
 }
@@ -239,11 +385,11 @@ func TestInteractiveV6InviteCarriesOnlySocketBoundProductionObservations(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value.Prediction == nil {
-		t.Fatal("fresh, same-socket external observations did not produce the bounded N+1 hint")
+	if len(value.Predictions) != 1 {
+		t.Fatalf("fresh, same-socket external observations did not produce one bounded N+1 hypothesis: count=%d", len(value.Predictions))
 	}
-	candidate, err := ice.UnmarshalCandidate(value.Prediction.Candidate)
-	if err != nil || candidate.Port() != 45004 || candidate.Priority() != 1 {
+	candidate, err := ice.UnmarshalCandidate(value.Predictions[0].Candidate)
+	if err != nil || candidate.Port() != 45004 || candidate.Priority() != 5 {
 		t.Fatalf("v6 Invite did not carry the expected one-step low-priority hypothesis: candidate=%+v err=%v", candidate, err)
 	}
 	if session.ProtocolVersion != invite.InteractiveSessionV6Schema || n.ConnectionCount() != 0 {

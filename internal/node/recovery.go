@@ -226,6 +226,16 @@ func hasSupportedDialTransport(address multiaddr.Multiaddr) bool {
 	if address == nil {
 		return false
 	}
+	if _, err := address.ValueForProtocol(multiaddr.P_WEBRTC_DIRECT); err == nil {
+		certhashes := 0
+		multiaddr.ForEach(address, func(component multiaddr.Component) bool {
+			if component.Protocol().Code == multiaddr.P_CERTHASH {
+				certhashes++
+			}
+			return true
+		})
+		return certhashes > 0
+	}
 	if _, err := address.ValueForProtocol(multiaddr.P_TCP); err == nil {
 		return true
 	}
@@ -1032,15 +1042,29 @@ func (n *Node) runRecovery() {
 	}
 }
 
-// connectAutomatically owns the recovery decision for one peer. Ordinary
-// libp2p dialing gets the first opportunity to use TCP, QUIC, or a known relay
-// path. Only after that fails does this method make one bounded coordination
-// pass through currently connected, compatible peers.
+// connectAutomatically owns the recovery decision for one peer. Fresh saved
+// candidates first use the native libp2p TCP/QUIC/WSS/Relay scheduler; when no
+// candidate exists, one bounded DHT refresh runs before that dial. Coordination
+// remains the final bounded path through connected compatible peers.
 func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strategy, transport, sessionID string, err error) {
+	plan := planRecovery(recoveryPlanFacts{HasCurrentCandidate: n.recoveryHasCurrentCandidate(target), CoordinatorReady: n.coordination != nil})
+	refreshFirst := firstRecoveryAction(plan) == strategyRecoveryRefresh
+	var refreshed bool
+	var refreshErr error
+	if refreshFirst && ctx.Err() == nil {
+		refreshed, refreshErr = n.refreshPeerAddressesFromDHT(ctx, target)
+		if n.Connected(target) {
+			return "dht-peer-routing", n.liveTransport(target), "", nil
+		}
+	}
 	if err = n.connectForRecovery(ctx, target); err == nil {
 		return n.liveStrategy(target), n.liveTransport(target), "", nil
 	}
 	directErr := err
+	if refreshFirst && refreshErr != nil {
+		directErr = fmt.Errorf("%w; DHT address refresh failed: %w", directErr, refreshErr)
+		refreshErr = nil
+	}
 	if n.Connected(target) {
 		return n.liveStrategy(target), n.liveTransport(target), "", nil
 	}
@@ -1050,11 +1074,13 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	if ctx.Err() != nil {
 		return "direct", "", "", directErr
 	}
-	refreshed, refreshErr := n.refreshPeerAddressesFromDHT(ctx, target)
+	if connectivityPlanHas(plan, strategyRecoveryRefresh) && !refreshFirst {
+		refreshed, refreshErr = n.refreshPeerAddressesFromDHT(ctx, target)
+	}
 	if n.Connected(target) {
 		return "dht-peer-routing", n.liveTransport(target), "", nil
 	}
-	if refreshed {
+	if refreshed && connectivityPlanHas(plan, strategyRecoveryDirectRetry) && !refreshFirst {
 		if dialErr := n.connectForRecovery(ctx, target); dialErr == nil || n.Connected(target) {
 			return "dht-peer-routing", n.liveTransport(target), "", nil
 		} else {
@@ -1073,7 +1099,7 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 	if reason := coordinationDeferralReason(directErr); reason != "" {
 		return "direct", "", "", fmt.Errorf("%s: %w", reason, directErr)
 	}
-	if n.coordination == nil {
+	if n.coordination == nil || !connectivityPlanHas(plan, strategyRecoveryCoordination) {
 		return "direct", "", "", directErr
 	}
 	n.refreshCoordinationCandidates()
@@ -1122,6 +1148,18 @@ func (n *Node) connectAutomatically(ctx context.Context, target peer.ID) (strate
 		return "coordinated-quic", "", session.ID, fmt.Errorf("direct path failed: %w; coordinated QUIC failed: %w", directErr, coordErr)
 	}
 	return "coordinated-quic", n.liveTransport(target), session.ID, nil
+}
+
+func (n *Node) recoveryHasCurrentCandidate(target peer.ID) bool {
+	if n == nil || target == "" {
+		return false
+	}
+	for _, candidate := range n.recoveryCandidates(n.wallNow()) {
+		if candidate.id == target && len(candidate.info.Addrs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // refreshPeerAddressesFromDHT performs a per-peer, cooldown-limited Kademlia
@@ -1327,7 +1365,7 @@ func (n *Node) liveStrategy(id peer.ID) string {
 
 func (n *Node) liveTransport(id peer.ID) string {
 	for _, conn := range n.host.Network().ConnsToPeer(id) {
-		if transport := transportFor(conn.RemoteMultiaddr()); transport != "" {
+		if transport := connectionTransport(conn); transport != "" {
 			if transport == "libp2p-relay-v2" {
 				return "relay"
 			}

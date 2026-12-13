@@ -12,10 +12,7 @@ func connectionCloseDetail(conn network.Conn, now time.Time) string {
 	if conn == nil {
 		return "close cause unavailable from libp2p network notification"
 	}
-	transport := transportFor(conn.RemoteMultiaddr())
-	if transport == "" {
-		transport = conn.ConnState().Transport
-	}
+	transport := connectionTransport(conn)
 	transport = strings.TrimPrefix(transport, "libp2p-")
 	return formatConnectionCloseDetail(transport, conn.Stat(), now)
 }

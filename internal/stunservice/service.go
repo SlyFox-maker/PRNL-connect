@@ -3,6 +3,8 @@ package stunservice
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -20,6 +22,11 @@ const (
 )
 
 var ErrRateLimited = errors.New("STUN request rate limited")
+
+// ErrHairpinNotObserved means that neither bounded nonce packet returned.
+// It is not proof that the endpoint is unreachable; packet loss and NAT policy
+// cannot be distinguished by this one-sided observation.
+var ErrHairpinNotObserved = errors.New("self-discovery nonce was not returned")
 
 // Mode controls whether this service answers incoming Binding requests.
 type Mode string
@@ -235,6 +242,113 @@ func (s *Service) Probe(ctx context.Context, socket int, target *net.UDPAddr) (*
 		s.bumpFailure()
 		return nil, 0, errors.New("STUN service is closed")
 	}
+}
+
+// ProbeHairpin sends at most two one-use STUN-shaped nonces from a separate
+// ephemeral socket to an endpoint previously observed for the selected shared
+// socket. A nonce is considered returned only when the dispatcher delivers the
+// exact transaction and ICE username to the generation-bound shared endpoint.
+// The caller must verify that target came from a fresh observation of its own
+// socket; this method deliberately does not classify reachability.
+func (s *Service) ProbeHairpin(ctx context.Context, socket int, networkGeneration uint64, target *net.UDPAddr) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if target == nil || socket < 0 || socket >= len(s.socks) || len(target.IP) == 0 ||
+		target.Port < 1 || target.Port > 65535 || target.IP.IsUnspecified() || target.IP.IsMulticast() {
+		return errors.New("invalid self-mapping observation")
+	}
+	if networkGeneration == 0 || s.NetworkGeneration() != networkGeneration {
+		return ErrNetworkGenerationChanged
+	}
+	local, err := s.LocalAddr(socket)
+	if err != nil {
+		return err
+	}
+	localUDP, ok := local.(*net.UDPAddr)
+	if !ok || (localUDP.IP.To4() != nil) != (target.IP.To4() != nil) {
+		return errors.New("self-mapping address family does not match the shared socket")
+	}
+	probeDeadline := time.Now().Add(1600 * time.Millisecond)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(probeDeadline) {
+		probeDeadline = ctxDeadline
+	}
+
+	var secret [12]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return errors.New("could not create a one-use self-discovery nonce")
+	}
+	localUfrag := "hp" + hex.EncodeToString(secret[:])
+	session, err := s.OpenICESession(ctx, socket, networkGeneration, localUfrag)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+
+	networkName := "udp6"
+	bind := &net.UDPAddr{IP: net.IPv6unspecified}
+	if target.IP.To4() != nil {
+		networkName = "udp4"
+		bind = &net.UDPAddr{IP: net.IPv4zero}
+	}
+	sender, err := net.ListenUDP(networkName, bind)
+	if err != nil {
+		return errors.New("could not open bounded self-discovery socket")
+	}
+	defer sender.Close()
+
+	for attempt := 0; attempt < 2; attempt++ {
+		var remote [12]byte
+		if _, err := rand.Read(remote[:]); err != nil {
+			return errors.New("could not create a one-use self-discovery nonce")
+		}
+		username := localUfrag + ":" + hex.EncodeToString(remote[:])
+		message, err := stun.Build(stun.TransactionID, stun.BindingRequest, stun.NewUsername(username))
+		if err != nil {
+			return errors.New("could not encode the bounded self-discovery packet")
+		}
+		if _, err := sender.WriteToUDP(message.Raw, target); err != nil {
+			return errors.New("could not send the bounded self-discovery packet")
+		}
+		deadline := time.Now().Add(700 * time.Millisecond)
+		if probeDeadline.Before(deadline) {
+			deadline = probeDeadline
+		}
+		if err := session.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+		for {
+			buffer := make([]byte, MaxPacketSize+1)
+			n, _, err := session.ReadFrom(buffer)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				break
+			}
+			if n < 20 || n > MaxPacketSize {
+				continue
+			}
+			response := stun.NewWithOptions(stun.WithStrict(true))
+			if stun.Decode(buffer[:n], response) != nil || response.Type != stun.BindingRequest || response.TransactionID != message.TransactionID {
+				continue
+			}
+			var got stun.Username
+			if got.GetFrom(response) == nil && string(got) == username {
+				if s.NetworkGeneration() != networkGeneration {
+					return ErrNetworkGenerationChanged
+				}
+				return nil
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !time.Now().Before(probeDeadline) {
+			return ErrHairpinNotObserved
+		}
+	}
+	return ErrHairpinNotObserved
 }
 
 func (s *Service) bumpFailure() { s.mu.Lock(); s.counters.Failures++; s.mu.Unlock() }

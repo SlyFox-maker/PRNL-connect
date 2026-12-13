@@ -446,22 +446,22 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 	}
 	remoteInvite := !initiator
 	var lastErr error
-	if n.hasInteractiveV5(sessionID) {
-		lastErr = n.runInteractiveV5ICE(ctx, sessionID, target)
-		if n.Connected(target) {
-			if initiator {
-				if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
-					n.finishInteractiveV4(sessionID, "proof failed", proofErr)
-				}
-			} else {
-				n.waitInteractiveV4Responder(ctx, sessionID, target)
-				n.finishInteractiveV4Wait(sessionID, initiator, ctx)
-			}
-			return
+	plan := n.interactiveGenesisPlan(sessionID, target, remoteInvite)
+	for _, strategy := range plan {
+		if strategy != strategyInteractiveICE && strategy != strategyInteractiveDirect && strategy != strategyInteractiveWebRTC {
+			break // Later stages remain owned by this existing bounded worker below.
 		}
-	}
-	if ctx.Err() == nil && !n.Connected(target) {
-		lastErr = n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+		if ctx.Err() != nil || n.Connected(target) {
+			break
+		}
+		switch strategy {
+		case strategyInteractiveICE:
+			lastErr = n.runInteractiveV5ICE(ctx, sessionID, target)
+		case strategyInteractiveDirect:
+			lastErr = n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+		case strategyInteractiveWebRTC:
+			lastErr = n.dialInteractiveV6WebRTCState(ctx, sessionID, target)
+		}
 	}
 	if n.Connected(target) {
 		if initiator {
@@ -477,7 +477,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 	// Direct Genesis is the primary path. Give both sides an immediate direct
 	// attempt before a responder waits for coordinator grants; coordinator
 	// availability must not decide whether the ordinary candidate path runs.
-	if !initiator {
+	if !initiator && connectivityPlanHas(plan, strategyInteractiveCoordination) {
 		n.runInteractiveV4CoordinatorWaits(ctx, sessionID)
 		if ctx.Err() != nil {
 			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
@@ -495,48 +495,50 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		}
 		return
 	}
-	for _, coordinatorEntry := range n.interactiveV4CoordinatorEntries(sessionID) {
-		if !initiator {
-			break
-		}
-		if ctx.Err() != nil || n.Connected(target) {
-			break
-		}
-		if !n.v4CoordinatorCurrent(sessionID, coordinatorEntry.Coordinator) {
-			continue
-		}
-		coordinator, err := peer.Decode(coordinatorEntry.Coordinator)
-		if err != nil {
-			continue
-		}
-		attemptCtx, attemptCancel := context.WithTimeout(ctx, operationTimeout)
-		attemptCtx, stopOnTarget := n.contextUntilInteractivePeerConnection(attemptCtx, target)
-		_ = n.connectV4Coordinator(attemptCtx, coordinator, coordinatorEntry.Candidates)
-		if attemptCtx.Err() == nil && !n.Connected(target) {
-			inviteValue, acceptValue := n.interactiveV4Invite(sessionID), n.interactiveV4Accept(sessionID)
-			if inviteValue == nil || acceptValue == nil {
-				err = errors.New("v4 session transcript disappeared before coordinator authorization")
-			} else {
-				err = n.coordinationV2.Authorize(attemptCtx, coordinator, target, *inviteValue, *acceptValue)
+	if connectivityPlanHas(plan, strategyInteractiveCoordination) {
+		for _, coordinatorEntry := range n.interactiveV4CoordinatorEntries(sessionID) {
+			if !initiator {
+				break
 			}
-		} else {
-			err = attemptCtx.Err()
+			if ctx.Err() != nil || n.Connected(target) {
+				break
+			}
+			if !n.v4CoordinatorCurrent(sessionID, coordinatorEntry.Coordinator) {
+				continue
+			}
+			coordinator, err := peer.Decode(coordinatorEntry.Coordinator)
+			if err != nil {
+				continue
+			}
+			attemptCtx, attemptCancel := context.WithTimeout(ctx, operationTimeout)
+			attemptCtx, stopOnTarget := n.contextUntilInteractivePeerConnection(attemptCtx, target)
+			_ = n.connectV4Coordinator(attemptCtx, coordinator, coordinatorEntry.Candidates)
+			if attemptCtx.Err() == nil && !n.Connected(target) {
+				inviteValue, acceptValue := n.interactiveV4Invite(sessionID), n.interactiveV4Accept(sessionID)
+				if inviteValue == nil || acceptValue == nil {
+					err = errors.New("v4 session transcript disappeared before coordinator authorization")
+				} else {
+					err = n.coordinationV2.Authorize(attemptCtx, coordinator, target, *inviteValue, *acceptValue)
+				}
+			} else {
+				err = attemptCtx.Err()
+			}
+			stopOnTarget()
+			attemptCancel()
+			targetConnected := n.Connected(target)
+			if err != nil && !targetConnected {
+				n.emitInteractive("interactive-v4-coordinator-attempt-failed", n.interactiveSession(sessionID), err)
+			} else if err == nil {
+				n.emitInteractive("interactive-v4-coordinator-grant-authorized", n.interactiveSession(sessionID), nil)
+			}
+			n.incrementInteractiveV4CoordinatorAttempt(sessionID)
+			if targetConnected {
+				break
+			}
+			_, _ = n.waitInteractiveForPeerOrDelay(ctx, target, boundedWait(ctx, 2*time.Second))
 		}
-		stopOnTarget()
-		attemptCancel()
-		targetConnected := n.Connected(target)
-		if err != nil && !targetConnected {
-			n.emitInteractive("interactive-v4-coordinator-attempt-failed", n.interactiveSession(sessionID), err)
-		} else if err == nil {
-			n.emitInteractive("interactive-v4-coordinator-grant-authorized", n.interactiveSession(sessionID), nil)
-		}
-		n.incrementInteractiveV4CoordinatorAttempt(sessionID)
-		if targetConnected {
-			break
-		}
-		_, _ = n.waitInteractiveForPeerOrDelay(ctx, target, boundedWait(ctx, 2*time.Second))
 	}
-	if ctx.Err() == nil && !n.Connected(target) {
+	if connectivityPlanHas(plan, strategyInteractiveDirectRetry) && ctx.Err() == nil && !n.Connected(target) {
 		lastErr = n.retryInteractiveV4Direct(ctx, sessionID, target, remoteInvite, lastErr)
 	}
 	if n.Connected(target) {
@@ -555,7 +557,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		n.finishInteractiveV4Wait(sessionID, initiator, ctx)
 		return
 	}
-	if ctx.Err() == nil && !n.Connected(target) {
+	if connectivityPlanHas(plan, strategyInteractiveRelay) && ctx.Err() == nil && !n.Connected(target) {
 		if err := n.dialInteractiveV4State(ctx, sessionID, target, false, true); err == nil && n.Connected(target) {
 			if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
 				n.finishInteractiveV4(sessionID, "proof failed", proofErr)
@@ -577,6 +579,40 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		state = "waiting for v4 initiator"
 	}
 	n.finishInteractiveV4(sessionID, state, ctx.Err())
+}
+
+func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteInvite bool) []connectivityStrategy {
+	state := n.interactiveV4RemoteState(sessionID, remoteInvite)
+	var direct, relay bool
+	if state != nil {
+		directAddresses, relayAddresses := interactiveV3Addresses(*state, target)
+		direct, relay = len(directAddresses) > 0, len(relayAddresses) > 0
+	}
+	return planInteractiveGenesis(interactivePlanFacts{
+		ICEReady:           n.interactiveV5ICEPlanReady(sessionID) && n.interactiveV6RemoteSupportsICE(sessionID),
+		DirectCandidates:   direct,
+		WebRTCCandidates:   len(n.interactiveV6WebRTCCandidates(sessionID, target)) > 0,
+		Coordinator:        len(n.interactiveV4CoordinatorEntries(sessionID)) > 0,
+		RelayCandidates:    relay,
+		PreviousDirectPath: n.hasFreshAuthenticatedDirectPath(target),
+	})
+}
+
+func (n *Node) hasFreshAuthenticatedDirectPath(target peer.ID) bool {
+	if n == nil || n.natProfiler == nil || target == "" {
+		return false
+	}
+	now := n.wallNow()
+	generation := n.currentNetworkGeneration(now)
+	sockets := n.currentSocketGenerations()
+	for _, evidence := range n.natProfiler.peerConnectivityFor(target.String()) {
+		if evidence.EvidenceType == "connection-path" && evidence.AuthenticatedConnection &&
+			evidence.ConnectionType == "direct" && evidence.Outcome == "authenticated-connection-success" &&
+			peerConnectivityFreshness(evidence, now, generation, sockets) == "fresh" {
+			return true
+		}
+	}
+	return false
 }
 
 func (n *Node) runInteractiveV4CoordinatorWaits(ctx context.Context, sessionID string) {
@@ -656,7 +692,14 @@ func (n *Node) waitInteractiveV4Responder(ctx context.Context, sessionID string,
 		case <-ctx.Done():
 			return
 		case <-wake:
-			if err := n.dialInteractiveV4State(ctx, sessionID, target, true, false); err != nil && ctx.Err() == nil {
+			var err error
+			if len(n.interactiveV6WebRTCCandidates(sessionID, target)) > 0 {
+				err = n.dialInteractiveV6WebRTCState(ctx, sessionID, target)
+			}
+			if !n.Connected(target) {
+				err = n.dialInteractiveV4State(ctx, sessionID, target, true, false)
+			}
+			if err != nil && ctx.Err() == nil {
 				n.emitInteractive("interactive-v4-reverse-attempt-failed", n.interactiveSession(sessionID), err)
 			}
 		case <-time.After(100 * time.Millisecond):

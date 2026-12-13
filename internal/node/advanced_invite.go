@@ -331,7 +331,7 @@ func (n *Node) refreshPeerAssistedObservations(parent context.Context) {
 		}
 		hasDirect := false
 		for _, conn := range n.host.Network().ConnsToPeer(id) {
-			if conn != nil && transportFor(conn.RemoteMultiaddr()) != "libp2p-relay-v2" {
+			if conn != nil && connectionTransport(conn) != "libp2p-relay-v2" {
 				hasDirect = true
 				break
 			}
@@ -388,7 +388,7 @@ func (n *Node) acceptPeerAssistedObservationReason(observation control.EndpointO
 	if observation.SubjectPeerID != n.host.ID().String() {
 		return reject("subject_peer_id_mismatch")
 	}
-	if observation.ConnectionType != "direct" || transportFor(conn.RemoteMultiaddr()) == "libp2p-relay-v2" {
+	if observation.ConnectionType != "direct" || connectionTransport(conn) == "libp2p-relay-v2" {
 		return reject("connection_not_direct")
 	}
 	now := time.Now()

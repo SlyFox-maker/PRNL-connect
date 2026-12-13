@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	ice "github.com/pion/ice/v4"
 	"github.com/pion/stun/v3"
+	"github.com/pornaul/pornaul/internal/natprediction"
 	"github.com/pornaul/pornaul/internal/stunservice"
 )
 
@@ -109,6 +111,183 @@ func TestSharedSocketICEChecksCoexistWithPRNLSTUN(t *testing.T) {
 	// owned socket or the PRNL STUN service.
 	if _, _, err := first.service.Probe(ctx, 0, second.raw.LocalAddr().(*net.UDPAddr)); err != nil {
 		t.Fatalf("shared socket or PRNL service closed with ICE mux: %v", err)
+	}
+}
+
+func TestICEChecklistFallsThroughFromFailedPredictionToNextCandidate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	first, second := newICEPair(t)
+	firstParams, err := first.session.Gather(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondParams, err := second.session.Gather(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRole, err := resolveRole(firstParams, secondParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlledParams := &secondParams
+	controlledPeer := second
+	if firstRole == RoleControlled {
+		controlledParams = &firstParams
+		controlledPeer = first
+	}
+	if len(controlledParams.Candidates) == 0 {
+		t.Fatal("controlled peer gathered no candidate")
+	}
+	reserved, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := *reserved.LocalAddr().(*net.UDPAddr)
+	if err := reserved.Close(); err != nil {
+		t.Fatal(err)
+	}
+	firstPrediction := candidateWithPriorityAndFoundation(t, rewriteCandidateAddress(t, controlledParams.Candidates[0], &dead), 1000, "dead0")
+	secondPrediction := candidateWithPriorityAndFoundation(t, controlledParams.Candidates[0], 999, "live1")
+	firstCandidate, err := ice.UnmarshalCandidate(firstPrediction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCandidate, err := ice.UnmarshalCandidate(secondPrediction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstCandidate.Foundation() == secondCandidate.Foundation() {
+		t.Fatal("different predicted endpoints must use distinct ICE foundations so one failed pair cannot suppress the next")
+	}
+	controlledParams.Candidates = []string{firstPrediction, secondPrediction}
+	if firstParams.UsernameFragment == secondParams.UsernameFragment {
+		t.Fatal("test ICE credentials unexpectedly collided")
+	}
+	type outcome struct {
+		result *Result
+		err    error
+	}
+	left, right := make(chan outcome, 1), make(chan outcome, 1)
+	go func() {
+		value, connectErr := first.session.Connect(ctx, secondParams)
+		left <- outcome{result: value, err: connectErr}
+	}()
+	go func() {
+		value, connectErr := second.session.Connect(ctx, firstParams)
+		right <- outcome{result: value, err: connectErr}
+	}()
+	firstResult, secondResult := <-left, <-right
+	if firstResult.err != nil || secondResult.err != nil {
+		t.Fatalf("ICE did not fall through to the usable candidate: first=%v second=%v", firstResult.err, secondResult.err)
+	}
+	winner := firstResult.result
+	if firstRole == RoleControlled {
+		winner = secondResult.result
+	}
+	selected, err := ice.UnmarshalCandidate(winner.Pair.Remote)
+	if err != nil || selected == nil || selected.Port() != controlledPeer.raw.LocalAddr().(*net.UDPAddr).Port {
+		t.Fatalf("ICE did not nominate the second, reachable prediction: pair=%+v err=%v", winner.Pair, err)
+	}
+}
+
+func TestProductionPredictionPortfolioFallsThroughWithinOneICEChecklist(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	first, second := newICEPair(t)
+	firstParams, err := first.session.Gather(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondParams, err := second.session.Gather(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRole, err := resolveRole(firstParams, secondParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlledParams := &secondParams
+	controlledPeer := second
+	if firstRole == RoleControlled {
+		controlledParams = &firstParams
+		controlledPeer = first
+	}
+	targetPort := uint16(controlledPeer.raw.LocalAddr().(*net.UDPAddr).Port)
+	if targetPort < 1100 {
+		t.Fatalf("unexpectedly low test UDP port %d", targetPort)
+	}
+	dead, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(targetPort - 1)})
+	if err != nil {
+		t.Fatalf("reserve the first predicted endpoint as an intentionally silent local socket: %v", err)
+	}
+	defer dead.Close()
+
+	// The last four observations form a unit-step sequence, while the earlier
+	// allocations make the independently eligible EVM offset land on the live
+	// controlled socket. This is a bounded test fixture, not production NAT data.
+	ports := []uint16{targetPort - 17, targetPort - 14, targetPort - 11, targetPort - 8,
+		targetPort - 5, targetPort - 4, targetPort - 3, targetPort - 2}
+	now := time.Now()
+	observations := make([]natprediction.MappingObservation, 0, len(ports))
+	for index, port := range ports {
+		observations = append(observations, natprediction.MappingObservation{
+			Destination: netip.AddrPortFrom(netip.MustParseAddr("1.1.1.1"), uint16(3478+index)),
+			Mapped:      netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port),
+			At:          now.Add(-time.Duration(len(ports)-1-index) * 100 * time.Millisecond),
+		})
+	}
+	predictions := natprediction.ProductionPortfolio().SelectCandidates(observations, now, natprediction.MaxPortfolioCandidateBudget)
+	if len(predictions) < 2 || predictions[0].Model != "n_plus_1" || predictions[0].Endpoint.Port() != targetPort-1 ||
+		predictions[1].Model != "evm" || predictions[1].Endpoint.Port() != targetPort {
+		t.Fatalf("production portfolio did not provide the intended bounded fallthrough order: %+v", predictions)
+	}
+
+	controlledParams.Candidates = make([]string, 0, len(predictions))
+	for index, prediction := range predictions {
+		candidate, candidateErr := ice.NewCandidateServerReflexive(&ice.CandidateServerReflexiveConfig{
+			Network: "udp4", Address: prediction.Endpoint.Addr().String(), Port: int(prediction.Endpoint.Port()), Component: 1,
+			Priority: uint32(natprediction.MaxPortfolioCandidateBudget + 1 - index), Foundation: fmt.Sprintf("portfolio%d", index),
+			RelAddr: "127.0.0.1", RelPort: int(targetPort),
+		})
+		if candidateErr != nil {
+			t.Fatalf("convert production %s hypothesis to a bounded ICE candidate: %v", prediction.Model, candidateErr)
+		}
+		controlledParams.Candidates = append(controlledParams.Candidates, candidate.Marshal())
+	}
+	firstResult := make(chan struct {
+		result *Result
+		err    error
+	}, 1)
+	secondResult := make(chan struct {
+		result *Result
+		err    error
+	}, 1)
+	go func() {
+		result, connectErr := first.session.Connect(ctx, secondParams)
+		firstResult <- struct {
+			result *Result
+			err    error
+		}{result: result, err: connectErr}
+	}()
+	go func() {
+		result, connectErr := second.session.Connect(ctx, firstParams)
+		secondResult <- struct {
+			result *Result
+			err    error
+		}{result: result, err: connectErr}
+	}()
+	left, right := <-firstResult, <-secondResult
+	if left.err != nil || right.err != nil {
+		t.Fatalf("ICE did not continue from the failed N+1 prediction to EVM: first=%v second=%v", left.err, right.err)
+	}
+	controllingResult := left.result
+	if firstRole == RoleControlled {
+		controllingResult = right.result
+	}
+	selected, err := ice.UnmarshalCandidate(controllingResult.Pair.Remote)
+	if err != nil || selected == nil || selected.Port() != int(targetPort) || selected.Address() != "127.0.0.1" {
+		t.Fatalf("ICE did not nominate the next applicable production prediction: pair=%+v candidate=%+v err=%v", left.result.Pair, selected, err)
 	}
 }
 
@@ -529,6 +708,20 @@ func rewriteCandidateAddress(t *testing.T, candidate string, address *net.UDPAdd
 	}
 	fields[4] = address.IP.String()
 	fields[5] = fmt.Sprint(address.Port)
+	return strings.Join(fields, " ")
+}
+
+func candidateWithPriorityAndFoundation(t *testing.T, candidate string, priority uint32, foundation string) string {
+	t.Helper()
+	fields := strings.Fields(candidate)
+	if len(fields) < 8 {
+		t.Fatalf("Pion candidate has an unexpected format: %q", candidate)
+	}
+	if foundation == "" || strings.ContainsAny(foundation, " \t\r\n") {
+		t.Fatal("candidate foundation must be a non-empty token")
+	}
+	fields[0] = "candidate:" + foundation
+	fields[3] = fmt.Sprint(priority)
 	return strings.Join(fields, " ")
 }
 

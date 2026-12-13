@@ -215,6 +215,33 @@ func (n *Node) hasInteractiveV5(sessionID string) bool {
 	return entry != nil && entry.v5 != nil
 }
 
+// interactiveV5ICEPlanReady is an inexpensive readiness hint for Genesis
+// ordering. runInteractiveV5ICE repeats all generation, expiry, policy and
+// authentication-path checks before performing network work.
+func (n *Node) interactiveV5ICEPlanReady(sessionID string) bool {
+	if n == nil {
+		return false
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil {
+		n.interactiveMu.Unlock()
+		return false
+	}
+	state := entry.v5
+	ready := state.engine != nil && state.target != "" && state.localICE.Available && state.remoteICE.Available
+	localDeadline, remoteDeadline := state.deadlineElapsed, state.remoteDeadlineElapsed
+	n.interactiveMu.Unlock()
+	if !ready {
+		return false
+	}
+	remaining := localDeadline - n.monotonicElapsed()
+	if remoteDeadline < localDeadline {
+		remaining = remoteDeadline - n.monotonicElapsed()
+	}
+	return remaining > 0
+}
+
 func (n *Node) attachInteractiveV5Local(sessionID, inviteDigest string, local invite.InteractiveICEParametersV5, engine *iceconnectivity.Session, socketIndex int, socketID string, socketGeneration, networkGeneration uint64) error {
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]

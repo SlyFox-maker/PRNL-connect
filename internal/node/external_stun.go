@@ -593,6 +593,7 @@ func (n *Node) performExternalSTUNWithProviderOptions(ctx context.Context, polic
 			delete(n.externalSTUN.providerNext, provider.address)
 			n.externalSTUN.providerOK[provider.address] = time.Now()
 			n.externalSTUN.mu.Unlock()
+			n.queueNATHairpinProbe(socketIndex, noteExternalObservation, mapped)
 			if n.natProfiler != nil {
 				n.natProfiler.recordMappingWithLocalPort("external-stun", noteExternalObservation.Endpoint, noteExternalObservation.ProbeTarget, "udp",
 					noteExternalObservation.SocketID, noteExternalObservation.SocketGeneration, noteExternalObservation.NetworkGeneration, n.stunLocalPort(socketIndex), noteExternalObservation.Checked)

@@ -63,6 +63,7 @@ type interactiveSessionEntry struct {
 type interactiveV5Session struct {
 	inviteDigest          string
 	inviteV6Digest        string
+	inviteV6Protocol      string
 	acceptV6URI           string
 	acceptDigest          string
 	acceptURI             string
@@ -78,6 +79,8 @@ type interactiveV5Session struct {
 	socketIndex           int
 	target                peer.ID
 	status                string
+	remoteProfile         *invite.ConnectivityProfileV61
+	remoteProfileRequired bool
 }
 
 // interactiveV3Session stores only ephemeral, process-local protocol state.
@@ -120,6 +123,7 @@ type interactiveV4Session struct {
 	checkDeadlineSet      bool
 	manualDeadlineElapsed time.Duration
 	coordinatorDeadlines  map[string]time.Duration
+	webRTCCandidateOffset int
 }
 
 type interactiveV4ProofReplay struct {
@@ -1026,8 +1030,8 @@ func interactiveConnectedTransport(n *Node, peerID string) string {
 		return "unknown"
 	}
 	for _, conn := range n.host.Network().ConnsToPeer(id) {
-		if transportFor(conn.RemoteMultiaddr()) != "libp2p-relay-v2" {
-			return transportFor(conn.RemoteMultiaddr())
+		if connectionTransport(conn) != "libp2p-relay-v2" {
+			return connectionTransport(conn)
 		}
 	}
 	return "unknown"

@@ -6,17 +6,24 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
+	"sort"
+	"strconv"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 	ice "github.com/pion/ice/v4"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/natprediction"
+	"github.com/pornaul/pornaul/internal/netpolicy"
+	"github.com/pornaul/pornaul/internal/portmapping"
 )
 
 // CreateInteractiveInviteV6 preserves the established v5/ICE/Genesis path and
-// adds at most one short-lived, signed N+1 or EVM hypothesis when recent
-// production observations on the exact shared UDP socket support a model.
+// adds a bounded, signed v6.1 portfolio only when production observations on
+// the exact shared UDP socket support one or more registered models.
 func (n *Node) CreateInteractiveInviteV6(ctx context.Context) (string, invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil {
 		return "", invite.InteractiveSession{}, errors.New("node is not running")
@@ -31,8 +38,9 @@ func (n *Node) CreateInteractiveInviteV6(ctx context.Context) (string, invite.In
 	if err != nil {
 		return "", view, err
 	}
-	prediction := n.interactiveV6Prediction(view.ID)
-	value, err := invite.NewInteractiveInviteV6(n.host.Peerstore().PrivKey(n.host.ID()), coreURI, prediction)
+	predictions := n.interactiveV6Predictions(view.ID)
+	profile := n.interactiveV6ConnectivityProfile(view.ID, invite.InteractiveV5Digest(coreURI))
+	value, err := invite.NewInteractiveInviteV61(n.host.Peerstore().PrivKey(n.host.ID()), coreURI, predictions, profile)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v6 Invite creation failed")
 		return "", view, err
@@ -50,6 +58,7 @@ func (n *Node) CreateInteractiveInviteV6(ctx context.Context) (string, invite.In
 		return "", view, errors.New("Interactive v6 session changed while creating Invite")
 	}
 	entry.v5.inviteV6Digest = invite.InteractiveV5Digest(uri)
+	entry.v5.inviteV6Protocol = value.Protocol
 	entry.view.ProtocolVersion = invite.InteractiveSessionV6Schema
 	entry.view.UpdatedAt = n.wallNow()
 	view = entry.view
@@ -147,8 +156,15 @@ func (n *Node) AcceptInteractiveInviteV6(ctx context.Context, raw string, confir
 	if err != nil {
 		return "", view, err
 	}
-	localPrediction := n.interactiveV6Prediction(view.ID)
-	answer, err := invite.NewInteractiveAcceptV6(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAcceptURI, localPrediction)
+	var answer invite.InteractiveAcceptV6
+	if value.Protocol == invite.InteractiveSessionV61ProtocolID {
+		predictions := n.interactiveV6Predictions(view.ID)
+		profile := n.interactiveV6ConnectivityProfile(view.ID, invite.InteractiveV5Digest(coreAcceptURI))
+		answer, err = invite.NewInteractiveAcceptV61(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAcceptURI, predictions, profile)
+	} else {
+		prediction := n.interactiveV6Prediction(view.ID)
+		answer, err = invite.NewInteractiveAcceptV6(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAcceptURI, prediction)
+	}
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v6 Accept creation failed")
 		return "", view, err
@@ -165,7 +181,11 @@ func (n *Node) AcceptInteractiveInviteV6(ctx context.Context, raw string, confir
 	// A prediction is optional. If the signed hint is stale or the current
 	// endpoint/generation/candidate policy no longer admits it, continue with
 	// the exact wrapped v5 candidate set and budgets.
-	n.installInteractiveV6Prediction(view.ID, invite.InteractiveV5Digest(value.CoreInviteURI), invite.InteractiveV5Digest(coreAcceptURI), value.Initiator, value.Prediction)
+	n.installInteractiveV6Predictions(view.ID, invite.InteractiveV5Digest(value.CoreInviteURI), invite.InteractiveV5Digest(coreAcceptURI), value.Initiator, value.Predictions)
+	if value.Prediction != nil {
+		n.installInteractiveV6Prediction(view.ID, invite.InteractiveV5Digest(value.CoreInviteURI), invite.InteractiveV5Digest(coreAcceptURI), value.Initiator, value.Prediction)
+	}
+	n.installInteractiveV6Profile(view.ID, value.Profile)
 	n.setInteractiveV6Version(view.ID)
 	if err := n.startInteractiveV4Checks(view.ID); err != nil {
 		return "", view, err
@@ -192,10 +212,14 @@ func (n *Node) ConnectInteractiveInviteV6(ctx context.Context, raw string, confi
 		n.interactiveMu.Unlock()
 		return invite.InteractiveSession{}, errors.New("no active local v6 Invite matches this Accept")
 	}
-	outerDigest, coreDigest := entry.v5.inviteV6Digest, entry.v5.inviteDigest
+	outerDigest, coreDigest, expectedOuterProtocol := entry.v5.inviteV6Digest, entry.v5.inviteDigest, entry.v5.inviteV6Protocol
 	if outerDigest == "" || outerDigest != answer.InviteDigest {
 		n.interactiveMu.Unlock()
 		return invite.InteractiveSession{}, fmt.Errorf("%w: v6 Accept references another exact Invite", invite.ErrReplayDetected)
+	}
+	if expectedOuterProtocol == "" || answer.Protocol != expectedOuterProtocol {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveSession{}, errors.New("v6 Accept protocol does not match the exact local Invite version")
 	}
 	localInvite := *entry.v4.invite
 	n.interactiveMu.Unlock()
@@ -217,7 +241,11 @@ func (n *Node) ConnectInteractiveInviteV6(ctx context.Context, raw string, confi
 		n.setInteractiveV6Version(answer.SessionID)
 		return n.interactiveSession(answer.SessionID), nil
 	}
-	n.installInteractiveV6Prediction(answer.SessionID, coreDigest, invite.InteractiveV5Digest(answer.CoreAcceptURI), answer.Responder, answer.Prediction)
+	n.installInteractiveV6Predictions(answer.SessionID, coreDigest, invite.InteractiveV5Digest(answer.CoreAcceptURI), answer.Responder, answer.Predictions)
+	if answer.Prediction != nil {
+		n.installInteractiveV6Prediction(answer.SessionID, coreDigest, invite.InteractiveV5Digest(answer.CoreAcceptURI), answer.Responder, answer.Prediction)
+	}
+	n.installInteractiveV6Profile(answer.SessionID, answer.Profile)
 	n.setInteractiveV6Version(answer.SessionID)
 	if err := n.startInteractiveV4Checks(answer.SessionID); err != nil {
 		return view, err
@@ -294,6 +322,335 @@ func (n *Node) installInteractiveV6Prediction(sessionID, inviteDigest, acceptDig
 	return true
 }
 
+func (n *Node) installInteractiveV6Predictions(sessionID, inviteDigest, acceptDigest, target string, predictions []invite.PredictedCandidateV6) int {
+	installed := 0
+	for index := range predictions {
+		if installed >= invite.InteractiveV6MaxPredictions {
+			break
+		}
+		if n.installInteractiveV6Prediction(sessionID, inviteDigest, acceptDigest, target, &predictions[index]) {
+			installed++
+		}
+	}
+	return installed
+}
+
+func (n *Node) installInteractiveV6Profile(sessionID string, profile *invite.ConnectivityProfileV61) bool {
+	if profile == nil || profile.SessionID != sessionID {
+		return false
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil {
+		return false
+	}
+	entry.v5.remoteProfileRequired = true
+	if !invite.ConnectivityProfileFreshV61(profile, n.wallNow()) {
+		return false
+	}
+	copy := *profile
+	copy.Capabilities = append([]string(nil), profile.Capabilities...)
+	copy.WebRTCDirectCandidates = append([]invite.WebRTCDirectCandidateV61(nil), profile.WebRTCDirectCandidates...)
+	entry.v5.remoteProfile = &copy
+	return true
+}
+
+func (n *Node) interactiveV6ConnectivityProfile(sessionID, transcriptDigest string) invite.ConnectivityProfileV61 {
+	now := n.wallNow()
+	profile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase, SessionID: sessionID,
+		TranscriptSHA256: transcriptDigest, IssuedAtUnixMillis: now.UnixMilli(),
+		TTLMillis:    uint32(invite.InteractiveV6MaxTTL / time.Millisecond),
+		Capabilities: []string{"coordination-v2", "dcutr", "direct-genesis", "ice-assisted-quic", "predictive-traversal", "relay-v2"}}
+	profile.WebRTCDirectCandidates = n.localInteractiveV6WebRTCCandidates(now)
+	if len(profile.WebRTCDirectCandidates) != 0 {
+		profile.SchemaVersion = invite.ConnectivityProfileV61SchemaWebRTC
+		profile.Capabilities = append(profile.Capabilities, "webrtc-direct")
+	}
+	if generation := n.currentNetworkGeneration(now); generation != 0 {
+		profile.OwnerNetworkGeneration = generation
+	}
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v5 != nil {
+		if entry.v5.localICE.Available {
+			profile.OwnerNetworkGeneration = entry.v5.networkGeneration
+			profile.OwnerSocketGeneration = entry.v5.socketGeneration
+		}
+	}
+	n.interactiveMu.Unlock()
+	return profile
+}
+
+func (n *Node) localInteractiveV6WebRTCCandidates(now time.Time) []invite.WebRTCDirectCandidateV61 {
+	if n == nil || n.host == nil || now.IsZero() {
+		return nil
+	}
+	generation := n.currentNetworkGeneration(now)
+	if generation == 0 {
+		return nil
+	}
+	knownPublic := make(map[string]struct{})
+	if n.reachability != nil {
+		for _, address := range n.reachability.snapshot(now, n.currentSocketGenerations()).PublicAddresses {
+			knownPublic[address] = struct{}{}
+		}
+	}
+	var mappings portmapping.Snapshot
+	if n.portMapping != nil {
+		mappings = n.portMapping.Snapshot()
+	}
+	seen := make(map[string]struct{})
+	result := make([]invite.WebRTCDirectCandidateV61, 0, invite.InteractiveV6MaxWebRTCCandidates)
+	for _, address := range n.host.Addrs() {
+		if len(result) >= invite.InteractiveV6MaxWebRTCCandidates {
+			break
+		}
+		if _, err := address.ValueForProtocol(ma.P_WEBRTC_DIRECT); err != nil {
+			continue
+		}
+		base := address
+		if _, err := address.ValueForProtocol(ma.P_P2P); err == nil {
+			info, parseErr := peer.AddrInfoFromP2pAddr(address)
+			if parseErr != nil || info.ID != n.host.ID() || len(info.Addrs) != 1 {
+				continue
+			}
+			base = info.Addrs[0]
+		}
+		if len(base.String()) == 0 || len(base.String()) > invite.InteractiveV6WebRTCCandidateMaxBytes {
+			continue
+		}
+		var provenance string
+		diagnostic := false
+		if _, ok := knownPublic[base.String()]; ok {
+			provenance = "autonat-confirmed"
+		} else if multiaddrHasPublicIP(base) {
+			if interactiveV6AddressHasActiveMapping(base, mappings, now) {
+				provenance = "active-port-mapping-lease"
+			} else {
+				provenance = "owned-public-listener"
+			}
+		} else if n.relayDiagnostic && multiaddrHasLoopbackIP(base) {
+			provenance, diagnostic = "diagnostic-loopback", true
+		} else {
+			continue
+		}
+		full := base.Encapsulate(mustPeerID(n.host.ID().String())).String()
+		if _, exists := seen[full]; exists {
+			continue
+		}
+		seen[full] = struct{}{}
+		result = append(result, invite.WebRTCDirectCandidateV61{Address: full, Provenance: provenance,
+			IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond),
+			OwnerNetworkGeneration: generation, DiagnosticLoopback: diagnostic})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Address < result[j].Address })
+	return result
+}
+
+func interactiveV6AddressHasActiveMapping(address ma.Multiaddr, mapping portmapping.Snapshot, now time.Time) bool {
+	if mapping.Mode != "enabled" {
+		return false
+	}
+	rawIP, err := address.ValueForProtocol(ma.P_IP4)
+	if err != nil {
+		rawIP, err = address.ValueForProtocol(ma.P_IP6)
+	}
+	portText, portErr := address.ValueForProtocol(ma.P_UDP)
+	if err != nil || portErr != nil {
+		return false
+	}
+	wantIP, ipErr := netip.ParseAddr(rawIP)
+	wantPort, parseErr := strconv.Atoi(portText)
+	if ipErr != nil || parseErr != nil {
+		return false
+	}
+	for _, lease := range mapping.Mappings {
+		if lease.Status != "mapped · unverified" || !lease.ExpiresAt.After(now) {
+			continue
+		}
+		host, port, splitErr := net.SplitHostPort(lease.External)
+		if splitErr != nil {
+			continue
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			continue
+		}
+		externalPort, err := strconv.Atoi(port)
+		if err == nil && ip == wantIP && externalPort == wantPort {
+			return true
+		}
+	}
+	return false
+}
+
+func multiaddrHasPublicIP(address ma.Multiaddr) bool {
+	return netpolicy.IsPublicMultiaddr(address)
+}
+
+func multiaddrHasLoopbackIP(address ma.Multiaddr) bool {
+	for _, code := range []int{ma.P_IP4, ma.P_IP6} {
+		raw, err := address.ValueForProtocol(code)
+		if err != nil {
+			continue
+		}
+		ip, err := netip.ParseAddr(raw)
+		return err == nil && ip.IsLoopback()
+	}
+	return false
+}
+
+func (n *Node) interactiveV6RemoteSupportsICE(sessionID string) bool {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil || !entry.v5.remoteProfileRequired {
+		n.interactiveMu.Unlock()
+		return true // v6.0 and v5 peers retain their established ICE behavior.
+	}
+	if entry.v5.remoteProfile == nil {
+		n.interactiveMu.Unlock()
+		return false
+	}
+	profile := *entry.v5.remoteProfile
+	profile.Capabilities = append([]string(nil), entry.v5.remoteProfile.Capabilities...)
+	n.interactiveMu.Unlock()
+	if !invite.ConnectivityProfileFreshV61(&profile, n.wallNow()) {
+		return false
+	}
+	for _, capability := range profile.Capabilities {
+		if capability == "ice-assisted-quic" {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) interactiveV6WebRTCCandidates(sessionID string, target peer.ID) []ma.Multiaddr {
+	if n == nil || target == "" {
+		return nil
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil || !entry.v5.remoteProfileRequired || entry.v5.remoteProfile == nil {
+		n.interactiveMu.Unlock()
+		return nil
+	}
+	profile := *entry.v5.remoteProfile
+	profile.Capabilities = append([]string(nil), profile.Capabilities...)
+	profile.WebRTCDirectCandidates = append([]invite.WebRTCDirectCandidateV61(nil), profile.WebRTCDirectCandidates...)
+	n.interactiveMu.Unlock()
+	now := n.wallNow()
+	if profile.SchemaVersion != invite.ConnectivityProfileV61SchemaWebRTC || !invite.ConnectivityProfileFreshV61(&profile, now) || profile.OwnerNetworkGeneration == 0 {
+		return nil
+	}
+	if !slices.Contains(profile.Capabilities, "webrtc-direct") {
+		return nil
+	}
+	result := make([]ma.Multiaddr, 0, len(profile.WebRTCDirectCandidates))
+	for _, candidate := range profile.WebRTCDirectCandidates {
+		if candidate.OwnerNetworkGeneration != profile.OwnerNetworkGeneration || candidate.IssuedAtUnixMillis <= 0 || candidate.TTLMillis == 0 {
+			continue
+		}
+		issued := time.UnixMilli(candidate.IssuedAtUnixMillis)
+		if issued.After(now) || !now.Before(issued.Add(time.Duration(candidate.TTLMillis)*time.Millisecond)) {
+			continue
+		}
+		address, err := ma.NewMultiaddr(candidate.Address)
+		if err != nil {
+			continue
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || info.ID != target || len(info.Addrs) != 1 {
+			continue
+		}
+		base := info.Addrs[0]
+		if _, err := base.ValueForProtocol(ma.P_WEBRTC_DIRECT); err != nil {
+			continue
+		}
+		if !netpolicy.IsPublicMultiaddr(base) && !(candidate.DiagnosticLoopback && n.relayDiagnostic && multiaddrHasLoopbackIP(base)) {
+			continue
+		}
+		result = append(result, base)
+	}
+	return result
+}
+
+func (n *Node) dialInteractiveV6WebRTCState(ctx context.Context, sessionID string, target peer.ID) error {
+	if ctx == nil || target == "" {
+		return errors.New("WebRTC Direct requires a bounded session and expected Peer ID")
+	}
+	addresses := n.interactiveV6WebRTCCandidates(sessionID, target)
+	if len(addresses) == 0 {
+		return errors.New("no fresh signed WebRTC Direct candidate is available")
+	}
+	const maxCandidatesPerStage = 2
+	var lastErr error
+	for attempted := 0; attempted < maxCandidatesPerStage && ctx.Err() == nil && !n.Connected(target); attempted++ {
+		n.interactiveMu.Lock()
+		entry := n.interactiveSessions[sessionID]
+		if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.target != target || entry.v4.webRTCCandidateOffset >= len(addresses) {
+			n.interactiveMu.Unlock()
+			break
+		}
+		index := entry.v4.webRTCCandidateOffset
+		n.interactiveMu.Unlock()
+
+		if _, err := n.incrementInteractiveV4DialAttempt(sessionID); err != nil {
+			return err
+		}
+		n.interactiveMu.Lock()
+		entry = n.interactiveSessions[sessionID]
+		if entry == nil || entry.v4 == nil || entry.v4.webRTCCandidateOffset != index {
+			n.interactiveMu.Unlock()
+			return errors.New("WebRTC candidate session changed before its bounded dial")
+		}
+		entry.v4.webRTCCandidateOffset++
+		n.interactiveMu.Unlock()
+
+		n.emitInteractive("interactive-v6-webrtc-direct-attempt", n.interactiveSession(sessionID), nil)
+		dialCtx, cancel := context.WithTimeout(ctx, interactiveDialTimeout)
+		dialCtx = network.WithForceDirectDial(dialCtx, "session-bound WebRTC Direct candidate")
+		select {
+		case n.dialSem <- struct{}{}:
+		case <-dialCtx.Done():
+			cancel()
+			return dialCtx.Err()
+		}
+		err := n.host.Connect(dialCtx, peer.AddrInfo{ID: target, Addrs: []ma.Multiaddr{addresses[index]}})
+		<-n.dialSem
+		cancel()
+		if n.hasInteractiveTransport(target, "libp2p-webrtc-direct") {
+			return nil // Host transport completed DTLS and its built-in Noise Peer ID authentication.
+		}
+		if n.Connected(target) {
+			return nil // A concurrent authenticated Core path won; keep that connection and stop dialing.
+		}
+		if err != nil {
+			lastErr = errors.New("bounded WebRTC Direct candidate attempt failed")
+			n.emitInteractive("interactive-v6-webrtc-direct-attempt-failed", n.interactiveSession(sessionID), lastErr)
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if lastErr == nil {
+		lastErr = errors.New("bounded WebRTC Direct candidates did not establish the expected Host connection")
+	}
+	return lastErr
+}
+
+func (n *Node) hasInteractiveTransport(target peer.ID, transport string) bool {
+	if n == nil || n.host == nil || target == "" {
+		return false
+	}
+	for _, connection := range n.host.Network().ConnsToPeer(target) {
+		if connectionTransport(connection) == transport {
+			return true
+		}
+	}
+	return false
+}
+
 func (n *Node) setInteractiveV6Version(sessionID string) {
 	n.interactiveMu.Lock()
 	if entry := n.interactiveSessions[sessionID]; entry != nil {
@@ -304,6 +661,26 @@ func (n *Node) setInteractiveV6Version(sessionID string) {
 }
 
 func (n *Node) interactiveV6Prediction(sessionID string) *invite.PredictedCandidateV6 {
+	// A response to a legacy v6.0 Invite must stay within the models that v6.0
+	// peers understand. New ordinary Invites use the separately versioned v6.1
+	// portfolio below.
+	predictions := n.interactiveV6PredictionsWithPortfolio(sessionID, 1,
+		natprediction.NewPortfolio(natprediction.NPlusOne{}, natprediction.EVM{}))
+	if len(predictions) == 0 {
+		return nil
+	}
+	return &predictions[0]
+}
+
+func (n *Node) interactiveV6Predictions(sessionID string) []invite.PredictedCandidateV6 {
+	return n.interactiveV6PredictionsWithBudget(sessionID, invite.InteractiveV6MaxPredictions)
+}
+
+func (n *Node) interactiveV6PredictionsWithBudget(sessionID string, budget int) []invite.PredictedCandidateV6 {
+	return n.interactiveV6PredictionsWithPortfolio(sessionID, budget, natprediction.ProductionPortfolio())
+}
+
+func (n *Node) interactiveV6PredictionsWithPortfolio(sessionID string, budget int, portfolio natprediction.Portfolio) []invite.PredictedCandidateV6 {
 	if n == nil || n.natProfiler == nil || n.stun == nil {
 		return nil
 	}
@@ -336,7 +713,17 @@ func (n *Node) interactiveV6Prediction(sessionID string) *invite.PredictedCandid
 	n.natProfiler.mu.RLock()
 	samples := append([]natMappingSample(nil), n.natProfiler.samples...)
 	n.natProfiler.mu.RUnlock()
-	return interactivePredictionV6(samples, socketID, uint16(localUDP.Port), socketGeneration, networkGeneration, related, now, sessionID)
+	if budget <= 0 {
+		return nil
+	}
+	if remaining := invite.InteractiveSessionV5MaxICECandidates - len(candidates); remaining < budget {
+		budget = remaining
+	}
+	if budget <= 0 {
+		return nil
+	}
+	return interactivePredictionsV61FromPortfolio(samples, socketID, uint16(localUDP.Port), socketGeneration,
+		networkGeneration, related, now, sessionID, budget, portfolio)
 }
 
 func interactiveV6RelatedSocket(candidates []string, localPort int) *ice.CandidateRelatedAddress {
@@ -359,35 +746,61 @@ func interactiveV6RelatedSocket(candidates []string, localPort int) *ice.Candida
 }
 
 func interactivePredictionV6(samples []natMappingSample, socketID string, localPort uint16, socketGeneration, networkGeneration uint64, related *ice.CandidateRelatedAddress, now time.Time, sessionID string) *invite.PredictedCandidateV6 {
+	values := interactivePredictionsV61(samples, socketID, localPort, socketGeneration, networkGeneration, related, now, sessionID, 1)
+	if len(values) == 0 {
+		return nil
+	}
+	return &values[0]
+}
+
+func interactivePredictionsV61(samples []natMappingSample, socketID string, localPort uint16, socketGeneration, networkGeneration uint64,
+	related *ice.CandidateRelatedAddress, now time.Time, sessionID string, budget int) []invite.PredictedCandidateV6 {
+	return interactivePredictionsV61FromPortfolio(samples, socketID, localPort, socketGeneration, networkGeneration,
+		related, now, sessionID, budget, natprediction.ProductionPortfolio())
+}
+
+func interactivePredictionsV61FromPortfolio(samples []natMappingSample, socketID string, localPort uint16, socketGeneration, networkGeneration uint64,
+	related *ice.CandidateRelatedAddress, now time.Time, sessionID string, budget int, portfolio natprediction.Portfolio) []invite.PredictedCandidateV6 {
 	if related == nil || localPort == 0 || related.Port != int(localPort) || len(sessionID) < 8 || now.IsZero() {
 		return nil
 	}
+	if budget <= 0 || budget > invite.InteractiveV6MaxPredictions {
+		return nil
+	}
 	current := interactiveV6MappingObservations(samples, socketID, localPort, socketGeneration, networkGeneration, now)
-	hypothesis, ok := natprediction.ProductionPortfolio().Select(current, now)
-	if !ok || hypothesis.Model == "" || !hypothesis.Endpoint.IsValid() {
-		return nil
-	}
-	address, port := hypothesis.Endpoint.Addr(), int(hypothesis.Endpoint.Port())
 	relatedIP, err := netip.ParseAddr(related.Address)
-	if err != nil || related.Port < 1 || related.Port > 65535 || relatedIP.Is4() != address.Is4() || relatedIP.Is6() != address.Is6() {
+	if err != nil || related.Port < 1 || related.Port > 65535 {
 		return nil
 	}
-	network := "udp4"
-	if address.Is6() {
-		network = "udp6"
+	hypotheses := portfolio.SelectCandidates(current, now, budget)
+	result := make([]invite.PredictedCandidateV6, 0, len(hypotheses))
+	for index, hypothesis := range hypotheses {
+		address, port := hypothesis.Endpoint.Addr(), int(hypothesis.Endpoint.Port())
+		if hypothesis.Model == "" || !hypothesis.Endpoint.IsValid() || address.Is4() != relatedIP.Is4() || address.Is6() != relatedIP.Is6() {
+			continue
+		}
+		network := "udp4"
+		if address.Is6() {
+			network = "udp6"
+		}
+		// Pion runs one bounded RFC 8445 checklist for the signed portfolio.
+		// Encode the registry order as candidate priority so a failed higher
+		// ranked hypothesis falls through to the next applicable hypothesis
+		// within that same ICE attempt and shared Genesis budget.
+		priority := uint32(invite.InteractiveV6MaxPredictions + 1 - index)
+		candidate, err := ice.NewCandidateServerReflexive(&ice.CandidateServerReflexiveConfig{
+			Network: network, Address: address.String(), Port: port, Component: 1, Priority: priority,
+			Foundation: fmt.Sprintf("pred%s%d", sessionID[:8], index), RelAddr: related.Address, RelPort: related.Port,
+		})
+		if err != nil || candidate == nil {
+			continue
+		}
+		result = append(result, invite.PredictedCandidateV6{Provenance: "predicted-unverified", Model: hypothesis.Model,
+			Candidate: candidate.Marshal(), BasisSHA256: hypothesis.BasisSHA256, IssuedAtUnixMillis: now.UnixMilli(),
+			OwnerNetworkGeneration: networkGeneration, OwnerSocketGeneration: socketGeneration,
+			TTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond)})
 	}
-	candidate, err := ice.NewCandidateServerReflexive(&ice.CandidateServerReflexiveConfig{
-		Network: network, Address: address.String(), Port: int(port), Component: 1, Priority: 1,
-		Foundation: "pred" + sessionID[:8], RelAddr: related.Address, RelPort: related.Port,
-	})
-	if err != nil || candidate == nil {
-		return nil
-	}
-	encoded := candidate.Marshal()
-	return &invite.PredictedCandidateV6{Provenance: "predicted-unverified", Model: hypothesis.Model, Candidate: encoded,
-		BasisSHA256: hypothesis.BasisSHA256, IssuedAtUnixMillis: now.UnixMilli(),
-		OwnerNetworkGeneration: networkGeneration, OwnerSocketGeneration: socketGeneration,
-		TTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond)}
+	return result
 }
 
 func interactiveV6MappingObservations(samples []natMappingSample, socketID string, localPort uint16,

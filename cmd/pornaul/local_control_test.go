@@ -1367,6 +1367,17 @@ func TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY(t *testing.T) {
 	if !status.OK {
 		t.Fatalf("status failed: %+v", status)
 	}
+	statusBytes, err := json.Marshal(status.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statusSnapshot map[string]any
+	if err := json.Unmarshal(statusBytes, &statusSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := statusSnapshot["NATDiscovery"]; !ok {
+		t.Fatalf("standard status snapshot does not expose the bounded NAT Self-Discovery summary: %s", statusBytes)
+	}
 	chatList, err := localapi.Call(ctx, profileDir, localapi.Request{Command: "chat.list"})
 	if err != nil || !chatList.OK {
 		t.Fatalf("chat.list IPC failed: response=%+v err=%v", chatList, err)

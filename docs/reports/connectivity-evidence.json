@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
-  "title": "Connectivity Evidence Index — LAB.4 baseline with LAB.5 extension",
-  "purpose": "Privacy-safe source-linked metrics projection. LAB.4 records preserve the integrated main baseline; LAB.5 records add bounded feature-branch test evidence. Detailed stage reports remain authoritative.",
-  "as_of_checkpoint": "e66c4e94359a4193fa1ff8df10df6ec7594523f6",
-  "record_count": 31,
+  "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, and local NAT.7 delta",
+  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain unchanged; current NAT.7 records below are unmerged local standard-build and shared-socket tests with explicit non-NAT evidence limits.",
+  "as_of_checkpoint": "uncommitted local delta on a1c42aa5713a831d4d35675a771ebc7a16016742",
+  "record_count": 36,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -1768,6 +1768,266 @@
       "resource_usage": {
         "status": "NOT_MEASURED"
       }
+    },
+    {
+      "failure_category": "NONE_REPORTED",
+      "seed": "task-owned ephemeral identities/sockets",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "id": "nat7-webrtc-direct-genesis",
+      "stage": "NAT.7",
+      "mechanism": "Native libp2p WebRTC Direct through signed Invite v6.1",
+      "evidence_layer": "standard_core_local_integration",
+      "implementation_status": "Standard production build test; no lab-only build tags",
+      "topology": "Two task-owned PRNL Cores on loopback; test-only gater blocks QUIC; loopback candidates enabled only by RelayDiagnostic; no NAT model",
+      "nat_profile": "No NAT; transport/lifecycle control only",
+      "invite_orientation": "A initiates v6.1 Invite; B confirms A full Peer ID and returns signed Accept",
+      "transport": "Authenticated libp2p WebRTC Direct over the standard Host; QUIC denied; no Relay",
+      "candidate_provenance": "Signed v6.1 session/transcript-bound listener candidate, explicit diagnostic-loopback marker; exact candidate owner enforced for Invite and Accept",
+      "lifecycle": "Ordinary v6.1 planner, bounded Host dial and proof flow; target Peer ID authenticated by libp2p; test closes all task-owned nodes",
+      "path": "Direct WebRTC Direct Host connection; no third party in this control",
+      "comparison_group": "nat7-webrtc-host-lifecycle-loopback",
+      "outcomes": {
+        "packet_delivery": "PASS Control/Ping and Chat in both directions",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "Transport-internal WebRTC ICE completed; not PRNL shared-socket ICE evidence",
+        "transport_establishment": "PASS libp2p-webrtc-direct",
+        "authenticated_core_direct": "PASS expected target Peer ID over Direct Host connection",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "PASS Invite v6.1 target proof",
+        "control": "PASS",
+        "ping": "PASS both directions",
+        "chat": "PASS both directions",
+        "cleanup": "PASS"
+      },
+      "limitations": [
+        "Loopback-only diagnostic endpoint; does not establish NAT traversal, CGNAT benefit, or WebRTC WAN.",
+        "No SDP is forwarded through a coordinator; native libp2p WebRTC Direct uses its signed endpoint/certificate-hash candidate and owns its ICE/DTLS/Noise handshake."
+      ],
+      "model_parameters": "QUIC attempts denied by test-local gater; STUN/Relay disabled; bounded ordinary v6.1 lifecycle",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#production-webrtc-direct-integration"
+      },
+      "mechanism_ids": [
+        "webrtc-direct-production",
+        "interactive-invite-v6-signed-candidate-lifecycle",
+        "unified-genesis-recovery-planner"
+      ]
+    },
+    {
+      "failure_category": "NONE_REPORTED",
+      "seed": "task-owned ephemeral identities/sockets",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "id": "nat7-webrtc-coordinator-loss",
+      "stage": "NAT.7",
+      "mechanism": "Authenticated native WebRTC Direct after temporary PRNL coordinator loss",
+      "evidence_layer": "standard_core_local_integration",
+      "implementation_status": "Standard production build test; no lab-only build tags",
+      "topology": "Three task-owned loopback Hosts; third opted-in PRNL coordinator supplies existing v2 signed grant/wakeup; QUIC and initial target dial are gated; no NAT model",
+      "nat_profile": "No NAT; coordinator lifecycle control only",
+      "invite_orientation": "A creates v6.1 Invite with temporary coordinator; B confirms the full signer identity and returns Accept",
+      "transport": "Target path is libp2p WebRTC Direct; coordinator path is authenticated Coordination v2",
+      "candidate_provenance": "Signed v6.1 target listener candidates plus existing single-use session-bound Coordination v2 grant; no SDP forwarded",
+      "lifecycle": "Initial target dials fail; target path opens only after grant validation; coordinator then shuts down; existing Host connection remains live",
+      "path": "Coordinator grant/wakeup followed by authenticated Direct target path; coordinator is not a data relay",
+      "comparison_group": "nat7-webrtc-coordinator-loss-loopback",
+      "outcomes": {
+        "packet_delivery": "PASS target Control/Ping and Chat after coordinator shutdown",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "Transport-internal WebRTC ICE completed; no PRNL ICE candidate claim",
+        "transport_establishment": "PASS Direct WebRTC; temporary coordination connection closed",
+        "authenticated_core_direct": "PASS expected target Peer ID remains connected after coordinator loss",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "PASS Invite v6.1 target proof",
+        "control": "PASS after coordinator loss",
+        "ping": "PASS after coordinator loss",
+        "chat": "PASS after coordinator loss",
+        "cleanup": "PASS"
+      },
+      "limitations": [
+        "Loopback-only diagnostic candidates; no real NAT/WAN evidence.",
+        "Temporary PRNL peer carries only the existing bounded grant/wakeup. The separate LAB.5 Pion SDP-forwarding remains test-only."
+      ],
+      "model_parameters": "Target connection blocked until validated signed grant; coordinator process closed after direct target connection",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#production-webrtc-direct-integration"
+      },
+      "mechanism_ids": [
+        "webrtc-direct-production",
+        "webrtc-peer-signaling",
+        "unified-genesis-recovery-planner"
+      ]
+    },
+    {
+      "failure_category": "NONE_REPORTED",
+      "seed": "task-owned ephemeral identities/sockets",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "id": "nat7-predictive-portfolio-fallthrough",
+      "stage": "NAT.7",
+      "mechanism": "Production prediction registry falls through from N+1 to EVM in one ICE checklist",
+      "evidence_layer": "shared_socket_ice_engine",
+      "implementation_status": "Production model registry output exercised by standard shared-socket ICE engine test",
+      "topology": "Two task-owned UDP sockets and Pion ICE sessions over the production dispatcher; loopback only, no NAT model, Relay, or TURN",
+      "nat_profile": "No NAT; candidate-checklist ordering control",
+      "invite_orientation": "ICE engine-only; no Invite URI exchanged",
+      "transport": "ICE connectivity checks on one shared UDP socket per side; no QUIC upgrade in this test",
+      "candidate_provenance": "Deterministic synthetic mapping observations passed to ProductionPortfolio; first N+1 endpoint is silent, next EVM endpoint is the live controlled socket",
+      "lifecycle": "One bounded Session.Connect context and candidate cap; no model-specific retry or extra Genesis attempt; the actual ICE checklist advances to the next candidate",
+      "path": "N+1 prediction fails; EVM prediction delivers checks and is nominated",
+      "comparison_group": "nat7-production-portfolio-ice-fallthrough",
+      "outcomes": {
+        "packet_delivery": "First candidate silent; next candidate receives ICE checks",
+        "candidate_prediction_match": "PASS EVM endpoint matches controlled test socket; N+1 deliberately does not",
+        "ice_nomination": "PASS second candidate (EVM) nominated",
+        "transport_establishment": "PASS ICE path only",
+        "authenticated_core_direct": "NOT_ESTABLISHED; ICE is not libp2p authentication",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "NOT_RUN",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS"
+      },
+      "limitations": [
+        "Deterministic loopback engine proof, not NAT or authenticated PRNL Core traversal.",
+        "Does not estimate N+1/EVM efficacy or prove cumulative success rates."
+      ],
+      "model_parameters": "Eight fresh synthetic observations; production registry; four-candidate maximum; one ICE connect deadline",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#predictive-registry-and-signed-v61-portfolio"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "predictive-nplus1",
+        "predictive-evm",
+        "pion-ice-shared-socket"
+      ]
+    },
+    {
+      "failure_category": "NONE_REPORTED",
+      "seed": "task-owned ephemeral identities/sockets",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "id": "nat7-active-hairpin-dispatch",
+      "stage": "NAT.7",
+      "mechanism": "Bounded own-mapping hairpin discovery packet dispatch",
+      "evidence_layer": "local_udp_dispatch_unit_test",
+      "implementation_status": "Production asynchronous worker and exact-own-observation gating; dispatcher path unit-tested",
+      "topology": "One task-owned shared UDP socket receives a one-use STUN-shaped packet sent to its loopback endpoint; no NAT",
+      "nat_profile": "No NAT; dispatcher nonce/session isolation control",
+      "invite_orientation": "NOT_APPLICABLE",
+      "transport": "Existing shared PRNL UDP dispatcher; ephemeral task-owned sender socket",
+      "candidate_provenance": "Exact fresh public External STUN mapping for matching shared socket ID/generation is required by production queue; unit control uses only local socket",
+      "lifecycle": "At most one queued check per socket generation; at most two random one-use nonces; short timeout; network/socket generation checked before/after; no Invite blocking",
+      "path": "Loopback packet returned to dispatcher-owned shared socket and matched by username/transaction",
+      "comparison_group": "nat7-hairpin-own-observation-dispatch",
+      "outcomes": {
+        "packet_delivery": "PASS nonce packet returned on local shared socket",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "NOT_RUN",
+        "transport_establishment": "STUN-shaped diagnostic packet only",
+        "authenticated_core_direct": "NOT_RUN",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "NOT_RUN",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS"
+      },
+      "limitations": [
+        "No NAT device/backend was in the loop; this is not a hairpin support result.",
+        "Hairpin never proves external reachability; packet loss and mapping behavior remain ambiguous on timeout."
+      ],
+      "model_parameters": "Exact mapping address/port required; two-attempt cap; 1.8-second worker deadline; no extra provider or endpoint",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#active-nat-self-discovery"
+      },
+      "mechanism_ids": [
+        "nat-self-discovery-hairpin",
+        "nat-behavior-profile",
+        "shared-udp-dispatcher"
+      ]
+    },
+    {
+      "id": "nat7-webrtc-recovery",
+      "stage": "NAT.7",
+      "mechanism": "Recovery reconnects through native WebRTC Direct with QUIC unavailable",
+      "evidence_layer": "standard_core_local_recovery",
+      "implementation_status": "Ordinary production Host Recovery worker and native WebRTC Direct transport",
+      "topology": "Two task-owned local Core nodes using diagnostic loopback UDP; no NAT, Relay or TURN",
+      "nat_profile": "No NAT; local recovery transport control",
+      "invite_orientation": "Recovery, no Invite session",
+      "transport": "libp2p-webrtc-direct",
+      "candidate_provenance": "Task-owned saved registry address from the expected remote Host; Peer ID bound",
+      "lifecycle": "Saved eligible WebRTC Direct candidate -> ordinary Recovery worker -> authenticated Host Connect",
+      "path": "Recovery Direct over WebRTC Direct",
+      "comparison_group": "nat7-webrtc-recovery-no-quic-loopback",
+      "outcomes": {
+        "packet_delivery": "PASS Control/Ping",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "Transport-internal WebRTC ICE completed; not PRNL shared-socket ICE evidence",
+        "transport_establishment": "PASS libp2p-webrtc-direct",
+        "authenticated_core_direct": "PASS expected target Peer ID over Direct Host connection",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "NOT_APPLICABLE; no Invite session",
+        "control": "PASS",
+        "ping": "PASS",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS"
+      },
+      "failure_category": "NONE_REPORTED",
+      "seed": "task-owned ephemeral identities/sockets",
+      "model_parameters": "QUIC unavailable by WebRTC-only saved candidate; no external STUN; local loopback diagnostic policy",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "limitations": [
+        "Loopback-only Recovery evidence; no real NAT or WAN traversal claim.",
+        "A saved candidate is a dial hint, not proof of reachability; only the authenticated Host connection counts as success."
+      ],
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#production-webrtc-direct-integration"
+      },
+      "mechanism_ids": [
+        "unified-genesis-recovery-planner",
+        "webrtc-direct-production"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -1835,7 +2095,8 @@
         "nat21-matched-matrix",
         "nat64-core-matrix",
         "nat64-no-observer",
-        "integration-wan-v6"
+        "integration-wan-v6",
+        "nat7-active-hairpin-dispatch"
       ],
       "limitation": "Observer-facing endpoint does not prove peer-facing mapping or reachability."
     },
@@ -1887,7 +2148,8 @@
       "evidence_record_ids": [
         "nat25-recovery-relay",
         "nat3-v4-wan",
-        "integration-wan-v6"
+        "integration-wan-v6",
+        "nat7-webrtc-recovery"
       ],
       "limitation": "Samples do not define a reliability rate; distinguish warm Recovery from cold Genesis."
     },
@@ -1922,52 +2184,56 @@
       "mechanism_ids": [
         "predictive-psm"
       ],
-      "maturity": "RESEARCH / inactive in standard selection",
+      "maturity": "PRODUCTION v6.1 registry / partially validated; no new authenticated Core utility result",
       "evidence_record_ids": [
         "predictor-packet-corrected"
       ],
-      "limitation": "Corrected packet 1/20; corrected authenticated Core validation not completed; old 8/20 invalid."
+      "limitation": "Corrected historical packet result 1/20; the v6.1 model is skipped without fresh attributable evidence; authenticated Core marginal utility is unmeasured."
     },
     {
       "family": "Variable Increment",
       "mechanism_ids": [
         "variable-increment-prediction"
       ],
-      "maturity": "RESEARCH ONLY",
+      "maturity": "PRODUCTION v6.1 registry / partially validated; no authenticated Core utility result",
       "evidence_record_ids": [],
-      "limitation": "Simulation/research only; no packet/Core confirmation or attributable production allocation stream."
+      "limitation": "Production model requires a repeated fresh increment cycle; hidden allocations invalidate phase. Authenticated Core marginal utility is unmeasured."
     },
     {
       "family": "Adaptive Statistical Prediction",
       "mechanism_ids": [
         "adaptive-statistical-prediction"
       ],
-      "maturity": "RESEARCH ONLY",
+      "maturity": "PRODUCTION v6.1 registry / partially validated; no authenticated Core utility result",
       "evidence_record_ids": [],
-      "limitation": "Offline analysis did not establish robust improvement; target-specific allocator history unavailable."
+      "limitation": "Conservative rate/sample gates skip unsupported streams; no attributable production allocation stream or authenticated Core utility result."
     },
     {
       "family": "Combined Model Portfolio",
       "mechanism_ids": [
         "combined-predictive-portfolio"
       ],
-      "maturity": "N+1/EVM eligibility selector in production; multi-candidate union unvalidated",
+      "maturity": "PRODUCTION exact-endpoint consensus / partially validated; offline union remains research-only",
       "evidence_record_ids": [
         "integration-predictive-core"
       ],
-      "limitation": "Do not infer conditional/marginal/cumulative success from offline union or independent records."
+      "limitation": "Production emits one exact consensus endpoint under the shared budget; this is not the offline multi-candidate union and has no measured marginal success gain."
     },
     {
       "family": "WebRTC",
       "mechanism_ids": [
+        "webrtc-direct-production",
         "pion-webrtc-datachannel",
         "webrtc-peer-signaling"
       ],
-      "maturity": "TEST-ONLY POC / PARTIALLY VALIDATED",
+      "maturity": "Native WebRTC Direct with signed v6.1 endpoint signaling and optional Coordination v2 grant/wakeup is production / partially validated; Pion SDP/DataChannel remains lab-only.",
       "evidence_record_ids": [
-        "webrtc-poc"
+        "webrtc-poc",
+        "nat7-webrtc-direct-genesis",
+        "nat7-webrtc-coordinator-loss",
+        "nat7-webrtc-recovery"
       ],
-      "limitation": "No authenticated PRNL Core Direct incremental benefit or production mediator/Recovery lifecycle."
+      "limitation": "Coordinator grant/wakeup does not forward SDP, relay target traffic, or create reachability. Native candidates require a policy-approved reachable listener; loopback is not NAT evidence."
     },
     {
       "family": "NAT Self-Discovery / hairpin",
@@ -2003,5 +2269,10 @@
     "binary_build": "pornaul_lab test-only Linux binary; not standard production build",
     "production_sources_changed": false,
     "report": "docs/reports/lab-5-research-strategy-exploration.md"
+  },
+  "local_delta": {
+    "branch": "feature/nat-7-unified-connectivity-cascade",
+    "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
+    "state": "uncommitted; NAT.7 implementation plus focused tests; final gates pending"
   }
 }

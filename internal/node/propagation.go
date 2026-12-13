@@ -67,6 +67,9 @@ func transportFor(address multiaddr.Multiaddr) string {
 	if _, err := address.ValueForProtocol(multiaddr.P_CIRCUIT); err == nil {
 		return "libp2p-relay-v2"
 	}
+	if _, err := address.ValueForProtocol(multiaddr.P_WEBRTC_DIRECT); err == nil {
+		return "libp2p-webrtc-direct"
+	}
 	if isSecureWebsocketAddress(address) {
 		return "libp2p-wss"
 	}
@@ -102,6 +105,14 @@ func (n *Node) refreshNeighbor(id peer.ID) {
 	}
 	for _, conn := range connections {
 		localTransport, remoteTransport := transportFor(conn.LocalMultiaddr()), transportFor(conn.RemoteMultiaddr())
+		if localTransport == "" && remoteTransport == "" {
+			localTransport = connectionTransport(conn)
+			remoteTransport = localTransport
+		} else if remoteTransport == "" {
+			remoteTransport = localTransport
+		} else if localTransport == "" {
+			localTransport = remoteTransport
+		}
 		if localTransport == "libp2p-relay-v2" || remoteTransport == "libp2p-relay-v2" {
 			localTransport, remoteTransport = "libp2p-relay-v2", "libp2p-relay-v2"
 		}
@@ -421,7 +432,7 @@ func (n *Node) runSync() {
 type liveTransports struct{ n *Node }
 
 func (t liveTransports) Supports(name string) bool {
-	return name == tcpTransport || name == "libp2p-wss" || name == "libp2p-quic-v1"
+	return name == tcpTransport || name == "libp2p-wss" || name == "libp2p-quic-v1" || name == "libp2p-webrtc-direct"
 }
 func (t liveTransports) CanReach(id, name string) bool {
 	peerID, err := peer.Decode(id)
@@ -429,7 +440,7 @@ func (t liveTransports) CanReach(id, name string) bool {
 		return false
 	}
 	for _, conn := range t.n.host.Network().ConnsToPeer(peerID) {
-		if transportFor(conn.RemoteMultiaddr()) == name && transportFor(conn.LocalMultiaddr()) == name {
+		if connectionTransport(conn) == name {
 			return true
 		}
 	}

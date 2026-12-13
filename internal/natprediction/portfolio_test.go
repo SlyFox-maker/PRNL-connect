@@ -1,6 +1,7 @@
 package natprediction
 
 import (
+	mathrand "math/rand"
 	"net/netip"
 	"testing"
 	"time"
@@ -55,20 +56,20 @@ func TestEVMIsSkippedWhenEvidenceCannotIdentifyItsModel(t *testing.T) {
 	}
 	for name, values := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got, ok := ProductionPortfolio().Select(values, now); ok {
+			if got, ok := NewPortfolio(EVM{}).Select(values, now); ok {
 				t.Fatalf("unsupported or ambiguous evidence produced a hint: %+v", got)
 			}
 		})
 	}
 }
 
-func TestPortfolioCanAddAnOrderedStrategyWithoutChangingSelection(t *testing.T) {
+func TestPortfolioCanAddStrategyAndSelectByConfidence(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	custom := testStrategy{}
 	portfolio := NewPortfolio(custom, NPlusOne{})
 	got, ok := portfolio.Select(observations(now, []uint16{43000, 43001, 43002, 43003}), now)
 	if !ok || got.Model != custom.Name() {
-		t.Fatalf("registered strategy was not evaluated in declared order: %+v, ok=%v", got, ok)
+		t.Fatalf("registered higher-confidence strategy was not selected: %+v, ok=%v", got, ok)
 	}
 }
 
@@ -80,7 +81,62 @@ func (testStrategy) Evaluate(values []MappingObservation, now time.Time) (Hypoth
 	if len(values) == 0 {
 		return Hypothesis{}, false
 	}
-	return Hypothesis{Model: "test", Endpoint: values[len(values)-1].Mapped}, true
+	return Hypothesis{Model: "test", Endpoint: values[len(values)-1].Mapped, Confidence: 0.99}, true
+}
+
+func TestVariableIncrementRequiresRepeatedBoundedCycle(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	values := observations(now, []uint16{43000, 43001, 43004, 43006, 43007, 43010, 43012}) // 1,3,2 repeated twice.
+	got, ok := (VariableIncrement{}).Evaluate(values, now)
+	if !ok || got.Model != "variable_increment" || got.Endpoint.Port() != 43013 || got.SampleCount != 7 {
+		t.Fatalf("repeated increment cycle was not predicted: %+v, ok=%v", got, ok)
+	}
+	values = observations(now, []uint16{43000, 43001, 43003, 43004, 43007, 43009, 43013}) // no repeated cycle.
+	if got, ok := (VariableIncrement{}).Evaluate(values, now); ok {
+		t.Fatalf("non-repeating increments produced a prediction: %+v", got)
+	}
+}
+
+func TestCorrectedPSMIncludesBaseStepAndBoundsOffset(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	values := observations(now, []uint16{43000, 43001, 43003, 43004, 43007, 43008})
+	got, ok := evaluatePSM(values, now, mathrand.New(mathrand.NewSource(641411)))
+	if !ok || got.Model != "psm" || got.Endpoint.Port() < 43009 || got.Endpoint.Port() > 43016 {
+		t.Fatalf("corrected PSM candidate was invalid or omitted the base step: %+v, ok=%v", got, ok)
+	}
+	if _, ok := (PSM{}).Evaluate(values[:MinPSM-1], now); ok {
+		t.Fatal("PSM accepted insufficient observations")
+	}
+}
+
+func TestAdaptiveStatisticalRequiresStableRatesAndFreshSamples(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	now := base.Add(4 * time.Second)
+	values := observations(base, []uint16{43000, 43001, 43003, 43006, 43007, 43008, 43010, 43013})
+	got, ok := (AdaptiveStatistical{}).Evaluate(values, now)
+	if !ok || got.Model != "adaptive_statistical" || got.Endpoint.Port() < 43014 || got.Endpoint.Port() > 43021 {
+		t.Fatalf("stable-rate evidence did not produce a bounded statistical hypothesis: %+v, ok=%v", got, ok)
+	}
+	shifted := observations(base, []uint16{43000, 43001, 43003, 43006, 43007, 43015, 43030, 43045})
+	if got, ok := (AdaptiveStatistical{}).Evaluate(shifted, now); ok {
+		t.Fatalf("rate-shifted sequence produced a statistical prediction: %+v", got)
+	}
+}
+
+func TestCombinedPortfolioRequiresExactConsensusAndSharedBudget(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	values := observations(now, []uint16{43000, 43001, 43003, 43006, 43007, 43008, 43010, 43013})
+	combined, ok := (CombinedPortfolio{}).Evaluate(values, now)
+	if !ok || combined.Model != "combined" {
+		t.Fatalf("deterministic models did not agree on the exact candidate: %+v, ok=%v", combined, ok)
+	}
+	portfolio := NewPortfolio(NPlusOne{}, VariableIncrement{}, EVM{}, AdaptiveStatistical{}, CombinedPortfolio{})
+	if got := portfolio.SelectCandidates(values, now, 1); len(got) != 1 {
+		t.Fatalf("one-candidate session budget was exceeded: %+v", got)
+	}
+	if got := portfolio.SelectCandidates(values, now, MaxPortfolioCandidateBudget+1); len(got) != 0 {
+		t.Fatalf("unbounded candidate budget was accepted: %+v", got)
+	}
 }
 
 func observations(now time.Time, ports []uint16) []MappingObservation {

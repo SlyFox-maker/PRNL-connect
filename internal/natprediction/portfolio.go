@@ -4,20 +4,30 @@
 package natprediction
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
+	mathrand "math/rand"
 	"net/netip"
 	"sort"
 	"time"
 )
 
 const (
-	MaxObservations    = 8
-	MinNPlusOne        = 4
-	MinEVM             = 6
-	MaxCandidateOffset = 8
-	MaxObservationAge  = 15 * time.Second
+	MaxObservations             = 8
+	MinNPlusOne                 = 4
+	MinEVM                      = 6
+	MinPSM                      = 6
+	MinVariableIncrement        = 5
+	MinAdaptiveStatistical      = 7
+	MaxCandidateOffset          = 8
+	MaxPortfolioCandidateBudget = 4
+	MaxObservedIncrement        = 8
+	MaxObservationAge           = 15 * time.Second
+	maxPoissonMean              = 8.0
 )
 
 // MappingObservation is an already-recorded mapping result from an approved
@@ -37,26 +47,28 @@ type Hypothesis struct {
 	BasisSHA256   string
 	SampleCount   int
 	RatePerSecond float64
+	Confidence    float64
 }
 
-// Strategy is intentionally small so that future models can be added without
-// changing the Candidate Manager or the connection scheduler.
+// Strategy is intentionally small so bounded models can be added without
+// changing the Candidate Manager or connection scheduler.
 type Strategy interface {
 	Name() string
 	Evaluate([]MappingObservation, time.Time) (Hypothesis, bool)
 }
 
-// Portfolio evaluates strategies in an explicit, deterministic preference
-// order and returns at most one candidate. It owns no mutable network state.
+// Portfolio evaluates registered models against one normalized evidence set.
+// It owns no mutable network state and emits only the candidate count allowed
+// by the caller's existing session budget.
 type Portfolio struct {
 	strategies []Strategy
 }
 
-// ProductionPortfolio contains only models with authenticated Core evidence
-// and a bounded deterministic candidate cost. Other researched models remain
-// out of production until they demonstrate additional safe utility.
+// ProductionPortfolio registers all bounded production models. Registration
+// does not make a model applicable: each evaluator must independently reject
+// insufficient, stale, ambiguous, or unsupported evidence.
 func ProductionPortfolio() Portfolio {
-	return NewPortfolio(NPlusOne{}, EVM{})
+	return NewPortfolio(NPlusOne{}, VariableIncrement{}, EVM{}, AdaptiveStatistical{}, PSM{}, CombinedPortfolio{})
 }
 
 // NewPortfolio copies the provided ordered strategy list.
@@ -64,25 +76,89 @@ func NewPortfolio(strategies ...Strategy) Portfolio {
 	return Portfolio{strategies: append([]Strategy(nil), strategies...)}
 }
 
-// Select chooses the first applicable strategy after shared evidence checks.
-// Missing, stale, duplicate, cross-generation, or ambiguous evidence produces
-// no hint. Callers must filter source, socket, transport and generation first.
+// Select chooses the best distinct hypothesis, preserving the existing v6
+// single-prediction wire and attempt budget. Callers must filter source,
+// socket, transport and generation before selection.
 func (p Portfolio) Select(observations []MappingObservation, now time.Time) (Hypothesis, bool) {
-	values := normalize(observations, now)
-	if len(values) == 0 {
+	candidates := p.SelectCandidates(observations, now, 1)
+	if len(candidates) == 0 {
 		return Hypothesis{}, false
 	}
+	return candidates[0], true
+}
+
+// SelectCandidates evaluates all registered models, deduplicates identical
+// endpoints, sorts the remaining hypotheses by evidence confidence, and then
+// applies the caller's shared candidate budget. No model gets a private retry
+// or dial allowance.
+func (p Portfolio) SelectCandidates(observations []MappingObservation, now time.Time, budget int) []Hypothesis {
+	if budget <= 0 || budget > MaxPortfolioCandidateBudget {
+		return nil
+	}
+	values := normalize(observations, now)
+	if len(values) == 0 {
+		return nil
+	}
+	candidates := make([]Hypothesis, 0, len(p.strategies))
 	for _, strategy := range p.strategies {
 		if strategy == nil {
 			continue
 		}
 		hypothesis, ok := strategy.Evaluate(values, now)
-		if !ok || hypothesis.Model != strategy.Name() {
+		if !ok || hypothesis.Model != strategy.Name() || !hypothesis.Endpoint.IsValid() || hypothesis.Endpoint.Port() == 0 {
 			continue
 		}
-		return hypothesis, true
+		candidates = append(candidates, hypothesis)
 	}
-	return Hypothesis{}, false
+	candidates = deduplicate(candidates)
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].Confidence != candidates[j].Confidence {
+			return candidates[i].Confidence > candidates[j].Confidence
+		}
+		if candidates[i].Model != candidates[j].Model {
+			return modelRank(candidates[i].Model) < modelRank(candidates[j].Model)
+		}
+		return candidates[i].Endpoint.String() < candidates[j].Endpoint.String()
+	})
+	if len(candidates) > budget {
+		candidates = candidates[:budget]
+	}
+	return candidates
+}
+
+func deduplicate(candidates []Hypothesis) []Hypothesis {
+	byEndpoint := make(map[netip.AddrPort]Hypothesis, len(candidates))
+	for _, candidate := range candidates {
+		key := netip.AddrPortFrom(candidate.Endpoint.Addr().Unmap(), candidate.Endpoint.Port())
+		if previous, ok := byEndpoint[key]; !ok || candidate.Confidence > previous.Confidence {
+			candidate.Endpoint = key
+			byEndpoint[key] = candidate
+		}
+	}
+	result := make([]Hypothesis, 0, len(byEndpoint))
+	for _, candidate := range byEndpoint {
+		result = append(result, candidate)
+	}
+	return result
+}
+
+func modelRank(name string) int {
+	switch name {
+	case "n_plus_1":
+		return 0
+	case "variable_increment":
+		return 1
+	case "combined":
+		return 2
+	case "evm":
+		return 3
+	case "adaptive_statistical":
+		return 4
+	case "psm":
+		return 5
+	default:
+		return 99
+	}
 }
 
 // NPlusOne models only an observed strict unit-step sequence.
@@ -98,13 +174,12 @@ func (NPlusOne) Evaluate(values []MappingObservation, now time.Time) (Hypothesis
 	if !sameMappedIP(values) || !strictUnitStep(values) {
 		return Hypothesis{}, false
 	}
-	return makeHypothesis("n_plus_1", values[len(values)-1].Mapped, 1, 0, values, now)
+	return makeHypothesis("n_plus_1", values[len(values)-1].Mapped, 1, 0, values, now, 0.84)
 }
 
-// EVM implements the printed Expected Value Method equation only when a
-// bounded unit-step allocator sequence with observed zero and nonzero gaps is
-// identifiable from real samples. It deliberately refuses constant-step
-// allocation models, which require a different estimator.
+// EVM implements the published expected-value equation only when a bounded
+// unit-step allocator sequence with observed zero and non-zero gaps is
+// identifiable from current mapping samples.
 type EVM struct{}
 
 func (EVM) Name() string { return "evm" }
@@ -114,6 +189,129 @@ func (EVM) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, boo
 		return Hypothesis{}, false
 	}
 	return evaluateEVM(values, now)
+}
+
+// PSM implements the corrected bounded interpretation of Huang et al. Eq. 4.
+// A fresh cryptographic seed is used only for the bounded Poisson sample; it
+// does not authorize additional network attempts.
+type PSM struct{}
+
+func (PSM) Name() string { return "psm" }
+
+func (PSM) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	if len(values) < MinPSM || !sameMappedIP(values) {
+		return Hypothesis{}, false
+	}
+	seedBytes := make([]byte, 8)
+	if _, err := rand.Read(seedBytes); err != nil {
+		return Hypothesis{}, false
+	}
+	return evaluatePSM(values, now, mathrand.New(mathrand.NewSource(int64(binary.LittleEndian.Uint64(seedBytes)))))
+}
+
+// VariableIncrement predicts a repeated bounded allocation increment only
+// after at least two complete cycles are visible. Hidden allocations can still
+// invalidate the hypothesis; it remains an unverified single candidate.
+type VariableIncrement struct{}
+
+func (VariableIncrement) Name() string { return "variable_increment" }
+
+func (VariableIncrement) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	if len(values) < MinVariableIncrement || !sameMappedIP(values) {
+		return Hypothesis{}, false
+	}
+	increments, ok := mappedIncrements(values)
+	if !ok || len(increments) == 0 {
+		return Hypothesis{}, false
+	}
+	period := repeatedIncrementPeriod(increments)
+	if period == 0 || (period == 1 && increments[len(increments)-1] == 1) {
+		return Hypothesis{}, false
+	}
+	next := increments[len(increments)-period]
+	if next < 1 || next > MaxObservedIncrement {
+		return Hypothesis{}, false
+	}
+	confidence := 0.70 + min(0.15, 0.03*float64(len(increments)-period))
+	return makeHypothesis("variable_increment", values[len(values)-1].Mapped, next, 0, values, now, confidence)
+}
+
+// AdaptiveStatistical applies a conservative rate-stability gate before using
+// the EVM expectation. Sparse or materially shifting observations are skipped.
+type AdaptiveStatistical struct{}
+
+func (AdaptiveStatistical) Name() string { return "adaptive_statistical" }
+
+func (AdaptiveStatistical) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	if len(values) < MinAdaptiveStatistical || !sameMappedIP(values) {
+		return Hypothesis{}, false
+	}
+	counts, ok := extraAllocationCounts(values)
+	if !ok || len(counts) < 2 {
+		return Hypothesis{}, false
+	}
+	mid := len(counts) / 2
+	firstRate, firstDuration := rateAndDuration(counts[:mid], values, 0, mid)
+	secondRate, secondDuration := rateAndDuration(counts[mid:], values, mid, len(counts))
+	if firstDuration <= 0 || secondDuration <= 0 || firstRate <= 0 || secondRate <= 0 {
+		return Hypothesis{}, false
+	}
+	ratio := max(firstRate, secondRate) / min(firstRate, secondRate)
+	if ratio > 1.5 {
+		return Hypothesis{}, false
+	}
+	totalDuration := values[len(values)-1].At.Sub(values[0].At).Seconds()
+	if totalDuration <= 0 {
+		return Hypothesis{}, false
+	}
+	globalRate := sumCounts(counts) / totalDuration
+	recentRate := secondRate
+	weightedRate := (globalRate + 2*recentRate) / 3
+	meanInterval := totalDuration / float64(len(values)-1)
+	age := now.Sub(values[len(values)-1].At).Seconds()
+	if age < 0 || weightedRate*meanInterval > maxPoissonMean {
+		return Hypothesis{}, false
+	}
+	offset := 1 + int(weightedRate*(meanInterval+age)+0.5)
+	if offset < 2 || offset > MaxCandidateOffset {
+		return Hypothesis{}, false
+	}
+	confidence := 0.52 + min(0.12, 0.04*float64(len(values)-MinAdaptiveStatistical))
+	return makeHypothesis("adaptive_statistical", values[len(values)-1].Mapped, offset, weightedRate, values, now, confidence)
+}
+
+// CombinedPortfolio is applicable only when at least two independent bounded
+// models agree on the exact endpoint. It emits one consensus candidate rather
+// than a union of guesses, so it cannot increase the session's candidate cost.
+type CombinedPortfolio struct{}
+
+func (CombinedPortfolio) Name() string { return "combined" }
+
+func (CombinedPortfolio) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	models := []Strategy{NPlusOne{}, VariableIncrement{}, EVM{}, AdaptiveStatistical{}}
+	votes := make(map[netip.AddrPort][]Hypothesis)
+	for _, model := range models {
+		hypothesis, ok := model.Evaluate(values, now)
+		if !ok || !hypothesis.Endpoint.IsValid() {
+			continue
+		}
+		key := netip.AddrPortFrom(hypothesis.Endpoint.Addr().Unmap(), hypothesis.Endpoint.Port())
+		votes[key] = append(votes[key], hypothesis)
+	}
+	var best []Hypothesis
+	for _, group := range votes {
+		if len(group) > len(best) {
+			best = group
+		}
+	}
+	if len(best) < 2 {
+		return Hypothesis{}, false
+	}
+	sort.Slice(best, func(i, j int) bool { return best[i].Confidence > best[j].Confidence })
+	consensus := best[0]
+	consensus.Model = "combined"
+	consensus.Confidence = min(0.99, consensus.Confidence+0.08*float64(len(best)-1))
+	return consensus, true
 }
 
 func normalize(observations []MappingObservation, now time.Time) []MappingObservation {
@@ -181,59 +379,155 @@ func strictUnitStep(values []MappingObservation) bool {
 }
 
 func evaluateEVM(values []MappingObservation, now time.Time) (Hypothesis, bool) {
-	extraAllocations := 0
+	counts, ok := extraAllocationCounts(values)
+	if !ok || len(counts) == 0 {
+		return Hypothesis{}, false
+	}
 	zeroCount, nonzeroCount := 0, 0
-	firstGap, allSame := -1, true
-	for i := 1; i < len(values); i++ {
-		previous, current := values[i-1], values[i]
-		if !current.At.After(previous.At) || previous.Mapped.Port() >= current.Mapped.Port() {
-			return Hypothesis{}, false
-		}
-		count := int(current.Mapped.Port()-previous.Mapped.Port()) - 1
-		if count < 0 || count > MaxCandidateOffset {
-			return Hypothesis{}, false
-		}
+	for _, count := range counts {
 		if count == 0 {
 			zeroCount++
 		} else {
 			nonzeroCount++
-			extraAllocations += count
-		}
-		if firstGap < 0 {
-			firstGap = count
-		} else if count != firstGap {
-			allSame = false
 		}
 	}
-	// A mixture of observed empty and non-empty intervals is the minimum
-	// evidence for the Poisson-interleaving assumption. A constant non-unit
-	// increment instead belongs to an unvalidated variable-increment model.
-	if allSame || zeroCount == 0 || nonzeroCount < 2 || extraAllocations == 0 {
+	if zeroCount == 0 || nonzeroCount < 2 || sumCounts(counts) == 0 {
 		return Hypothesis{}, false
 	}
 	totalSeconds := values[len(values)-1].At.Sub(values[0].At).Seconds()
 	if totalSeconds <= 0 {
 		return Hypothesis{}, false
 	}
-	lambda := float64(extraAllocations) / totalSeconds
+	lambda := sumCounts(counts) / totalSeconds
 	meanInterval := totalSeconds / float64(len(values)-1)
 	observedAge := now.Sub(values[len(values)-1].At).Seconds()
-	if observedAge < 0 {
+	if observedAge < 0 || lambda*meanInterval > maxPoissonMean {
 		return Hypothesis{}, false
 	}
-	// The lifecycle exposes only elapsed time from the last observation to
-	// candidate issuance. It cannot know future out-of-band Invite/Accept delay;
-	// EVM is therefore a best-effort hint and the signed TTL remains authoritative.
 	offset := int(1 + lambda*(meanInterval+observedAge) + 0.5)
 	if offset < 1 || offset > MaxCandidateOffset {
 		return Hypothesis{}, false
 	}
-	return makeHypothesis("evm", values[len(values)-1].Mapped, offset, lambda, values, now)
+	return makeHypothesis("evm", values[len(values)-1].Mapped, offset, lambda, values, now, 0.68)
 }
 
-func makeHypothesis(model string, last netip.AddrPort, offset int, rate float64, values []MappingObservation, now time.Time) (Hypothesis, bool) {
+func evaluatePSM(values []MappingObservation, now time.Time, rng *mathrand.Rand) (Hypothesis, bool) {
+	if rng == nil {
+		return Hypothesis{}, false
+	}
+	counts, ok := extraAllocationCounts(values)
+	if !ok || len(counts) == 0 || sumCounts(counts) == 0 {
+		return Hypothesis{}, false
+	}
+	totalSeconds := values[len(values)-1].At.Sub(values[0].At).Seconds()
+	if totalSeconds <= 0 {
+		return Hypothesis{}, false
+	}
+	lambda := sumCounts(counts) / totalSeconds
+	interval := totalSeconds / float64(len(values)-1)
+	age := now.Sub(values[len(values)-1].At).Seconds()
+	if age < 0 || lambda*interval > maxPoissonMean {
+		return Hypothesis{}, false
+	}
+	// Corrected Eq. 4 for s=1: last+s+sum(n_0..n_s)+s*lambda*t_s.
+	// The previously published test implementation omitted the base +s step.
+	sampled := poissonCount(lambda*interval, rng) + poissonCount(lambda*interval, rng)
+	delay := int(lambda*age + 0.5)
+	offset := 1 + sampled + delay
+	if offset < 1 || offset > MaxCandidateOffset {
+		return Hypothesis{}, false
+	}
+	return makeHypothesis("psm", values[len(values)-1].Mapped, offset, lambda, values, now, 0.40)
+}
+
+func poissonCount(mean float64, rng *mathrand.Rand) int {
+	if mean <= 0 || mean > maxPoissonMean || rng == nil {
+		return 0
+	}
+	limit := math.Exp(-mean)
+	product := 1.0
+	for count := 0; count < 32; count++ {
+		product *= rng.Float64()
+		if product <= limit {
+			return count
+		}
+	}
+	return 32 // hard bounded; the caller's candidate offset cap rejects this.
+}
+
+func mappedIncrements(values []MappingObservation) ([]int, bool) {
+	if len(values) < 2 {
+		return nil, false
+	}
+	increments := make([]int, 0, len(values)-1)
+	for i := 1; i < len(values); i++ {
+		previous, current := values[i-1].Mapped.Port(), values[i].Mapped.Port()
+		if current <= previous || !values[i].At.After(values[i-1].At) {
+			return nil, false
+		}
+		increment := int(current - previous)
+		if increment > MaxObservedIncrement {
+			return nil, false
+		}
+		increments = append(increments, increment)
+	}
+	return increments, true
+}
+
+func repeatedIncrementPeriod(increments []int) int {
+	for period := 1; period <= 3; period++ {
+		if len(increments) < period*2 {
+			continue
+		}
+		start := len(increments) - period*2
+		matches := true
+		for i := 0; i < period; i++ {
+			if increments[start+i] != increments[start+period+i] {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return period
+		}
+	}
+	return 0
+}
+
+func extraAllocationCounts(values []MappingObservation) ([]int, bool) {
+	increments, ok := mappedIncrements(values)
+	if !ok {
+		return nil, false
+	}
+	counts := make([]int, len(increments))
+	for i, increment := range increments {
+		counts[i] = increment - 1
+	}
+	return counts, true
+}
+
+func sumCounts(values []int) float64 {
+	total := 0
+	for _, value := range values {
+		total += value
+	}
+	return float64(total)
+}
+
+func rateAndDuration(counts []int, values []MappingObservation, first, end int) (float64, float64) {
+	if len(counts) == 0 || first < 0 || end >= len(values) || end <= first {
+		return 0, 0
+	}
+	duration := values[end].At.Sub(values[first].At).Seconds()
+	if duration <= 0 {
+		return 0, 0
+	}
+	return sumCounts(counts) / duration, duration
+}
+
+func makeHypothesis(model string, last netip.AddrPort, offset int, rate float64, values []MappingObservation, now time.Time, confidence float64) (Hypothesis, bool) {
 	port := int(last.Port()) + offset
-	if port > 65535 || port < 1024 || len(values) == 0 || now.Sub(values[len(values)-1].At) > MaxObservationAge {
+	if port > 65535 || port < 1024 || len(values) == 0 || now.Sub(values[len(values)-1].At) > MaxObservationAge || now.Before(values[len(values)-1].At) {
 		return Hypothesis{}, false
 	}
 	hash := sha256.New()
@@ -241,5 +535,5 @@ func makeHypothesis(model string, last netip.AddrPort, offset int, rate float64,
 		_, _ = fmt.Fprintf(hash, "%s\x00%s\x00%d\n", sample.Destination, sample.Mapped, sample.At.UTC().UnixNano())
 	}
 	return Hypothesis{Model: model, Endpoint: netip.AddrPortFrom(last.Addr().Unmap(), uint16(port)),
-		BasisSHA256: hex.EncodeToString(hash.Sum(nil)), SampleCount: len(values), RatePerSecond: rate}, true
+		BasisSHA256: hex.EncodeToString(hash.Sum(nil)), SampleCount: len(values), RatePerSecond: rate, Confidence: confidence}, true
 }

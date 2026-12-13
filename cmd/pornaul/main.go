@@ -202,9 +202,9 @@ explicit raw output. Interactive Invite v3, v4, v5, and v6 JSON responses redact
 values unless an output destination is selected. For v4/v5, a connect request
 without --confirm-peer returns the full signed participant ID and performs no
 acceptance or dial; repeat the same connect command with that exact ID. ICE in v5
-does not replace libp2p authentication or Invite proof. v6 can carry one short-lived,
-low-priority predicted candidate when current same-socket evidence supports it; otherwise
-it follows the ordinary v5 path. Legacy v3
+does not replace libp2p authentication or Invite proof. Current v6.1 can carry up to four
+short-lived, low-priority predicted candidates when fresh same-socket evidence supports
+them; inapplicable models are skipped and ordinary connectivity fallback remains. Legacy v3
 responder identities retain their existing explicit confirmation flow.
 Chat is one-to-one, in-memory for the current Core process, and Delivered means a
 remote Chat Protocol acknowledgement. Use chat history only when message contents

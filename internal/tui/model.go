@@ -2152,9 +2152,9 @@ func (m *model) submit() tea.Cmd {
 					m.addOutput(errorStyle.Render("Wrapped v5 Invite rejected: " + parseErr.Error()))
 					return nil
 				}
-				predictionCount := 0
+				predictionCount := len(value.Predictions)
 				if value.Prediction != nil {
-					predictionCount = 1
+					predictionCount++
 				}
 				m.pendingInvitationReview = &invitationReview{kind: "v6-invite", raw: address, session: invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: value.Initiator, Direction: "responder", State: "awaiting explicit consent", CandidateCount: len(core.ICE.Candidates) + predictionCount}}
 				m.addOutput("Review the full v6 Invite signer Peer ID. Any predicted endpoint remains an unverified hint; press Y to accept and start the same bounded v5 lifecycle, or Esc to decline.")
@@ -2170,9 +2170,9 @@ func (m *model) submit() tea.Cmd {
 					m.addOutput(errorStyle.Render("Wrapped v5 Accept rejected: " + parseErr.Error()))
 					return nil
 				}
-				predictionCount := 0
+				predictionCount := len(value.Predictions)
 				if value.Prediction != nil {
-					predictionCount = 1
+					predictionCount++
 				}
 				m.pendingInvitationReview = &invitationReview{kind: "v6-accept", raw: address, session: invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: value.Responder, Direction: "initiator", State: "awaiting responder identity confirmation", CandidateCount: len(core.ICE.Candidates) + predictionCount, ExpiresAt: time.Now().Add(invite.InteractiveSessionV4MaxLifetime)}}
 				m.addOutput("Review the full responder Peer ID in the signed v6 Accept. Press Y to confirm and start bounded ICE/connectivity checks, or Esc to decline.")

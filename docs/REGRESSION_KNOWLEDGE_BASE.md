@@ -294,6 +294,30 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** current corrective delta on `feature/research-to-production-integration`; [`reports/research-to-production-integration.md`](reports/research-to-production-integration.md).
 - **Experimental status:** full-suite failure reproduced the documentation/help regression; targeted TUI test passes after the correction. Full-suite rerun is pending.
 
+### PRNL-REG-V61-MODEL-ALLOWLIST-001 — v6.1 predictor expansion must not broaden v6.0
+
+- **Symptoms:** when the production registry added PSM, variable-increment, adaptive-statistical and combined models, the shared v6 validator allowlist also accepted those names in v6.0 envelopes. An older v6.0 peer only understands N+1/EVM and would reject a newly generated legacy envelope containing another model.
+- **Reproduction conditions:** validate a signed v6.0 Invite carrying `psm` (or another v6.1-only model) against a peer that implements the original v6.0 allowlist. The source-level regression test now exercises the same version boundary by requiring v6.0 rejection and v6.1 acceptance for all six production registry model names.
+- **Root cause:** model expansion was applied to the common v6.0/v6.1 candidate validator instead of being scoped to the separately versioned v6.1 signed portfolio.
+- **Affected components:** `internal/invite/interactive_v6.go` validation of signed prediction envelopes.
+- **Fix:** keep v6.0 restricted to N+1/EVM and allow the six registered models only in v6.1. Candidate structure, signature verification, public-endpoint policy, session transcript binding, generations, freshness, size, and budget checks are shared and unchanged.
+- **Invariant:** a new protocol version may add model semantics, but an older version must not emit claims that its existing peers cannot parse. Do not silently downgrade or mutate legacy signed payloads.
+- **Regression tests:** `TestInteractiveV6PredictionIsLowPriorityPublicFreshAndSocketBound`, `TestInteractiveV61AllowsProductionPortfolioModelsAndKeepsV60Allowlist`, and v6.1 signed Invite/Accept round-trip tests in `internal/invite/interactive_v6_test.go`.
+- **Related revisions/reports:** NAT.7 local corrective checkpoint; [`reports/nat-7-unified-connectivity-cascade.md`](reports/nat-7-unified-connectivity-cascade.md).
+- **Experimental status:** focused Invite protocol tests PASS after the version-specific allowlists; WAN compatibility is NOT RUN and is not inferred from these local tests.
+
+### PRNL-REG-V61-WEBRTC-ACCEPT-OWNER-001 — v6.1 Accept WebRTC candidates were checked against the Invite signer
+
+- **Symptoms:** a valid v6.1 Accept containing a responder-owned WebRTC Direct listener was rejected during outer-envelope validation, so the planner could not use the responder's signed WebRTC candidate.
+- **Reproduction conditions:** create a signed v6.1 Invite and Accept where both participants advertise a bounded WebRTC candidate; parse the Accept through `ParseInteractiveAcceptV6URI`. Before the fix, Invite parsing used the initiator owner correctly, while Accept parsing supplied the initiator Peer ID even though the Accept is signed by the responder.
+- **Root cause:** the Accept parser called `validateV6EnvelopeExtension` with `v.Initiator` instead of `v.Responder` as the expected owner for responder-signed candidate extensions.
+- **Affected components:** `internal/invite/interactive_v6.go` v6.1 Accept extension validation; standard WebRTC Genesis candidate availability.
+- **Fix:** bind Accept WebRTC candidates to the exact responder signer. Candidate signature, Peer ID, endpoint policy, freshness, session/transcript, generation and size checks remain unchanged.
+- **Invariant:** each signed v6.1 profile's WebRTC candidates must be owned by the participant who signed that exact Invite or Accept; no candidate may be reassigned to the other participant.
+- **Regression tests:** `TestInteractiveV61SignsVersionedWebRTCCandidatesAndBindsPeer`; `TestInteractiveV61WebRTCDirectGenesisUsesHostAndProofLifecycle`; `TestInteractiveV61WebRTCDirectSurvivesTemporaryCoordinatorLoss`.
+- **Related revisions/reports:** NAT.7 corrective delta on `feature/nat-7-unified-connectivity-cascade`; [`reports/nat-7-unified-connectivity-cascade.md`](reports/nat-7-unified-connectivity-cascade.md).
+- **Experimental status:** reproduced as a protocol parser rejection before the WebRTC dial; corrected and verified by signed Invite/Accept round-trip plus standard-build authenticated WebRTC Direct, Invite proof, Control, bidirectional Ping/Chat, and temporary-coordinator-loss tests. The latter use explicit loopback diagnostics and do not validate physical NAT traversal.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

@@ -50,6 +50,7 @@ func TestUsableRecordAddressesRetainsSupportedTransportFallbacks(t *testing.T) {
 			"/ip4/8.8.4.1/udp/4101", // UDP without a supported libp2p transport.
 			"/ip4/8.8.4.2/tcp/4102",
 			"/ip6/2606:4700:4700::1111/udp/4103/quic-v1",
+			"/ip4/8.8.4.3/udp/4104/webrtc-direct/certhash/uEiAsGPzpiPGQzSlVHRXrUCT5EkTV7YFrV4VZ3hpEKTd_zg/p2p/" + id,
 		},
 	}
 	addresses := usableRecordAddresses(record, now)
@@ -57,8 +58,10 @@ func TestUsableRecordAddressesRetainsSupportedTransportFallbacks(t *testing.T) {
 	for _, address := range addresses {
 		got[address.String()] = true
 	}
-	if got["/ip4/8.8.4.1/udp/4101"] || !got["/ip4/8.8.4.2/tcp/4102"] || !got["/ip6/2606:4700:4700::1111/udp/4103/quic-v1"] {
-		t.Fatalf("supported TCP/QUIC fallbacks after unsupported UDP hint = %v", addresses)
+	if got["/ip4/8.8.4.1/udp/4101"] || !got["/ip4/8.8.4.2/tcp/4102"] ||
+		!got["/ip6/2606:4700:4700::1111/udp/4103/quic-v1"] ||
+		!got["/ip4/8.8.4.3/udp/4104/webrtc-direct/certhash/uEiAsGPzpiPGQzSlVHRXrUCT5EkTV7YFrV4VZ3hpEKTd_zg"] {
+		t.Fatalf("supported TCP/QUIC/WebRTC fallbacks after unsupported UDP hint = %v", addresses)
 	}
 }
 

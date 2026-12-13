@@ -338,6 +338,11 @@ func defaultListenAddresses(bootstrap bool) []string {
 		"/ip6/::/tcp/" + port + "/wss",
 		"/ip4/0.0.0.0/udp/" + port + "/quic-v1",
 		"/ip6/::/udp/" + port + "/quic-v1",
+		// WebRTC Direct owns a dedicated UDP socket. It cannot share the QUIC
+		// socket, so keep its listener ephemeral and let the existing mapping
+		// manager treat it as an ordinary bounded UDP listener.
+		"/ip4/0.0.0.0/udp/0/webrtc-direct",
+		"/ip6/::/udp/0/webrtc-direct",
 	}
 }
 

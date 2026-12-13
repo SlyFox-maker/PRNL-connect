@@ -233,6 +233,7 @@ type Snapshot struct {
 	STUN                      STUNSnapshot
 	ExternalSTUN              ExternalSTUNSnapshot
 	NATProfile                NATBehaviorProfile
+	NATDiscovery              NATSelfDiscoveryReport
 	PortMapping               portmapping.Snapshot
 	STUNDiagnostic            bool
 	Coordination              []coordination.Session
@@ -319,6 +320,9 @@ type Node struct {
 	stunBackoffs          map[string]stunProbeBackoff
 	stunUpdated           time.Time
 	stunProbeQueue        chan stunProbe
+	natDiscoveryQueue     chan natHairpinProbe
+	natDiscoveryMu        sync.RWMutex
+	natHairpinBySocket    map[string]natHairpinObservation
 	coordCandidates       *coordination.CandidateManager
 	coordination          *coordination.Service
 	coordinationV2        *coordination.V2Service
@@ -629,6 +633,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		relayPolicyWake:       make(chan struct{}, 1),
 		reachability:          newReachabilityManager(),
 		natProfiler:           newNATBehaviorProfiler(),
+		natDiscoveryQueue:     make(chan natHairpinProbe, 2),
+		natHairpinBySocket:    make(map[string]natHairpinObservation),
 		networkMonitor:        newNetworkChangeMonitor(nil),
 		clock:                 networkclock.NewMonitor(options.ClockSource),
 		clockObservationQueue: make(chan peer.ID, 32),
@@ -875,6 +881,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	n.startDiscovery(pornaulDHT)
 	n.workers.Add(1)
 	go n.runSTUNProbes()
+	n.workers.Add(1)
+	go n.runNATHairpinDiscovery()
 	n.workers.Add(1)
 	go n.runCoordinationEvents()
 	if n.portMapping != nil {
@@ -1183,11 +1191,12 @@ func (n *Node) Snapshot() Snapshot {
 	if n.clock != nil {
 		clockSnapshot = n.clock.SnapshotForGeneration(reachability.NetworkGeneration)
 	}
+	activeListeners := listeningAddresses(n.host.Network().ListenAddresses(), n.host.ID())
 	result := Snapshot{
 		PeerID:                    n.host.ID(),
 		ConfiguredListenAddresses: slices.Clone(n.configuredListen),
 		ListenAddresses:           listenAddresses,
-		ListeningAddresses:        listeningAddresses(n.host.Network().ListenAddresses(), n.host.ID()),
+		ListeningAddresses:        activeListeners,
 		DiscoveryMetadata:         discoveryMetadata,
 		ObservedExternalAddresses: reachability.Observed,
 		AdvertisedAddresses:       statuses,
@@ -1215,6 +1224,7 @@ func (n *Node) Snapshot() Snapshot {
 		STUN:                      n.stunSnapshot(),
 		ExternalSTUN:              n.externalSTUN.snapshot(time.Now(), reachability.NetworkGeneration),
 		NATProfile:                natProfile,
+		NATDiscovery:              buildNATSelfDiscovery(natProfile, portMappingStatus, activeListeners, snapshotTime),
 		PortMapping:               portMappingStatus,
 		STUNDiagnostic:            n.stunDiagnostic,
 		Coordination:              coordinationSessions,
@@ -1223,6 +1233,7 @@ func (n *Node) Snapshot() Snapshot {
 		InteractiveSessions:       n.interactiveSnapshot(),
 		Clock:                     clockSnapshot,
 	}
+	result.NATDiscovery.Hairpin = n.natHairpinSnapshot(reachability.NetworkGeneration, snapshotTime)
 	result.TransportDiagnostics = transportDiagnostics(result.ConfiguredListenAddresses, result.ListeningAddresses, result.STUN.UnavailableReason)
 	result.Relay.PolicyEligible, result.Relay.PolicyReason = n.autoRelayEligibilityWithResources(time.Now(), result.Relay.Resources)
 	n.stateMu.RLock()
@@ -1379,7 +1390,7 @@ type connectionCounts struct{ direct, relayed int }
 func (n *Node) connectionCounts(id peer.ID) connectionCounts {
 	var result connectionCounts
 	for _, connection := range n.host.Network().ConnsToPeer(id) {
-		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
+		if connectionTransport(connection) == "libp2p-relay-v2" {
 			result.relayed++
 		} else {
 			result.direct++
@@ -1676,7 +1687,7 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		if n.externalSTUN != nil {
 			n.externalSTUN.cancelOnConnection()
 		}
-		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
+		if connectionTransport(connection) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
 			n.emit(Event{Kind: "direct-connected", PeerID: id, Connections: n.ConnectionCount()})
 		}
 		n.recoveryMu.Lock()
@@ -1690,12 +1701,13 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		recoveryState.lastFailureClass = ""
 		recoveryState.next = time.Time{}
 		recoveryState.failures = 0
-		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
+		transport := connectionTransport(connection)
+		if transport == "libp2p-relay-v2" {
 			recoveryState.lastSuccessfulStrategy = "circuit-relay"
 			recoveryState.selectedTransport = "relay"
 		} else {
 			recoveryState.lastSuccessfulStrategy = "direct"
-			recoveryState.selectedTransport = strings.TrimPrefix(transportFor(connection.RemoteMultiaddr()), "libp2p-")
+			recoveryState.selectedTransport = strings.TrimPrefix(transport, "libp2p-")
 		}
 		n.retries[id] = recoveryState
 		n.recoveryMu.Unlock()
@@ -1705,7 +1717,7 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		}
 		n.registry.markConnected(id.String(), addresses, time.Now())
 		n.requestRegistrySave()
-		if transportFor(connection.RemoteMultiaddr()) == "libp2p-relay-v2" {
+		if connectionTransport(connection) == "libp2p-relay-v2" {
 			n.emit(Event{Kind: "relay-connected", PeerID: id, Connections: n.ConnectionCount()})
 		}
 		n.refreshNeighbor(id)
@@ -1715,7 +1727,7 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 		n.queueSync(id, false)
 	} else if kind == "connection-removed" {
 		n.refreshNeighbor(id)
-		if transportFor(connection.RemoteMultiaddr()) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
+		if connectionTransport(connection) != "libp2p-relay-v2" && n.connectionCounts(id).relayed > 0 {
 			n.emit(Event{Kind: "relay-fallback", PeerID: id, Connections: n.ConnectionCount()})
 		}
 		return
