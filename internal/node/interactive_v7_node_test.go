@@ -12,6 +12,23 @@ import (
 	"github.com/pornaul/pornaul/internal/networkclock"
 )
 
+func TestInteractiveV7SnapshotIssueTimeUsesCollectedProfileTimestamp(t *testing.T) {
+	lifecycleStarted := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	profileIssued := lifecycleStarted.Add(3 * time.Second)
+	profile := invite.ConnectivityProfileV61{IssuedAtUnixMillis: profileIssued.UnixMilli()}
+
+	issued, err := interactiveV7SnapshotIssuedAt(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !issued.Equal(profileIssued) || issued.Equal(lifecycleStarted) {
+		t.Fatalf("v7 signed issue time = %s, want exact collected-profile time %s", issued, profileIssued)
+	}
+	if _, err := interactiveV7SnapshotIssuedAt(invite.ConnectivityProfileV61{}); err == nil {
+		t.Fatal("missing snapshot issue time was accepted")
+	}
+}
+
 func TestInteractiveV7CandidateAndProfileFreshnessUseLocalMonotonicTime(t *testing.T) {
 	key, target := newInteractiveNodeKey(t)
 	_ = key

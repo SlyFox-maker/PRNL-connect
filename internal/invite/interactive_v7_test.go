@@ -101,6 +101,55 @@ func TestInteractiveV7CompactInviteAcceptRoundTripAndTranscriptBinding(t *testin
 	}
 }
 
+func TestInteractiveV7AcceptSigningUsesWebRTCSnapshotIssueTime(t *testing.T) {
+	keyA, keyB, _, responderID, coreInvite, coreAccept := v5TestPair(t)
+	coreInvite.State = v7TestFreshState(coreInvite.State)
+	coreAccept.State = v7TestFreshState(coreAccept.State)
+	inviteIssued := time.Now().UTC().Truncate(time.Millisecond)
+	inviteValue, err := NewInteractiveInviteV7(keyA, coreInvite, inviteIssued,
+		v5TestICE("controlling", "8.8.8.8", 4101), nil,
+		v7TestProfile(coreInvite.SessionID, "", inviteIssued))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err := FormatInteractiveInviteV7URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Model candidate collection completing after the Accept lifecycle began.
+	// Production records WebRTC freshness when collecting the profile, so the
+	// signed outer timestamp must use that same instant.
+	snapshotIssued := inviteIssued.Add(time.Second)
+	profile := v7TestProfile(coreAccept.SessionID, "", snapshotIssued)
+	profile.SchemaVersion = connectivityProfileV61SchemaWebRTC
+	profile.Capabilities = append(profile.Capabilities, "webrtc-direct")
+	sort.Strings(profile.Capabilities)
+	profile.WebRTCDirectCandidates = v7SizeWebRTCProfile(t, responderID, snapshotIssued, 1)
+	iceParameters := v5TestICE("controlled", "1.1.1.1", 4202)
+
+	if _, err := NewInteractiveAcceptV7(keyB, inviteURI, coreAccept, inviteIssued,
+		iceParameters, nil, profile); err == nil || !strings.Contains(err.Error(), "candidate freshness or generation") {
+		t.Fatalf("Accept signed an observation snapshot with an earlier lifecycle-start timestamp: %v", err)
+	}
+
+	issued := time.UnixMilli(profile.IssuedAtUnixMillis)
+	accept, err := NewInteractiveAcceptV7(keyB, inviteURI, coreAccept, issued, iceParameters, nil, profile)
+	if err != nil {
+		t.Fatalf("Accept rejected a WebRTC snapshot signed at its observation issue time: %v", err)
+	}
+	if accept.IssuedAtUnixMillis != profile.WebRTCDirectCandidates[0].IssuedAtUnixMillis {
+		t.Fatal("signed Accept outer time diverged from its WebRTC candidate observation time")
+	}
+	acceptURI, err := FormatInteractiveAcceptV7URI(accept, inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseInteractiveAcceptV7URI(acceptURI, inviteURI); err != nil {
+		t.Fatalf("freshly signed delayed Accept did not round trip: %v", err)
+	}
+}
+
 func TestInteractiveV7RejectsMalformedAndNoncanonicalMessages(t *testing.T) {
 	keyA, _, _, _, coreInvite, _ := v5TestPair(t)
 	coreInvite.State = v7TestFreshState(coreInvite.State)

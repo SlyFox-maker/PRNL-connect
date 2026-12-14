@@ -50,7 +50,12 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 	}
 	predictions := n.interactiveV6Predictions(view.ID)
 	profile := n.interactiveV6ConnectivityProfile(view.ID, placeholderDigest)
-	issued, startedElapsed := n.wallNow(), n.monotonicElapsed()
+	issued, err := interactiveV7SnapshotIssuedAt(profile)
+	if err != nil {
+		n.expireInteractiveV5ICE(view.ID, "v7 Invite snapshot issue time unavailable")
+		return "", view, err
+	}
+	startedElapsed := n.monotonicElapsed()
 	value, err := invite.NewInteractiveInviteV7(n.host.Peerstore().PrivKey(n.host.ID()), core, issued, localICE, predictions, profile)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite creation failed")
@@ -86,6 +91,18 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		n.setInteractiveV5ICEStatus(view.ID, "unavailable · existing connectivity fallback", gatherErr)
 	}
 	return uri, n.interactiveSession(view.ID), nil
+}
+
+// interactiveV7SnapshotIssuedAt keeps the outer signed message timestamp
+// identical to the timestamp used for its profile and WebRTC candidates.
+// Candidate observations are created while collecting the profile; signing
+// with an earlier lifecycle-start timestamp would make valid candidates fail
+// the v6.1 generation/freshness checks.
+func interactiveV7SnapshotIssuedAt(profile invite.ConnectivityProfileV61) (time.Time, error) {
+	if profile.IssuedAtUnixMillis <= 0 {
+		return time.Time{}, errors.New("v7 connectivity profile has no issue time")
+	}
+	return time.UnixMilli(profile.IssuedAtUnixMillis), nil
 }
 
 // ProcessInteractiveInviteV7 is the sole v7 message lifecycle used by ordinary
@@ -160,7 +177,7 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 	if confirmed == "" || confirmed.String() != value.Core.Initiator {
 		return "", invite.InteractiveSession{}, errors.New("the full v7 Invite signer Peer ID must be explicitly confirmed")
 	}
-	startedWall, startedElapsed := n.wallNow(), n.monotonicElapsed()
+	startedElapsed := n.monotonicElapsed()
 	parentRemaining, err := invite.InteractiveV7ParentRemaining(value.IssuedAtUnixMillis, value.ParentTTLMillis, n.wallNow())
 	if err != nil {
 		return "", invite.InteractiveSession{}, err
@@ -213,7 +230,12 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 	}
 	predictions := n.interactiveV6Predictions(view.ID)
 	profile := n.interactiveV6ConnectivityProfile(view.ID, invite.InteractiveV5Digest(coreAcceptURI))
-	accept, err := invite.NewInteractiveAcceptV7(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAccept, startedWall, localICE, predictions, profile)
+	issued, err := interactiveV7SnapshotIssuedAt(profile)
+	if err != nil {
+		n.expireInteractiveV5ICE(view.ID, "v7 Accept snapshot issue time unavailable")
+		return "", view, err
+	}
+	accept, err := invite.NewInteractiveAcceptV7(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAccept, issued, localICE, predictions, profile)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept creation failed")
 		return "", view, err
@@ -375,8 +397,13 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	}
 	predictions := n.interactiveV6Predictions(sessionID)
 	profile := n.interactiveV6ConnectivityProfile(sessionID, interactiveV7TranscriptDigestNode(inviteURI, acceptURI))
+	issued, err := interactiveV7SnapshotIssuedAt(profile)
+	if err != nil {
+		n.expireInteractiveV5ICE(sessionID, "v7 candidate revision snapshot issue time unavailable")
+		return "", n.interactiveSession(sessionID), err
+	}
 	value, err := invite.NewInteractiveCandidateRevisionV7(n.host.Peerstore().PrivKey(n.host.ID()), inviteURI, acceptURI,
-		revision, state, localICE, predictions, profile, n.wallNow())
+		revision, state, localICE, predictions, profile, issued)
 	if err != nil {
 		n.expireInteractiveV5ICE(sessionID, "v7 candidate revision signing failed")
 		return "", n.interactiveSession(sessionID), err
@@ -466,8 +493,13 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	}
 	profile := n.interactiveV6ConnectivityProfile(sessionID, interactiveV7TranscriptDigestNode(inviteURI, acceptURI))
 	predictions := n.interactiveV6Predictions(sessionID)
+	issued, err := interactiveV7SnapshotIssuedAt(profile)
+	if err != nil {
+		n.expireInteractiveV5ICE(sessionID, "v7 readiness snapshot issue time unavailable")
+		return "", n.interactiveSession(sessionID), err
+	}
 	ready, err := invite.NewInteractiveReadinessV7(n.host.Peerstore().PrivKey(n.host.ID()), inviteURI, acceptURI, raw,
-		state, localICE, predictions, profile, n.wallNow())
+		state, localICE, predictions, profile, issued)
 	if err != nil {
 		n.expireInteractiveV5ICE(sessionID, "v7 readiness signing failed")
 		return "", n.interactiveSession(sessionID), err
