@@ -38,6 +38,14 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "scripts" / "research_harness.py"
 LAUNCHER = Path(__file__).with_name("core_launcher.py")
 MAX_RESULT_BYTES = 8 * 1024 * 1024
+HARNESS_SETUP_AND_TEARDOWN_SECONDS = 60
+HARNESS_INTERRUPT_GRACE_SECONDS = 45
+
+
+def _harness_supervisor_timeout(connect_timeout: int, direction: str = "") -> int:
+    """Bound the outer process for every requested direction plus lab setup/cleanup."""
+    runs = 1 if direction else 2
+    return runs * connect_timeout + HARNESS_SETUP_AND_TEARDOWN_SECONDS
 
 
 def _print(value: dict[str, Any]) -> None:
@@ -898,7 +906,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
     try:
-        _, stderr = process.communicate(timeout=180)
+        _, stderr = process.communicate(timeout=_harness_supervisor_timeout(connect_timeout, direction))
     except KeyboardInterrupt:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
@@ -916,7 +924,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
             try:
-                _, stderr = process.communicate(timeout=20)
+                _, stderr = process.communicate(timeout=HARNESS_INTERRUPT_GRACE_SECONDS)
             except subprocess.TimeoutExpired:
                 process.kill()
                 _, stderr = process.communicate(timeout=5)
@@ -2689,8 +2697,8 @@ def main() -> int:
         if not os.environ.get("PRNL_LAB_INNER"):
             _reexec_isolated([args.command, *sys.argv[2:]])
         return _isolated_ice_engine_run(args)
-    if args.command == "run" and (args.connect_timeout < 5 or args.connect_timeout > 90):
-        parser.error("connect-timeout must be 5..90 seconds")
+    if args.command == "run" and (args.connect_timeout < 5 or args.connect_timeout > 120):
+        parser.error("connect-timeout must be 5..120 seconds")
     if args.command == "run":
         if not 50 <= args.mapping_lifetime_ms <= 3600000:
             parser.error("mapping-lifetime-ms must be 50..3600000")

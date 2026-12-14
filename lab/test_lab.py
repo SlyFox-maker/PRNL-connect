@@ -56,10 +56,56 @@ from scripts.research_harness import (
     verify_startup_config,
     verify_core_experiment_binary,
     verify_standard_binary,
+    _active_connect_cli_timeout,
 )
+from scripts import research_harness
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_production_active_window_timeout_is_preserved_end_to_end(self):
+        self.assertEqual(_active_connect_cli_timeout(120), 135)
+        self.assertEqual(lab_cli._harness_supervisor_timeout(120), 300)
+        self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b"), 180)
+        self.assertEqual(lab_cli._harness_supervisor_timeout(20), 100)
+
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process), \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            records, code = lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/results.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120, invite_protocol="v6")
+        self.assertEqual((records, code), ([], 0))
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 300)
+
+    def test_full_window_subprocess_timeout_allows_owned_cleanup_before_reading_result(self):
+        process = mock.Mock()
+        process.poll.return_value = None
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("research-harness", 300),
+            (b"", b""),
+        ]
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process), \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[{"stage": "local-v6"}]):
+            records, code = lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/results.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120, direction="a-to-b",
+                invite_protocol="v6")
+        self.assertEqual(code, 124)
+        self.assertEqual(records, [{"stage": "local-v6"}])
+        process.send_signal.assert_called_once_with(signal.SIGINT)
+        self.assertEqual([call.kwargs["timeout"] for call in process.communicate.call_args_list], [180, 45])
+        process.kill.assert_not_called()
+
+    def test_local_v4_runner_accepts_production_120_second_window(self):
+        argv = ["research_harness", "local-v4", "--binary", "/task/pornaul",
+                "--results", "/task/result.jsonl", "--connect-timeout", "120"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(research_harness, "local_v4_suite", return_value=0) as runner:
+            self.assertEqual(research_harness.main(), 0)
+        self.assertEqual(runner.call_args.args[0].connect_timeout, 120.0)
+
     def test_predictive_observer_drop_control_is_bounded_and_deterministic(self):
         self.assertEqual(_parse_predictive_observer_drop_ports("3479,3482"), (3479, 3482))
         for invalid in ("", "3479,3479", "3477", "3478,3480,3482", "abc,3482"):

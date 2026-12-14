@@ -2545,6 +2545,11 @@ def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: b
     return coordinator_fixture and not direct_control
 
 
+def _active_connect_cli_timeout(connect_timeout: float) -> float:
+    """Leave IPC time to return the session result after its active window."""
+    return max(30.0, connect_timeout + 15.0)
+
+
 def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
                 core_start_order: str = "a-first", coordinator_peer: str = "",
                 coordinator_profile: str = "", coordinator_remove_before_recovery: bool = False,
@@ -2759,7 +2764,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                accept_values_and_peer_ids_redacted=True)
 
         connectivity_started = time.monotonic()
-        connected = h.cli(initiator, ["connect", accept_uri, "--confirm-peer", responder_id], timeout=30)
+        connected = h.cli(initiator, ["connect", accept_uri, "--confirm-peer", responder_id],
+                          timeout=_active_connect_cli_timeout(timeout))
         barrier_dir = h.lab_v5_check_barrier_dir if protocol in {"v5", "v6"} else None
         if barrier_dir is not None:
             barrier_started = time.monotonic()
@@ -5501,8 +5507,8 @@ def main() -> int:
         parser.error("runs must be 1..20 and connect-timeout must be 5..180 seconds")
     if args.mode == "local-v3" and (args.connect_timeout < 5 or args.connect_timeout > 90):
         parser.error("connect-timeout must be 5..90 seconds")
-    if args.mode == "local-v4" and (args.connect_timeout < 5 or args.connect_timeout > 90):
-        parser.error("connect-timeout must be 5..90 seconds")
+    if args.mode == "local-v4" and (args.connect_timeout < 5 or args.connect_timeout > 120):
+        parser.error("connect-timeout must be 5..120 seconds")
     if args.mode == "local-v4" and (args.invite_accept_delay_ms < 0 or args.invite_accept_delay_ms > 10000
                                      or (args.invite_accept_delay_ms and args.invite_protocol != "v5")):
         parser.error("invite-accept-delay-ms must be 0..10000 and is available only for Invite v5")

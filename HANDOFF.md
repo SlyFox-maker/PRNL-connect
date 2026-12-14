@@ -27,4 +27,4 @@ LAB.7 report and immutable manifest/outcomes are in `docs/reports/lab-7-independ
 
 ## Disposition
 
-NAT.7.1 is not closed: ADM/APDM cause attribution, a valid H11 full-window run, and actual transport-fallback evidence remain unresolved. Do not repeat an identical run without a setup correction or discriminator. No production policy, deadlines, budgets, predictors, or strategy order changed. No push, merge, WAN, NAT.7.2, or Grand Challenge work.
+The bounded NAT.7.1 diagnostic assignment is complete with known limitations. H11 was run with the production-length window; it nominated ICE but did not authenticate, and the fixture cannot distinguish missing TCP reachability from planner fallback behavior. H13 localized the stop before Invite/grant at participant→coordinator link establishment. ADM/APDM failures are bounded by packet-verified mapping behavior and missing pair-level ICE detail. No production defect or policy change was confirmed. Do not repeat identical cells. No push, merge, WAN, NAT.7.2, or Grand Challenge work.
