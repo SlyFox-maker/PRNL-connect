@@ -342,6 +342,18 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** local NAT.7.2 corrective source on `feature/nat-7-2-unified-compact-invite`; [`reports/nat-7-2-unified-compact-invite.md`](reports/nat-7-2-unified-compact-invite.md). No commit checkpoint exists yet at the time of this entry.
 - **Experimental status:** targeted Invite/Node/TUI/Automation CLI tests pass. No WAN or physical Windows experiment was run; participant wall time is not a trusted time authority. A conservative mismatch can expire a short hint early, but does not renew it.
 
+### PRNL-REG-V7-SNAPSHOT-ISSUETIME-001 — v7 Accept used a pre-collection snapshot issue time
+
+- **Symptoms:** after delayed Invite acceptance, Accept signing failed with `v6.1 WebRTC candidate freshness or generation is invalid`, even though the responder had just collected a current connectivity profile.
+- **Reproduction conditions:** create a v7 Invite, wait beyond the initial candidate TTL but within the 30-minute parent lifetime, then explicitly confirm the responder and create its signed Accept. The lifecycle start timestamp predates candidate/profile collection; WebRTC-capable snapshots expose the mismatch during envelope validation.
+- **Root cause:** v7 Invite/Accept/update/readiness issue time was captured at lifecycle entry and could precede the embedded connectivity profile's signed `IssuedAtUnixMillis`.
+- **Affected components:** `internal/node/interactive_v7_node.go` message construction and `internal/invite/interactive_v7.go` snapshot validation.
+- **Fix:** derive the v7 snapshot issue point from the exact collected profile timestamp for Invite, Accept, candidate revision, and readiness. No TTL is increased, and no snapshot lifetime is restarted.
+- **Invariant:** an envelope's issue time must not predate the signed snapshot it carries; signing and receipt must never extend source-observation freshness.
+- **Regression tests:** `TestInteractiveV7AcceptSigningUsesWebRTCSnapshotIssueTime`; `TestInteractiveV7SnapshotIssueTimeUsesCollectedProfileTimestamp`.
+- **Related revisions/reports:** corrective feature checkpoint `8f512e9af84d3869c71ba39c450e94766f8ec8ce`; [`reports/nat-7-2-unified-compact-invite.md`](reports/nat-7-2-unified-compact-invite.md).
+- **Experimental status:** targeted Invite/Node tests, Race, full Go suite, vet, and Linux/Windows builds PASS on the corrective source. Delayed WAN Accept/revision/readiness messages then succeeded, but both authorized WAN orientations timed out before a target connection; this fix is not evidence of WAN connectivity.
+
 ### PRNL-REG-V7-HELP-001 — Generic `connect <URL>` help hid the legacy URI spelling
 
 - **Symptoms:** the existing v3 TUI help regression test failed because the general keyboard help showed only `connect <URL>` and no longer contained the documented `connect <URI>` spelling. The parser still accepted legacy messages; this was a compatibility-discoverability regression, not a connectivity failure.

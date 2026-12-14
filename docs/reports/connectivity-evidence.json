@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
-  "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, integrated NAT.7, and completed LAB.6 cohorts",
-  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain intact; NAT.7 and active LAB.6 include standard-build, shared-socket, loopback, authorized WAN, and packet-validated isolated-topology evidence with explicit limits.",
-  "as_of_checkpoint": "LAB.7 tested production source checkpoint 49de6d7d15b252b69e95e232d6baf75bfa25c11d; local documentation closure follows.",
-  "record_count": 62,
+  "title": "Connectivity Evidence Index — historical LAB/NAT evidence and active NAT.7.2 validation",
+  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain intact; NAT.7 and LAB.6 evidence retain their original cohorts, while NAT.7.2 records the v7 source correction and two authorized WAN orientations with explicit limits.",
+  "as_of_checkpoint": "NAT.7.2 tested production source 8f512e9af84d3869c71ba39c450e94766f8ec8ce",
+  "record_count": 65,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -3893,6 +3893,194 @@
       "mechanism_ids": [
         "invite-v7-compact-session-lifecycle"
       ]
+    },
+    {
+      "stage": "NAT.7.2",
+      "mechanism": "Production Interactive Invite v7 cold WAN connectivity",
+      "evidence_layer": "authorized_current_current_wan",
+      "implementation_status": "production v7 on corrective feature source 8f512e9af84d3869c71ba39c450e94766f8ec8ce; not merged",
+      "topology": "Two authorized task-owned endpoints: local Arch Linux Mexico and Ubuntu Pornaul research endpoint; no third peer",
+      "transport": "No authenticated target transport selected or established",
+      "seed": "One fresh task-owned profile pair for this orientation; no controlled NAT seed",
+      "model_parameters": "Default invite command (v7); Relay Auto; automatic port mapping; External STUN Auto; Russian providers denied; no forced transport; Invite issued at 11:14:16 local; delayed Accept was created after initial 15-second snapshot TTL. Candidate revision file was written at 11:16:23 and checks started at 11:17:46 (>83 seconds later). Candidate sequence 1; checks ran to timeout. Initial Invite acceptance and signed refresh/readiness completed after the production timestamp correction.",
+      "candidate_provenance": "Signed v7 snapshot/revision from Core collection; unverified external observations remain hints; no raw endpoints retained",
+      "lifecycle": "Invite → explicit identity review → Accept → candidate revision sequence 1 → readiness → acknowledgement → bounded checks",
+      "path": "No authenticated direct or relayed target path",
+      "outcomes": {
+        "transport_establishment": "TIMEOUT at 120-second active window",
+        "authenticated_core_direct": "NOT_ESTABLISHED",
+        "authenticated_relay": "NOT_ESTABLISHED",
+        "session_proof": "NOT_RUN; no target connection",
+        "control": "SKIPPED; no authenticated target connection",
+        "ping": "SKIPPED; no authenticated target connection",
+        "chat": "SKIPPED; no authenticated target connection",
+        "recovery": "NOT_RUN; no successful connection to disconnect",
+        "cleanup": "PASS; task Core exited 0 through daemon stop"
+      },
+      "latency_ms": {
+        "readiness_to_authenticated": {
+          "status": "TIMEOUT",
+          "active_window_ms": 120000
+        }
+      },
+      "attempts": {
+        "checks_workers_started_per_peer": 1,
+        "interactive_v4_direct_dial_event": 0,
+        "proof_attempts": 0,
+        "note": "Session attempts field is proof-attempt accounting, not a raw socket dial counter"
+      },
+      "resource_usage": {
+        "process_health": "alive and IPC-ready through wait; no panic/fatal log match",
+        "oom_counter": "unavailable in the exposed cgroup path"
+      },
+      "failure_category": "TIMEOUT; no dial event/per-flow packet evidence, so network-layer cause remains unresolved",
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#wan-results",
+        "tested_production_source": "8f512e9af84d3869c71ba39c450e94766f8ec8ce"
+      },
+      "id": "nat72-wan-arch-to-ubuntu-v7",
+      "invite_orientation": "Arch Linux Mexico → Ubuntu Pornaul",
+      "user_experience_measurements": {
+        "signed_uri_chars_excluding_trailing_newline": {
+          "invite_uri_chars": 1704,
+          "accept_uri_chars": 1626,
+          "candidate_revision_uri_chars": 1932,
+          "readiness_uri_chars": 1431,
+          "ack_uri_chars": 557
+        },
+        "required_out_of_band_uri_transfers": 5,
+        "app_automatic_exchange_before_target_connection": 0,
+        "identity_review_confirmations": 2
+      },
+      "limitations": [
+        "No target authentication, Invite proof, peer Control, Ping, Chat, or successful path; those checks were skipped.",
+        "Recovery after a controlled disconnect was not applicable because no connection succeeded.",
+        "Freshly issued signed snapshots expired during OOB message exchange; expired hints were not renewed at receipt.",
+        "No per-flow packet capture or actual target dial evidence; do not attribute timeout to NAT, ISP, firewall, or transport."
+      ],
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle"
+      ],
+      "comparison_group": "Authorized current/current WAN run; one fresh task profile pair per orientation; no matched baseline or repeated run"
+    },
+    {
+      "stage": "NAT.7.2",
+      "mechanism": "Production Interactive Invite v7 cold WAN connectivity",
+      "evidence_layer": "authorized_current_current_wan",
+      "implementation_status": "production v7 on corrective feature source 8f512e9af84d3869c71ba39c450e94766f8ec8ce; not merged",
+      "topology": "Two authorized task-owned endpoints: local Arch Linux Mexico and Ubuntu Pornaul research endpoint; no third peer",
+      "transport": "No authenticated target transport selected or established",
+      "seed": "One fresh task-owned profile pair for this orientation; no controlled NAT seed",
+      "model_parameters": "Default invite command (v7); Relay Auto; automatic port mapping; External STUN Auto; Russian providers denied; no forced transport; Invite issued at 00:29:57 remote time; Accept was created about 79 seconds later. Candidate revision was written at 00:33:20; readiness was written about 17 seconds later, and acknowledgement processing about 20 seconds after readiness. Those transfers exceeded the 15-second per-item TTL. Candidate sequence 1; checks ran to timeout.",
+      "candidate_provenance": "Signed v7 snapshot/revision from Core collection; unverified external observations remain hints; no raw endpoints retained",
+      "lifecycle": "Invite → explicit identity review → Accept → candidate revision sequence 1 → readiness → acknowledgement → bounded checks",
+      "path": "No authenticated direct or relayed target path",
+      "outcomes": {
+        "transport_establishment": "TIMEOUT at 120-second active window",
+        "authenticated_core_direct": "NOT_ESTABLISHED",
+        "authenticated_relay": "NOT_ESTABLISHED",
+        "session_proof": "NOT_RUN; no target connection",
+        "control": "SKIPPED; no authenticated target connection",
+        "ping": "SKIPPED; no authenticated target connection",
+        "chat": "SKIPPED; no authenticated target connection",
+        "recovery": "NOT_RUN; no successful connection to disconnect",
+        "cleanup": "PASS; task Core exited 0 through daemon stop"
+      },
+      "latency_ms": {
+        "readiness_to_authenticated": {
+          "status": "TIMEOUT",
+          "active_window_ms": 120000
+        }
+      },
+      "attempts": {
+        "checks_workers_started_per_peer": 1,
+        "interactive_v4_direct_dial_event": 0,
+        "proof_attempts": 0,
+        "note": "Session attempts field is proof-attempt accounting, not a raw socket dial counter"
+      },
+      "resource_usage": {
+        "process_health": "alive and IPC-ready through wait; no panic/fatal log match",
+        "oom_counter": "unavailable in the exposed cgroup path"
+      },
+      "failure_category": "TIMEOUT; no dial event/per-flow packet evidence, so network-layer cause remains unresolved",
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#wan-results",
+        "tested_production_source": "8f512e9af84d3869c71ba39c450e94766f8ec8ce"
+      },
+      "id": "nat72-wan-ubuntu-to-arch-v7",
+      "invite_orientation": "Ubuntu Pornaul → Arch Linux Mexico",
+      "user_experience_measurements": {
+        "signed_uri_chars_excluding_trailing_newline": {
+          "invite_uri_chars": 1291,
+          "accept_uri_chars": 2175,
+          "candidate_revision_uri_chars": 1383,
+          "readiness_uri_chars": 1981,
+          "ack_uri_chars": 557
+        },
+        "required_out_of_band_uri_transfers": 5,
+        "app_automatic_exchange_before_target_connection": 0,
+        "identity_review_confirmations": 2
+      },
+      "limitations": [
+        "No target authentication, Invite proof, peer Control, Ping, Chat, or successful path; those checks were skipped.",
+        "Recovery after a controlled disconnect was not applicable because no connection succeeded.",
+        "Freshly issued signed snapshots expired during OOB message exchange; expired hints were not renewed at receipt.",
+        "No per-flow packet capture or actual target dial evidence; do not attribute timeout to NAT, ISP, firewall, or transport."
+      ],
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle"
+      ],
+      "comparison_group": "Authorized current/current WAN run; one fresh task profile pair per orientation; no matched baseline or repeated run"
+    },
+    {
+      "id": "nat72-v7-snapshot-issue-time-fix",
+      "stage": "NAT.7.2",
+      "mechanism": "v7 signed snapshot issue-time alignment",
+      "evidence_layer": "targeted_regression_test_and_authorized_wan",
+      "implementation_status": "production fix pushed to feature branch; not merged",
+      "topology": "Targeted Invite/Node regression tests plus the two authorized current/current WAN orientations",
+      "invite_orientation": "Both message roles; WAN exercised in both orientations",
+      "transport": "Not a connectivity result",
+      "seed": "Deterministic regression fixture plus fresh task-owned WAN profiles",
+      "model_parameters": "Use exact collected ConnectivityProfile IssueAt for the signed Invite, Accept, candidate revision and readiness envelope",
+      "candidate_provenance": "Regression fixture; WAN snapshots were standard Core observations",
+      "lifecycle": "Reproduce delayed Accept envelope validation, align outer signed issue time with profile issue time, then rerun the two WAN lifecycles",
+      "path": "Accept/revision/readiness generation passed after correction; target path still not established",
+      "outcomes": {
+        "accept_signing": "PASS after fix",
+        "candidate_revision_and_readiness": "SIGNED/ACCEPTED in both WAN orientations",
+        "authenticated_core_direct": "NOT_ESTABLISHED in WAN",
+        "session_proof": "NOT_RUN in WAN",
+        "regression_tests": "PASS",
+        "full_go_suite": "PASS",
+        "race": "PASS",
+        "vet": "PASS",
+        "linux_windows_builds": "PASS; physical Windows runtime NOT RUN"
+      },
+      "latency_ms": {
+        "status": "NOT_APPLICABLE"
+      },
+      "attempts": {
+        "status": "NOT_APPLICABLE"
+      },
+      "resource_usage": {
+        "validation": "Sequential; standard Go caches reused"
+      },
+      "failure_category": "NONE for the timestamp defect after correction; separate WAN TIMEOUT remains unattributed",
+      "limitations": [
+        "The fix aligns issue time; it does not extend candidate, ICE, WebRTC, or prediction TTL.",
+        "Successful message signing and acceptance do not prove authenticated connectivity."
+      ],
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#corrective-production-checkpoint-and-final-wan-validation",
+        "commit": "8f512e9af84d3869c71ba39c450e94766f8ec8ce",
+        "binary_sha256_local": "116e569ccf3a26f58b913b7af3f30ae69382aab512292daa366eeb0b25348b49",
+        "binary_sha256_remote": "0529c7c9a10a8c15990e8b6ac1bfb44d98185ff304e198635f50853add7e3215"
+      },
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle"
+      ],
+      "comparison_group": "Authorized current/current WAN run; one fresh task profile pair per orientation; no matched baseline or repeated run"
     }
   ],
   "mechanism_coverage": [
@@ -4214,21 +4402,23 @@
     "state": "NAT.7 integrated in main at 34f338b; final gates PASS; WRTC WAN passed one orientation; hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due documented fixture boundary; no release"
   },
   "current_stage_evidence": {
-    "stage": "LAB.7",
-    "state": "COMPLETE — MEASURED / PARTIALLY ATTRIBUTED WITH KNOWN LIMITATIONS",
-    "branch": "feature/lab-7-independent-heldout-validation",
-    "base_checkpoint": "c6533f1e2f728718ab7d3312debbe60e3abce9c9",
-    "tested_production_source": "49de6d7d15b252b69e95e232d6baf75bfa25c11d",
-    "tested_binary_sha256": "7b0990fadfd238530e7360fe2b5115329299af39ff03af3bb36cbd6a0fdc6c7d",
-    "manifest": "docs/reports/lab-7-heldout-manifest.json",
-    "manifest_sha256": "04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81",
-    "outcomes": "docs/reports/lab-7-outcomes.json",
-    "report": "docs/reports/lab-7-independent-heldout-validation.md",
+    "stage": "NAT.7.2",
+    "state": "IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS",
+    "branch": "feature/nat-7-2-unified-compact-invite",
+    "base_checkpoint": "9c67bf5740b6e9dd44e2eeefc0ad38a0ec6cb7b2",
+    "tested_production_source": "8f512e9af84d3869c71ba39c450e94766f8ec8ce",
+    "tested_binary_sha256": "116e569ccf3a26f58b913b7af3f30ae69382aab512292daa366eeb0b25348b49",
+    "manifest": "N/A; bounded two-orientation WAN validation",
+    "manifest_sha256": "N/A",
+    "outcomes": "docs/reports/nat-7-2-unified-compact-invite.md#wan-results",
+    "report": "docs/reports/nat-7-2-unified-compact-invite.md",
     "records": [
-      "lab7-independent-heldout-summary"
+      "nat72-wan-arch-to-ubuntu-v7",
+      "nat72-wan-ubuntu-to-arch-v7",
+      "nat72-v7-snapshot-issue-time-fix"
     ],
-    "findings": "The frozen 14-row set produced 26 valid orientation runs: 8 authenticated Direct QUIC, 2 authenticated Relay over TCP, and 16 TIMEOUT. H13 was a pre-Core CLI setup failure and was not retried/replaced. H07 showed selected N+1 and a matching APDM peer mapping during Core PASS in both orientations, but an ordinary EIM candidate was also viable; causal/marginal utility remains UNKNOWN. H08 mapped both N+1 hypotheses to peer mappings but did not nominate. H14 confirmed authenticated Relay fallback after Direct and Coordination paths failed. No production defect or policy change was justified.",
-    "limitations": "One replicate per orientation; H03 operator-order deviation; H13 setup failure; model-specific ICE check order/retransmissions and per-Core resource cost unavailable; heterogeneous outcomes must not be pooled. No WAN, no public probes, no physical Windows runtime claim."
+    "findings": "Corrected delayed v7 Accept issue-time regression. Both authorized current/current WAN orientations completed the signed v7 exchange but timed out before target authentication; no direct-dial event or selected Relay path. Five OOB URI transfers per cold session; signed short-lived revisions/readiness expired during manual exchange delays.",
+    "limitations": "No authenticated Core Direct/Relay, proof, peer Control, Ping/Chat, or Recovery-after-success. No packet-level target dial evidence; timeout cause not attributed. Physical Windows runtime NOT RUN. No automatic v7 OOB exchange path for cold join."
   },
   "feature_evidence_additional": [
     {

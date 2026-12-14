@@ -1,6 +1,6 @@
 # NAT.7.2 — Unified Compact Invite & Connection Readiness
 
-**Status:** IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS on the local feature branch. This is a local stage result, not a merge or WAN claim.
+**Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS on the local feature branch. WAN Invite v7 lifecycle was exercised in both orientations, but neither run established an authenticated path. This is not a merge or connectivity-pass claim.
 
 ## Scope and disposition
 
@@ -53,17 +53,85 @@ All five are controlled-clock Core integration tests on loopback TCP-only listen
 - Targeted Invite/Node/TUI/Automation IPC regressions: **PASS** on the feature source. This covered ordinary v7 creation, the single `connect <URL>` lifecycle, consent and identity confirmation, session proof, application checks, legacy command/help compatibility, and token redaction.
 - Final delayed integration check `GOMAXPROCS=1 go test -p 1 ./internal/node -run '^TestInteractiveV7AcceptAtRequestedDelaysKeepsSignedParentDeadline$' -count=1 -v -timeout=240s`: **PASS**, 30 s / 2 min / 5 min / 15 min / 29:59. Each row used fresh task test nodes, signed refresh/readiness, authenticated Direct TCP, Invite proof, Control for the expected peer, and bidirectional Ping/Chat.
 - Targeted shared-lifecycle Race `GOMAXPROCS=1 go test -race -p 1 ./internal/node -run '^(TestInteractiveV7.*|TestInteractiveInviteV7.*)$' -count=1 -timeout=360s`: **PASS** on the final delayed-lifecycle assertions, including direct-path, Control and bidirectional application checks.
-- Full Go suite `GOMAXPROCS=1 go test -p 1 ./... -count=1`: **PASS** on the final production source after the TUI help correction. All packages passed, including `internal/node` (332.160 s) and `internal/tui`; later changes only strengthened assertions in the delayed-flow test, which was rerun separately and passed. The first run exposed the TUI legacy URI help omission; the compatibility wording was restored and verified.
-- `GOMAXPROCS=1 go vet -p 1 ./...`: **PASS**.
-- Standard Linux binary build `GOMAXPROCS=1 go build -p 1 -o /var/tmp/pornaul-nat72-linux-amd64 ./cmd/pornaul`: **PASS**, build metadata revision `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`, `vcs.modified=true`, SHA-256 `2317721c079bb70b857d7a9a0de48cedb327f0481d93414aa44182cda18f80a7`.
-- Windows amd64 cross-build `GOMAXPROCS=1 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p 1 -o /var/tmp/pornaul-nat72-windows-amd64.exe ./cmd/pornaul`: **PASS**, revision `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`, `vcs.modified=true`, SHA-256 `bfac9a09a187af2de0ab161a3c57c47ac0fbeae6a595fe2cbbf5bc9de2dcd2c4`. This is not physical Windows runtime evidence.
+- Full Go suite `GOMAXPROCS=1 go test -p 1 ./... -count=1`: **PASS** on the original v7 production tree; this historical run preceded the timestamp correction below.
+- `GOMAXPROCS=1 go vet -p 1 ./...`: **PASS** on the original v7 production tree; this historical run preceded the timestamp correction below.
+- Historical standard Linux build before the timestamp correction, `GOMAXPROCS=1 go build -p 1 -o /var/tmp/pornaul-nat72-linux-amd64 ./cmd/pornaul`: **PASS**, revision `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`, `vcs.modified=true`, SHA-256 `2317721c079bb70b857d7a9a0de48cedb327f0481d93414aa44182cda18f80a7`.
+- Historical Windows amd64 cross-build before the timestamp correction, `GOMAXPROCS=1 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p 1 -o /var/tmp/pornaul-nat72-windows-amd64.exe ./cmd/pornaul`: **PASS**, revision `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`, `vcs.modified=true`, SHA-256 `bfac9a09a187af2de0ab161a3c57c47ac0fbeae6a595fe2cbbf5bc9de2dcd2c4`. This is not physical Windows runtime evidence.
 - `python3 -B scripts/test_research_harness.py`: **PASS**, 70 tests, 1 existing skip. No lab code or lab fixtures changed; no NAT packet matrix or WAN experiment was rerun.
-- `python3 -B -m json.tool` on both evidence/index JSON files and cross-link count checks: **PASS** (62 unique evidence records, 55 linked records, 32 mechanisms, no dangling references). `git diff --check`: **PASS** on the final tracked delta. The Graphify build and final `--freshness` check run after all report/index/document changes; generated output remains ignored. Its generated output remains ignored and is not part of the checkpoint.
+- `python3 -B -m json.tool` on both evidence/index JSON files and cross-link count checks: **PASS** on the earlier 62-record ledger. `git diff --check`: **PASS** on the earlier tracked delta. The final ledger and Graphify checks for this WAN closure are recorded below.
+
+## Corrective production checkpoint and final WAN validation
+
+The originally authorized WAN source was `9c67bf5740b6e9dd44e2eeefc0ad38a0ec6cb7b2`. A delayed responder confirmation exposed a confirmed v7 Accept-generation defect: the signed snapshot issue time was captured before current candidate/profile collection, so the embedded WebRTC profile had a later issue time and Accept signing failed with `v6.1 WebRTC candidate freshness or generation is invalid`.
+
+The minimal correction is checkpoint `8f512e9af84d3869c71ba39c450e94766f8ec8ce` (`fix(invite): align v7 snapshot issue timestamps`). v7 Invite, Accept, candidate revision and readiness use the exact issue time of their collected signed profile. This does not increase any TTL or restart freshness. Regression coverage is `TestInteractiveV7AcceptSigningUsesWebRTCSnapshotIssueTime` and `TestInteractiveV7SnapshotIssueTimeUsesCollectedProfileTimestamp`.
+
+Both WAN Cores used clean standard builds of exactly `8f512e9af84d3869c71ba39c450e94766f8ec8ce`, with `vcs.modified=false`:
+
+| Build | Go version | SHA-256 |
+|---|---|---|
+| Local Arch Linux amd64 | go1.27.3-X:nodwarf5 | `116e569ccf3a26f58b913b7af3f30ae69382aab512292daa366eeb0b25348b49` |
+| Ubuntu Pornaul amd64 | go1.27.4 | `0529c7c9a10a8c15990e8b6ac1bfb44d98185ff304e198635f50853add7e3215` |
+| Windows amd64 cross-build | go1.27.3-X:nodwarf5 | `32bc4a0fffa49f233f31a10047c0629f44b57c82905df6e0c074e9e6ccf99143` |
+
+All three binaries report embedded `vcs.revision=8f512e9af84d3869c71ba39c450e94766f8ec8ce`. The Windows artifact is a cross-build, not physical runtime evidence. The base source's full suite/vet results above were rerun on the corrected source: `GOMAXPROCS=1 go test -p 1 ./... -count=1` **PASS** (including `internal/node` in 333.126 s), and `GOMAXPROCS=1 go vet -p 1 ./...` **PASS**. The targeted Race command and Linux/Windows builds listed below also passed on this exact corrective source.
+
+### WAN results
+
+Each run used fresh, short task-owned profiles, the ordinary bare `invite` command (which produced protocol v7), and the normal `connect <URL>` lifecycle. Port mapping remained at its standard Auto setting; Relay remained Auto; External STUN remained Auto with Russian providers denied. No transport was manually selected. Identity confirmation was performed only after checking the signed peer identity against the other task-owned running Core.
+
+| Orientation | v7 exchange and Core readiness | Connectivity result | Authentication/path/application checks | Recovery |
+|---|---|---|---|---|
+| Arch Mexico → Ubuntu Pornaul | Invite, Accept, candidate revision 1, readiness and acknowledgement were accepted. Both IPC endpoints were ready; both checks workers started. | **TIMEOUT** at the 120-second active window; 0 connected target peers. | No authenticated target connection or session proof. No direct-dial event was recorded; ICE was unavailable at start and later expired; no Relay path was selected. Peer Control, Ping and Chat were **SKIPPED**. | **NOT RUN** because there was no successful connection to disconnect. |
+| Ubuntu Pornaul → Arch Mexico | Invite, Accept, candidate revision 1, readiness and acknowledgement were accepted. Both IPC endpoints were ready; both checks workers started. | **TIMEOUT** at the 120-second active window; 0 connected target peers. | No authenticated target connection or session proof. No direct-dial event was recorded; ICE was unavailable at start and later expired; no Relay path was selected. Peer Control, Ping and Chat were **SKIPPED**. | **NOT RUN** because there was no successful connection to disconnect. |
+
+These are connectivity timeouts, not `daemon_unavailable`: each Core remained alive and IPC-ready through its wait, then stopped through its own Automation CLI with process exit status 0. Logs had no panic/fatal matches. The configured Relay policy waited for confirmed public reachability, so this pair had no selected Relay route. No `interactive-v4-connectivity-attempt` event or per-flow packet evidence was recorded; **no NAT, firewall, ISP, or transport root cause is assigned**. The results do not establish that NAT traversal failed after a packet-level dial.
+
+### OOB sizes and user steps
+
+Sizes below are exact ASCII URI characters, excluding the one trailing file newline. Each cold session used five signed URI transfers:
+
+1. Invite → responder
+2. Accept → inviter
+3. Candidate revision → responder
+4. Readiness → inviter
+5. Acknowledgement → responder
+
+| Orientation | Invite | Accept | Revision | Readiness | Acknowledgement | Required OOB transfers |
+|---|---:|---:|---:|---:|---:|---:|
+| Arch → Ubuntu | 1704 | 1626 | 1932 | 1431 | 557 | 5 |
+| Ubuntu → Arch | 1291 | 2175 | 1383 | 1981 | 557 | 5 |
+
+The protocol requires five out-of-band URI transfers in this cold-join flow. The WAN operator moved the signed values through task-owned files over the authorized SSH path; the application itself sent none over an authenticated channel. In ordinary user flow these are five manual copy/paste exchanges. TUI/CLI automatically recognized each message through the same `connect <URL>` entry. Each side still performed the existing explicit identity review when first receiving the other participant's Invite/Accept. Source inspection found no v7 readiness/revision sender over Control or another pre-existing authenticated stream; a cold join has no such channel before Genesis. Therefore current v7 does not remove these five manual OOB transfers.
+
+The delayed runs demonstrate that the parent Invite remains acceptable after its initial short-lived snapshot has expired, but do **not** demonstrate a usable refreshed snapshot after arbitrarily slow manual exchanges. In the first orientation, the Invite was more than 15 seconds old before Accept creation, and the later revision was over 83 seconds old by checks start. In the reverse orientation, the newly written revision file preceded readiness processing by about 17 seconds and readiness preceded acknowledgement processing by about 20 seconds. v7 candidate/profile/ICE item TTLs are capped at 15 seconds; expired data was not revived. Both sessions entered the bounded worker with ICE unavailable/expired and no direct-dial event, then timed out. This is a measured OOB freshness limitation, not evidence that the remote network rejected a dial. Manual exchange time is not bounded by the 30-minute parent lifetime.
+
+### Clock resilience boundary
+
+No computer or server clock was changed. Existing controlled-clock regression coverage confirms:
+
+- Parent Invite lifetime is 30 minutes. A receiver clock 5 minutes ahead conservatively leaves 25 minutes; a clock 5 minutes behind the signed issue time is rejected as beyond the accepted future-time tolerance. Parent lifetime therefore is not universally resilient to arbitrary clock skew.
+- Signed candidate/profile/ICE/WebRTC/predictor freshness is computed from the signed issue point and remaining TTL. With a 15-second item, a 5-second receive offset leaves 10 seconds and a 16-second offset leaves none. Expired items are omitted rather than refreshed at receipt.
+- Once converted, local monotonic deadlines are unaffected by a simulated three-hour wall-clock jump and still expire at their original duration.
+- The 120-second active connection window is distinct from both the 30-minute parent acceptance window and every short-lived item. Passing the clock tests does not establish connectivity when short-lived signed updates expire during OOB transfer.
+
+### Corrective-source validation
+
+- `GOMAXPROCS=1 go test -p 1 ./internal/invite -run '^(TestInteractiveV7AcceptSigningUsesWebRTCSnapshotIssueTime|TestInteractiveV7CompactInviteAcceptRoundTripAndTranscriptBinding)$' -count=1 -timeout=120s`: **PASS**.
+- `GOMAXPROCS=1 go test -p 1 ./internal/node -run '^(TestInteractiveV7SnapshotIssueTimeUsesCollectedProfileTimestamp|TestInteractiveV7CandidateAndProfileFreshnessUseLocalMonotonicTime|TestInteractiveV7RemoteSnapshotInstallsOnlyRemainingMonotonicFreshness|TestInteractiveV7ReadinessBeforeParentExpiryGetsFullActiveWindow|TestInteractiveV7ReadinessUsesSharedAuthenticatedTCPGenesis|TestInteractiveV7AcceptAtRequestedDelaysKeepsSignedParentDeadline)$' -count=1 -timeout=360s`: **PASS**, including the five controlled delays.
+- `GOMAXPROCS=1 go test -race -p 1 ./internal/node -run '^(TestInteractiveV7.*|TestInteractiveInviteV7.*)$' -count=1 -timeout=360s`: **PASS** on corrective source.
+- Linux amd64 build and Windows amd64 cross-build: **PASS**, embedded revision and hashes listed above.
+- `GOMAXPROCS=1 go test -p 1 ./... -count=1`: **PASS** on corrective source; `internal/node` took 333.126 s.
+- `GOMAXPROCS=1 go vet -p 1 ./...`: **PASS** on corrective source.
+- WAN: **2/2 TIMEOUT**, no authenticated target connection; no application or Recovery checks could run.
+
+The feature branch contains the corrective production checkpoint. The final report/evidence update is documentation-only and remains unmerged; main, Freeze tags, Data Plane refs, and `.vscode/` were not changed.
 
 ## Remaining limits
 
-- No WAN validation or public-user field run; physical Windows runtime is NOT RUN. The standard Windows amd64 cross-build passed.
-- OOB freshness is only usable for the signed remaining TTL. A delayed update/readiness can lose specific candidates, ICE credentials, WRTC endpoint hints, or predictions; no safe method can infer their age from receipt alone.
+- Both authorized WAN orientations timed out before authentication. No session proof, peer Control, Ping, Chat, controlled disconnect, or Recovery was established. Physical Windows runtime is NOT RUN; the standard Windows amd64 cross-build passed.
+- Cold v7 requires five manual OOB URI transfers today. Revised snapshots can expire during the later revision/readiness/ack exchange; no automatic authenticated-channel exchange exists in the current cold-join path.
+- OOB freshness is only usable for the signed remaining TTL. A delayed update/readiness can lose specific candidates, ICE credentials, WebRTC endpoint hints, or predictions; no safe method can infer their age from receipt alone.
 - WSS, WebRTC, ICE, TCP, QUIC, predictors, coordination, Relay and Recovery retain their pre-existing evidence/limitations. This protocol change does not itself establish a route or authenticated connection.
 - Candidate size reductions do not establish connectivity benefit, universal clock resilience, or universal legacy peer interoperability beyond the retained protocol regression tests.
-- No push, merge, release, Freeze tag, Data Plane ref, user `.vscode/`, WAN endpoint, or NAT.8.1 work is included.
+- No merge, release, Freeze tag, Data Plane ref, user `.vscode/`, WAN endpoint change, or NAT.8.1 work is included. The corrected production checkpoint was pushed only to the authorized NAT.7.2 feature branch.

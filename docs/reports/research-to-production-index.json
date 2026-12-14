@@ -754,20 +754,24 @@
       ],
       "evidence": "Versioned canonical CBOR v7 is the ordinary invite default on this feature branch; signed candidate revisions/readiness use one connect lifecycle. Targeted Invite/Node/TUI/Automation IPC, five delayed authenticated TCP Core lifecycle cases, and six matched v6.1/v7 size fixtures PASS. Full Go suite, vet, targeted Race, Linux production build and Windows amd64 cross-build PASS.",
       "blockers": [
-        "WAN and physical Windows runtime were not run; local Core and protocol-size evidence do not establish Internet or NAT traversal.",
-        "Out-of-band signed revisions/readiness require repeated exchange of compact values through the same connect <URL> command when no authenticated channel exists; short-lived items may expire during that exchange."
+        "Both authorized current/current WAN orientations completed signed v7 exchanges but timed out before target authentication; no packet-level root cause is established. Session proof, peer application checks and Recovery therefore remain unverified on WAN.",
+        "A cold join currently requires five manual out-of-band URI transfers. Short-lived candidate evidence can expire during revision/readiness/ack transfer and is not renewed at receipt.",
+        "Physical Windows runtime was not run; only the amd64 cross-build is validated."
       ],
-      "next_gate": "Retain as unmerged feature-branch implementation pending separate authorization; preserve conservative per-item freshness, explicit consent, one connect <URL> lifecycle, and legacy v1-v6 support.",
+      "next_gate": "Retain the measured partial-validation status pending separate integration authorization; preserve conservative per-item freshness, explicit consent, one connect <URL> lifecycle, and legacy v1-v6 support.",
       "source": "docs/reports/nat-7-2-unified-compact-invite.md",
       "evidence_record_ids": [
-        "nat72-invite-v7-matched-size-matrix"
+        "nat72-invite-v7-matched-size-matrix",
+        "nat72-wan-arch-to-ubuntu-v7",
+        "nat72-wan-ubuntu-to-arch-v7",
+        "nat72-v7-snapshot-issue-time-fix"
       ]
     }
   ],
   "connectivity_evidence": {
     "path": "docs/reports/connectivity-evidence.json",
     "schema": "prnl.connectivity-evidence.v1",
-    "records": 55,
+    "records": 65,
     "mechanism_families": 32,
     "outcome_dimensions": [
       "packet_delivery",
@@ -856,9 +860,13 @@
       "report": "docs/reports/nat-7-2-unified-compact-invite.md",
       "production_sources_changed": true,
       "evidence_record_ids": [
-        "nat72-invite-v7-matched-size-matrix"
+        "nat72-invite-v7-matched-size-matrix",
+        "nat72-wan-arch-to-ubuntu-v7",
+        "nat72-wan-ubuntu-to-arch-v7",
+        "nat72-v7-snapshot-issue-time-fix"
       ],
-      "status": "Implemented / validated with known limitations on local feature branch; full Go suite, vet, targeted Race, Linux and Windows amd64 builds, harness checks and Graphify pass. WAN and physical Windows runtime NOT RUN. No merge/push or NAT.8.1."
+      "status": "IMPLEMENTED / PARTIALLY VALIDATED with known limitations. Corrective production source `8f512e9af84d3869c71ba39c450e94766f8ec8ce`; full Go suite, vet, targeted Race, Linux/Windows amd64 builds and targeted regressions PASS. Both authorized WAN orientations completed signed Invite v7 exchanges but timed out before target authentication; five manual OOB transfers and 15-second evidence expiry remain. Physical Windows runtime NOT RUN; no merge, release or NAT.8.1.",
+      "source_checkpoint": "8f512e9af84d3869c71ba39c450e94766f8ec8ce"
     }
   ],
   "local_delta": {
