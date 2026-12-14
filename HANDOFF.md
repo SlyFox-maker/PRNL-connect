@@ -4,7 +4,7 @@
 
 ## Current state
 
-LAB.7 — Independent Held-Out Validation is complete locally on `feature/lab-7-independent-heldout-validation`, worktree `/home/sly/PRNL Connect-lab7`. Base main: `c6533f1e2f728718ab7d3312debbe60e3abce9c9`. Telemetry source: `49de6d7d15b252b69e95e232d6baf75bfa25c11d`. Held-out manifest: `5c24284ca127818e54e034182521fb50461f772e`, SHA-256 `04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81`; frozen before the first Core run and unchanged.
+LAB.7 — Independent Held-Out Validation is complete and integrated in `main` from `feature/lab-7-independent-heldout-validation` at checkpoint `c48860fadfa117dd4230cf34ca0db3cd0b6c700e`. Base main: `c6533f1e2f728718ab7d3312debbe60e3abce9c9`. Telemetry source: `49de6d7d15b252b69e95e232d6baf75bfa25c11d`. Held-out manifest: `5c24284ca127818e54e034182521fb50461f772e`, SHA-256 `04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81`; frozen before the first Core run and unchanged.
 
 ## Results
 
@@ -22,4 +22,4 @@ The exact clean standard Linux binary used for runs came from `49de6d7`, SHA-256
 
 ## Closure disposition
 
-The frozen run set and all required risk-based checks are complete. Graphify is CURRENT; final diff/JSON checks passed. Create one local report/evidence closure commit from this worktree. No held-out row or completed test should be rerun. Do not push, merge, release, start LAB.7.1, or touch `.vscode/`, Freeze tags, Data Plane refs, user files, or other worktrees.
+LAB.7 was fast-forward integrated into `main` at `c48860fadfa117dd4230cf34ca0db3cd0b6c700e`. The feature checkpoint was pushed and the local main merge completed. No held-out row or completed test was rerun during closure. This HANDOFF is being updated to record post-merge state; no release or LAB.7.1 work is included.
