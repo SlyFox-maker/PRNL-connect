@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
   "title": "Connectivity Evidence Index — historical NAT/LAB evidence and current NAT.7.2 source validation",
-  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB cohorts remain intact. NAT.7.2 records both the historical 8f512e9 v7 TIMEOUT cohort and current 1424b4d 90-minute v7 / WAN evidence separately, with explicit topology and proof-state limitations.",
-  "as_of_checkpoint": "NAT.7.2 tested production source 1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
-  "record_count": 69,
+  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB cohorts remain intact. NAT.7.2 preserves the 8f512e9 TIMEOUT and 1424b4d WAN cohorts separately, and records the n72c93 proof/revision state regression plus its local corrective validation at 884e24b.",
+  "as_of_checkpoint": "NAT.7.2 corrective source 884e24b; WAN evidence remains source 1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+  "record_count": 70,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -4280,7 +4280,7 @@
         "transport_establishment": "PASS; Direct QUIC/IPv4",
         "authenticated_core_direct": "PASS; expected task peer authenticated over Direct",
         "authenticated_relay": "NOT_USED",
-        "session_proof": "Ubuntu initiator reported session authenticated; Arch responder remained waiting for v4 initiator and its local worker ended at its deadline. No proof-rejected event occurred. Initiator-side proof completion is observed, but full two-sided session-state convergence is inconclusive.",
+        "session_proof": "Ubuntu initiator reported session authenticated; Arch responder remained waiting for v4 initiator and its local worker ended at its deadline. No proof-rejected event occurred. The original run did not show responder-state convergence before its deadline; later source audit confirmed a post-proof late-revision worker-restart regression, fixed in source 884e24b (see nat72-n72c93-session-state-regression).",
         "control": "PASS; Control readiness/state confirmed",
         "ping": "PASS; bidirectional",
         "chat": "PASS; bidirectional delivery acknowledged",
@@ -4304,7 +4304,7 @@
       "limitations": [
         "Candidate expiry did not expire the parent Invite; parent remained valid with about 80 minutes left.",
         "No expired observation was renewed; the new Accept/revision carried fresh local data.",
-        "Responder session UI/state did not converge before its local worker deadline; no cause is established and this is not classified as a confirmed defect.",
+        "Responder session state did not converge before its local worker deadline on source 1424b4d; the cause was later confirmed as the post-proof late-revision worker-restart regression and fixed in 884e24b (see nat72-n72c93-session-state-regression).",
         "No ICE nomination was recorded; observed path was Direct QUIC.",
         "NAT-to-public control only; no private-to-private proof."
       ],
@@ -4326,6 +4326,66 @@
         "parent_remaining_at_accept_approx_minutes": 80,
         "initial_candidate_snapshot": "expired before acceptance; age approximately 10 minutes"
       }
+    },
+    {
+      "id": "nat72-n72c93-session-state-regression",
+      "stage": "NAT.7.2",
+      "mechanism": "v7 session proof completion and late signed candidate revision",
+      "evidence_layer": "authorized_current_current_wan_diagnostic_and_local_core_regression",
+      "implementation_status": "confirmed production lifecycle defect on source 1424b4d; corrected at 884e24b; correction WAN NOT RUN",
+      "topology": "Authorized current/current Arch Linux Mexico ↔ Ubuntu Pornaul research endpoint; NAT-to-public control, no private-to-private NAT peer",
+      "invite_orientation": "Ubuntu initiator → Arch responder",
+      "transport": "Direct QUIC/IPv4 authenticated on both Core hosts",
+      "seed": "One fresh task-owned WAN profile pair in historical run n72c93; deterministic local regression uses two fresh Core identities",
+      "model_parameters": "Original signed candidate snapshot expired before delayed exchange; 90-minute parent remained valid. Three OOB values: Invite, Accept and fresh signed candidate revision. Old responder accepted a late valid revision after the initiator had verified the signed proof response.",
+      "candidate_provenance": "Signed v7 Invite/Accept/revision; no raw endpoints, identities or tokens retained",
+      "lifecycle": "Consent and exact Peer ID confirmation → authenticated Direct connection → signed session proof verified by initiator → late signed revision accepted by responder → second responder worker/deadline and session-state overwrite",
+      "path": "Authenticated Direct QUIC/IPv4; no Relay path observed",
+      "outcomes": {
+        "transport_establishment": "PASS; expected target authenticated over Direct QUIC/IPv4 on both peers",
+        "authenticated_core_direct": "PASS; both target Core hosts reported the expected authenticated direct peer",
+        "session_proof": "Initiator PASS: remote authenticated event proves signed response receipt and verification. Responder local view was overwritten after the late revision; old responder did not preserve the write result.",
+        "control": "PASS",
+        "ping": "PASS; bidirectional",
+        "chat": "PASS; bidirectional",
+        "responder_worker": "Late revision restarted a second bounded worker; it timed out at its new deadline. The already authenticated application path remained usable.",
+        "production_regression": "CONFIRMED: post-proof revision could restart v7 Genesis and overwrite responder session state",
+        "corrective_regression": "PASS locally at source 884e24b; late revision consumed without worker/deadline/attempt reset; write-failure and cancellation terminal-state assertions pass",
+        "corrective_wan": "NOT_RUN; the old WAN run and deterministic local Core reproduction identified the lifecycle transition, so no duplicate WAN session was needed",
+        "recovery": "NOT_RUN in n72c93; separate n72c90 Recovery evidence remains unchanged",
+        "cleanup": "PASS; historical task wrappers exited 0, PIDs exited, no panic/fatal output"
+      },
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "PARTIAL",
+        "numeric_candidate_dial_attempts": "NOT_RECORDED in historical WAN artifact",
+        "confirmed_budget_effect": "The late revision restarted a bounded worker/deadline on old source; corrective regression verifies no worker or attempt reset after proof."
+      },
+      "resource_usage": {
+        "process_health": "Both historical Cores remained IPC-ready through significant actions and exited 0; no panic/fatal output",
+        "oom_counter": "unavailable in the exposed remote cgroup path"
+      },
+      "failure_category": "CONFIRMED_LOCAL_V7_SESSION_STATE_AND_WORKER_LIFECYCLE_REGRESSION; Direct transport/application path itself remained established",
+      "limitations": [
+        "The old WAN binary predates the explicit responder proof-write event; the initiator verification event is the receipt evidence for this run.",
+        "The corrected source has targeted local Core and Race validation but no post-fix WAN rerun.",
+        "No per-flow capture or numeric per-candidate socket attempts were retained.",
+        "Arch↔Ubuntu is NAT-to-public evidence, not private-to-private NAT traversal evidence."
+      ],
+      "comparison_group": "Historical n72c93 on 1424b4d plus deterministic two-Core asymmetric local regression on corrective source; not a matched post-fix WAN cohort",
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#delayed-run-proof-and-worker-root-cause--corrective-source-884e24b",
+        "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+        "corrective_source": "884e24b",
+        "regression_test": "internal/node/interactive_v7_node_test.go:TestInteractiveV7LateRevisionAfterProofDoesNotRestartGenesis",
+        "corrective_wan_validation": "NOT_RUN"
+      },
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle",
+        "predictive-cascade-fallthrough"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -4645,7 +4705,7 @@
         "nat72-wan-1424-v7-arch-to-ubuntu-fast-path",
         "nat72-wan-1424-v7-delayed-expired-snapshot-ubuntu-to-arch"
       ],
-      "limitation": "One default-v7 Fast Path orientation and one delayed reverse orientation reached Direct QUIC with application checks; delayed responder session-state convergence is inconclusive. Arch↔Ubuntu is NAT-to-public control, no ICE nomination, not private-to-private proof."
+      "limitation": "One default-v7 Fast Path orientation and one delayed reverse orientation reached Direct QUIC with application checks. The delayed responder-state regression was later confirmed and fixed in source 884e24b; corrective-source WAN is NOT RUN. Arch↔Ubuntu is NAT-to-public control, no ICE nomination, not private-to-private proof."
     }
   ],
   "feature_evidence": {
@@ -4669,12 +4729,16 @@
     "branch": "feature/nat-7-2-unified-compact-invite",
     "base_checkpoint": "9c67bf5740b6e9dd44e2eeefc0ad38a0ec6cb7b2",
     "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+    "corrective_production_source": "884e24b67badc49ef099bd4103503dcca696d1ab",
+    "corrective_source_validation": "Targeted lifecycle/CLI/IPC/TUI tests and Node Race PASS; final targeted v3/v4 proof compatibility and v7 capability symmetry tests PASS.",
+    "corrective_source_wan": "NOT_RUN",
     "tested_binary_sha256": "local_linux_amd64=72535f92ad75a02ef27835af6aa2fdaec1cd1760d5f4989de0778c40ae1e35b9; remote_ubuntu_amd64=f37395bbab977aff03a26a90a2ea9364247912c0d8f5bf6813ed6bc89cc582ac",
     "manifest": "N/A; bounded two-orientation WAN validation",
     "manifest_sha256": "N/A",
     "outcomes": "docs/reports/nat-7-2-unified-compact-invite.md#wan-results",
     "report": "docs/reports/nat-7-2-unified-compact-invite.md",
     "records": [
+      "nat72-n72c93-session-state-regression",
       "nat72-wan-arch-to-ubuntu-v7",
       "nat72-wan-ubuntu-to-arch-v7",
       "nat72-v7-snapshot-issue-time-fix",
@@ -4683,8 +4747,8 @@
       "nat72-wan-1424-v61-ubuntu-to-arch",
       "nat72-wan-1424-v7-delayed-expired-snapshot-ubuntu-to-arch"
     ],
-    "findings": "Current 90-minute v7 source: default v7 Arch→Ubuntu completed Fast Path, authenticated Direct QUIC, Control, bidirectional Ping/Chat and Recovery; delayed reverse v7 accepted after the initial candidate snapshot expired and established Direct QUIC/apps with asymmetric responder session-state evidence. Explicit v6.1 current-source controls connected in both orientations. Historical 8f512e9 v7 WAN timeouts remain separate.",
-    "limitations": "Arch/Ubuntu are NAT-to-public controls, not private-to-private evidence. No ICE nomination was recorded. Delayed v7 responder session-state convergence remains inconclusive; no production defect/root cause is assigned. Physical Windows runtime NOT RUN. Historical 8f512e9 TIMEOUT cohort preserved."
+    "findings": "Current 90-minute v7 source: default v7 Arch→Ubuntu completed Fast Path, authenticated Direct QUIC, Control, bidirectional Ping/Chat and Recovery; delayed reverse v7 accepted after the initial candidate snapshot expired and established Direct QUIC/apps; a confirmed post-proof late-revision worker-restart regression was fixed in 884e24b, with corrective-source WAN NOT RUN. Explicit v6.1 current-source controls connected in both orientations. Historical 8f512e9 v7 WAN timeouts remain separate.",
+    "limitations": "Arch/Ubuntu are NAT-to-public controls, not private-to-private evidence. No ICE nomination was recorded. The delayed v7 responder-state regression was confirmed and corrected in source 884e24b; corrective-source WAN validation remains NOT RUN. Physical Windows runtime NOT RUN. Historical 8f512e9 TIMEOUT cohort preserved."
   },
   "feature_evidence_additional": [
     {
@@ -4695,7 +4759,7 @@
       "evidence_record_ids": [
         "nat72-invite-v7-matched-size-matrix"
       ],
-      "status": "Current production source 1424b4d: 90-minute v7 parent/120-second active window and controlled-clock 30m/60m/89:59 plus expiry tests pass; default-v7 Fast Path WAN A→B reached Direct QUIC and Recovery; delayed reverse v7 reached Direct QUIC/apps after original candidate expiry but responder state was inconclusive; explicit v6.1 controls connected both ways. Full suite/vet/Race/Linux and Windows cross-build pass; physical Windows runtime NOT RUN. Historical 8f512e9 two-orientation TIMEOUTs remain preserved.",
+      "status": "Current production source 1424b4d: 90-minute v7 parent/120-second active window and controlled-clock 30m/60m/89:59 plus expiry tests pass; default-v7 Fast Path WAN A→B reached Direct QUIC and Recovery; delayed reverse v7 reached Direct QUIC/apps after original candidate expiry; the responder-state regression was confirmed and fixed in 884e24b (corrective-source WAN NOT RUN); explicit v6.1 controls connected both ways. Full suite/vet/Race/Linux and Windows cross-build pass; physical Windows runtime NOT RUN. Historical 8f512e9 two-orientation TIMEOUTs remain preserved.",
       "tested_production_revision": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840"
     }
   ]

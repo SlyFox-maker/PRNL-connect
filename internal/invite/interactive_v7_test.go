@@ -386,6 +386,21 @@ func TestInteractiveV7CandidateRevisionAndReadinessAreTranscriptBound(t *testing
 	if err != nil || parsedReady.UpdateDigest != digestString([]byte(updateURI)) {
 		t.Fatalf("valid readiness did not bind the exact update: %v", err)
 	}
+	for _, item := range []struct {
+		name    string
+		profile ConnectivityProfileV61
+	}{
+		{name: "Invite", profile: inviteValue.Profile},
+		{name: "Accept", profile: acceptValue.Profile},
+		{name: "candidate revision", profile: parsedRevision.Profile},
+		{name: "responder readiness", profile: parsedReady.Profile},
+	} {
+		if item.profile.SessionID != coreInvite.SessionID ||
+			!reflect.DeepEqual(item.profile.Capabilities, inviteValue.Profile.Capabilities) ||
+			!reflect.DeepEqual(item.profile.EnabledCapabilities, inviteValue.Profile.EnabledCapabilities) {
+			t.Fatalf("%s did not preserve its signer's symmetric v7 capability profile: %+v", item.name, item.profile)
+		}
+	}
 	readyAck, err := NewInteractiveReadinessAckV7(keyA, inviteURI, acceptURI, updateURI, readyURI)
 	if err != nil {
 		t.Fatal(err)
