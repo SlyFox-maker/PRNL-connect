@@ -95,15 +95,17 @@
         "internal/stunservice",
         "internal/node/nat_discovery.go"
       ],
-      "evidence": "NAT.7 bounded background hairpin check runs only after a fresh approved External STUN observation for the exact shared UDP socket; exact mapping, nonce dispatch, freshness and generation regressions pass. Local loopback dispatch is not NAT hairpin evidence.",
+      "evidence": "NAT.7 bounded background hairpin check runs only after a fresh approved External STUN observation for the exact shared UDP socket; exact mapping, nonce dispatch, freshness and generation regressions pass. Local loopback dispatch is not NAT hairpin evidence. One authorized WAN own-mapping probe ran after a fresh Cloudflare STUN observation; 0/2 nonce responses left hairpin UNKNOWN.",
       "blockers": [
+        "One WAN probe is inconclusive because loss and NAT behavior are indistinguishable.",
         "Filtering, hidden allocation events, peer-specific remapping and nested NAT remain UNKNOWN without attributable observations."
       ],
       "next_gate": "Keep hairpin result local, fresh and generation-bound; do not infer external reachability. NAT.8.1 retains the complete Inspector lifecycle.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
         "lab31-packet-calibration",
-        "lab5-self-hairpin-emulator"
+        "lab5-self-hairpin-emulator",
+        "nat7-active-hairpin-wan-unknown"
       ]
     },
     {
@@ -593,17 +595,18 @@
         "internal/node/recovery.go",
         "pinned go-libp2p v0.50.0 webrtc-direct"
       ],
-      "evidence": "Ordinary v6.1 Genesis with QUIC blocked passed target authentication, Invite proof, Control, bidirectional Ping/Chat; optional one-use Coordination v2 grant was accepted and target path survived coordinator shutdown. Ordinary Recovery reconnected over saved WebRTC Direct with QUIC unavailable. All current tests are diagnostic loopback; no NAT/WAN claim.",
+      "evidence": "Standard loopback Genesis/Recovery controls pass. One WRTC-only WAN Arch→Pornaul orientation passed authenticated native libp2p WebRTC Direct, target proof, Control, bidirectional Ping/Chat; other transports were disabled.",
       "blockers": [
-        "Candidate availability requires a public, AutoNAT-confirmed, or leased WebRTC listener; the distinct WRTC socket does not borrow the QUIC socket mapping.",
-        "Physical NAT/WAN and native Windows runtime remain unvalidated."
+        "Reverse WAN orientation, private-to-private NAT traversal, WRTC Recovery and automatic fallback selection remain unvalidated.",
+        "Candidate availability still requires a policy-approved reachable listener."
       ],
       "next_gate": "Keep signed v6.1 endpoint/certificate-hash signaling, expected Peer ID authentication, proof, shared session budgets and optional v2 grant/wakeup. Measure real private-to-private utility only in its authorized gate; do not forward arbitrary SDP or make a third peer required.",
       "source": "docs/reports/nat-7-unified-connectivity-cascade.md#production-webrtc-direct-integration",
       "evidence_record_ids": [
         "nat7-webrtc-direct-genesis",
         "nat7-webrtc-coordinator-loss",
-        "nat7-webrtc-recovery"
+        "nat7-webrtc-recovery",
+        "nat7-webrtc-wan-direct-one-direction"
       ]
     },
     {
@@ -617,14 +620,16 @@
         "internal/node/interactive_v6_node.go",
         "internal/iceconnectivity/session.go"
       ],
-      "evidence": "Production registry N+1 output was placed first and made unreachable; the EVM output was next and reachable. The actual shared-socket Pion ICE checklist nominated EVM within the same bounded connect operation and context. v6.1 signs at most four distinct hypotheses and the Core charges one existing ICE stage attempt; no per-model retry budget is added.",
+      "evidence": "Production registry N+1 output was placed first and made unreachable; the EVM output was next and reachable. The actual shared-socket Pion ICE checklist nominated EVM within the same bounded connect operation and context. v6.1 signs at most four distinct hypotheses and the Core charges one existing ICE stage attempt; no per-model retry budget is added. Exact-checkpoint re-run passed; authenticated Core attribution of the failed N+1→EVM transition remains NOT RUN because the existing standard Core lab runner cannot seed a deterministic policy-valid production observation history.",
       "blockers": [
-        "This is engine-level fallthrough, not an authenticated Core predictive-NAT traversal or matched efficacy cohort."
+        "The tested registry/ICE fallthrough is not yet attributed to one authenticated Core session.",
+        "Current fixtures cannot safely seed production-shaped mapping history without a scoped observation-injection fixture."
       ],
       "next_gate": "Keep model eligibility/freshness and common budgets; LAB.6/LAB.7 may measure fixed-cohort cumulative utility without altering weights.",
       "source": "docs/reports/nat-7-unified-connectivity-cascade.md#predictive-registry-and-signed-v61-portfolio",
       "evidence_record_ids": [
-        "nat7-predictive-portfolio-fallthrough"
+        "nat7-predictive-portfolio-fallthrough",
+        "nat7-predictive-authenticated-core-attribution"
       ]
     },
     {
@@ -755,7 +760,7 @@
       "stage": "NAT.7 — Unified Multi-Transport Genesis & Adaptive Connectivity Cascade",
       "branch": "feature/nat-7-unified-connectivity-cascade",
       "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
-      "implementation_checkpoint": "9ca9ff150a907d195de8d677c1404e6adad08bdd",
+      "implementation_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
       "report": "docs/reports/nat-7-unified-connectivity-cascade.md",
       "production_sources_changed": true,
       "evidence_record_ids": [
@@ -768,16 +773,19 @@
         "nat7-v61-tcp-only-fallback",
         "nat7-v61-transparent-reference-lab",
         "nat7-v61-kernel-napt-lab-timeout",
-        "nat7-v61-stun-assisted-eim-apdf-direct-pair"
+        "nat7-v61-stun-assisted-eim-apdf-direct-pair",
+        "nat7-webrtc-wan-direct-one-direction",
+        "nat7-active-hairpin-wan-unknown",
+        "nat7-predictive-authenticated-core-attribution"
       ],
-      "status": "IN_PROGRESS; standard-binary v6.1 packet-validated EIM/APDF STUN-assisted reference passed both Invite orientations; approximate kernel NAPT timed out both orientations without a localized cause; WAN v6.1 Direct QUIC 2/2; no merge"
+      "status": "IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS; WRTC WAN PASS one orientation; active hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due fixture boundary; full Go suite, vet, targeted Race and Linux/Windows amd64 builds PASS; no merge"
     }
   ],
   "local_delta": {
     "branch": "feature/nat-7-unified-connectivity-cascade",
     "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
-    "state": "feature branch published for authorized WAN; NAT.7 source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; 2/2 ordinary v6.1 WAN Direct QUIC orientations and one Recovery recorded; stage IN_PROGRESS",
+    "implementation_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
     "report": "docs/reports/nat-7-unified-connectivity-cascade.md",
-    "status": "IN_PROGRESS; implementation and full Go/vet/Race gates pass; targeted continuation checks pass; standard-binary v6.1 transparent EIM/APDF STUN-assisted lab pair passes both orientations; approximate kernel NAPT times out both orientations without localized cause; WAN Direct QUIC 2/2 plus one Recovery; WebRTC WAN, physical NAT hairpin, broad final lab matrix, and authenticated end-to-end predictor-fallthrough attribution remain unvalidated; no merge"
+    "status": "NAT.7 IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS; final Go suite, vet, targeted Race and Linux/Windows amd64 builds PASS; ordinary v6.1 QUIC WAN 2/2 is historical, separate WRTC-only WAN PASS one orientation; active hairpin UNKNOWN; authenticated Core predictor transition NOT RUN due fixture boundary; no merge or release"
   }
 }

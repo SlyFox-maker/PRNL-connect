@@ -2,8 +2,8 @@
   "schema": "prnl.connectivity-evidence.v1",
   "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, and local NAT.7 delta",
   "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain unchanged; NAT.7 includes standard-build, shared-socket, loopback, exact-checkpoint current-current WAN, and packet-validated standard-v6.1 isolated topology evidence with explicit limits.",
-  "as_of_checkpoint": "feature source checkpoint 9ca9ff150a907d195de8d677c1404e6adad08bdd; local harness/test/documentation delta",
-  "record_count": 41,
+  "as_of_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
+  "record_count": 44,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -2350,6 +2350,166 @@
         "ice-connectivity-engine",
         "stun-observations"
       ]
+    },
+    {
+      "id": "nat7-webrtc-wan-direct-one-direction",
+      "stage": "NAT.7",
+      "mechanism": "Standard Invite v6.1 authenticated native libp2p WebRTC Direct WAN",
+      "evidence_layer": "authenticated_core_wan; one orientation; direct WRTC transport",
+      "implementation_status": "standard production source checkpoint 56984d9b4d5e29c2434bc84f7f87bd3b570d87b7; no lab build tags",
+      "topology": "Authorized Arch Linux to Pornaul Ubuntu research endpoints; task-owned profiles; WebRTC Direct-only listeners; QUIC/TCP/Relay and External STUN disabled",
+      "invite_orientation": "Arch inviter to Ubuntu responder; one fresh independent session",
+      "transport": "libp2p-webrtc-direct; no Relay",
+      "candidate_provenance": "Signed v6.1 target-bound WebRTC candidate; 7667 ms old at consumption under 15000 ms TTL; raw Invite/Accept and endpoint omitted",
+      "lifecycle": "Ordinary invite/connect URL; explicit full Peer-ID review/confirmation; authenticated target and signed session proof",
+      "path": "Direct native libp2p WebRTC Direct",
+      "comparison_group": "nat7-wan-webrtc-direct-only",
+      "outcomes": {
+        "packet_delivery": "Control and Ping passed both directions; Chat acknowledged both directions",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "Native WebRTC Direct completed its transport handshake; no PRNL shared-socket ICE claim",
+        "transport_establishment": "PASS; libp2p-webrtc-direct",
+        "authenticated_core_direct": "PASS for this endpoint pair and orientation",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "PASS at inviter; responder emitted proof response",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS bidirectional with acknowledgements",
+        "recovery": "NOT_RUN for WRTC",
+        "cleanup": "PASS; task-owned processes stopped, no panic/fatal marker, exit status 0"
+      },
+      "failure_category": "NONE for tested WRTC-only orientation",
+      "seed": "NOT_APPLICABLE; WAN",
+      "model_parameters": "Current standard production binary; only WebRTC Direct listener; QUIC/TCP/Relay/External STUN disabled",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "OBSERVED",
+        "candidate_fresh_age_ms": 7667,
+        "candidate_ttl_ms": 15000,
+        "webrtc_attempt_event": "PASS"
+      },
+      "resource_usage": {
+        "status": "MEASURED",
+        "remote_oom_kill": 0,
+        "external_target_service": "none"
+      },
+      "limitations": [
+        "Only Arch inviter to Ubuntu responder was tested.",
+        "Does not establish private-to-private NAT traversal, universal endpoint availability, WRTC Recovery, automatic fallback from QUIC/TCP, or WRTC Relay behavior.",
+        "An earlier stale-candidate setup produced no WRTC dial event; the successful fresh run is the transport result."
+      ],
+      "nat_profile": "Real endpoint mapping/filtering not independently classified; endpoint pair only",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#final-targeted-gap-validation-at-56984d9b4d5e29c2434bc84f7f87bd3b570d87b7"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "webrtc-direct-production"
+      ]
+    },
+    {
+      "id": "nat7-active-hairpin-wan-unknown",
+      "stage": "NAT.7",
+      "mechanism": "Active own-mapping hairpin Self-Discovery through approved External STUN",
+      "evidence_layer": "active_self_discovery_observed; classification inconclusive",
+      "implementation_status": "standard production source checkpoint 56984d9b4d5e29c2434bc84f7f87bd3b570d87b7; no lab build tags",
+      "topology": "One task-owned Pornaul Core using its exact own shared UDP socket and one approved Cloudflare STUN observation; port mapping and Relay disabled",
+      "invite_orientation": "NOT_APPLICABLE",
+      "transport": "UDP self-nonce probe",
+      "candidate_provenance": "One fresh observed-unverified external mapping on socket/network generation 1; endpoint not retained",
+      "lifecycle": "One bounded probe with at most two one-use nonces and 1.8-second deadline; Russian STUN providers denied",
+      "path": "Exact observed own mapping hairpin probe",
+      "comparison_group": "nat7-active-hairpin-wan-single-probe",
+      "outcomes": {
+        "external_stun_observation": "PASS; exactly one approved-provider request and one fresh observation",
+        "probe_execution": "PASS; exact socket and generation binding",
+        "probe_responses": "0 of 2 self-nonce responses observed",
+        "hairpin_classification": "UNKNOWN / INCONCLUSIVE; loss and NAT behavior cannot be distinguished",
+        "external_reachability": "NOT_ESTABLISHED",
+        "cleanup": "PASS; daemon stopped via Automation CLI with exit status 0"
+      },
+      "failure_category": "NOT_CLASSIFIED; timeout is not proof of hairpin rejection",
+      "seed": "NOT_APPLICABLE",
+      "model_parameters": "One bounded live endpoint check; Cloudflare STUN only; no port mapping, Relay, Russian provider, firewall or route changes",
+      "latency_ms": {
+        "status": "BOUNDED",
+        "probe_deadline_ms": 1800
+      },
+      "attempts": {
+        "status": "OBSERVED",
+        "stun_requests": 1,
+        "hairpin_nonces_max": 2
+      },
+      "resource_usage": {
+        "status": "MEASURED",
+        "remote_oom_kill": 0
+      },
+      "limitations": [
+        "No response cannot distinguish NAT hairpin behavior from packet loss.",
+        "This result does not establish that hairpin is disabled or that the mapping is externally reachable.",
+        "No second probe was run."
+      ],
+      "nat_profile": "Endpoint mapping/filtering not independently classified",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#active-own-mapping-hairpin-inconclusive"
+      },
+      "mechanism_ids": [
+        "nat-self-discovery-hairpin",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "nat7-predictive-authenticated-core-attribution",
+      "stage": "NAT.7",
+      "mechanism": "Authenticated Core attribution of N+1 failure followed by EVM candidate",
+      "evidence_layer": "production_shared_socket_ice_pass; authenticated_core_attribution_not_run",
+      "implementation_status": "standard production source checkpoint 56984d9b4d5e29c2434bc84f7f87bd3b570d87b7; candidate policy unchanged",
+      "topology": "Existing real shared-socket ICE test validates synthetic local candidate ordering; current standard Core namespace runner has no deterministic production observation-history seeding interface",
+      "invite_orientation": "NOT_APPLICABLE",
+      "transport": "Shared UDP ICE checklist; no authenticated Core session in the attribution test",
+      "candidate_provenance": "Bounded N+1 and EVM hypotheses selected by the production registry; N+1 target intentionally silent, EVM target live in the controlled ICE test",
+      "lifecycle": "One existing Pion ICE checklist and deadline; separate Core lifecycle tests cover authentication/proof but not this same candidate transition",
+      "path": "N+1 check fails; EVM candidate nominated",
+      "comparison_group": "nat7-production-portfolio-ice-fallthrough",
+      "outcomes": {
+        "candidate_order": "PASS",
+        "n_plus_1_check": "FAIL as designed at the silent target",
+        "evm_check_and_nomination": "PASS within same bounded shared-socket checklist",
+        "authenticated_core_attributed_to_evm": "NOT_RUN",
+        "session_proof_control_ping_chat_for_this_transition": "NOT_RUN"
+      },
+      "failure_category": "validation_fixture_blocker; no production defect or network failure established",
+      "seed": "Deterministic in-process test fixture",
+      "model_parameters": "Public signed prediction policy is retained; loopback candidates are not valid production predictions; test-only predictor wrapper is excluded as standard Core evidence",
+      "latency_ms": {
+        "status": "BOUNDED_BY_TEST_CONTEXT"
+      },
+      "attempts": {
+        "status": "OBSERVED",
+        "shared_ice_stage_attempt": 1,
+        "per_model_budget_added": false
+      },
+      "resource_usage": {
+        "status": "MEASURED",
+        "test_parallelism": 1
+      },
+      "limitations": [
+        "Current Core unit fixtures use loopback and fail the signed predictor public-address policy.",
+        "lab.cli run cannot inject deterministic production mapping samples; its explicit predictor selection uses a lab-only wrapper.",
+        "Using unsigned or policy-bypassing endpoints would invalidate the requested evidence, and adding an observation-injection harness was out of scope.",
+        "The engine-level fallthrough is PASS; authenticated Core attribution remains NOT RUN, not a timeout or production regression."
+      ],
+      "nat_profile": "Controlled ICE test fixture; not a NAT traversal claim",
+      "source": {
+        "path": "docs/reports/nat-7-unified-connectivity-cascade.md#predictive-candidate-attribution-bounded-conclusion"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -2610,6 +2770,41 @@
         "nat7-v61-kernel-napt-lab-timeout"
       ],
       "limitation": "The pre-fix transparent-reference pair lacked correct v6.1 sidecar metadata and remains INCONCLUSIVE; two corrected independent orientations pass the packet-validated userspace reference. Kernel NAPT approximation times out without a localized cause. Neither establishes universal or physical-NAT behavior."
+    },
+    {
+      "family": "NAT.7 native WebRTC Direct WAN",
+      "mechanism_ids": [
+        "webrtc-direct-production"
+      ],
+      "maturity": "authenticated native WebRTC Direct WAN PASS; one Arch→Pornaul orientation",
+      "evidence_record_ids": [
+        "nat7-webrtc-wan-direct-one-direction"
+      ],
+      "limitation": "No reverse orientation, private-to-private NAT result, WRTC Recovery, or automatic fallback selection."
+    },
+    {
+      "family": "NAT.7 active hairpin Self-Discovery WAN",
+      "mechanism_ids": [
+        "nat-self-discovery-hairpin"
+      ],
+      "maturity": "probe executed; outcome UNKNOWN / INCONCLUSIVE",
+      "evidence_record_ids": [
+        "nat7-active-hairpin-wan-unknown"
+      ],
+      "limitation": "No self-nonce return cannot distinguish packet loss from NAT behavior and is not reachability evidence."
+    },
+    {
+      "family": "NAT.7 predictive candidate transition attribution",
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "invite-v6-signed-candidate-lifecycle"
+      ],
+      "maturity": "production shared-socket ICE fallthrough PASS; authenticated Core attribution NOT RUN",
+      "evidence_record_ids": [
+        "nat7-predictive-portfolio-fallthrough",
+        "nat7-predictive-authenticated-core-attribution"
+      ],
+      "limitation": "Current fixtures cannot seed deterministic policy-valid production observations in standard Core; no policy bypass or harness extension was introduced."
     }
   ],
   "feature_evidence": {
@@ -2624,7 +2819,7 @@
   "local_delta": {
     "branch": "feature/nat-7-unified-connectivity-cascade",
     "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
-    "state": "source checkpoint published only to authorized feature ref; current-current WAN and standard v6.1 lab evidence recorded; local harness metadata regression fix, targeted test, and docs are uncommitted; NAT.7 remains IN_PROGRESS",
-    "implementation_checkpoint": "9ca9ff150a907d195de8d677c1404e6adad08bdd"
+    "implementation_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
+    "state": "NAT.7 implementation and final gates complete; WRTC WAN passed one orientation; hairpin remains UNKNOWN; authenticated Core predictor attribution NOT RUN due documented fixture boundary; no merge or release"
   }
 }
