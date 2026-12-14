@@ -668,13 +668,22 @@ func (n *Node) localInteractiveCandidateStateV3(ctx context.Context) (invite.Int
 		if networkGeneration == 0 {
 			networkGeneration = generation
 		}
-		v3Candidate := invite.InteractiveCandidateV3{ObservationID: id, Multiaddr: candidate.Multiaddr, Transport: candidate.Transport, Family: candidate.Family,
-			Source: candidate.Source, Claim: candidate.Claim, NetworkGeneration: networkGeneration, SocketGeneration: candidate.SocketGeneration}
-		state.Candidates = append(state.Candidates, v3Candidate)
 		deadline, ok := monotonicDeadline(now, point.Elapsed, time.UnixMilli(candidate.ExpiresAt), invite.AdvancedCandidateMaxAge)
-		if ok {
-			deadlines[id] = deadline
+		var freshnessTTL uint32
+		if ok && deadline > point.Elapsed {
+			remainingMillis := uint64((deadline - point.Elapsed) / time.Millisecond)
+			if remainingMillis > uint64(invite.InteractiveV6MaxTTL/time.Millisecond) {
+				remainingMillis = uint64(invite.InteractiveV6MaxTTL / time.Millisecond)
+			}
+			freshnessTTL = uint32(remainingMillis)
+			if freshnessTTL != 0 {
+				deadlines[id] = deadline
+			}
 		}
+		v3Candidate := invite.InteractiveCandidateV3{ObservationID: id, Multiaddr: candidate.Multiaddr, Transport: candidate.Transport, Family: candidate.Family,
+			Source: candidate.Source, Claim: candidate.Claim, NetworkGeneration: networkGeneration, SocketGeneration: candidate.SocketGeneration,
+			FreshnessTTLMillis: freshnessTTL}
+		state.Candidates = append(state.Candidates, v3Candidate)
 	}
 	sort.Slice(state.Candidates, func(i, j int) bool { return state.Candidates[i].ObservationID < state.Candidates[j].ObservationID })
 	if len(state.Candidates) > invite.InteractiveSessionV3MaxPeers {

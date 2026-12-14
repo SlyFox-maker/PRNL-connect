@@ -5,7 +5,7 @@
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
     "through": "f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc"
   },
-  "purpose": "Compact navigation metadata for the canonical mechanism inventory, integrated LAB.4 evidence baseline and completed LAB.5 local evidence extension. Detailed stage reports remain authoritative.",
+  "purpose": "Compact navigation metadata for the canonical mechanism inventory and linked evidence ledger. Detailed stage reports remain authoritative; NAT.7.2 is a separate unmerged feature-branch extension.",
   "statuses": [
     "Production",
     "Lab-only",
@@ -738,13 +738,37 @@
         "lab31-packet-calibration",
         "lab5-self-hairpin-emulator"
       ]
+    },
+    {
+      "id": "invite-v7-compact-session-lifecycle",
+      "name": "Unified compact Invite v7 and signed readiness lifecycle",
+      "stage": "NAT.7.2",
+      "status": "Production",
+      "gate_status": "FEATURE BRANCH IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS; NOT MERGED",
+      "components": [
+        "internal/invite/interactive_v7.go",
+        "internal/invite/interactive_v7_updates.go",
+        "internal/node/interactive_v7_node.go",
+        "cmd/pornaul/main.go",
+        "internal/tui/model.go"
+      ],
+      "evidence": "Versioned canonical CBOR v7 is the ordinary invite default on this feature branch; signed candidate revisions/readiness use one connect lifecycle. Targeted Invite/Node/TUI/Automation IPC, five delayed authenticated TCP Core lifecycle cases, and six matched v6.1/v7 size fixtures PASS. Full Go suite, vet, targeted Race, Linux production build and Windows amd64 cross-build PASS.",
+      "blockers": [
+        "WAN and physical Windows runtime were not run; local Core and protocol-size evidence do not establish Internet or NAT traversal.",
+        "Out-of-band signed revisions/readiness require repeated exchange of compact values through the same connect <URL> command when no authenticated channel exists; short-lived items may expire during that exchange."
+      ],
+      "next_gate": "Retain as unmerged feature-branch implementation pending separate authorization; preserve conservative per-item freshness, explicit consent, one connect <URL> lifecycle, and legacy v1-v6 support.",
+      "source": "docs/reports/nat-7-2-unified-compact-invite.md",
+      "evidence_record_ids": [
+        "nat72-invite-v7-matched-size-matrix"
+      ]
     }
   ],
   "connectivity_evidence": {
     "path": "docs/reports/connectivity-evidence.json",
     "schema": "prnl.connectivity-evidence.v1",
-    "records": 54,
-    "mechanism_families": 31,
+    "records": 55,
+    "mechanism_families": 32,
     "outcome_dimensions": [
       "packet_delivery",
       "candidate_prediction_match",
@@ -824,6 +848,17 @@
       ],
       "status": "CLOSED — MEASURED / PARTIALLY ATTRIBUTED WITH KNOWN LIMITATIONS; f8 matched cohort 6/6 authenticated Core Direct across APDM/EIM and no-prediction EIM/APDF controls; model-specific marginal contribution UNKNOWN; no optimization change.",
       "source_checkpoint": "f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc"
+    },
+    {
+      "stage": "NAT.7.2 — Unified Invite: Protocol Redesign & Compaction",
+      "branch": "feature/nat-7-2-unified-compact-invite",
+      "base_checkpoint": "969dfa545d8aef62106cea6f7d561ed0eabaa5fb",
+      "report": "docs/reports/nat-7-2-unified-compact-invite.md",
+      "production_sources_changed": true,
+      "evidence_record_ids": [
+        "nat72-invite-v7-matched-size-matrix"
+      ],
+      "status": "Implemented / validated with known limitations on local feature branch; full Go suite, vet, targeted Race, Linux and Windows amd64 builds, harness checks and Graphify pass. WAN and physical Windows runtime NOT RUN. No merge/push or NAT.8.1."
     }
   ],
   "local_delta": {

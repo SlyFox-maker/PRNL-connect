@@ -136,6 +136,56 @@ type interactiveInviteV5FakeCore struct {
 	connectedTo      []peer.ID
 }
 
+type interactiveInviteV7FakeCore struct {
+	*fakeCore
+	inviteURI string
+	acceptURI string
+	updateURI string
+	readyURI  string
+	created   invite.InteractiveSession
+	processed []string
+	confirmed []peer.ID
+	response  invite.InteractiveSession
+}
+
+func (f *interactiveInviteV7FakeCore) CreateInteractiveInviteV7(context.Context) (string, invite.InteractiveSession, error) {
+	return f.inviteURI, f.created, nil
+}
+func (f *interactiveInviteV7FakeCore) InteractiveV7ExpectedPeer(raw string) (peer.ID, error) {
+	switch invite.InteractiveV7URIType(raw) {
+	case "invite":
+		value, err := invite.ParseInteractiveInviteV7URI(raw)
+		if err != nil {
+			return "", err
+		}
+		return peer.Decode(value.Core.Initiator)
+	case "accept":
+		value, err := invite.ParseInteractiveAcceptV7URI(raw, f.inviteURI)
+		if err != nil {
+			return "", err
+		}
+		return peer.Decode(value.Core.Responder)
+	default:
+		return "", errors.New("v7 follow-up does not request identity review")
+	}
+}
+func (f *interactiveInviteV7FakeCore) ProcessInteractiveInviteV7(_ context.Context, raw string, confirmed peer.ID) (string, invite.InteractiveSession, error) {
+	f.processed = append(f.processed, raw)
+	f.confirmed = append(f.confirmed, confirmed)
+	switch invite.InteractiveV7URIType(raw) {
+	case "invite":
+		return f.acceptURI, f.response, nil
+	case "accept":
+		return f.updateURI, f.response, nil
+	case "update":
+		return f.readyURI, f.response, nil
+	case "ready":
+		return "prnlconnect://session/v7/ready/QUI", f.response, nil
+	default:
+		return "", invite.InteractiveSession{}, errors.New("unexpected v7 kind")
+	}
+}
+
 func (f *interactiveInviteV5FakeCore) CreateInteractiveInviteV5(context.Context) (string, invite.InteractiveSession, error) {
 	return f.createdToken, f.inviteSession, nil
 }
@@ -1696,18 +1746,6 @@ func TestInteractiveInviteV6TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T
 		acceptSession:    invite.InteractiveSession{ID: "v6-session", ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: inviterID.String(), Direction: "responder", State: "waiting for v6 initiator", ExpiresAt: time.Now().Add(time.Minute)},
 		connectedSession: invite.InteractiveSession{ID: "v6-session", ProtocolVersion: invite.InteractiveSessionV6Schema, PeerID: responderID.String(), Direction: "initiator", State: "bounded connectivity checks", ExpiresAt: time.Now().Add(time.Minute)},
 	}
-	for _, command := range []string{"invite", "invite create"} {
-		creator := newModel(context.Background(), core, "test")
-		create := issueCommandForTUI(t, &creator, command)
-		if create == nil {
-			t.Fatalf("ordinary %q did not schedule current Invite creation", command)
-		}
-		created, ok := create().(inviteCreateResultMsg)
-		if !ok || created.err != nil || created.operation != "interactive-v6-created" || created.token != inviteURI {
-			t.Fatalf("ordinary %q did not create the current signed Invite v6: %#v", command, created)
-		}
-	}
-
 	creator := newModel(context.Background(), core, "test")
 	create := issueCommandForTUI(t, &creator, "invite v6")
 	if create == nil {
@@ -1759,6 +1797,132 @@ func TestInteractiveInviteV6TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T
 	if !ok || connected.err != nil || connected.operation != "interactive-v6-connect" || !slices.Equal(core.connectedTo, []peer.ID{responderID}) {
 		t.Fatalf("confirmed v6 responder was not passed to Core: %#v peers=%v", connected, core.connectedTo)
 	}
+}
+
+func TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle(t *testing.T) {
+	inviteURI, acceptURI, inviterID, responderID := makeInteractiveV7PairForTUI(t)
+	updateURI := "prnlconnect://session/v7/update/QUI"
+	readyURI := "prnlconnect://session/v7/ready/Q0Q"
+	core := &interactiveInviteV7FakeCore{
+		fakeCore: testCore(testPeerID(t)), inviteURI: inviteURI, acceptURI: acceptURI, updateURI: updateURI, readyURI: readyURI,
+		created:  invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, Direction: "initiator", State: "waiting for acceptance", ExpiresAt: time.Now().Add(30 * time.Minute)},
+		response: invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, State: "waiting for peer readiness"},
+	}
+	for _, command := range []string{"invite", "invite create"} {
+		creator := newModel(context.Background(), core, "test")
+		create := issueCommandForTUI(t, &creator, command)
+		if create == nil {
+			t.Fatalf("ordinary %q did not schedule Invite v7 creation", command)
+		}
+		created, ok := create().(inviteCreateResultMsg)
+		if !ok || created.err != nil || created.operation != "interactive-v7-created" || created.token != inviteURI {
+			t.Fatalf("ordinary %q did not create the current signed Invite v7: %#v", command, created)
+		}
+	}
+
+	responder := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &responder, "connect "+inviteURI); cmd != nil || responder.pendingInvitationReview == nil || responder.pendingInvitationReview.kind != "v7-invite" {
+		t.Fatal("connect <URL> did not require consent and identity review for a v7 Invite")
+	}
+	if len(core.processed) != 0 {
+		t.Fatal("v7 Invite caused processing before explicit TUI approval")
+	}
+	acceptCmd := sendKey(&responder, press('y', "y"))
+	accepted, ok := acceptCmd().(inviteCreateResultMsg)
+	if !ok || accepted.err != nil || accepted.operation != "interactive-v7-invite" || accepted.token != acceptURI {
+		t.Fatalf("v7 consent did not produce the signed Accept exchange: %#v", accepted)
+	}
+	if len(core.confirmed) != 1 || core.confirmed[0] != inviterID {
+		t.Fatalf("v7 Invite signer was not the confirmed participant: %v", core.confirmed)
+	}
+
+	initiator := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &initiator, "connect "+acceptURI); cmd != nil || initiator.pendingInvitationReview == nil || initiator.pendingInvitationReview.kind != "v7-accept" {
+		t.Fatal("connect <URL> did not require responder identity confirmation for v7 Accept")
+	}
+	if !strings.Contains(strings.Join(initiator.renderInteractiveV3PendingReview(180), "\n"), responderID.String()) {
+		t.Fatal("v7 Accept review did not show the complete responder Peer ID")
+	}
+	connectCmd := sendKey(&initiator, press('y', "y"))
+	updated, ok := connectCmd().(inviteCreateResultMsg)
+	if !ok || updated.err != nil || updated.operation != "interactive-v7-accept" || updated.token != updateURI {
+		t.Fatalf("v7 confirmed Accept did not produce a fresh revision: %#v", updated)
+	}
+	if len(core.confirmed) != 2 || core.confirmed[1] != responderID {
+		t.Fatalf("v7 responder identity was not confirmed exactly: %v", core.confirmed)
+	}
+
+	for _, token := range []struct {
+		uri, operation string
+	}{{updateURI, "interactive-v7-update"}, {readyURI, "interactive-v7-ready"}} {
+		m := newModel(context.Background(), core, "test")
+		cmd := issueCommandForTUI(t, &m, "connect "+token.uri)
+		if cmd == nil || m.pendingInvitationReview != nil {
+			t.Fatalf("signed v7 %s was not handled by the same connect lifecycle without a redundant identity prompt", token.operation)
+		}
+		result, ok := cmd().(inviteCreateResultMsg)
+		if !ok || result.err != nil || result.operation != token.operation {
+			t.Fatalf("signed v7 %s did not advance the lifecycle: %#v", token.operation, result)
+		}
+	}
+	if len(core.confirmed) != 4 || core.confirmed[2] != "" || core.confirmed[3] != "" {
+		t.Fatalf("follow-up v7 messages unexpectedly requested another participant confirmation: %v", core.confirmed)
+	}
+}
+
+func makeInteractiveV7PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {
+	t.Helper()
+	inviterKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviterID, err = peer.IDFromPrivateKey(inviterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responderID, err = peer.IDFromPrivateKey(responderKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := invite.InteractiveCandidateStateV3{NetworkID: invite.InteractiveNetworkID, Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{}, ProxyProtocols: []string{}, Candidates: []invite.InteractiveCandidateV3{}}
+	coreInvite, err := invite.NewInteractiveInviteV4(inviterKey, sessionID, challenge, state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	profile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase, SessionID: sessionID,
+		IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond), Capabilities: []string{}}
+	compactInvite, err := invite.NewInteractiveInviteV7(inviterKey, coreInvite, now, invite.InteractiveICEParametersV5{}, nil, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err = invite.FormatInteractiveInviteV7URI(compactInvite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAccept, err := invite.NewInteractiveAcceptV4(responderKey, coreInvite, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptProfile := profile
+	acceptProfile.TranscriptSHA256 = ""
+	accept, err := invite.NewInteractiveAcceptV7(responderKey, inviteURI, coreAccept, now, invite.InteractiveICEParametersV5{}, nil, acceptProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptURI, err = invite.FormatInteractiveAcceptV7URI(accept, inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inviteURI, acceptURI, inviterID, responderID
 }
 
 func makeInteractiveV5PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {

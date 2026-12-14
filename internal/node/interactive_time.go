@@ -265,7 +265,7 @@ func (n *Node) sessionExpiredLocked(entry *interactiveSessionEntry, now time.Tim
 	if entry == nil {
 		return true
 	}
-	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID && entry.v5.v6ParentExpiryElapsed > 0 {
+	if entry.v5 != nil && isInteractiveV61OrV7(entry.v5.inviteV6Protocol) && entry.v5.v6ParentExpiryElapsed > 0 {
 		elapsed := n.monotonicElapsed()
 		if elapsed < entry.v5.v6ParentExpiryElapsed {
 			return false
@@ -282,6 +282,9 @@ func (n *Node) sessionExpiredLocked(entry *interactiveSessionEntry, now time.Tim
 
 func (n *Node) sessionViewLocked(entry *interactiveSessionEntry, now time.Time) invite.InteractiveSession {
 	view := entry.view
+	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
+		view.ProtocolVersion = invite.InteractiveSessionV7Schema
+	}
 	view.ChecksRunning = entry.v3 != nil && entry.v3.checksRunning || entry.v4 != nil && entry.v4.checksRunning
 	var strategyTrace strings.Builder
 	for index, observation := range entry.connectivityStrategies {
@@ -292,7 +295,7 @@ func (n *Node) sessionViewLocked(entry *interactiveSessionEntry, now time.Time) 
 	}
 	view.ConnectivityStrategyTrace = strategyTrace.String()
 	elapsed := n.monotonicElapsed()
-	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID && !entry.v5.v6ParentExpiresAt.IsZero() {
+	if entry.v5 != nil && isInteractiveV61OrV7(entry.v5.inviteV6Protocol) && !entry.v5.v6ParentExpiresAt.IsZero() {
 		view.ExpiresAt = entry.v5.v6ParentExpiresAt
 	} else if entry.localExpirySet {
 		remaining := entry.localExpiryElapsed - elapsed

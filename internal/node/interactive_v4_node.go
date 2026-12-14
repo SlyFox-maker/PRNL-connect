@@ -366,6 +366,10 @@ func (n *Node) startInteractiveV4Checks(sessionID string) error {
 		n.interactiveMu.Unlock()
 		return nil
 	}
+	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID && entry.v5.v7Phase != "connecting" {
+		n.interactiveMu.Unlock()
+		return errors.New("interactive v7 session has not completed signed readiness")
+	}
 	elapsed := n.monotonicElapsed()
 	if entry.v4.checkDeadlineSet && elapsed >= entry.v4.checkDeadlineElapsed {
 		n.interactiveMu.Unlock()
@@ -373,7 +377,7 @@ func (n *Node) startInteractiveV4Checks(sessionID string) error {
 	}
 	if !entry.v4.checkDeadlineSet {
 		window := invite.InteractiveSessionV4CheckWindow
-		if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID {
+		if entry.v5 != nil && isInteractiveV61OrV7(entry.v5.inviteV6Protocol) {
 			window = invite.InteractiveV61ConnectWindow
 		}
 		entry.v4.checkDeadlineElapsed = elapsed + window
@@ -394,6 +398,9 @@ func (n *Node) startInteractiveV4Checks(sessionID string) error {
 	entry.v4.checkRunID++
 	runID := entry.v4.checkRunID
 	entry.v4.checksRunning = true
+	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
+		entry.v5.v7Phase = "attempt started"
+	}
 	entry.view.State = "v4 bounded connectivity checks"
 	entry.view.LastError = ""
 	entry.view.UpdatedAt = n.wallNow()
@@ -429,7 +436,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.checkRunID == runID {
 			entry.v4.checksRunning = false
 			entry.cancel = nil
-			if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID {
+			if entry.v5 != nil && isInteractiveV61OrV7(entry.v5.inviteV6Protocol) {
 				entry.v5.v6AttemptActive = false
 			}
 		}
@@ -1116,9 +1123,9 @@ func (n *Node) v4LocalGenerationCurrent(sessionID string) bool {
 	}
 	var state invite.InteractiveCandidateStateV3
 	if entry.view.Direction == "initiator" && entry.v4.invite != nil {
-		state = entry.v4.invite.State
+		state = n.interactiveV4StateLocked(entry, entry.v4.invite.Initiator)
 	} else if entry.v4.accept != nil {
-		state = entry.v4.accept.State
+		state = n.interactiveV4StateLocked(entry, entry.v4.accept.Responder)
 	}
 	return state.NetworkGeneration == 0 || state.NetworkGeneration == n.currentNetworkGeneration(n.wallNow())
 }
@@ -1130,9 +1137,9 @@ func (n *Node) interactiveV4RemoteState(sessionID string, remoteInvite bool) *in
 	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil {
 		return nil
 	}
-	state := entry.v4.accept.State
+	state := n.interactiveV4StateLocked(entry, entry.v4.accept.Responder)
 	if remoteInvite {
-		state = entry.v4.invite.State
+		state = n.interactiveV4StateLocked(entry, entry.v4.invite.Initiator)
 	}
 	filtered := state
 	filtered.Candidates = make([]invite.InteractiveCandidateV3, 0, len(state.Candidates))

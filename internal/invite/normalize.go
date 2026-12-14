@@ -8,7 +8,7 @@ import (
 // InvitationTextMaxBytes bounds raw terminal/file/IPC framing before any
 // whitespace normalization. It allows line-wrapped text without permitting an
 // unbounded input allocation.
-const InvitationTextMaxBytes = InteractiveSessionV5MaxBytes
+const InvitationTextMaxBytes = InteractiveV7MaxBytes
 
 const invitationScheme = "prnlconnect://"
 
@@ -52,6 +52,8 @@ func NormalizeInvitationText(raw string) (string, error) {
 		normalized = normalizeSessionURI(raw, InteractiveSessionV3URIPath, "invite", "accept", "candidate-update")
 	case strings.HasPrefix(raw, InteractiveSessionV4URIPath):
 		normalized = normalizeSessionURI(raw, InteractiveSessionV4URIPath, "invite", "accept")
+	case strings.HasPrefix(raw, InteractiveV7URIPath):
+		normalized, _ = NormalizeInteractiveV7Text(raw)
 	case strings.HasPrefix(raw, InteractiveV6URIPath):
 		normalized = normalizeSessionURI(raw, InteractiveV6URIPath, "invite", "accept")
 	case strings.HasPrefix(raw, InteractiveSessionV5URIPath):
@@ -63,7 +65,9 @@ func NormalizeInvitationText(raw string) (string, error) {
 		return "", errors.New("formatting whitespace is allowed only inside supported encoded URI values")
 	}
 	maxURIBytes := InteractiveSessionV3MaxBytes
-	if strings.HasPrefix(normalized, InteractiveV6URIPath) {
+	if strings.HasPrefix(normalized, InteractiveV7URIPath) {
+		maxURIBytes = InteractiveV7MaxBytes
+	} else if strings.HasPrefix(normalized, InteractiveV6URIPath) {
 		maxURIBytes = InteractiveV6MaxBytes
 	} else if strings.HasPrefix(normalized, InteractiveSessionV5URIPath) {
 		maxURIBytes = InteractiveSessionV5MaxBytes

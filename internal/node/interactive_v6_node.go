@@ -553,8 +553,10 @@ func (n *Node) interactiveV6RemoteSupportsICE(sessionID string) bool {
 	}
 	profile := *entry.v5.remoteProfile
 	profile.Capabilities = append([]string(nil), entry.v5.remoteProfile.Capabilities...)
+	v7 := entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID
+	monotonicDeadline := entry.v5.remoteProfileDeadline
 	n.interactiveMu.Unlock()
-	if !invite.ConnectivityProfileFreshV61(&profile, n.wallNow()) {
+	if v7 && monotonicDeadline <= n.monotonicElapsed() || !v7 && !invite.ConnectivityProfileFreshV61(&profile, n.wallNow()) {
 		return false
 	}
 	for _, capability := range profile.Capabilities {
@@ -578,9 +580,16 @@ func (n *Node) interactiveV6WebRTCCandidates(sessionID string, target peer.ID) [
 	profile := *entry.v5.remoteProfile
 	profile.Capabilities = append([]string(nil), profile.Capabilities...)
 	profile.WebRTCDirectCandidates = append([]invite.WebRTCDirectCandidateV61(nil), profile.WebRTCDirectCandidates...)
+	v7 := entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID
+	profileDeadline := entry.v5.remoteProfileDeadline
+	webRTCCandidateDeadlines := make(map[string]time.Duration, len(entry.v5.remoteWebRTCCandidateDeadlines))
+	for candidate, deadline := range entry.v5.remoteWebRTCCandidateDeadlines {
+		webRTCCandidateDeadlines[candidate] = deadline
+	}
 	n.interactiveMu.Unlock()
 	now := n.wallNow()
-	if profile.SchemaVersion != invite.ConnectivityProfileV61SchemaWebRTC || !invite.ConnectivityProfileFreshV61(&profile, now) || profile.OwnerNetworkGeneration == 0 {
+	if profile.SchemaVersion != invite.ConnectivityProfileV61SchemaWebRTC || profile.OwnerNetworkGeneration == 0 ||
+		(v7 && profileDeadline <= n.monotonicElapsed()) || (!v7 && !invite.ConnectivityProfileFreshV61(&profile, now)) {
 		return nil
 	}
 	if !slices.Contains(profile.Capabilities, "webrtc-direct") {
@@ -591,9 +600,16 @@ func (n *Node) interactiveV6WebRTCCandidates(sessionID string, target peer.ID) [
 		if candidate.OwnerNetworkGeneration != profile.OwnerNetworkGeneration || candidate.IssuedAtUnixMillis <= 0 || candidate.TTLMillis == 0 {
 			continue
 		}
-		issued := time.UnixMilli(candidate.IssuedAtUnixMillis)
-		if issued.After(now) || !now.Before(issued.Add(time.Duration(candidate.TTLMillis)*time.Millisecond)) {
-			continue
+		if v7 {
+			key := candidate.Address + "|" + fmt.Sprint(candidate.OwnerNetworkGeneration)
+			if webRTCCandidateDeadlines[key] <= n.monotonicElapsed() {
+				continue
+			}
+		} else {
+			issued := time.UnixMilli(candidate.IssuedAtUnixMillis)
+			if issued.After(now) || !now.Before(issued.Add(time.Duration(candidate.TTLMillis)*time.Millisecond)) {
+				continue
+			}
 		}
 		address, err := ma.NewMultiaddr(candidate.Address)
 		if err != nil {

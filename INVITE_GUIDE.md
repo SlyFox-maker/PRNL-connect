@@ -6,17 +6,17 @@ This guide describes the invitation commands available in the current local deve
 
 Start PRNL on both computers and create or select a profile. At least one usable connection path must exist: a reachable direct endpoint, a Relay path, or another supported entry point. An invitation supplies signed or versioned dial hints; it does not create network reachability by itself.
 
-The current default is signed Interactive Invite v6. On A, enter:
+This NAT.7.2 feature branch makes compact signed Interactive Invite v7 the default; main remains on its merged version until this branch is approved for integration. On A, enter:
 
 ```text
 invite
 ```
 
-This creates v6. Core adds at most one short-lived, low-priority N+1/EVM prediction only when current same-socket observations satisfy the bounded model; without eligible evidence it keeps the existing v5/ICE/Genesis candidates and fallbacks. Send the complete URI to B. B enters `connect <URL>`, reviews the full signer Peer ID, and explicitly accepts; PRNL returns a signed Accept. A enters `connect <URL>` with that Accept, reviews the full responder Peer ID, and confirms. Authentication and session proof remain required; a prediction is only an unverified hint.
+This creates a v7 Invite carrying the bounded v6.1 connectivity portfolio when it has eligible evidence. Send the complete URI to B. B enters `connect <URL>`, reviews the full signer Peer ID, and explicitly accepts; PRNL returns a signed Accept. A enters `connect <URL>` with that Accept and confirms the full responder Peer ID. The v7 lifecycle then exchanges signed candidate revision and readiness values through the same `connect <URL>` flow before the existing Genesis planner starts. Authentication and target session proof remain required; predictions and endpoint candidates remain unverified hints.
 
-The Automation CLI uses the same lifecycle: `pornaul --profile alice invite --output invite.txt --json`; B uses `connect --input invite.txt --json`, reviews `identity_confirmation_required`, then repeats with `--confirm-peer <FULL_PEER_ID> --output accept.txt`. A processes the Accept with `connect --input accept.txt --confirm-peer <FULL_PEER_ID> --json`. The current Invite is automatic; no predictor or transport command is needed.
+The Automation CLI uses the same lifecycle: `pornaul --profile alice invite --output invite.txt --json`; B uses `connect --input invite.txt --json`, reviews `identity_confirmation_required`, then repeats with `--confirm-peer <FULL_PEER_ID> --output accept.txt`. A processes the Accept with `connect --input accept.txt --confirm-peer <FULL_PEER_ID> --output update.txt --json`; B processes that revision with the same `connect` command and outputs readiness; A processes readiness and returns the acknowledgement; B processes the acknowledgement and starts the shared attempt. Each value is a complete signed URI, and all exchange steps use the same `connect` command. Short-lived connectivity hints keep only their signed remaining freshness; if out-of-band exchange is delayed past expiry, stale hints are skipped. No predictor or transport command is needed.
 
-Explicit protocol commands remain available: `invite v4`, `invite v5`, and `invite v6`; CLI `invite create v1|v2|v3` selects legacy formats. The TUI's short `invite v3` remains the one-way Advanced Invite v2 workflow.
+Explicit protocol commands remain available: `invite v4`, `invite v5`, and `invite v6`; CLI `invite create v1|v2|v3` selects legacy formats. The TUI's short `invite v3` remains the one-way Advanced Invite v2 workflow. Existing v1–v6 wire formats are unchanged.
 
 For the legacy one-way invitation, participant A can still enter:
 

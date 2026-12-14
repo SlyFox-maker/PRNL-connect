@@ -57,6 +57,9 @@ type InteractiveCandidateV3 struct {
 	Claim             string `json:"claim"`
 	NetworkGeneration uint64 `json:"network_generation"`
 	SocketGeneration  uint64 `json:"socket_generation"`
+	// FreshnessTTLMillis is carried only by the separately versioned v7
+	// envelope. The json exclusion preserves every legacy signed transcript.
+	FreshnessTTLMillis uint32 `json:"-"`
 }
 
 // InteractiveCandidateStateV3 is a signed, timestamp-free peer declaration.

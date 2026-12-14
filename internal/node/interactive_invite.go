@@ -68,31 +68,43 @@ type connectivityStrategyObservation struct {
 // over the existing v4 transcript. Its timer clears credentials and closes
 // the logical dispatcher endpoint independently of the longer Invite TTL.
 type interactiveV5Session struct {
-	inviteDigest          string
-	inviteV6Digest        string
-	inviteV6Protocol      string
-	acceptV6URI           string
-	acceptDigest          string
-	acceptURI             string
-	localICE              invite.InteractiveICEParametersV5
-	remoteICE             invite.InteractiveICEParametersV5
-	remoteCandidateModels map[string]string
-	engine                *iceconnectivity.Session
-	expiryTimer           *time.Timer
-	deadlineElapsed       time.Duration
-	remoteDeadlineElapsed time.Duration
-	networkGeneration     uint64
-	socketGeneration      uint64
-	socketID              string
-	socketIndex           int
-	target                peer.ID
-	status                string
-	remoteProfile         *invite.ConnectivityProfileV61
-	remoteProfileRequired bool
-	v6ParentExpiresAt     time.Time
-	v6ParentExpiryElapsed time.Duration
-	v6AttemptDeadline     time.Duration
-	v6AttemptActive       bool
+	inviteDigest                   string
+	inviteV6Digest                 string
+	inviteV6Protocol               string
+	acceptV6URI                    string
+	v7InviteURI                    string
+	v7AcceptURI                    string
+	v7UpdateURI                    string
+	v7ReadinessURI                 string
+	v7ReadyURI                     string
+	v7ReadyAckURI                  string
+	v7LocalRevision                uint64
+	v7RemoteRevision               uint64
+	v7Phase                        string
+	acceptDigest                   string
+	acceptURI                      string
+	localICE                       invite.InteractiveICEParametersV5
+	remoteICE                      invite.InteractiveICEParametersV5
+	remoteCandidateModels          map[string]string
+	remotePredictionDeadlines      map[string]time.Duration
+	engine                         *iceconnectivity.Session
+	expiryTimer                    *time.Timer
+	deadlineElapsed                time.Duration
+	remoteDeadlineElapsed          time.Duration
+	networkGeneration              uint64
+	socketGeneration               uint64
+	socketID                       string
+	socketIndex                    int
+	target                         peer.ID
+	status                         string
+	remoteProfile                  *invite.ConnectivityProfileV61
+	remoteProfileRequired          bool
+	remoteProfileDeadline          time.Duration
+	remoteWebRTCCandidateDeadlines map[string]time.Duration
+	v6ParentExpiresAt              time.Time
+	v6ParentExpiryElapsed          time.Duration
+	v6AttemptDeadline              time.Duration
+	v6AttemptActive                bool
 }
 
 // interactiveV3Session stores only ephemeral, process-local protocol state.
@@ -136,6 +148,7 @@ type interactiveV4Session struct {
 	manualDeadlineElapsed time.Duration
 	coordinatorDeadlines  map[string]time.Duration
 	webRTCCandidateOffset int
+	candidateOverrides    map[string]invite.InteractiveCandidateStateV3
 }
 
 type interactiveV4ProofReplay struct {

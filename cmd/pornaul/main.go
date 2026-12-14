@@ -175,11 +175,12 @@ Commands:
   status, peers, connections, diagnostics, nat-profile, events
   connect <peer-id>, disconnect <peer-id>, ping <peer-id>
   wait peer-connected <peer-id>
-  invite [create] [v6]|accept|confirm|connect|update
-  invite                 create the current signed Interactive Invite v6
+  invite [create] [v7]|accept|confirm|connect|update
+  invite                 create the current compact signed Interactive Invite v7
   invite v4             create a real unpinned Interactive Invite v4
   invite v5             create a real unpinned ICE-assisted Interactive Invite v5
-  invite v6             create the current signed prediction-capable extension of v5
+  invite v6             create the legacy signed prediction-capable Invite v6
+  invite v7             explicitly create the current compact production Invite
   invite create v1|v2   explicitly create a legacy invite format
   connect <URL>         detect Invite or Accept; repeat with --confirm-peer after reviewing the full ID
   invite create v3 [expected-peer-id]
@@ -198,11 +199,12 @@ Commands:
 Node commands use the named profile through local IPC. Daemon start restores an existing profile.
 Invitation input must contain one complete value on one line. Use --output FILE
 to create a token file without replacing an existing file, or --output - for
-explicit raw output. Interactive Invite v3, v4, v5, and v6 JSON responses redact token
-values unless an output destination is selected. For v4/v5, a connect request
+explicit raw output. Interactive Invite v3, v4, v5, v6, and v7 JSON responses redact token
+values unless an output destination is selected. For v4/v5/v6/v7, a connect request
 without --confirm-peer returns the full signed participant ID and performs no
 acceptance or dial; repeat the same connect command with that exact ID. ICE in v5
-does not replace libp2p authentication or Invite proof. Current v6.1 can carry up to four
+does not replace libp2p authentication or Invite proof. V7 signed candidate refresh and
+readiness messages use the same connect <URL> command. Current v6.1 can carry up to four
 short-lived, low-priority predicted candidates when fresh same-socket evidence supports
 them; inapplicable models are skipped and ordinary connectivity fallback remains. Legacy v3
 responder identities retain their existing explicit confirmation flow.

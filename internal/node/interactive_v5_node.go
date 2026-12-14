@@ -231,6 +231,13 @@ func (n *Node) interactiveV5ICEPlanReady(sessionID string) bool {
 	state := entry.v5
 	ready := state.engine != nil && state.target != "" && state.localICE.Available && state.remoteICE.Available
 	localDeadline, remoteDeadline := state.deadlineElapsed, state.remoteDeadlineElapsed
+	if state.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
+		elapsed := n.monotonicElapsed()
+		ready = ready && state.remoteProfileRequired && state.remoteProfile != nil && state.remoteProfileDeadline > elapsed
+		if state.remoteProfileDeadline < remoteDeadline || remoteDeadline == 0 {
+			remoteDeadline = state.remoteProfileDeadline
+		}
+	}
 	n.interactiveMu.Unlock()
 	if !ready {
 		return false
@@ -323,6 +330,13 @@ func (n *Node) attachInteractiveV5Remote(sessionID, inviteDigest, acceptDigest, 
 	entry.v5.target = id
 	entry.v5.remoteICE = cloneInteractiveICE(remote)
 	entry.v5.remoteCandidateModels = make(map[string]string, len(remote.Candidates))
+	if entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
+		entry.v5.remoteProfile = nil
+		entry.v5.remoteProfileRequired = true
+		entry.v5.remoteProfileDeadline = 0
+		entry.v5.remoteWebRTCCandidateDeadlines = make(map[string]time.Duration)
+		entry.v5.remotePredictionDeadlines = make(map[string]time.Duration)
+	}
 	for _, candidate := range remote.Candidates {
 		entry.v5.remoteCandidateModels[candidate] = "ordinary"
 	}
@@ -558,8 +572,32 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 	state := entry.v5
 	engine, remote := state.engine, cloneInteractiveICE(state.remoteICE)
 	socketIndex, socketID, socketGeneration, generation, expires, remoteExpires := state.socketIndex, state.socketID, state.socketGeneration, state.networkGeneration, state.deadlineElapsed, state.remoteDeadlineElapsed
+	protocol, profileDeadline := state.inviteV6Protocol, state.remoteProfileDeadline
+	predictionDeadlines := make(map[string]time.Duration, len(state.remotePredictionDeadlines))
+	for candidate, deadline := range state.remotePredictionDeadlines {
+		predictionDeadlines[candidate] = deadline
+	}
+	candidateModels := make(map[string]string, len(state.remoteCandidateModels))
+	for candidate, model := range state.remoteCandidateModels {
+		candidateModels[candidate] = model
+	}
 	ready := state.localICE.Available && remote.Available && engine != nil && state.target == target
 	n.interactiveMu.Unlock()
+	if protocol == invite.InteractiveSessionV7ProtocolID {
+		if profileDeadline < remoteExpires || remoteExpires == 0 {
+			remoteExpires = profileDeadline
+		}
+		elapsed := n.monotonicElapsed()
+		freshCandidates := remote.Candidates[:0]
+		for _, candidate := range remote.Candidates {
+			if candidateModels[candidate] != "ordinary" && predictionDeadlines[candidate] <= elapsed {
+				continue
+			}
+			freshCandidates = append(freshCandidates, candidate)
+		}
+		remote.Candidates = freshCandidates
+		ready = ready && profileDeadline > elapsed && len(remote.Candidates) > 0
+	}
 	if !ready {
 		return errors.New("signed ICE parameters or local ICE engine are unavailable")
 	}
@@ -605,7 +643,7 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		entry.view.ICEPairResponsesSent = result.Checks.ResponsesSent
 		entry.view.ICEPairResponsesReceived = result.Checks.ResponsesReceived
 		entry.view.ICEElapsedMillis = time.Since(iceStarted).Milliseconds()
-		if model, ok := state.remoteCandidateModels[result.Pair.Remote]; ok {
+		if model, ok := candidateModels[result.Pair.Remote]; ok {
 			if model == "ordinary" {
 				entry.view.ICESelectedCandidateOrigin = "ordinary"
 			} else {

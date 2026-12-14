@@ -330,6 +330,30 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** NAT.7 corrective delta on `feature/nat-7-unified-connectivity-cascade`; [`reports/nat-7-unified-connectivity-cascade.md`](reports/nat-7-unified-connectivity-cascade.md).
 - **Experimental status:** reproduced as a protocol parser rejection before the WebRTC dial; corrected and verified by signed Invite/Accept round-trip plus standard-build authenticated WebRTC Direct, Invite proof, Control, bidirectional Ping/Chat, and temporary-coordinator-loss tests. The latter use explicit loopback diagnostics and do not validate physical NAT traversal.
 
+### PRNL-REG-V7-FRESHNESS-001 — Out-of-band signed snapshot TTL restarted at receipt
+
+- **Symptoms:** a signed v7 candidate/profile/ICE/WebRTC/predictor snapshot delivered after some of its short TTL had elapsed could be installed with a new full local TTL starting at receipt. A delayed update could therefore revive evidence that was no longer fresh at its signing time.
+- **Reproduction conditions:** construct a valid signed v7 snapshot with a 15-second profile/item TTL; compare its signed issue time with a receiver clock 5 seconds later, then with a receiver clock 16 seconds later. Before the correction, the node installation path set monotonic expiry to `receipt + signed TTL` in both cases.
+- **Root cause:** candidate, profile, WebRTC and predictor install paths treated a signed TTL as a duration beginning at message receipt instead of computing the remaining lifetime from the signed issue time first. This is especially unsafe for user-mediated exchanges because transport delay is not bounded by the protocol.
+- **Affected components:** `internal/invite/interactive_v7_updates.go` snapshot lifetime validation; `internal/node/interactive_v7_node.go` remote candidate/profile/predictor and ICE deadline installation.
+- **Fix:** conservatively compute remaining lifetime using the absolute difference between signed issue time and local receipt wall time; omit expired items; install only positive remaining durations as local monotonic deadlines. Local collected candidate refresh continues to use the local collector's explicit monotonic deadline. No remote age is represented as trusted UTC and no legacy signed transcript changed.
+- **Invariant:** receiving, re-signing, copying, or acknowledging a snapshot must never renew source freshness. A stale or clock-uncertain endpoint hint is skipped; it must not be relabeled as fresh. The 30-minute parent session does not extend individual candidate, ICE, WebRTC or prediction lifetime.
+- **Regression tests:** `TestInteractiveV7SnapshotFreshnessDoesNotRestartAtReceipt`, `TestInteractiveV7RemoteSnapshotInstallsOnlyRemainingMonotonicFreshness`, `TestInteractiveV7CandidateAndProfileFreshnessUseLocalMonotonicTime`, and `TestInteractiveV7AcceptAtRequestedDelaysKeepsSignedParentDeadline`.
+- **Related revisions/reports:** local NAT.7.2 corrective source on `feature/nat-7-2-unified-compact-invite`; [`reports/nat-7-2-unified-compact-invite.md`](reports/nat-7-2-unified-compact-invite.md). No commit checkpoint exists yet at the time of this entry.
+- **Experimental status:** targeted Invite/Node/TUI/Automation CLI tests pass. No WAN or physical Windows experiment was run; participant wall time is not a trusted time authority. A conservative mismatch can expire a short hint early, but does not renew it.
+
+### PRNL-REG-V7-HELP-001 — Generic `connect <URL>` help hid the legacy URI spelling
+
+- **Symptoms:** the existing v3 TUI help regression test failed because the general keyboard help showed only `connect <URL>` and no longer contained the documented `connect <URI>` spelling. The parser still accepted legacy messages; this was a compatibility-discoverability regression, not a connectivity failure.
+- **Reproduction conditions:** run `TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens` after changing the ordinary Invite default and help to v7. The first full-suite run reproduced the missing wording.
+- **Root cause:** help described the new v7 URL lifecycle but omitted the existing URI wording used by legacy signed messages and asserted by the compatibility test.
+- **Affected components:** `internal/tui/model.go` help text only; no Core parser or network behavior.
+- **Fix:** state that v3 `connect <URI>` is the same input lifecycle as `connect <URL>`, while preserving one command and the new default.
+- **Invariant:** a new Invite default must retain visible guidance for supported legacy formats without adding a separate command or changing their lifecycle.
+- **Regression tests:** `TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens`; targeted v3/v6/v7 TUI and Automation CLI/IPC regressions.
+- **Related revisions/reports:** local NAT.7.2 feature branch; [`reports/nat-7-2-unified-compact-invite.md`](reports/nat-7-2-unified-compact-invite.md).
+- **Experimental status:** reproduced in the first full-suite run, corrected, then passed the focused TUI test and subsequent full Go suite. This help issue has no WAN or connectivity evidence.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/identity"
@@ -44,8 +45,8 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	}
 	for _, args := range [][]string{nil, {"create"}} {
 		command, mapped, err := mapAutomationCommand("invite", args)
-		if err != nil || command != "invite.v6.create" || len(mapped) != 0 {
-			t.Fatalf("ordinary invite command must select current v6 by default: args=%v command=%q mapped=%v err=%v", args, command, mapped, err)
+		if err != nil || command != "invite.v7.create" || len(mapped) != 0 {
+			t.Fatalf("ordinary invite command must select current v7 by default: args=%v command=%q mapped=%v err=%v", args, command, mapped, err)
 		}
 	}
 	for _, version := range []string{"v1", "v2"} {
@@ -96,6 +97,10 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 		{[]string{"invite", "create", "v5"}, "invite.v5.create", nil},
 		{[]string{"invite", "v6"}, "invite.v6.create", nil},
 		{[]string{"invite", "create", "v6"}, "invite.v6.create", nil},
+		{[]string{"invite"}, "invite.v7.create", nil},
+		{[]string{"invite", "create"}, "invite.v7.create", nil},
+		{[]string{"invite", "v7"}, "invite.v7.create", nil},
+		{[]string{"invite", "create", "v7"}, "invite.v7.create", nil},
 		{[]string{"connect", "prnlconnect://session/v6/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v6/invite/payload"}},
 		{[]string{"connect", "prnlconnect://session/v5/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v5/invite/payload"}},
 		{[]string{"connect", "prnlconnect://session/v4/invite/payload"}, "invite.connect", []string{"prnlconnect://session/v4/invite/payload"}},
@@ -120,6 +125,9 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 	}
 	if !automationCommandReturnsToken("invite.v6.create") {
 		t.Fatal("v6 Invite creation must return its token through the protected output flow")
+	}
+	if !automationCommandReturnsToken("invite.v7.create") {
+		t.Fatal("v7 Invite creation must return its token through the protected output flow")
 	}
 	options, args, err := parseAutomationOptions([]string{"connect", "prnlconnect://session/v4/accept/payload", "--confirm-peer", confirmedPeer})
 	if err != nil || options.confirmPeer != confirmedPeer || strings.Join(args, " ") != "connect prnlconnect://session/v4/accept/payload" {
@@ -176,6 +184,22 @@ func TestInteractiveInviteV6AutomationTokenIsRedactedByDefault(t *testing.T) {
 	encoded, err := json.Marshal(response)
 	if err != nil || strings.Contains(string(encoded), secret) || !strings.Contains(string(encoded), `"token_available":true`) {
 		t.Fatalf("v6 JSON response leaked or lost token availability: %s %v", encoded, err)
+	}
+}
+
+func TestInteractiveInviteV7AutomationTokenIsRedactedByDefault(t *testing.T) {
+	const secret = "prnlconnect://session/v7/invite/signed-private-token"
+	response := localapi.Response{OK: true, Data: map[string]any{
+		"protocol_version": invite.InteractiveSessionV7Schema,
+		"token":            secret,
+		"session":          map[string]any{"id": "session-v7"},
+	}}
+	if err := prepareAutomationToken(&response, automationOptions{json: true}); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil || strings.Contains(string(encoded), secret) || !strings.Contains(string(encoded), `"token_available":true`) {
+		t.Fatalf("v7 JSON response leaked or lost token availability: %s %v", encoded, err)
 	}
 }
 
@@ -813,7 +837,7 @@ func TestInteractiveInviteV6AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 	t.Cleanup(func() { os.Stdout = oldStdout; _ = sink.Close() })
 	out := t.TempDir()
 	inviteFile, acceptFile := filepath.Join(out, "invite-v6.txt"), filepath.Join(out, "accept-v6.txt")
-	if err := runAutomationCLI(ctx, []string{"--profile", "v6-cli-a", "invite", "--output", inviteFile, "--json"}); err != nil {
+	if err := runAutomationCLI(ctx, []string{"--profile", "v6-cli-a", "invite", "v6", "--output", inviteFile, "--json"}); err != nil {
 		t.Fatalf("default invite CLI: %v", err)
 	}
 	inviteURI, err := readAutomationInput(inviteFile, nil)
@@ -862,6 +886,181 @@ func TestInteractiveInviteV6AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 	if _, err := a.Ping(ctx, idB); err != nil {
 		t.Fatalf("v6 authenticated connection did not support Ping: %v", err)
 	}
+}
+
+func TestInteractiveInviteV7AutomationCLIAndIPCUsesDefaultInviteAndSingleConnectLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	userConfig, err := os.MkdirTemp(os.TempDir(), "p-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	t.Setenv("XDG_CONFIG_HOME", userConfig)
+	t.Setenv("APPDATA", userConfig)
+	keyA, idA := cliNodeKey(t)
+	keyB, idB := cliNodeKey(t)
+	startCore := func(keyIndex int) *node.Node {
+		t.Helper()
+		key := keyA
+		if keyIndex == 1 {
+			key = keyB
+		}
+		core, err := node.StartWithOptions(ctx, key, node.Options{
+			ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+			RelayDiagnostic: true, RelayMode: "disabled", STUNMode: "disabled", PortMappingMode: "disabled",
+			DisableHolePunching: true, Version: version,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		return core
+	}
+	a, b := startCore(0), startCore(1)
+	profiles := make(map[string]string)
+	var servers []*localapi.Server
+	var serveWG sync.WaitGroup
+	serverCtx, stopServers := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		stopServers()
+		for _, server := range servers {
+			_ = server.Close()
+		}
+		serveWG.Wait()
+	})
+	for name, core := range map[string]*node.Node{"v7-cli-a": a, "v7-cli-b": b} {
+		profileDir, err := config.ProfileDir(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profiles[name] = profileDir
+		server, err := localapi.Listen(profileDir, automationHandler(core, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers = append(servers, server)
+		serveWG.Add(1)
+		go func(server *localapi.Server) { defer serveWG.Done(); _ = server.Serve(serverCtx) }(server)
+	}
+	sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = sink
+	t.Cleanup(func() { os.Stdout = oldStdout; _ = sink.Close() })
+	out := t.TempDir()
+	inviteFile := filepath.Join(out, "invite-v7.txt")
+	if err := runAutomationCLI(ctx, []string{"--profile", "v7-cli-a", "invite", "--output", inviteFile, "--json"}); err != nil {
+		t.Fatalf("bare production invite command: %v", err)
+	}
+	inviteURI, err := readAutomationInput(inviteFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedInvite, err := invite.ParseInteractiveInviteV7URI(inviteURI)
+	if err != nil || parsedInvite.Core.Initiator != idA.String() {
+		t.Fatalf("bare invite did not create a signed v7 envelope: %v", err)
+	}
+
+	connect := func(profile, input, confirm, output string) error {
+		t.Helper()
+		args := []string{"--profile", profile, "connect", "--input", input, "--json"}
+		if confirm != "" {
+			args = append(args, "--confirm-peer", confirm)
+		}
+		if output != "" {
+			args = append(args, "--output", output)
+		}
+		return runAutomationCLI(ctx, args)
+	}
+	putToken := func(name, token string) string {
+		t.Helper()
+		path := filepath.Join(out, name)
+		if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	inviteInput := putToken("invite-input.txt", inviteURI)
+	if err := connect("v7-cli-b", inviteInput, "", ""); !isAutomationExitCode(err, 4) || b.Connected(idA) {
+		t.Fatalf("v7 Invite was not stopped for explicit identity review before dialing: %v", err)
+	}
+	acceptFile := filepath.Join(out, "accept-v7.txt")
+	if err := connect("v7-cli-b", inviteInput, idA.String(), acceptFile); err != nil {
+		t.Fatalf("connect v7 Invite after explicit identity confirmation: %v", err)
+	}
+	acceptURI, err := readAutomationInput(acceptFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedAccept, err := invite.ParseInteractiveAcceptV7URI(acceptURI, inviteURI)
+	if err != nil || !parsedAccept.Core.Consent || parsedAccept.Core.Responder != idB.String() {
+		t.Fatalf("connect did not return a consented v7 Accept bound to the exact Invite: %v", err)
+	}
+	acceptInput := putToken("accept-input.txt", acceptURI)
+	if err := connect("v7-cli-a", acceptInput, "", ""); !isAutomationExitCode(err, 4) || a.Connected(idB) {
+		t.Fatalf("v7 Accept was not stopped for explicit responder review: %v", err)
+	}
+	updateFile := filepath.Join(out, "revision-v7.txt")
+	if err := connect("v7-cli-a", acceptInput, idB.String(), updateFile); err != nil {
+		t.Fatalf("connect v7 Accept after explicit identity confirmation: %v", err)
+	}
+	updateURI, err := readAutomationInput(updateFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateInput := putToken("revision-input.txt", updateURI)
+	readyFile := filepath.Join(out, "ready-v7.txt")
+	if err := connect("v7-cli-b", updateInput, "", readyFile); err != nil {
+		t.Fatalf("same connect command could not process signed candidate revision: %v", err)
+	}
+	readyURI, err := readAutomationInput(readyFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyInput := putToken("ready-input.txt", readyURI)
+	ackFile := filepath.Join(out, "ack-v7.txt")
+	if err := connect("v7-cli-a", readyInput, "", ackFile); err != nil {
+		t.Fatalf("same connect command could not process signed readiness: %v", err)
+	}
+	ackURI, err := readAutomationInput(ackFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ackInput := putToken("ack-input.txt", ackURI)
+	if err := connect("v7-cli-b", ackInput, "", ""); err != nil {
+		t.Fatalf("same connect command could not process readiness acknowledgement: %v", err)
+	}
+	if err := waitForCLISession(ctx, a, parsedInvite.Core.SessionID, "session authenticated"); err != nil {
+		t.Fatalf("v7 IPC lifecycle did not complete authenticated Genesis and proof: %v", err)
+	}
+	if !a.Connected(idB) || !b.Connected(idA) {
+		t.Fatal("v7 CLI lifecycle did not establish authenticated connections on both peers")
+	}
+	for _, item := range []struct {
+		from *node.Node
+		to   string
+		text string
+	}{{a, idB.String(), "v7 CLI ping/chat A to B"}, {b, idA.String(), "v7 CLI ping/chat B to A"}} {
+		peerID, err := peer.Decode(item.to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := item.from.Ping(ctx, peerID); err != nil {
+			t.Fatalf("v7 CLI authenticated connection did not support Ping: %v", err)
+		}
+		message, err := item.from.SendChat(ctx, peerID, item.text)
+		if err != nil || message.Status != "delivered" {
+			t.Fatalf("v7 CLI authenticated connection did not support Chat: message=%+v err=%v", message, err)
+		}
+	}
+}
+
+func isAutomationExitCode(err error, code int) bool {
+	var exitErr *automationExitError
+	return errors.As(err, &exitErr) && exitErr.code == code
 }
 
 func waitForCLISession(ctx context.Context, core *node.Node, sessionID, state string) error {

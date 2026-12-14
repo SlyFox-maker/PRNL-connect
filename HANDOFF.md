@@ -4,27 +4,37 @@
 
 ## Active task
 
-NAT.7.1 — Targeted Connectivity Improvements. Branch/worktree: `feature/nat-7-1-connectivity-improvements`, `/home/sly/PRNL Connect-nat71`. Base: main `a97e5b01f0a21c9c3c803deab442304b4c01a419` (LAB.7 integration plus documentation-only closure).
+NAT.7.2 — Unified Compact Invite & Connection Readiness. Branch/worktree: `feature/nat-7-2-unified-compact-invite`, `/home/sly/PRNL Connect-nat72`. Base and production build revision: `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`; the final local checkpoint is the single commit containing this completed tree. No push, merge, WAN, release, or NAT.8.1.
 
-## Objective and boundaries
+## Completed
 
-Use LAB.6/LAB.7 evidence to diagnose H03–H06 ADM failures, H08 APDM/APDM no nomination, H11 QUIC failure/fallback under the 20 s lab bound, and perform a separate correct coordinator-assisted check corresponding to H13. Fix only confirmed Core defects with regression tests. Preserve predictors, candidate/transport policy, deadlines, budgets, authentication, Relay, Recovery and existing successful paths. No new algorithms/transports/stages, no full LAB.7 rerun, no Invite redesign, Grand Challenge, NAT.7.2, push, merge or WAN without separate authorization.
+- Added canonical CBOR Interactive Invite v7; bare `invite` / `invite create` default to v7 on this branch. v1–v6 remain explicit and supported; TUI/Automation CLI/IPC retain one `connect <URL>` consent and full-Peer-ID review lifecycle.
+- Added bounded signed candidate revision, symmetric readiness and acknowledgement. Messages bind the signed Invite/Accept transcript, participants, recipient challenge, sequence and network generation. Genesis starts through the existing planner only after readiness.
+- Separated 30-minute parent session, at-most-120-second active attempt, and per-item candidate/ICE/WebRTC/predictor freshness. Fixed a confirmed TTL-restart defect: remote signed evidence is reduced to remaining lifetime and installed on local monotonic deadlines; receipt/re-signing never restores freshness.
+- Added signed WSS transport enum preservation and regression test; added legacy TUI URI wording after full-suite regression detection.
+- Matched six v6.1/v7 deterministic Invite/Accept fixtures. Payload/URI reductions: 74.5–85.9%. Detailed values are in `docs/reports/nat-7-2-unified-compact-invite.md` and the evidence ledger.
+- Five controlled-clock delayed Accept/update/readiness Core cases (30 s, 2 min, 5 min, 15 min, 29:59) now assert authenticated Direct TCP, Invite proof, expected-peer Control, and bidirectional Ping/Chat. These are isolated loopback Core lifecycle checks, not NAT/WAN evidence.
+- Updated AGENTS, user guides, PROJECT_CONTEXT, both roadmaps, stage report, inventory/index/evidence ledger, Regression Knowledge Base.
 
-## Completion criteria
+## Validation on production sources based on `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`
 
-Small discriminating diagnostics for the prioritized cells; source-backed cause or explicit unresolved limitation; any fix supported by RED→GREEN regression and matched standard-binary lab validation. Preserve all prior outcomes and immutable LAB.7 manifest. Update stage report, evidence, inventory, Knowledge Base where warranted, ROADMAP, PROJECT_CONTEXT, HANDOFF and Graphify. Risk-based gates, one local checkpoint.
+- `GOMAXPROCS=2 go test -p 1 ./internal/invite -run '^TestInteractiveV7MatchedV61SizeMatrix$' -count=1 -v -timeout=120s` — PASS, 6 fixtures.
+- Targeted v7 Invite/Node/TUI/CLI/IPC tests — PASS. The 5 delayed Core subcases also passed separately after final Control/transport assertions.
+- `GOMAXPROCS=1 go test -race -p 1 ./internal/node -run '^(TestInteractiveV7.*|TestInteractiveInviteV7.*)$' -count=1 -timeout=360s` — PASS.
+- `GOMAXPROCS=1 go test -p 1 ./... -count=1` — PASS on final production sources; the first run found only missing legacy `connect <URI>` help wording, which was fixed. All packages, including `internal/node` (332.160 s) and TUI, passed on the corrected production tree. Later test-only additions for explicit path/Control assertions were verified by the focused five-delay test and Race; production source did not change.
+- `GOMAXPROCS=1 go vet -p 1 ./...` — PASS after final test updates.
+- Linux production build PASS, `vcs.revision=969dfa545d8aef62106cea6f7d561ed0eabaa5fb`, `vcs.modified=true`, SHA-256 `2317721c079bb70b857d7a9a0de48cedb327f0481d93414aa44182cda18f80a7`.
+- Windows amd64 cross-build PASS (`CGO_ENABLED=0`), same revision/dirty status, SHA-256 `bfac9a09a187af2de0ab161a3c57c47ac0fbeae6a595fe2cbbf5bc9de2dcd2c4`. Physical Windows runtime NOT RUN.
+- `python3 -B scripts/test_research_harness.py` — PASS, 70 tests, one existing skip. No lab code changed and no NAT packet matrix was rerun.
+- JSON format/reference checks PASS: 62 unique ledger records; 55 linked records; 32 mechanisms; zero dangling evidence IDs.
+- Build artifacts were verified and removed from task-owned `/var/tmp`; no task process remains. Latest resource snapshot: 7.4 GiB free on `/home`, about 2 GiB MemAvailable, about 6 GiB free swap, no OOM increase.
 
-## Starting evidence
+## Closure state and checkpoint action
 
-LAB.7 report and immutable manifest/outcomes are in `docs/reports/lab-7-independent-heldout-validation.md`, `docs/reports/lab-7-heldout-manifest.json`, and `docs/reports/lab-7-outcomes.json`. H03–H06 timed out before ICE nomination; H08's matching N+1 mappings did not nominate; H11 nominated but QUIC remained pending until the 20 s fixture bound; H13 was a pre-Core CLI setup failure and was not a connectivity run. H14 authenticated Relay fallback passed. Do not reclassify or repeat those rows. NAT.7.1 H13 is a new diagnostic execution with corrected options.
+- All implementation, report, inventory/index/evidence, Knowledge Base, roadmap and context edits are complete. `git diff --check` passes and main/origin/main remain at the base SHA.
+- Final Graphify closure is run after this HANDOFF content is stable: check scope, build once, then confirm `CURRENT`. Generated graph output is ignored. No tracked documentation will be changed after that graph build.
+- Create one local checkpoint on this feature branch after confirming the final Graphify result. Do not push/merge; no NAT.8.1.
 
-## Work completed in this checkpoint
+## Limits
 
-- Graphify rebuilt and CURRENT (6,427 nodes, 17,549 edges, 279 communities).
-- Corrected H13-like standard-binary run passed environment/coordinator/v6 readiness but timed out before a v6 interactive session or grant; cleanup passed. This is separate from immutable LAB.7 H13.
-- H11 full-window attempt was blocked by the lab CLI's 90-second bound. A temporary local bound adjustment yielded `harness_result_invalid` before a valid run record; the adjustment was reverted. No network conclusion is available.
-- Reviewed LAB.7 H03–H06/H08/H11/H14 evidence. No production defect is confirmed. See `docs/reports/nat-7-1-targeted-connectivity-improvements.md`.
-
-## Disposition
-
-NAT.7.1 is complete at feature checkpoint `4fb5bd1cf9a4f94b890976b3e7f6d44c0f206327`, pushed and fast-forward merged into `main`. H11 was run with the production-length window; it nominated ICE but did not authenticate, and the fixture cannot distinguish missing TCP reachability from planner fallback behavior. H13 localized the stop before Invite/grant at participant→coordinator link establishment. ADM/APDM failures are bounded by packet-verified mapping behavior and missing pair-level ICE detail. No production defect or policy change was confirmed. Do not repeat identical cells. No WAN, NAT.7.2, or Grand Challenge work.
+No WAN, public probes, or physical Windows runtime. Signed OOB revision/readiness/ack exchanges still use the same `connect <URL>` entry when no authenticated channel exists; short-lived evidence can expire during manual exchange. Protocol-size savings do not establish connectivity. No production transport, NAT algorithm, predictor policy, deadline, or budget was added/changed.

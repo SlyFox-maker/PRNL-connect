@@ -3,7 +3,7 @@
   "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, integrated NAT.7, and completed LAB.6 cohorts",
   "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain intact; NAT.7 and active LAB.6 include standard-build, shared-socket, loopback, authorized WAN, and packet-validated isolated-topology evidence with explicit limits.",
   "as_of_checkpoint": "LAB.7 tested production source checkpoint 49de6d7d15b252b69e95e232d6baf75bfa25c11d; local documentation closure follows.",
-  "record_count": 61,
+  "record_count": 62,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -13,7 +13,8 @@
     "authenticated_relay": "Expected PRNL peer authenticated over Relay.",
     "session_proof": "Invite transcript/session proof.",
     "control_ping_chat": "Record independently.",
-    "cleanup": "Task-owned process/profile/network cleanup."
+    "cleanup": "Task-owned process/profile/network cleanup.",
+    "protocol_payload_and_uri_size": "Matched decoded payload bytes and complete URI character counts for Invite/Accept; does not measure connectivity."
   },
   "comparability_key": [
     "evidence layer",
@@ -3727,6 +3728,171 @@
         "quic-direct",
         "circuit-relay-fallback"
       ]
+    },
+    {
+      "id": "nat72-invite-v7-matched-size-matrix",
+      "stage": "NAT.7.2",
+      "mechanism": "Matched Invite v6.1 to compact Invite v7 payload and URI size",
+      "evidence_layer": "protocol_size_test",
+      "implementation_status": "unmerged feature branch; ordinary invite defaults to v7 in this branch only",
+      "topology": "Not applicable; deterministic signed protocol fixtures, no network path",
+      "invite_orientation": "Both Invite and Accept roles measured for six matched fixtures",
+      "transport": "Not applicable",
+      "seed": "Deterministic test fixture inputs; no NAT seed",
+      "model_parameters": "Same deterministic identities and semantic contents per v6.1/v7 fixture; decoded envelope bytes before base64url and final URI character count",
+      "candidate_provenance": "Test fixture data only; no connectivity inference",
+      "lifecycle": "Serialization/encoding only; no dial or network lifecycle",
+      "path": "No path attempted",
+      "outcomes": {
+        "transport_establishment": "NOT_MEASURED",
+        "authenticated_core_direct": "NOT_MEASURED",
+        "authenticated_relay": "NOT_MEASURED",
+        "session_proof": "NOT_MEASURED",
+        "control": "NOT_MEASURED",
+        "ping": "NOT_MEASURED",
+        "chat": "NOT_MEASURED",
+        "cleanup": "NOT_MEASURED",
+        "protocol_payload_and_uri_size": "MEASURED; six matched fixtures; Invite and Accept raw values recorded in report"
+      },
+      "size_measurements": [
+        {
+          "case": "minimal",
+          "invite_payload": [
+            2937,
+            414
+          ],
+          "invite_uri": [
+            3948,
+            584
+          ],
+          "accept_payload": [
+            4102,
+            665
+          ],
+          "accept_uri": [
+            5502,
+            919
+          ]
+        },
+        {
+          "case": "dual-stack TCP/QUIC",
+          "invite_payload": [
+            5307,
+            893
+          ],
+          "invite_uri": [
+            7108,
+            1223
+          ],
+          "accept_payload": [
+            6470,
+            1144
+          ],
+          "accept_uri": [
+            8659,
+            1558
+          ]
+        },
+        {
+          "case": "ICE plus four predictive models",
+          "invite_payload": [
+            6771,
+            1493
+          ],
+          "invite_uri": [
+            9060,
+            2023
+          ],
+          "accept_payload": [
+            7935,
+            1744
+          ],
+          "accept_uri": [
+            10612,
+            2358
+          ]
+        },
+        {
+          "case": "four WebRTC endpoints",
+          "invite_payload": [
+            5468,
+            1244
+          ],
+          "invite_uri": [
+            7323,
+            1691
+          ],
+          "accept_payload": [
+            6630,
+            1495
+          ],
+          "accept_uri": [
+            8872,
+            2026
+          ]
+        },
+        {
+          "case": "three coordinators times twelve WSS candidates",
+          "invite_payload": [
+            27271,
+            5676
+          ],
+          "invite_uri": [
+            36394,
+            7600
+          ],
+          "accept_payload": [
+            5487,
+            959
+          ],
+          "accept_uri": [
+            7348,
+            1311
+          ]
+        },
+        {
+          "case": "maximum peer, ICE, predictor and WebRTC candidate counts",
+          "invite_payload": [
+            15085,
+            3823
+          ],
+          "invite_uri": [
+            20146,
+            5130
+          ],
+          "accept_payload": [
+            16249,
+            4074
+          ],
+          "accept_uri": [
+            21698,
+            5464
+          ]
+        }
+      ],
+      "failure_category": "NONE; protocol-size measurement only",
+      "limitations": [
+        "Size reduction is not evidence of connectivity, authentication success, usability, or a lower traversal failure rate.",
+        "No WAN, physical Windows runtime, or public-user test is represented.",
+        "Fixture maxima are exercised independently where applicable and are not claimed to be simultaneously attainable."
+      ],
+      "nat_profile": "NOT_APPLICABLE",
+      "comparison_group": "Same six deterministic semantic fixtures encoded as v6.1 and v7; payload and URI sizes compared pairwise",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_APPLICABLE"
+      },
+      "resource_usage": {
+        "status": "NOT_MEASURED"
+      },
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#matched-v61--v7-size-measurements"
+      },
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -4063,5 +4229,18 @@
     ],
     "findings": "The frozen 14-row set produced 26 valid orientation runs: 8 authenticated Direct QUIC, 2 authenticated Relay over TCP, and 16 TIMEOUT. H13 was a pre-Core CLI setup failure and was not retried/replaced. H07 showed selected N+1 and a matching APDM peer mapping during Core PASS in both orientations, but an ordinary EIM candidate was also viable; causal/marginal utility remains UNKNOWN. H08 mapped both N+1 hypotheses to peer mappings but did not nominate. H14 confirmed authenticated Relay fallback after Direct and Coordination paths failed. No production defect or policy change was justified.",
     "limitations": "One replicate per orientation; H03 operator-order deviation; H13 setup failure; model-specific ICE check order/retransmissions and per-Core resource cost unavailable; heterogeneous outcomes must not be pooled. No WAN, no public probes, no physical Windows runtime claim."
-  }
+  },
+  "feature_evidence_additional": [
+    {
+      "stage": "NAT.7.2",
+      "branch": "feature/nat-7-2-unified-compact-invite",
+      "base_checkpoint": "969dfa545d8aef62106cea6f7d561ed0eabaa5fb",
+      "report": "docs/reports/nat-7-2-unified-compact-invite.md",
+      "evidence_record_ids": [
+        "nat72-invite-v7-matched-size-matrix"
+      ],
+      "status": "Feature branch implemented; full Go suite/vet/targeted Race/Linux and Windows amd64 builds pass; matched protocol-size and delayed authenticated-Core lifecycle evidence pass; no WAN, physical Windows runtime, or merge.",
+      "tested_production_revision": "source tree based on 969dfa545d8aef62106cea6f7d561ed0eabaa5fb; final local checkpoint is created after these validations"
+    }
+  ]
 }

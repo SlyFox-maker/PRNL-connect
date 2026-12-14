@@ -6,17 +6,17 @@
 
 Запустите PRNL на обоих компьютерах и выберите или создайте профиль. Для подключения нужен пригодный сетевой путь: доступный напрямую endpoint, Relay либо другая поддерживаемая точка входа. Приглашение передаёт подсказки для подключения, но само по себе не создаёт сетевую доступность.
 
-По умолчанию используется подписанный Interactive Invite v6. На устройстве A введите:
+В этой feature-ветке NAT.7.2 по умолчанию используется компактный подписанный Interactive Invite v7; main останется на уже интегрированной версии до отдельного согласования merge. На устройстве A введите:
 
 ```text
 invite
 ```
 
-Команда создаёт v6. Core добавляет не более одной краткоживущей низкоприоритетной гипотезы N+1/EVM только когда свежие observations того же сокета соответствуют ограниченной модели. Если подходящих данных нет, остаются существующие candidates и fallback v5/ICE/Genesis. Передайте полный URI участнику B. Он вводит `connect <URL>`, проверяет полный Peer ID отправителя и явно принимает приглашение; PRNL возвращает подписанный Accept. Участник A вводит `connect <URL>` с этим Accept, проверяет полный Peer ID responder и подтверждает его. Аутентификация и session proof по-прежнему обязательны; prediction остаётся неподтверждённой подсказкой.
+Команда создаёт Invite v7 с ограниченным портфелем v6.1, если доступны подходящие observations. Передайте полный URI участнику B. Он вводит `connect <URL>`, проверяет полный Peer ID отправителя и явно принимает приглашение; PRNL возвращает подписанный Accept. Участник A передаёт Accept через тот же `connect <URL>` и подтверждает полный Peer ID responder. Затем стороны передают подписанные revision/readiness значения через ту же команду; общий Genesis planner запускается только после readiness. Authentication и target session proof остаются обязательными, а prediction и endpoint остаются неподтверждёнными подсказками.
 
-Automation CLI выполняет тот же lifecycle: `pornaul --profile alice invite --output invite.txt --json`; B запускает `connect --input invite.txt --json`, проверяет `identity_confirmation_required` и повторяет команду с `--confirm-peer <FULL_PEER_ID> --output accept.txt`. A обрабатывает Accept через `connect --input accept.txt --confirm-peer <FULL_PEER_ID> --json`. Выбор текущего Invite автоматический; отдельные команды для predictor или транспорта не нужны.
+Automation CLI выполняет тот же lifecycle: `pornaul --profile alice invite --output invite.txt --json`; B запускает `connect --input invite.txt --json`, проверяет `identity_confirmation_required` и повторяет команду с `--confirm-peer <FULL_PEER_ID> --output accept.txt`. A передаёт Accept через `connect --input accept.txt --confirm-peer <FULL_PEER_ID> --output update.txt --json`; B обрабатывает revision и выдаёт readiness; A передаёт readiness, получает acknowledgement, затем B обрабатывает acknowledgement. Это полные подписанные URI, но на каждом шаге используется та же команда `connect`. У короткоживущих hints сохраняется только остаток подписанной freshness; задержанный обмен не оживляет просроченные endpoints. Выбирать transport или predictor вручную не требуется.
 
-Явные версии сохранены: `invite v4`, `invite v5`, `invite v6`; CLI `invite create v1|v2|v3` выбирает совместимые старые форматы. Короткая TUI-команда `invite v3` по-прежнему создаёт односторонний Advanced Invite v2.
+Явные версии сохранены: `invite v4`, `invite v5`, `invite v6`; CLI `invite create v1|v2|v3` выбирает совместимые старые форматы. Короткая TUI-команда `invite v3` по-прежнему создаёт односторонний Advanced Invite v2. Провода v1–v6 этим изменением не меняются.
 
 Для старого одностороннего приглашения участник A может по-прежнему выполнить:
 
