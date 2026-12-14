@@ -1,6 +1,6 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
-  "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, and local NAT.7 delta",
+  "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, and integrated NAT.7 evidence",
   "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain unchanged; NAT.7 includes standard-build, shared-socket, loopback, exact-checkpoint current-current WAN, and packet-validated standard-v6.1 isolated topology evidence with explicit limits.",
   "as_of_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
   "record_count": 44,
@@ -2820,6 +2820,6 @@
     "branch": "feature/nat-7-unified-connectivity-cascade",
     "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
     "implementation_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
-    "state": "NAT.7 implementation and final gates complete; WRTC WAN passed one orientation; hairpin remains UNKNOWN; authenticated Core predictor attribution NOT RUN due documented fixture boundary; no merge or release"
+    "state": "NAT.7 integrated in main at 34f338b; final gates PASS; WRTC WAN passed one orientation; hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due documented fixture boundary; no release"
   }
 }

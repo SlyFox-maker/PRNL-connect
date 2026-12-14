@@ -710,7 +710,7 @@
         "internal/node/nat_profile.go",
         "planned diagnostic lifecycle"
       ],
-      "evidence": "The local NAT.7 branch adds an active bounded own-mapping hairpin check after an exact fresh approved External STUN observation, with target/nonce/generation tests. This is not real NAT hairpin evidence and does not complete the NAT.8.1 Inspector lifecycle.",
+      "evidence": "Integrated NAT.7 adds an active bounded own-mapping hairpin check after an exact fresh approved External STUN observation, with target/nonce/generation tests. This is not real NAT hairpin evidence and does not complete the NAT.8.1 Inspector lifecycle.",
       "blockers": [
         "No full production nat test/status/export/cancel lifecycle or packet-validated real hairpin result; filtering and nested-NAT properties remain UNKNOWN."
       ],
@@ -778,7 +778,7 @@
         "nat7-active-hairpin-wan-unknown",
         "nat7-predictive-authenticated-core-attribution"
       ],
-      "status": "IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS; WRTC WAN PASS one orientation; active hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due fixture boundary; full Go suite, vet, targeted Race and Linux/Windows amd64 builds PASS; no merge"
+      "status": "INTEGRATED IN MAIN at 34f338b; IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS; WRTC WAN PASS one orientation; active hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due fixture boundary; final Go suite, vet, targeted Race and Linux/Windows amd64 builds PASS"
     }
   ],
   "local_delta": {
@@ -786,6 +786,6 @@
     "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
     "implementation_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
     "report": "docs/reports/nat-7-unified-connectivity-cascade.md",
-    "status": "NAT.7 IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS; final Go suite, vet, targeted Race and Linux/Windows amd64 builds PASS; ordinary v6.1 QUIC WAN 2/2 is historical, separate WRTC-only WAN PASS one orientation; active hairpin UNKNOWN; authenticated Core predictor transition NOT RUN due fixture boundary; no merge or release"
+    "status": "NAT.7 integrated in main at 34f338b; IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS; final Go suite, vet, targeted Race and Linux/Windows amd64 builds PASS; ordinary v6.1 QUIC WAN 2/2 is historical, separate WRTC-only WAN PASS one orientation; active hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due fixture boundary; no release"
   }
 }
