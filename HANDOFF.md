@@ -2,47 +2,24 @@
 
 **Updated:** 2026-12-14 (America/Mexico_City)
 
-## Active task
+## Current state
 
-LAB.7 — Independent Held-Out Validation. Feature branch/worktree: `feature/lab-7-independent-heldout-validation`, `/home/sly/PRNL Connect-lab7`. Base: published main `c6533f1e2f728718ab7d3312debbe60e3abce9c9`. Main and the user-owned `.vscode/` remain untouched.
+LAB.7 — Independent Held-Out Validation is complete locally on `feature/lab-7-independent-heldout-validation`, worktree `/home/sly/PRNL Connect-lab7`. Base main: `c6533f1e2f728718ab7d3312debbe60e3abce9c9`. Telemetry source: `49de6d7d15b252b69e95e232d6baf75bfa25c11d`. Held-out manifest: `5c24284ca127818e54e034182521fb50461f772e`, SHA-256 `04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81`; frozen before the first Core run and unchanged.
 
-**Objective:** independently measure the existing standard production Connectivity Core cascade on a predeclared held-out lab set. Do not add transports, predictors, algorithms, lifecycle redesign, or stages; do not tune to held-out outcomes. Preserve negative outcomes and distinguish setup failures from network failures.
+## Results
 
-**Expected deliverables:** bounded sanitized observability; regression tests for it; immutable held-out manifest declared before the first run; standard-binary outcomes with denominators and attribution limits; LAB.7 report and evidence/inventory/knowledge/roadmap/context updates; Graphify-current local checkpoint.
+The fixed set has 14 scenarios: 13 valid network rows (26 orientation runs), plus H13 rejected before topology/Core startup due to an unmanifested CLI option. Results: 8 authenticated Direct QUIC, 2 authenticated Relay over TCP, 16 TIMEOUT, and 1 SETUP_FAILURE scenario. These heterogeneous outcomes are not a pooled NAT success rate. H03 ran before H02 due to operator ordering error and was retained without replacement. Full matrix, sanitized evidence, caveats and recommendations are in [the LAB.7 report](docs/reports/lab-7-independent-heldout-validation.md) and [outcomes JSON](docs/reports/lab-7-outcomes.json).
 
-## Invariants and exclusions
+The exact clean standard Linux binary used for runs came from `49de6d7`, SHA-256 `7b0990fadfd238530e7360fe2b5115329299af39ff03af3bb36cbd6a0fdc6c7d`, with exact `vcs.revision`, `vcs.modified=false`, no lab build tags. N+1 was automatically selected in H07 successful sessions, but ordinary EIM candidates were also viable; causal/marginal attribution remains UNKNOWN. H08 mapping matches did not nominate. Relay in H14 is not Direct. No production defect was confirmed and no production policy changed.
 
-Use task-owned rootless lab profiles and standard production binaries. No synthetic allocator metadata, forced candidates, candidate-policy bypass, wider budgets, public probes, WAN unless a concrete gap requires an already-authorized endpoint, or user profiles/processes. Preserve authentication, consent, candidate freshness/provenance, one shared attempt budget, strategy planner, cancellation, Relay fallback, cleanup, Freeze tags and Data Plane refs. Keep LAB.7 held-out inputs fixed after manifest creation. Do not claim a model caused nomination from mapping match alone. Do not begin NAT.7.1 or alter Invite lifecycle (NAT.7.2 scope).
+## Validation
 
-## Starting state
+- Focused Go regressions, shared-socket ICE test, Race, research harness tests (70, one existing skip), and lab unit tests (117) passed.
+- Full `go test -p 1 ./... -count=1`: PASS, 17 package results; `internal/node` 329.895s.
+- `go vet -p 1 ./...`: PASS.
+- Linux and Windows amd64 production cross-builds: PASS. Physical Windows runtime: NOT RUN. Final worktree builds include documentation-dirty VCS metadata, but Go/module/embed production sources are unchanged from the tested binary source checkpoint `49de6d7`.
+- WAN: NOT RUN. No public probes, push, merge, release, or LAB.7.1 work.
 
-LAB.6 closed/integrated at feature commit `b5fe1419459839d77cb2ada71d7a9a3702235c2d`, verified source `f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc`. LAB.6 found that current standard Core does not report selected ICE candidate identity, check sequence or numeric per-session attempt consumption. The broad historical/held-out LAB.6 set is not to be reused as LAB.7 held-out data. Relevant details are in the LAB.6 report, evidence ledger, NAT problem knowledge base and Regression Knowledge Base.
+## Closure disposition
 
-## Validation and completion gates
-
-1. Graphify freshness/query before broad source inspection; verify every conclusion in source.
-2. Implement only bounded/sanitized lifecycle observability supported by current libp2p/Pion APIs; targeted tests must prove redaction, bounds and no network behavior change before matrix runs. Record inaccessible metrics as NOT_AVAILABLE.
-3. Write and commit the held-out manifest (conditions, seeds, direction, repeats, outcomes, resource/setup exclusion rules and comparison method) before executing its first row. Never modify membership or tune parameters after observing outcomes.
-4. Run a limited representative fixed matrix sequentially. Track authenticated Direct, authenticated Relay, timeout and setup failure separately; report model attribution only when actually observed.
-5. Risk-based tests/builds for changed production components; at closure run the authorized major gates if production behavior/observability changes require them, without repeating unrelated WAN.
-6. Update report, sanitized evidence ledger, inventory, knowledge base only for confirmed defects, ROADMAP, PROJECT_CONTEXT, HANDOFF and Graphify. Create one local checkpoint; no push, merge, release or NAT.7.1 transition.
-
-## Completed work in this continuation
-
-- Reused the base-main CURRENT Graphify graph for ICE/Core/lab navigation and verified findings in production source and pinned Pion ICE v4.0.10.
-- Added local-only selected-pair stats availability/counters, ICE elapsed time, selected ordinary/predicted model label, and an 8-entry actual Genesis stage trace. No endpoint, candidate string, error text, credentials, or altered candidate ordering is emitted. The strategy trace is a bounded scalar string; Core snapshots expose it read-only.
-- Pion v4.0.10 does not expose failed-pair check history or retransmission counts after checklist cleanup. Missing counters remain unavailable; no zero-filled or inferred check sequence is recorded. Predictor rejection reasons remain unavailable because production evaluators return only eligible/not-eligible and do not identify a specific rejection cause.
-- Extended the existing research harness to retain only allowlisted model labels, attempt counts, stage names/outcomes/latencies, and available ICE stats. A stale helper assertion was corrected: standard `pornaul` is permitted to query only the task-local isolated STUN observer; arbitrary or missing observers remain rejected. No external STUN provider or network access is enabled in the lab.
-- Targeted validation passed:
-  - `GOMAXPROCS=1 GOMEMLIMIT=700MiB go test -p 1 ./internal/node -run '^(TestInteractiveV5ICEQUICPathAndProof|TestInteractiveSessionICEObservabilityIsSanitized|TestInteractiveStrategyDiagnosticSnapshotIsImmutable)$' -count=1`
-  - `GOMAXPROCS=1 GOMEMLIMIT=700MiB go test -p 1 ./internal/iceconnectivity -run '^TestSharedSocketICEChecksCoexistWithPRNLSTUN$' -count=1`
-  - `python3 -B scripts/test_research_harness.py` — 70 tests, PASS (1 existing skip).
-  - `python3 -B -m unittest lab.test_lab` — 117 tests, PASS.
-  - Targeted Race check for the ICE path and immutable diagnostic snapshot — PASS.
-- Rootless lab preflight: VERIFIED; external access false; rootless namespaces/tools available; 0 OOM kills. Latest observed MemAvailable 1,469,046,784 bytes, free swap 4,277,981,184 bytes, memory PSI some/full avg10 3.69%/3.63%, and task temp free 6,228,836,352 bytes. Recheck immediately before each bounded run; the lab's adaptive gate, not a fixed RAM threshold, controls admission.
-
-No held-out Core run has occurred yet. No manifest has been frozen yet.
-
-## Current next action
-
-Finish source diff review and checkpoint the telemetry delta, then commit the fixed held-out manifest before the first Core run. Build the standard binary from the exact instrumentation checkpoint and execute the preregistered matrix sequentially. Keep unsupported fixtures explicitly out of the run denominator.
+The frozen run set and all required risk-based checks are complete. Graphify is CURRENT; final diff/JSON checks passed. Create one local report/evidence closure commit from this worktree. No held-out row or completed test should be rerun. Do not push, merge, release, start LAB.7.1, or touch `.vscode/`, Freeze tags, Data Plane refs, user files, or other worktrees.

@@ -2,8 +2,8 @@
   "schema": "prnl.connectivity-evidence.v1",
   "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, integrated NAT.7, and completed LAB.6 cohorts",
   "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain intact; NAT.7 and active LAB.6 include standard-build, shared-socket, loopback, authorized WAN, and packet-validated isolated-topology evidence with explicit limits.",
-  "as_of_checkpoint": "f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc",
-  "record_count": 60,
+  "as_of_checkpoint": "LAB.7 tested production source checkpoint 49de6d7d15b252b69e95e232d6baf75bfa25c11d; local documentation closure follows.",
+  "record_count": 61,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -3665,6 +3665,68 @@
         "ice-connectivity-engine",
         "stun-observations"
       ]
+    },
+    {
+      "id": "lab7-independent-heldout-summary",
+      "stage": "LAB.7",
+      "mechanism": "Standard production Invite v6 held-out Connectivity Core cascade",
+      "evidence_layer": "authenticated_core_lab",
+      "implementation_status": "standard production Linux binary with bounded sanitized diagnostic instrumentation; no lab build tags",
+      "topology": "Frozen 14-row isolated matrix: public control, packet-verified transparent NAT models, approximate nested/kernel NAPT, restricted QUIC, coordinator and Relay fallback",
+      "invite_orientation": "A→B and B→A; fresh task-owned profiles and NAT state per orientation; one run per orientation",
+      "transport": "Direct QUIC on successful direct rows; authenticated TCP Circuit Relay v2 in H14; no authenticated path on timeout rows",
+      "seed": "770700–770713 (H13 had no Core run)",
+      "model_parameters": "Immutable manifest SHA-256 04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81; 20-second bound; no policy/budget/weight changes",
+      "candidate_provenance": "Production Invite v6 candidates from actual isolated observations; independent task-local STUN observer where declared; no synthetic allocator input or forced predictor",
+      "lifecycle": "cold Genesis, except the isolated coordinator/Relay setup in H14",
+      "path": "8 authenticated Direct / 2 authenticated Relay / 16 TIMEOUT among 26 valid orientation runs; H13 SETUP_FAILURE before Core and excluded",
+      "outcomes": {
+        "transport_establishment": "PASS on 8 Direct QUIC and 2 authenticated TCP Relay runs; TIMEOUT on 16; no authenticated outcome for H13 setup failure",
+        "authenticated_core_direct": "PASS 8; TIMEOUT 16; H13 setup failure excluded",
+        "authenticated_relay": "PASS 2 in H14; reported separately from Direct",
+        "session_proof": "PASS on all 10 authenticated target sessions; no proof on timeouts",
+        "control": "PASS on all authenticated target sessions",
+        "ping": "PASS bidirectionally on all authenticated target sessions",
+        "chat": "PASS bidirectionally on all authenticated target sessions",
+        "cleanup": "PASS for every executed row",
+        "packet_delivery": "Reference topology captures passed; per-scenario tuple evidence is sanitized and summarized in the report",
+        "candidate_prediction_match": "N+1 matched target peer mappings in H07 and H08; H07 had authenticated Core PASS, H08 did not nominate; match is not causal utility",
+        "ice_nomination": "PASS on authenticated Direct rows; H11 nominated while QUIC remained pending; no nomination on other timeout rows",
+        "attempt_consumption": "Partial: session attempt field available on selected PASS/restricted rows; per-candidate retransmissions and check order unavailable",
+        "authenticated_core_relay": "PASS in H14 only; not Direct"
+      },
+      "latency_ms": {
+        "status": "MEASURED",
+        "reported": "Per-row/per-orientation only in docs/reports/lab-7-outcomes.json; no pooled P95"
+      },
+      "attempts": {
+        "status": "PARTIAL",
+        "reason": "Session attempt fields are available on PASS/H11/H14; exact ICE candidate check/retransmission sequence unavailable from pinned Pion API."
+      },
+      "resource_usage": {
+        "status": "HOST_SNAPSHOTS_ONLY",
+        "reason": "Adaptive preflight snapshots available; per-Core peak RSS/CPU not measured."
+      },
+      "failure_category": "TIMEOUT on 16 valid runs; H13 SETUP_FAILURE before topology/Core, excluded from connectivity denominator",
+      "comparison_group": "LAB.7 frozen held-out set; heterogeneous cells are not pooled as a probability or predictor counterfactual",
+      "limitations": [
+        "One replicate per orientation per row.",
+        "H03 executed before H02; neither row was repeated or replaced.",
+        "H13 setup failure was not rerun under the immutable no-repeat rule.",
+        "Predictor conditional/marginal/cumulative utility remains UNKNOWN.",
+        "Approximate kernel NAPT and short-lifetime model findings are not physical-router evidence.",
+        "Jitter, shared-CGNAT contention, direction-specific firewall policy, v6 delayed-accept/Recovery, and isolated WebRTC-only fallback remain unsupported or NOT RUN as defined in the manifest."
+      ],
+      "source": {
+        "path": "docs/reports/lab-7-independent-heldout-validation.md"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine",
+        "predictive-cascade-fallthrough",
+        "quic-direct",
+        "circuit-relay-fallback"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -3986,25 +4048,20 @@
     "state": "NAT.7 integrated in main at 34f338b; final gates PASS; WRTC WAN passed one orientation; hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due documented fixture boundary; no release"
   },
   "current_stage_evidence": {
-    "stage": "LAB.6",
-    "state": "IN_PROGRESS; not closed",
-    "branch": "feature/lab-6-adaptive-connectivity-optimization",
-    "base_checkpoint": "43fa97ac116685939929846a13528d91375338d9",
-    "tested_core_binary_sha256": "7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23",
-    "production_sources_changed": false,
-    "report": "docs/reports/lab-6-adaptive-connectivity-optimization.md",
+    "stage": "LAB.7",
+    "state": "COMPLETE — MEASURED / PARTIALLY ATTRIBUTED WITH KNOWN LIMITATIONS",
+    "branch": "feature/lab-7-independent-heldout-validation",
+    "base_checkpoint": "c6533f1e2f728718ab7d3312debbe60e3abce9c9",
+    "tested_production_source": "49de6d7d15b252b69e95e232d6baf75bfa25c11d",
+    "tested_binary_sha256": "7b0990fadfd238530e7360fe2b5115329299af39ff03af3bb36cbd6a0fdc6c7d",
+    "manifest": "docs/reports/lab-7-heldout-manifest.json",
+    "manifest_sha256": "04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81",
+    "outcomes": "docs/reports/lab-7-outcomes.json",
+    "report": "docs/reports/lab-7-independent-heldout-validation.md",
     "records": [
-      "lab6-production-portfolio-apdm-apdm-timeout",
-      "lab6-production-portfolio-apdm-eim-unattributed-pass",
-      "lab6-reverse-apdm-eim-resource-guard",
-      "lab6-production-combined-apdm-eim-core-pass",
-      "lab6-eim-apdf-current-standard-baseline",
-      "lab6-seed650602-model-correlation-replay",
-      "lab6-apdm-eim-standard-observer-nplus1-pass-650606",
-      "lab6-apdm-eim-no-drop-seed650602-resource-guard",
-      "lab6-apdm-eim-full-observer-nplus1-pass-650602",
-      "lab6-webrtc-reverse-wan-recovery"
+      "lab7-independent-heldout-summary"
     ],
-    "findings": "APDM/EIM authenticated Core Direct passed in both orientations plus additional A-to-B runs. Per-model mapping correlation matched combined in the response-drop replay and N+1 in two no-drop runs. EIM ordinary candidate also matched; nominated model, fallthrough order and marginal gain remain unknown. Same-seed no-drop setup guard rejection was followed by one successful retry; no no-prediction APDM/EIM control was obtained. Targeted reverse Ubuntu→Arch WRTC-only WAN Invite v6.1 and WRTC Recovery passed on standard binaries at the same production checkpoint; this used public research endpoints and unverified temporary mappings, so it does not establish private-to-private traversal or fallback after actual QUIC/TCP failure. Relay fallback was disabled. "
+    "findings": "The frozen 14-row set produced 26 valid orientation runs: 8 authenticated Direct QUIC, 2 authenticated Relay over TCP, and 16 TIMEOUT. H13 was a pre-Core CLI setup failure and was not retried/replaced. H07 showed selected N+1 and a matching APDM peer mapping during Core PASS in both orientations, but an ordinary EIM candidate was also viable; causal/marginal utility remains UNKNOWN. H08 mapped both N+1 hypotheses to peer mappings but did not nominate. H14 confirmed authenticated Relay fallback after Direct and Coordination paths failed. No production defect or policy change was justified.",
+    "limitations": "One replicate per orientation; H03 operator-order deviation; H13 setup failure; model-specific ICE check order/retransmissions and per-Core resource cost unavailable; heterogeneous outcomes must not be pooled. No WAN, no public probes, no physical Windows runtime claim."
   }
 }

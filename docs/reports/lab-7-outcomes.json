@@ -1,0 +1,194 @@
+{
+  "schema": "prnl-lab7-heldout-outcomes-v1",
+  "stage": "LAB.7 Independent Held-Out Validation",
+  "manifest": {
+    "path": "docs/reports/lab-7-heldout-manifest.json",
+    "sha256": "04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81",
+    "commit": "5c24284ca127818e54e034182521fb50461f772e",
+    "changed_after_first_run": false
+  },
+  "tested_binary": {
+    "source_checkpoint": "49de6d7d15b252b69e95e232d6baf75bfa25c11d",
+    "sha256": "7b0990fadfd238530e7360fe2b5115329299af39ff03af3bb36cbd6a0fdc6c7d",
+    "platform": "linux/amd64",
+    "build": "standard production binary; no lab build tags; vcs.modified=false"
+  },
+  "accounting": {
+    "manifest_rows": 14,
+    "rows_with_valid_core_execution": 13,
+    "rows_with_setup_failure_before_core": 1,
+    "valid_core_orientation_runs": 26,
+    "authenticated_direct_runs": 8,
+    "authenticated_relay_runs": 2,
+    "timeout_runs": 16,
+    "setup_failures_in_connectivity_denominator": 0,
+    "pooled_success_rate_claimed": false,
+    "note": "Rows represent different topologies and controls. Counts are bookkeeping only; do not interpret as a general NAT success probability."
+  },
+  "orientation_order": {
+    "declared": ["a-to-b", "b-to-a"],
+    "deviation": "H03 executed before H02 due operator ordering error. Both remained the frozen declared scenario/seed and neither was repeated or replaced."
+  },
+  "rows": [
+    {
+      "id": "H01-public-public-control",
+      "seed": 770700,
+      "status": "PASS",
+      "runs": {"direct": 2, "relay": 0, "timeout": 0, "setup_failure": 0},
+      "transport": "Direct QUIC",
+      "latency_ms_a_to_b_b_to_a": [106, 102],
+      "checks": "Expected-peer authentication, ICE nomination and QUIC path match, Invite proof, Control, bidirectional Ping/Chat, and cleanup passed in both orientations.",
+      "candidate_attribution": "Ordinary; no prediction models emitted.",
+      "limitations": ["Public/public control only; not NAT traversal evidence.", "ICE pair counters unavailable in pinned Pion snapshot."]
+    },
+    {
+      "id": "H02-eim-eif-eim-eif",
+      "seed": 770701,
+      "status": "PASS",
+      "runs": {"direct": 2, "relay": 0, "timeout": 0, "setup_failure": 0},
+      "transport": "Direct QUIC",
+      "latency_ms_a_to_b_b_to_a": [2139, 2149],
+      "checks": "Expected-peer authentication, ICE nomination and QUIC path match, Invite proof, Control, bidirectional Ping/Chat, and cleanup passed in both orientations.",
+      "session_attempts_by_orientation": [{"initiator": 2, "responder": 1}, {"initiator": 2, "responder": 1}],
+      "candidate_attribution": "Ordinary candidates selected; no prediction models emitted.",
+      "nat_validation": "Independent observer and packet-verified EIM/EIF reference model passed; no Relay, static mapping, or inbound forwarding."
+    },
+    {
+      "id": "H03-eim-eif-adm-eif",
+      "seed": 770702,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "diagnostics": "Both orientations reached Core connectivity, then timed out with one ICE candidate per side and the checklist still checking; no nomination, authentication, proof, or app checks.",
+      "nat_validation": "Packet-verified transparent reference model passed. EIM side reused its observer mapping; ADM peer-specific mapping differed. This is profile evidence, not causal fault attribution.",
+      "execution_note": "Executed before H02 by operator ordering error; retained unchanged, no retry."
+    },
+    {
+      "id": "H04-eim-apdf-adm-apdf",
+      "seed": 770703,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "diagnostics": "Both orientations timed out while ICE remained checking; no nomination, authentication, proof, or app checks.",
+      "nat_validation": "Packet-verified transparent per-side mappings and APDF filtering passed. Peer-flow tuples did not establish a completed target path; no single production cause is inferred."
+    },
+    {
+      "id": "H05-adm-eif-adm-eif",
+      "seed": 770704,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "diagnostics": "Both orientations timed out while ICE remained checking; no nomination, authentication, proof, or app checks.",
+      "nat_validation": "Packet-verified ADM/EIF reference model passed on both peers. The result is limited to this seed/profile."
+    },
+    {
+      "id": "H06-adm-apdf-adm-apdf",
+      "seed": 770705,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "diagnostics": "Both orientations timed out while ICE remained checking; no nomination, authentication, proof, or app checks.",
+      "nat_validation": "Packet-verified ADM/APDF reference model passed on both peers. The result is limited to this seed/profile."
+    },
+    {
+      "id": "H07-apdm-apdf-eim-apdf",
+      "seed": 770706,
+      "status": "PASS",
+      "runs": {"direct": 2, "relay": 0, "timeout": 0, "setup_failure": 0},
+      "transport": "Direct QUIC",
+      "latency_ms_a_to_b_b_to_a": [2152, 2151],
+      "checks": "Expected-peer authentication, ICE nomination and QUIC path match, Invite proof, Control, bidirectional Ping/Chat, and cleanup passed in both orientations.",
+      "session_attempts_by_orientation": [{"initiator": 2, "responder": 1}, {"initiator": 2, "responder": 1}],
+      "candidate_attribution": "Standard v6 automatically emitted signed N+1 on the APDM side. The sanitized Core snapshot selected a predicted N+1 candidate on the APDM-side session in each orientation; independent packet/reference correlation matched that prediction to the APDM peer mapping. The EIM ordinary candidate also matched, so predictor causality/marginal gain is not established.",
+      "nat_validation": "Packet-verified transparent reference model passed; no coordinator, Relay, TURN, static mapping, or inbound exception."
+    },
+    {
+      "id": "H08-apdm-apdf-both",
+      "seed": 770707,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "diagnostics": "Both orientations timed out while ICE remained checking; no nomination, authentication, proof, or app checks.",
+      "candidate_attribution": "Both APDM sides emitted N+1; packet/reference correlation matched each predicted mapping to its configured peer mapping. No ICE nomination followed. Mapping match alone did not establish connectivity.",
+      "nat_validation": "Packet-verified transparent APDM/APDF model passed; no Relay or static mapping."
+    },
+    {
+      "id": "H09-short-mapping-lifetime",
+      "seed": 770708,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "mapping_lifetime_ms": 250,
+      "diagnostics": "Both Core orientations timed out with no ICE nomination. Captures recorded mapping expiry before a peer-flow mapping could be confirmed; the lab's end-of-run profile-consistency check was INCONCLUSIVE under the intentionally short lifetime.",
+      "candidate_attribution": "A predicted N+1 was observed on the APDM side, but the peer mapping was not confirmed as a match after expiry.",
+      "limitations": ["This is a short test-NAT lifetime outcome, not a test of v6 delayed Accept or production candidate TTL.", "Do not classify as setup failure or as a production freshness defect."]
+    },
+    {
+      "id": "H10-latency-loss",
+      "seed": 770709,
+      "status": "PASS",
+      "runs": {"direct": 2, "relay": 0, "timeout": 0, "setup_failure": 0},
+      "transport": "Direct QUIC",
+      "conditions": {"delay_ms": 50, "loss_percent": 1, "jitter": "UNSUPPORTED"},
+      "latency_ms_a_to_b_b_to_a": [2543, 2549],
+      "checks": "Expected-peer authentication, ICE nomination and QUIC path match, Invite proof, Control, bidirectional Ping/Chat, and cleanup passed in both orientations.",
+      "session_attempts_by_orientation": [{"initiator": 2, "responder": 1}, {"initiator": 2, "responder": 1}],
+      "candidate_attribution": "Ordinary candidates selected; no prediction models emitted.",
+      "limitations": ["One held-out seed per orientation; not a matched performance estimate against H02 because filtering/profile conditions differ."]
+    },
+    {
+      "id": "H11-peer-quic-restricted",
+      "seed": 770710,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "diagnostics": "The QUIC fixed-bit guard verified peer-QUIC drops. Both orientations reached ICE nomination, then remained QUIC-pending; strategy snapshots show ICE failed to establish QUIC, Direct failed, and the Direct retry was still running at the 20-second session bound.",
+      "candidate_attribution": "One orientation selected ordinary; the other selected signed N+1. The APDM-side N+1 mapping correlated with the reference peer mapping, but no authenticated session followed.",
+      "limitations": ["The UDP-only fixture does not provide an independently controlled peer-TCP NAT policy. No TCP fallback success or WebRTC-specific fallback is claimed.", "Pair retransmission/check-order details are unavailable."]
+    },
+    {
+      "id": "H12-single-double-nat-depth",
+      "seed": 770711,
+      "status": "TIMEOUT",
+      "runs": {"direct": 0, "relay": 0, "timeout": 2, "setup_failure": 0},
+      "transport": "No authenticated transport",
+      "nat_model": "Linux nftables/conntrack approximation; two versus one NAT layer",
+      "diagnostics": "Both orientations timed out before ICE nomination. Packet capture and task cleanup passed.",
+      "limitations": ["Approximate kernel NAPT result only; not a precise home-router or CGNAT model. Root cause remains unattributed."]
+    },
+    {
+      "id": "H13-coordinator-assisted-direct",
+      "seed": 770712,
+      "status": "SETUP_FAILURE",
+      "runs": {"direct": 0, "relay": 0, "timeout": 0, "setup_failure": 1},
+      "core_runs": 0,
+      "reason": "Before topology/Core startup, CLI validation rejected an extra independent-STUN-observer flag combined with the three-Core coordinator scenario. The frozen row itself did not request an independent observer. No connectivity outcome was produced; the cell was not rerun or replaced under the manifest rule."
+    },
+    {
+      "id": "H14-udp-unavailable-relay-fallback",
+      "seed": 770713,
+      "status": "PASS_RELAY",
+      "runs": {"direct": 0, "relay": 2, "timeout": 0, "setup_failure": 0},
+      "transport": "Authenticated TCP Circuit Relay v2",
+      "path": "Relayed target path; not Direct",
+      "latency_ms_a_to_b_b_to_a": [10422, 10408],
+      "checks": "Expected-peer authentication, Invite proof, Control, bidirectional Ping/Chat, and cleanup passed in both orientations.",
+      "strategy_order": "Direct failed → Coordination completed → Direct retry failed → Relay connected.",
+      "session_attempts_by_orientation": [{"initiator": 6, "responder": 5}, {"initiator": 6, "responder": 5}],
+      "dcutr": "Not confirmed; simultaneous-open packet evidence exists in the approximate Linux NAPT fixture, but tracer-confirmed authenticated Direct TCP upgrade did not occur.",
+      "limitations": ["Approximate Linux conntrack topology; this validates the fixture's authenticated Relay fallback, not general NAT traversal or successful DCUtR."]
+    }
+  ],
+  "cross_cutting_measurements": {
+    "direct_latency_samples_ms": {"H01": [106, 102], "H02": [2139, 2149], "H07": [2152, 2151], "H10": [2543, 2549]},
+    "relay_latency_samples_ms": {"H14": [10422, 10408]},
+    "predictor_causal_effect": "UNKNOWN; no policy-valid same-observation matched predictor-disabled counterfactual.",
+    "conditional_predictor_fallthrough": "NOT_DEMONSTRATED; models feed one shared bounded ICE checklist, not sequential model-specific attempts.",
+    "candidate_pair_check_order_and_retransmissions": "NOT_AVAILABLE from pinned Pion ICE v4.0.10 public snapshot APIs.",
+    "predictor_rejection_reasons": "NOT_AVAILABLE from current production evaluator API.",
+    "per_core_cpu_and_peak_rss": "NOT_MEASURED; no additional monitoring infrastructure was introduced.",
+    "host_resource_guard": "All lab preflights for executed runs were VERIFIED; OOM counter remained 0. Host resource snapshots and exact values are in task-local result files; they are not per-Core usage.",
+    "network_isolation": "External network disabled; task-owned rootless namespaces; no user profiles/processes, system routes/firewall, or settings changed."
+  },
+  "predeclared_unsupported_or_not_run": "See the immutable manifest for shared-CGNAT allocation/contention, directional firewall policy, interleaved variable allocators through standard Core, jitter, delayed-v6 Accept lifecycle, v6 Recovery/coordinator removal, WebRTC-only fallback, and API-unavailable per-pair/resource metrics."
+}
