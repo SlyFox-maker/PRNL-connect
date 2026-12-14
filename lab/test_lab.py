@@ -1726,6 +1726,53 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertTrue(result["peer_mapping_behavior_matches_profile_by_side"]["b"])
         self.assertFalse(result["reference_runtime_by_side"]["b"]["peer_destination_reuses_observer_mapping"])
 
+    def test_transparent_reference_attributes_each_signed_prediction_without_retaining_ports(self):
+        class FakeNetwork:
+            endpoint_public_ips = {
+                "peer-a": "8.8.8.1", "peer-b": "8.8.8.2", "stun-observer": "8.8.8.10",
+            }
+
+            def transparent_udp_reference_status(self, endpoint, _path, *, mapping, filtering):
+                peer_ip = self.endpoint_public_ips["peer-b" if endpoint == "peer-a" else "peer-a"]
+                observer_hash = hashlib.sha256(b"8.8.8.10").hexdigest()[:16]
+                peer_hash = hashlib.sha256(peer_ip.encode()).hexdigest()[:16]
+                if endpoint == "peer-a":
+                    rows = [
+                        {"mapped_port": 50001, "contacted_remote_ip_hashes": [observer_hash],
+                         "contacted_remote_ports": [3478]},
+                        {"mapped_port": 50003, "contacted_remote_ip_hashes": [peer_hash],
+                         "contacted_remote_ports": [52002]},
+                    ]
+                    return {"status": "RUNNING", "mappings": rows, "active_mappings": 2}
+                rows = [{"mapped_port": 52002,
+                         "contacted_remote_ip_hashes": [observer_hash, peer_hash],
+                         "contacted_remote_ports": [3478, 50002, 50003]}]
+                return {"status": "RUNNING", "mappings": rows, "active_mappings": 1}
+
+        evidence = {
+            "a": [
+                {"kind": "predicted", "source": "predicted-combined", "port": 50002},
+                {"kind": "predicted", "source": "predicted-psm", "port": 50003},
+            ],
+            "b": [{"kind": "ice", "source": "ice-srflx", "port": 52002}],
+        }
+        result = lab_cli._transparent_udp_reference_evidence(
+            FakeNetwork(), {"a": Path("a"), "b": Path("b")}, {"a": 50002, "b": 52002},
+            {"captures": []}, mapping_by_side={"a": "address-port-dependent", "b": "endpoint-independent"},
+            filtering_by_side={"a": "address-port-dependent", "b": "address-port-dependent"},
+            candidate_source_by_side={"a": "predicted-combined", "b": "ice-srflx"},
+            candidate_evidence=evidence, observer_ip_by_side={"a": "8.8.8.10", "b": "8.8.8.10"})
+
+        self.assertEqual(result["prediction_matches_by_candidate_pair_by_side"]["a"], {
+            "predicted-combined->ice-srflx": False,
+            "predicted-psm->ice-srflx": True,
+        })
+        self.assertTrue(result["prediction_matches_peer_mapping_by_side"]["a"])
+        self.assertEqual(result["status"], "PASS")
+        serialized = json.dumps(result)
+        for value in ("50001", "50002", "50003", "52002", "8.8.8."):
+            self.assertNotIn(value, serialized)
+
     def test_v4_harness_run_can_enable_three_core_coordinator_fixture(self):
         process = mock.Mock()
         process.communicate.return_value = (b"", b"")

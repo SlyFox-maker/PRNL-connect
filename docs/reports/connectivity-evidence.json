@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
-  "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, and integrated NAT.7 evidence",
-  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain unchanged; NAT.7 includes standard-build, shared-socket, loopback, exact-checkpoint current-current WAN, and packet-validated standard-v6.1 isolated topology evidence with explicit limits.",
+  "title": "Connectivity Evidence Index — LAB.4 baseline, LAB.5 extension, integrated NAT.7, and active LAB.6 evidence",
+  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain intact; NAT.7 and active LAB.6 include standard-build, shared-socket, loopback, authorized WAN, and packet-validated isolated-topology evidence with explicit limits.",
   "as_of_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
-  "record_count": 44,
+  "record_count": 54,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -2510,6 +2510,670 @@
         "invite-v6-signed-candidate-lifecycle",
         "ice-connectivity-engine"
       ]
+    },
+    {
+      "id": "lab6-production-portfolio-apdm-apdm-timeout",
+      "stage": "LAB.6",
+      "mechanism": "Standard Invite v6.1 predictive portfolio on transparent APDM/APDM reference",
+      "evidence_layer": "authenticated_core_lab; timeout; prediction mismatch in tested model",
+      "implementation_status": "standard Linux binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; production source checkpoint 43fa97ac116685939929846a13528d91375338d9; vcs.modified=false",
+      "topology": "Two task-owned Core peers behind packet-validated transparent UDP reference NAT; independent observer; no coordinator, Relay, TURN, manual mapping, or external network",
+      "invite_orientation": "both cold orientations in one bounded run",
+      "transport": "No authenticated target path; QUIC ICE checks did not nominate",
+      "candidate_provenance": "Ordinary signed Invite v6.1; actual independent-observer responses; N+1 predictions generated automatically on both APDM sides",
+      "lifecycle": "Standard CLI/IPC Invite v6.1, expected-peer confirmation, shared Genesis deadline and cleanup",
+      "path": "NONE; no authenticated target connection",
+      "comparison_group": "lab6-transparent-apdm-apdm-seed650601",
+      "outcomes": {
+        "packet_delivery": "No authenticated peer payload; candidate-to-peer tuple mismatch in the sanitized reference summary; exact allocation event/cause unknown",
+        "prediction_match": "FAIL for the two tested peer-specific APDM mappings; no general allocator conclusion",
+        "ice_nomination": "TIMEOUT; no nomination",
+        "transport_establishment": "TIMEOUT",
+        "authenticated_core_direct": "TIMEOUT",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "NOT_REACHED",
+        "control": "SKIPPED",
+        "ping": "SKIPPED",
+        "chat": "SKIPPED",
+        "cleanup": "PASS"
+      },
+      "failure_category": "unknown; no production defect or external NAT cause established",
+      "seed": "650601",
+      "model_parameters": "transparent-udp-reference; A/B address-port-dependent mapping and filtering; independent observer; fresh NAT state; no coordinator/Relay/TURN; no manual mapping",
+      "latency_ms": {
+        "status": "MEASURED",
+        "bounded_run_duration_ms": 7317,
+        "connectivity_outcome": "TIMEOUT"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "candidate_count_per_message": 2,
+        "prediction_models": [
+          "n_plus_1"
+        ],
+        "dial_attempts_per_side": 1,
+        "attempt_budget_changed": false
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "This is one approximate transparent reference seed, not physical NAT evidence or a success rate.",
+        "The precise allocator event causing each mismatch was not identified.",
+        "A timeout is not a confirmed production regression."
+      ],
+      "nat_profile": "PACKET_VALIDATED_TRANSPARENT_REFERENCE; APDM/APDF on both target peers; independent STUN observer",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine"
+      ]
+    },
+    {
+      "id": "lab6-production-portfolio-apdm-eim-unattributed-pass",
+      "stage": "LAB.6",
+      "mechanism": "Automatic production portfolio generation during authenticated Invite v6.1 Direct session",
+      "evidence_layer": "signed-candidate-generation; authenticated_core_lab_pass; predictor-attribution-unknown",
+      "implementation_status": "standard Linux binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; production source checkpoint 43fa97ac116685939929846a13528d91375338d9; vcs.modified=false",
+      "topology": "Two task-owned Core peers behind transparent UDP reference NAT; A APDM/APDF, B EIM/APDF; independent observer with two bounded response drops; no coordinator, Relay, TURN, or external network",
+      "invite_orientation": "A-to-B; fresh cold session",
+      "transport": "Direct QUIC; ICE nominated and QUIC path matched",
+      "candidate_provenance": "Standard production registry automatically emitted signed predicted-unverified combined and corrected-PSM hypotheses from real STUN observations; Accept had no predictions",
+      "lifecycle": "Standard CLI/IPC Invite v6.1; explicit identity confirmation; authenticated Core proof and applications; orderly cleanup",
+      "path": "Authenticated Direct QUIC; predictor contribution not attributed",
+      "comparison_group": "lab6-transparent-apdm-eim-seed650602",
+      "outcomes": {
+        "packet_delivery": "Final per-flow capture summary was not retained in the event JSONL; exact predicted tuple delivery is UNKNOWN",
+        "prediction_match": "UNKNOWN; signed candidate generation was observed, not mapping ownership or reachability",
+        "ice_nomination": "PASS; nominated QUIC path matched",
+        "transport_establishment": "PASS Direct QUIC",
+        "authenticated_core_direct": "PASS",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS bidirectional",
+        "cleanup": "PASS",
+        "predictor_marginal_contribution": "UNKNOWN; ordinary EIM candidate is a sufficient alternative explanation"
+      },
+      "failure_category": "NONE for the authenticated session; model attribution unresolved",
+      "seed": "650602",
+      "model_parameters": "transparent-udp-reference; A APDM/APDF, B EIM/APDF; independent observer; two bounded observer response drops; predictive_method=none means no lab-forced predictor; ordinary production auto-selection remained enabled",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": 2170,
+        "definition": "harness time to authenticated connectivity"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "signed_predictions": [
+          "combined",
+          "psm"
+        ],
+        "ordinary_candidate_count_per_message": 1,
+        "connectivity_attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS",
+        "attempt_budget_changed": false
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "One seed and one Invite orientation do not establish a success rate.",
+        "The EIM peer ordinary mapped candidate may explain the Direct session.",
+        "The harness reported the dialer as unknown; exact predictor-to-selected-path attribution is unavailable.",
+        "This is not evidence of private-to-private traversal on physical NAT."
+      ],
+      "nat_profile": "TRANSPARENT_UDP_REFERENCE; asymmetric APDM/EIM; stateful APDF filtering; independent local STUN observer",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "lab6-reverse-apdm-eim-resource-guard",
+      "stage": "LAB.6",
+      "mechanism": "Requested reverse Invite orientation for matched APDM/EIM control",
+      "evidence_layer": "resource_setup_failure; no network experiment",
+      "implementation_status": "No Core source change; standard binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23",
+      "topology": "Not created; preflight/resource guard rejected the run before namespace setup",
+      "invite_orientation": "B-to-A requested; Invite was not created",
+      "transport": "NOT_RUN",
+      "candidate_provenance": "NOT_RUN",
+      "lifecycle": "No Core, profile, namespace, or user process started",
+      "path": "NOT_RUN",
+      "comparison_group": "lab6-transparent-apdm-eim-seed650603",
+      "outcomes": {
+        "network_result": "NOT_RUN for the two initial guard-rejected attempts; later successful same-seed Core result is recorded separately",
+        "authenticated_core_direct": "NOT_RUN in those setup attempts",
+        "session_proof": "NOT_RUN",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS; no task process started"
+      },
+      "failure_category": "resource_guard_sustained_memory_pressure",
+      "seed": "650603",
+      "model_parameters": "Preflight observed MemAvailable about 0.59 GB, memory PSI some/full avg10 17.97%/16.29%, OOM counter 0; no system settings or processes changed",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_RUN",
+        "connectivity_attempt_count": 0
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_REJECTION",
+        "memory_available_bytes": 586670080,
+        "memory_psi_some_avg10": 17.97,
+        "memory_psi_full_avg10": 16.29,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "Resource/setup failures are excluded from the connectivity denominator.",
+        "The guard recovered; the later successful seed 650603 run is lab6-production-combined-apdm-eim-core-pass."
+      ],
+      "nat_profile": "NOT_CREATED",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough"
+      ]
+    },
+    {
+      "id": "lab6-production-combined-apdm-eim-core-pass",
+      "stage": "LAB.6",
+      "mechanism": "Signed combined prediction on APDM side with authenticated Invite v6.1 Direct",
+      "evidence_layer": "prediction-to-peer-mapping-match; packet-validated; authenticated_core_lab_pass; model-label-attribution-limited",
+      "implementation_status": "standard Linux binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; production source checkpoint 43fa97ac116685939929846a13528d91375338d9; vcs.modified=false",
+      "topology": "Two task-owned Core peers behind transparent UDP reference NAT; A APDM/APDF, B EIM/APDF; independent observer with two bounded response drops; no coordinator, Relay, TURN, or external network",
+      "invite_orientation": "B-to-A; cold independent NAT state",
+      "transport": "Direct QUIC; ICE nominated and nominated endpoint matched QUIC path",
+      "candidate_provenance": "B Invite contained no predictions; A signed one production combined prediction in Accept from real STUN observations. APDM observer candidate did not match the live peer mapping; combined prediction did.",
+      "lifecycle": "Standard CLI/IPC Invite v6.1; explicit peer confirmation; authenticated Core proof, Control, bidirectional Ping/Chat, cleanup",
+      "path": "Authenticated Direct QUIC; combined candidate strongly corroborated by same-run packet mapping evidence",
+      "comparison_group": "lab6-transparent-apdm-eim-directional",
+      "outcomes": {
+        "packet_delivery": "PASS; APDM WAN capture saw 50 exact outbound and 54 exact inbound peer-candidate tuples; EIM WAN capture saw 77 exact outbound and 72 exact inbound tuples",
+        "prediction_match": "PASS for the signed combined candidate against the APDM peer-specific mapping; the APDM observer candidate did not match",
+        "ice_nomination": "PASS; nominated endpoint matched QUIC path",
+        "transport_establishment": "PASS Direct QUIC",
+        "authenticated_core_direct": "PASS",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS bidirectional",
+        "cleanup": "PASS",
+        "selected_model_label": "NOT_EXPOSED_BY_CORE; candidate-to-mapping correlation strongly supports combined use but exact nominated candidate model is not reported"
+      },
+      "failure_category": "NONE for the authenticated session; exact nominated model label unavailable",
+      "seed": "650603",
+      "model_parameters": "transparent-udp-reference; A APDM/APDF, B EIM/APDF; independent observer; two bounded reply drops; fresh isolated state",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": 2176,
+        "definition": "harness time to authenticated connectivity"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "combined_prediction_count_on_APDM_side": 1,
+        "connectivity_attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS",
+        "attempt_budget_changed": false
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "One seed and one Invite orientation do not establish a rate or marginal gain.",
+        "Core does not expose the nominated candidate model label.",
+        "This is a controlled userspace NAT reference, not physical NAT/WAN evidence."
+      ],
+      "nat_profile": "TRANSPARENT_UDP_REFERENCE; asymmetric APDM/EIM; address-port-dependent filtering on both sides; stateful filtering preserved",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "lab6-eim-apdf-current-standard-baseline",
+      "stage": "LAB.6",
+      "mechanism": "Reproduced current standard-binary EIM/APDF authenticated Direct baseline",
+      "evidence_layer": "packet-validated_reference; authenticated_core_lab_pass; no_predictions",
+      "implementation_status": "standard Linux binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; production source checkpoint 43fa97ac116685939929846a13528d91375338d9; vcs.modified=false",
+      "topology": "Two task-owned Core peers behind transparent UDP reference NAT; EIM/APDF on both sides; independent observer; no coordinator, Relay, TURN, or external network",
+      "invite_orientation": "A-to-B and B-to-A, fresh state in one bounded run",
+      "transport": "Direct QUIC; ICE nominated and path matched in both directions",
+      "candidate_provenance": "One ordinary signed observer candidate per participant; automatic production portfolio emitted zero predictions",
+      "lifecycle": "Standard CLI/IPC Invite v6.1, explicit identity confirmation, proof, applications and cleanup",
+      "path": "Authenticated STUN-assisted Direct QUIC",
+      "comparison_group": "lab6-transparent-eim-apdf-bidirectional-baseline",
+      "outcomes": {
+        "packet_delivery": "PASS; exact peer tuples confirmed in packet capture and transparent-model validation",
+        "prediction_match": "NOT_APPLICABLE; zero predictions",
+        "ice_nomination": "PASS both directions; QUIC path matched",
+        "transport_establishment": "PASS Direct QUIC 2/2",
+        "authenticated_core_direct": "PASS 2/2",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "PASS both directions",
+        "control": "PASS both directions",
+        "ping": "PASS bidirectional both directions",
+        "chat": "PASS bidirectional both directions",
+        "cleanup": "PASS",
+        "mapping_filtering_validation": "PASS; EIM mappings reused across destinations and APDF stateful filtering preserved"
+      },
+      "failure_category": "NONE for tested reference profile",
+      "seed": "650604",
+      "model_parameters": "transparent-udp-reference; EIM/APDF both participants; independent local STUN observer; no prediction candidates; no coordinator/Relay/TURN",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": [
+          2161,
+          2165
+        ],
+        "definition": "per-orientation harness time to authenticated connectivity"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "ordinary_candidate_count_per_message": 1,
+        "predicted_candidate_count": 0,
+        "connectivity_attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS"
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false,
+        "oom_kill": 0
+      },
+      "limitations": [
+        "This is an approximate transparent userspace reference, not a physical router result.",
+        "This EIM/APDF baseline is not a matched no-prediction cohort for APDM/EIM and must not be pooled with those runs."
+      ],
+      "nat_profile": "PACKET_VALIDATED_TRANSPARENT_USERSPACE; EIM mapping / APDF filtering both sides; independent observer candidate path",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle",
+        "quic-direct",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "lab6-seed650602-model-correlation-replay",
+      "stage": "LAB.6",
+      "mechanism": "Per-model candidate-to-mapping correlation replay during standard Invite v6.1 Direct",
+      "evidence_layer": "production_signed_candidate_generation; candidate_mapping_correlation; authenticated_core_lab_pass; nominated_model_unknown",
+      "implementation_status": "standard Linux binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; production source checkpoint 43fa97ac116685939929846a13528d91375338d9; vcs.modified=false",
+      "topology": "Two task-owned Core peers behind transparent UDP reference NAT; A APDM/APDF, B EIM/APDF; independent observer with two bounded response drops; no coordinator, Relay, TURN, static mapping, or external network",
+      "invite_orientation": "A-to-B; same deterministic seed and scenario as initial 650602 run, fresh isolated execution and separate result file; not an independent seed",
+      "transport": "Direct QUIC; ICE nominated and QUIC path matched",
+      "candidate_provenance": "Standard Invite v6.1 generated signed predicted-unverified combined and corrected-PSM hypotheses from actual STUN observations; Accept had no predictions",
+      "lifecycle": "Standard CLI/IPC Invite v6.1; explicit identity confirmation; authenticated Core proof and applications; orderly cleanup",
+      "path": "Authenticated Direct QUIC; combined prediction matched the APDM peer-specific mapping, but nominated model is not exposed",
+      "comparison_group": "lab6-transparent-apdm-eim-seed650602",
+      "outcomes": {
+        "packet_delivery": "Sanitized peer-candidate tuple counts A 51 outbound/55 inbound and B 76/73; these counts do not identify the nominated prediction",
+        "prediction_match": "APDM combined=true; APDM PSM=false; APDM ordinary observer candidate=false; EIM ordinary candidate=true",
+        "ice_nomination": "PASS; nominated QUIC path matched, model label unavailable",
+        "transport_establishment": "PASS Direct QUIC",
+        "authenticated_core_direct": "PASS",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS bidirectional",
+        "cleanup": "PASS",
+        "predictor_fallthrough": "NOT_ESTABLISHED; ICE uses a shared candidate checklist and Core does not report model-specific nomination or failed-before-selected order",
+        "predictor_marginal_contribution": "UNKNOWN; EIM ordinary candidate is an alternative or co-contributor"
+      },
+      "failure_category": "NONE for authenticated session; exact selected candidate model unavailable",
+      "seed": "650602",
+      "model_parameters": "transparent-udp-reference; A APDM/APDF, B EIM/APDF; independent observer; two bounded observer response drops; standard automatic production selection; no lab-forced predictor",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": 2176,
+        "definition": "harness time to authenticated connectivity"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "signed_predictions": [
+          "combined",
+          "psm"
+        ],
+        "apdm_combined_mapping_match": true,
+        "apdm_psm_mapping_match": false,
+        "connectivity_attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS",
+        "attempt_budget_changed": false
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "mem_available_before_bytes": 1287110656,
+        "mem_available_after_bytes": 1337253888,
+        "swap_free_bytes_after": 5404753920,
+        "memory_psi_some_avg10": 0,
+        "memory_psi_full_avg10": 0,
+        "oom_kill": 0,
+        "task_temp_free_bytes_after": 9067331584,
+        "external_network_access": false,
+        "host_namespace_modified": false
+      },
+      "limitations": [
+        "Same scenario seed as the initial run; this replay is not an independent seed.",
+        "The Core does not expose the nominated candidate model label or model-specific attempt ordering.",
+        "The EIM ordinary candidate matched its peer mapping and can explain or contribute to the session.",
+        "Candidate-to-mapping match plus Core PASS is not a measured individual success rate, marginal gain, or sequential fallthrough.",
+        "Transparent userspace NAT reference is not physical NAT or WAN evidence."
+      ],
+      "nat_profile": "TRANSPARENT_UDP_REFERENCE; asymmetric APDM/EIM; stateful APDF filtering; independent local STUN observer",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "lab6-apdm-eim-standard-observer-nplus1-pass-650606",
+      "stage": "LAB.6",
+      "mechanism": "Automatic production N+1 candidate on APDM side with authenticated Invite v6.1 Direct",
+      "evidence_layer": "standard_production_core_lab; candidate_mapping_correlation; authenticated_direct_pass; selected_model_unknown",
+      "implementation_status": "standard Linux binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; production source checkpoint 43fa97ac116685939929846a13528d91375338d9; vcs.modified=false",
+      "topology": "Two task-owned Core peers behind transparent UDP reference NAT; A APDM/APDF, B EIM/APDF; independent observer; all available observer responses retained; no coordinator, Relay, TURN, static inbound mapping, or external network",
+      "invite_orientation": "A-to-B; cold independent NAT state; no induced observer response drops",
+      "transport": "Direct QUIC; ICE nominated and QUIC path matched",
+      "candidate_provenance": "Standard Invite v6 automatically emitted one signed predicted-unverified N+1 candidate from actual STUN observations; Accept had no prediction",
+      "lifecycle": "Standard Automation CLI/IPC Invite v6.1; explicit identity confirmation; authentication, target proof, Control/Ping/Chat, cleanup",
+      "path": "Authenticated Direct QUIC; exact nominated prediction model is not exposed",
+      "comparison_group": "lab6-transparent-apdm-eim-full-observer",
+      "outcomes": {
+        "packet_delivery": "Sanitized peer-candidate tuple counts A 53 outbound/54 inbound and B 54/53; no raw addresses, ports, or packets retained",
+        "prediction_match": "APDM N+1 matched the peer-specific mapping; ordinary APDM observer candidate did not; EIM ordinary candidate matched",
+        "ice_nomination": "PASS; nominated QUIC path matched, model label unavailable",
+        "transport_establishment": "PASS Direct QUIC",
+        "authenticated_core_direct": "PASS",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS bidirectional",
+        "cleanup": "PASS",
+        "predictor_marginal_contribution": "UNKNOWN; EIM ordinary candidate is an alternative or co-contributor"
+      },
+      "failure_category": "NONE for authenticated session; exact selected candidate model unavailable",
+      "seed": "650606",
+      "model_parameters": "transparent-udp-reference; A APDM/APDF, B EIM/APDF; independent observer; no dropped observer replies; standard automatic production selection; no lab-forced predictor",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": 2158,
+        "definition": "harness time to authenticated connectivity"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "signed_predictions": [
+          "n_plus_1"
+        ],
+        "accept_prediction_count": 0,
+        "connectivity_attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS",
+        "attempt_budget_changed": false
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "memory_available_bytes": 879452160,
+        "memory_psi_some_avg10": 0.04,
+        "memory_psi_full_avg10": 0.04,
+        "swap_free_bytes": 5396389888,
+        "task_temp_free_bytes": 9067466752,
+        "oom_kill": 0,
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false
+      },
+      "limitations": [
+        "One seed and one Invite orientation; no rate claim.",
+        "Core does not identify the nominated prediction model.",
+        "The ordinary EIM candidate matched and may explain or contribute to the session.",
+        "Candidate-to-mapping evidence is not proof of marginal authenticated success.",
+        "Transparent userspace model is not physical NAT or WAN evidence."
+      ],
+      "nat_profile": "TRANSPARENT_UDP_REFERENCE; asymmetric APDM/EIM; stateful APDF filtering; independent local STUN observer",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "predictive-nplus1",
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "lab6-apdm-eim-no-drop-seed650602-resource-guard",
+      "stage": "LAB.6",
+      "mechanism": "Matched no-drop APDM/EIM control attempt for predictive portfolio experiment",
+      "evidence_layer": "resource_setup_failure; network_not_run",
+      "implementation_status": "No production or lab source change; attempted standard binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23",
+      "topology": "Not created; rootless lab guard rejected the run before namespace or Core startup",
+      "invite_orientation": "A-to-B requested; Invite was not created",
+      "transport": "NOT_RUN",
+      "candidate_provenance": "NOT_RUN",
+      "lifecycle": "No Core, profile, namespace, or user process started",
+      "path": "NOT_RUN",
+      "comparison_group": "lab6-transparent-apdm-eim-seed650602",
+      "outcomes": {
+        "network_result": "NOT_RUN",
+        "authenticated_core_direct": "NOT_RUN",
+        "session_proof": "NOT_RUN",
+        "control": "NOT_RUN",
+        "ping": "NOT_RUN",
+        "chat": "NOT_RUN",
+        "cleanup": "PASS; no task process started"
+      },
+      "failure_category": "resource_guard_sustained_full_memory_pressure",
+      "seed": "650602",
+      "model_parameters": "Same mapping profile and seed as response-drop target; no observer reply drops; setup guard reported sustained pressure after an earlier verified preflight",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_RUN",
+        "connectivity_attempt_count": 0
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_REJECTION",
+        "memory_available_bytes": 905863168,
+        "memory_psi_some_avg10": 6.45,
+        "memory_psi_full_avg10": 6.45,
+        "swap_free_bytes": 5209374720,
+        "oom_kill": 0,
+        "external_network_access": false,
+        "host_namespace_modified": false
+      },
+      "limitations": [
+        "This individual attempt was a setup failure and is excluded from the network denominator.",
+        "No NAT/Core state was created for this attempt.",
+        "A single retry after a later healthy resource preflight passed; see lab6-apdm-eim-full-observer-nplus1-pass-650602."
+      ],
+      "nat_profile": "NOT_CREATED",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough"
+      ]
+    },
+    {
+      "id": "lab6-apdm-eim-full-observer-nplus1-pass-650602",
+      "stage": "LAB.6",
+      "mechanism": "Automatic production N+1 candidate under full-observer Invite v6.1 with authenticated Direct",
+      "evidence_layer": "standard_production_core_lab; candidate_mapping_correlation; authenticated_direct_pass; selected_model_unknown",
+      "implementation_status": "standard Linux binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; production source checkpoint 43fa97ac116685939929846a13528d91375338d9; vcs.modified=false",
+      "topology": "Two task-owned Core peers behind transparent UDP reference NAT; A APDM/APDF, B EIM/APDF; independent observer; no dropped responses, coordinator, Relay, TURN, static inbound mapping, or external network",
+      "invite_orientation": "A-to-B; same deterministic seed and topology conditions as the response-drop target; fresh isolated Core/NAT run after earlier setup rejection",
+      "transport": "Direct QUIC; ICE nominated and QUIC path matched",
+      "candidate_provenance": "Standard Invite v6 automatically emitted one signed predicted-unverified N+1 candidate from actual full-observer STUN observations; Accept had no prediction",
+      "lifecycle": "Standard Automation CLI/IPC Invite v6.1; explicit identity confirmation; authentication, proof, Control/Ping/Chat, cleanup",
+      "path": "Authenticated Direct QUIC; nominated model identity is not reported",
+      "comparison_group": "lab6-transparent-apdm-eim-seed650602",
+      "outcomes": {
+        "packet_delivery": "Sanitized exact peer-candidate tuple counts A 56 outbound/47 inbound, B 56/47; no raw addresses, ports, or packets retained",
+        "prediction_match": "APDM N+1 matched the peer-specific mapping; ordinary APDM observer candidate did not; EIM ordinary candidate matched",
+        "ice_nomination": "PASS; nominated QUIC path matched, model label unavailable",
+        "transport_establishment": "PASS Direct QUIC",
+        "authenticated_core_direct": "PASS",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "PASS",
+        "control": "PASS",
+        "ping": "PASS bidirectional",
+        "chat": "PASS bidirectional",
+        "cleanup": "PASS",
+        "predictor_marginal_contribution": "UNKNOWN; EIM ordinary candidate is an alternative or co-contributor",
+        "no_prediction_control": "NOT_AVAILABLE; standard candidate lifecycle automatically emitted N+1"
+      },
+      "failure_category": "NONE for authenticated session; exact selected candidate model unavailable",
+      "seed": "650602",
+      "model_parameters": "transparent-udp-reference; A APDM/APDF, B EIM/APDF; independent observer; no dropped observer replies; standard automatic production selection; no lab-forced predictor",
+      "latency_ms": {
+        "status": "MEASURED",
+        "connectivity_duration_ms": 2152,
+        "definition": "harness time to authenticated connectivity"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "signed_predictions": [
+          "n_plus_1"
+        ],
+        "accept_prediction_count": 0,
+        "connectivity_attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS",
+        "attempt_budget_changed": false
+      },
+      "resource_usage": {
+        "status": "MEASURED_AT_PREFLIGHT",
+        "mem_available_before_bytes": 1365012480,
+        "memory_psi_some_avg10_before": 0.09,
+        "memory_psi_full_avg10_before": 0.09,
+        "mem_available_after_bytes": 1092124672,
+        "memory_psi_some_avg10_after": 0.33,
+        "memory_psi_full_avg10_after": 0.33,
+        "swap_free_bytes_after": 5033541632,
+        "task_temp_free_bytes_after": 9022849024,
+        "oom_kill": 0,
+        "max_parallel_cores": 2,
+        "external_network_access": false,
+        "host_namespace_modified": false
+      },
+      "limitations": [
+        "Same deterministic scenario seed as prior 650602 runs; not an independent seed.",
+        "The Core does not identify the nominated prediction model.",
+        "The EIM ordinary candidate matched and may explain or contribute to the session.",
+        "No matched no-prediction APDM/EIM baseline was obtained.",
+        "Candidate-to-mapping correlation during Core PASS is not proof of model-specific marginal contribution.",
+        "Transparent userspace NAT reference is not physical NAT or WAN evidence."
+      ],
+      "nat_profile": "TRANSPARENT_UDP_REFERENCE; asymmetric APDM/EIM; stateful APDF filtering; independent local STUN observer",
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#fixed-evidence-and-results"
+      },
+      "mechanism_ids": [
+        "predictive-cascade-fallthrough",
+        "predictive-nplus1",
+        "invite-v6-signed-candidate-lifecycle",
+        "ice-connectivity-engine",
+        "stun-observations"
+      ]
+    },
+    {
+      "id": "lab6-webrtc-reverse-wan-recovery",
+      "stage": "LAB.6",
+      "mechanism": "Standard Invite v6.1 native WebRTC Direct reverse WAN and Recovery",
+      "evidence_layer": "authenticated_core_wan; reverse orientation; direct WRTC; Recovery",
+      "implementation_status": "standard production source checkpoint 43fa97ac116685939929846a13528d91375338d9; local and native remote builds vcs.modified=false",
+      "topology": "Authorized Arch Linux and Ubuntu Pornaul research endpoints; task-owned profiles; WRTC-only listeners; ordinary temporary UPnP/NAT-PMP mappings active but unverified; no Relay, External STUN, QUIC or TCP listener",
+      "nat_profile": "Endpoint mapping/filtering not independently classified; public research endpoint pair",
+      "invite_orientation": "Ubuntu Pornaul inviter to Arch responder; fresh task-owned session",
+      "transport": "libp2p-webrtc-direct over UDP; Relay not used",
+      "candidate_provenance": "Ordinary signed v6.1 WebRTC candidate; expected Peer ID explicitly confirmed; no raw Invite/Accept, candidate URI, endpoint or identity included",
+      "lifecycle": "Standard invite/connect and confirmation; controlled disconnect; ordinary Recovery worker reconnect",
+      "path": "Authenticated Direct WebRTC Direct; same Direct transport restored by Recovery",
+      "comparison_group": "lab6-authorized-wrtc-reverse-wan-recovery",
+      "outcomes": {
+        "packet_delivery": "PASS Control, Ping and Chat in both directions before and after Recovery",
+        "candidate_prediction_match": "NOT_APPLICABLE",
+        "ice_nomination": "Native WebRTC Direct transport handshake completed; not PRNL shared-socket ICE evidence",
+        "transport_establishment": "PASS libp2p-webrtc-direct; planner emitted automatic WRTC attempt event",
+        "authenticated_core_direct": "PASS exact expected target Peer ID on both endpoints",
+        "authenticated_relay": "NOT_USED; Relay disabled",
+        "session_proof": "PASS at inviter; responder reported proof response sent with peer receipt unknown in its local view",
+        "control": "PASS both endpoints",
+        "ping": "PASS bidirectional before and after Recovery",
+        "chat": "PASS bidirectional before and after Recovery",
+        "recovery": "PASS on both endpoints after controlled disconnect; one transient attempt failed before reconnection",
+        "cleanup": "PASS; task Core exits status 0 and owned temporary profiles/logs/tokens removed",
+        "process_health": "PASS; no panic/fatal marker or OOM event observed"
+      },
+      "failure_category": "NONE for final connection/recovery; prior no-mapping zero-candidate run and expired signed candidate were setup/freshness outcomes, not transport failures",
+      "seed": "NOT_APPLICABLE; authorized WAN endpoint pair",
+      "model_parameters": "Local binary SHA-256 7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23; remote native binary SHA-256 488c1166f27997a462750107382e02da211dc973c220e847e2a5b9a38ce1c730; both exact source revision and vcs.modified=false",
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "PARTIALLY_OBSERVED",
+        "automatic_webrtc_attempt_event": "OBSERVED",
+        "numeric_dial_attempt_count": "NOT_MEASURED"
+      },
+      "resource_usage": {
+        "status": "MEASURED",
+        "local_oom_kill": 0,
+        "remote_oom_kill": 0
+      },
+      "limitations": [
+        "Public research endpoint pair and unverified temporary gateway mappings; not private-to-private NAT traversal or a verified NAT classification.",
+        "QUIC/TCP candidates were absent rather than attempted and failed; automatic selection with WRTC as the available path is shown, but fallback after actual QUIC/TCP failure is not.",
+        "Relay was disabled; WRTC failure to Relay fallback and Relay retention were not tested.",
+        "An initial no-mapping run had candidate_count=0 and attempts=0; a later fresh Invite/Accept exchange outlived the signed WebRTC candidate TTL before use. Both are setup/candidate-freshness outcomes and are not counted as transport failures.",
+        "One transient Recovery attempt failed before eventual reconnection; no latency/reliability rate is inferred."
+      ],
+      "source": {
+        "path": "docs/reports/lab-6-adaptive-connectivity-optimization.md#targeted-wan-validation--reverse-webrtc-direct-and-recovery"
+      },
+      "mechanism_ids": [
+        "webrtc-direct-production",
+        "unified-genesis-recovery-planner",
+        "recovery",
+        "invite-v6-signed-candidate-lifecycle"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -2634,7 +3298,8 @@
         "nat3-v4-wan",
         "integration-wan-v6",
         "nat7-webrtc-recovery",
-        "nat7-current-current-wan-v61"
+        "nat7-current-current-wan-v61",
+        "lab6-webrtc-reverse-wan-recovery"
       ],
       "limitation": "Samples do not define a reliability rate; distinguish warm Recovery from cold Genesis."
     },
@@ -2716,7 +3381,8 @@
         "webrtc-poc",
         "nat7-webrtc-direct-genesis",
         "nat7-webrtc-coordinator-loss",
-        "nat7-webrtc-recovery"
+        "nat7-webrtc-recovery",
+        "lab6-webrtc-reverse-wan-recovery"
       ],
       "limitation": "Coordinator grant/wakeup does not forward SDP, relay target traffic, or create reachability. Native candidates require a policy-approved reachable listener; loopback is not NAT evidence."
     },
@@ -2772,15 +3438,16 @@
       "limitation": "The pre-fix transparent-reference pair lacked correct v6.1 sidecar metadata and remains INCONCLUSIVE; two corrected independent orientations pass the packet-validated userspace reference. Kernel NAPT approximation times out without a localized cause. Neither establishes universal or physical-NAT behavior."
     },
     {
-      "family": "NAT.7 native WebRTC Direct WAN",
+      "family": "Native WebRTC Direct WAN",
       "mechanism_ids": [
         "webrtc-direct-production"
       ],
-      "maturity": "authenticated native WebRTC Direct WAN PASS; one Arch→Pornaul orientation",
+      "maturity": "authenticated native WebRTC Direct WAN PASS in both tested Arch↔Pornaul Invite orientations; reverse orientation also recovered over WRTC",
       "evidence_record_ids": [
-        "nat7-webrtc-wan-direct-one-direction"
+        "nat7-webrtc-wan-direct-one-direction",
+        "lab6-webrtc-reverse-wan-recovery"
       ],
-      "limitation": "No reverse orientation, private-to-private NAT result, WRTC Recovery, or automatic fallback selection."
+      "limitation": "Public research endpoints with unverified temporary mappings; no private-to-private NAT result. WRTC→Relay fallback and fallback after actual QUIC/TCP dial failure remain unvalidated."
     },
     {
       "family": "NAT.7 active hairpin Self-Discovery WAN",
@@ -2821,5 +3488,27 @@
     "base_checkpoint": "a1c42aa5713a831d4d35675a771ebc7a16016742",
     "implementation_checkpoint": "56984d9b4d5e29c2434bc84f7f87bd3b570d87b7",
     "state": "NAT.7 integrated in main at 34f338b; final gates PASS; WRTC WAN passed one orientation; hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due documented fixture boundary; no release"
+  },
+  "current_stage_evidence": {
+    "stage": "LAB.6",
+    "state": "IN_PROGRESS; not closed",
+    "branch": "feature/lab-6-adaptive-connectivity-optimization",
+    "base_checkpoint": "43fa97ac116685939929846a13528d91375338d9",
+    "tested_core_binary_sha256": "7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23",
+    "production_sources_changed": false,
+    "report": "docs/reports/lab-6-adaptive-connectivity-optimization.md",
+    "records": [
+      "lab6-production-portfolio-apdm-apdm-timeout",
+      "lab6-production-portfolio-apdm-eim-unattributed-pass",
+      "lab6-reverse-apdm-eim-resource-guard",
+      "lab6-production-combined-apdm-eim-core-pass",
+      "lab6-eim-apdf-current-standard-baseline",
+      "lab6-seed650602-model-correlation-replay",
+      "lab6-apdm-eim-standard-observer-nplus1-pass-650606",
+      "lab6-apdm-eim-no-drop-seed650602-resource-guard",
+      "lab6-apdm-eim-full-observer-nplus1-pass-650602",
+      "lab6-webrtc-reverse-wan-recovery"
+    ],
+    "findings": "APDM/EIM authenticated Core Direct passed in both orientations plus additional A-to-B runs. Per-model mapping correlation matched combined in the response-drop replay and N+1 in two no-drop runs. EIM ordinary candidate also matched; nominated model, fallthrough order and marginal gain remain unknown. Same-seed no-drop setup guard rejection was followed by one successful retry; no no-prediction APDM/EIM control was obtained. Targeted reverse Ubuntu→Arch WRTC-only WAN Invite v6.1 and WRTC Recovery passed on standard binaries at the same production checkpoint; this used public research endpoints and unverified temporary mappings, so it does not establish private-to-private traversal or fallback after actual QUIC/TCP failure. Relay fallback was disabled. "
   }
 }

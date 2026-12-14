@@ -217,7 +217,7 @@
         "internal/natprediction/portfolio.go",
         "internal/node/interactive_v6_node.go"
       ],
-      "evidence": "Standard binary selected N+1 and passed authenticated Direct in both Invite orientations on one-sided APDM/EIM lab model. Final e3 WAN snapshots had mapping/allocator sequence unknown and prediction_eligible=false; no N+1 candidate activated.",
+      "evidence": "Standard binary selected N+1 and passed authenticated Direct in both Invite orientations on one-sided APDM/EIM lab model. LAB.6 no-drop runs at seeds 650602 and 650606 generated N+1 from full real STUN observations; the candidate matched the APDM peer-specific mapping during authenticated Direct while the ordinary APDM candidate missed. The ordinary EIM candidate also matched, so nominated-model attribution and marginal gain remain unknown. Final e3 WAN snapshots had mapping/allocator sequence unknown and prediction_eligible=false; no N+1 candidate activated.",
       "blockers": [
         "Narrow synthetic profile; not a physical NAT success rate."
       ],
@@ -225,7 +225,9 @@
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
         "predictor-packet-corrected",
-        "integration-predictive-core"
+        "integration-predictive-core",
+        "lab6-apdm-eim-standard-observer-nplus1-pass-650606",
+        "lab6-apdm-eim-full-observer-nplus1-pass-650602"
       ]
     },
     {
@@ -259,7 +261,7 @@
         "internal/natprediction/portfolio.go",
         "internal/node/interactive_v6_node.go"
       ],
-      "evidence": "Corrected bounded PSM is registered in the ordinary v6.1 production portfolio and emits a signed predicted-unverified candidate only when its own fresh attributable input predicates pass. Historical corrected packet evidence is 1/20; no new authenticated Core PSM marginal-utility result is established.",
+      "evidence": "Corrected bounded PSM is registered in the ordinary v6.1 production portfolio and emits a signed predicted-unverified candidate only when its own fresh attributable input predicates pass. Historical corrected packet evidence is 1/20; LAB.6 seed 650602 replay observed a signed PSM candidate that did not match the tested APDM peer-specific mapping. No authenticated Core PSM marginal-utility result is established.",
       "blockers": [
         "Source-attributed observations rarely establish the required allocation process; insufficient evidence skips PSM for that session."
       ],
@@ -267,7 +269,8 @@
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
         "predictor-packet-corrected",
-        "lab5-predictor-core-comparison"
+        "lab5-predictor-core-comparison",
+        "lab6-seed650602-model-correlation-replay"
       ]
     },
     {
@@ -318,7 +321,7 @@
         "internal/natprediction/portfolio.go",
         "internal/node/interactive_v6_node.go"
       ],
-      "evidence": "The standard v6.1 registry includes exact-endpoint consensus across applicable registered models and shares the four-candidate maximum with the signed portfolio. The N+1→EVM checklist fallthrough is directly tested; no marginal Core benefit for consensus itself is measured. The offline multi-model union is not the production implementation.",
+      "evidence": "The standard v6.1 registry includes exact-endpoint consensus across applicable registered models and shares the four-candidate maximum with the signed portfolio. The N+1→EVM checklist fallthrough is directly tested; no marginal Core benefit for consensus itself is measured. LAB.6 packet/reference correlation matched one combined prediction to the APDM peer mapping during authenticated Core PASS, but exact nominated model and incremental success remain unknown. The offline multi-model union is not the production implementation.",
       "blockers": [
         "No matched authenticated-Core cohort establishes incremental utility of the consensus model; conflicting or missing model outputs produce no consensus candidate."
       ],
@@ -326,7 +329,8 @@
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
         "integration-predictive-core",
-        "lab5-predictor-core-comparison"
+        "lab5-predictor-core-comparison",
+        "lab6-seed650602-model-correlation-replay"
       ]
     },
     {
@@ -595,10 +599,11 @@
         "internal/node/recovery.go",
         "pinned go-libp2p v0.50.0 webrtc-direct"
       ],
-      "evidence": "Standard loopback Genesis/Recovery controls pass. One WRTC-only WAN Arch→Pornaul orientation passed authenticated native libp2p WebRTC Direct, target proof, Control, bidirectional Ping/Chat; other transports were disabled.",
+      "evidence": "Standard loopback Genesis/Recovery controls pass. Dedicated WRTC-only WAN tests passed both Arch/Pornaul Invite orientations; the reverse direction also passed controlled WRTC Recovery on the exact LAB.6 standard source checkpoint. A standard-build QUIC-gated loopback Genesis control separately exercises planner use of WRTC. The WAN pair used unverified temporary UPnP/NAT-PMP mappings; it is not private-to-private NAT traversal and does not test failure-driven QUIC/TCP-to-WRTC fallback.",
       "blockers": [
-        "Reverse WAN orientation, private-to-private NAT traversal, WRTC Recovery and automatic fallback selection remain unvalidated.",
-        "Candidate availability still requires a policy-approved reachable listener."
+        "Private-to-private traversal remains unvalidated; endpoint mappings in the reverse WAN run were not independently classified.",
+        "WAN fallback after actual QUIC/TCP dial failure and WRTC→Relay fallback remain unvalidated; loopback planner fallback control is covered.",
+        "Candidate availability still requires a policy-approved reachable listener; native Windows runtime remains unvalidated."
       ],
       "next_gate": "Keep signed v6.1 endpoint/certificate-hash signaling, expected Peer ID authentication, proof, shared session budgets and optional v2 grant/wakeup. Measure real private-to-private utility only in its authorized gate; do not forward arbitrary SDP or make a third peer required.",
       "source": "docs/reports/nat-7-unified-connectivity-cascade.md#production-webrtc-direct-integration",
@@ -606,7 +611,8 @@
         "nat7-webrtc-direct-genesis",
         "nat7-webrtc-coordinator-loss",
         "nat7-webrtc-recovery",
-        "nat7-webrtc-wan-direct-one-direction"
+        "nat7-webrtc-wan-direct-one-direction",
+        "lab6-webrtc-reverse-wan-recovery"
       ]
     },
     {
@@ -620,16 +626,17 @@
         "internal/node/interactive_v6_node.go",
         "internal/iceconnectivity/session.go"
       ],
-      "evidence": "Production registry N+1 output was placed first and made unreachable; the EVM output was next and reachable. The actual shared-socket Pion ICE checklist nominated EVM within the same bounded connect operation and context. v6.1 signs at most four distinct hypotheses and the Core charges one existing ICE stage attempt; no per-model retry budget is added. Exact-checkpoint re-run passed; authenticated Core attribution of the failed N+1→EVM transition remains NOT RUN because the existing standard Core lab runner cannot seed a deterministic policy-valid production observation history.",
+      "evidence": "Production registry N+1 output was placed first and made unreachable; the EVM output was next and reachable. The actual shared-socket Pion ICE checklist nominated EVM within the same bounded connect operation and context. v6.1 signs at most four distinct hypotheses and the Core charges one existing ICE stage attempt; no per-model retry budget is added. LAB.6 standard-Core APDM/EIM runs passed in both orientations; a same-seed packet/reference replay correlated combined to the APDM peer mapping while PSM and the ordinary APDM observer candidate missed, but the EIM ordinary candidate matched. Exact authenticated model selection and failed-before-selected ordering remain unestablished.",
       "blockers": [
-        "The tested registry/ICE fallthrough is not yet attributed to one authenticated Core session.",
-        "Current fixtures cannot safely seed production-shaped mapping history without a scoped observation-injection fixture."
+        "The Core does not expose the nominated prediction model or model-specific failed-check ordering.",
+        "No matched no-prediction APDM/EIM control establishes incremental authenticated-Core utility."
       ],
       "next_gate": "Keep model eligibility/freshness and common budgets; LAB.6/LAB.7 may measure fixed-cohort cumulative utility without altering weights.",
       "source": "docs/reports/nat-7-unified-connectivity-cascade.md#predictive-registry-and-signed-v61-portfolio",
       "evidence_record_ids": [
         "nat7-predictive-portfolio-fallthrough",
-        "nat7-predictive-authenticated-core-attribution"
+        "nat7-predictive-authenticated-core-attribution",
+        "lab6-seed650602-model-correlation-replay"
       ]
     },
     {
@@ -725,7 +732,7 @@
   "connectivity_evidence": {
     "path": "docs/reports/connectivity-evidence.json",
     "schema": "prnl.connectivity-evidence.v1",
-    "records": 41,
+    "records": 54,
     "mechanism_families": 31,
     "outcome_dimensions": [
       "packet_delivery",
@@ -779,6 +786,26 @@
         "nat7-predictive-authenticated-core-attribution"
       ],
       "status": "INTEGRATED IN MAIN at 34f338b; IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS; WRTC WAN PASS one orientation; active hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due fixture boundary; final Go suite, vet, targeted Race and Linux/Windows amd64 builds PASS"
+    },
+    {
+      "stage": "LAB.6 — Adaptive Connectivity Optimization",
+      "branch": "feature/lab-6-adaptive-connectivity-optimization",
+      "base_checkpoint": "43fa97ac116685939929846a13528d91375338d9",
+      "report": "docs/reports/lab-6-adaptive-connectivity-optimization.md",
+      "production_sources_changed": false,
+      "evidence_record_ids": [
+        "lab6-production-portfolio-apdm-apdm-timeout",
+        "lab6-production-portfolio-apdm-eim-unattributed-pass",
+        "lab6-reverse-apdm-eim-resource-guard",
+        "lab6-production-combined-apdm-eim-core-pass",
+        "lab6-eim-apdf-current-standard-baseline",
+        "lab6-seed650602-model-correlation-replay",
+        "lab6-apdm-eim-standard-observer-nplus1-pass-650606",
+        "lab6-apdm-eim-no-drop-seed650602-resource-guard",
+        "lab6-apdm-eim-full-observer-nplus1-pass-650602",
+        "lab6-webrtc-reverse-wan-recovery"
+      ],
+      "status": "IN PROGRESS; targeted predictive Core correlations and reverse WRTC WAN/Recovery added; predictor attribution, matched marginal cohorts, private-to-private WRTC, actual preferred-transport fallback, and other listed gaps remain open."
     }
   ],
   "local_delta": {

@@ -233,6 +233,7 @@ def _transparent_udp_reference_evidence(
         mapping_by_side: dict[str, str] | None = None,
         filtering_by_side: dict[str, str] | None = None,
         candidate_source_by_side: dict[str, str] | None = None,
+        candidate_evidence: dict[str, list[dict[str, Any]]] | None = None,
         observer_ip_by_side: dict[str, str] | None = None,
         lifetime_seconds: float = 120.0) -> dict[str, Any]:
     """Compare observer and peer mapping behavior with live transparent mapper sockets."""
@@ -258,6 +259,7 @@ def _transparent_udp_reference_evidence(
             "raw_addresses_or_candidate_ports_retained": False,
         }
     by_side: dict[str, dict[str, Any]] = {}
+    prediction_matches_by_pair: dict[str, dict[str, bool]] = {"a": {}, "b": {}}
     capture_counts = {"a": {"peer_out_exact": 0, "peer_in_exact": 0},
                       "b": {"peer_out_exact": 0, "peer_in_exact": 0}}
     for capture in packet_evidence.get("captures", []):
@@ -295,6 +297,28 @@ def _transparent_udp_reference_evidence(
                               and isinstance(remote_candidate_port, int)
                               and remote_ip_hash in row.get("contacted_remote_ip_hashes", [])
                               and remote_candidate_port in row.get("contacted_remote_ports", [])), None)
+        local_candidates = (candidate_evidence or {}).get(side, [])
+        remote_candidates = (candidate_evidence or {}).get(remote_side, [])
+        local_predictions = [item for item in local_candidates
+                             if isinstance(item, dict) and item.get("kind") == "predicted"
+                             and isinstance(item.get("source"), str)
+                             and re.fullmatch(r"predicted-[a-z0-9_-]{1,32}", item["source"])
+                             and isinstance(item.get("port"), int) and 1 <= item["port"] <= 65535]
+        remote_targets = [item for item in remote_candidates if isinstance(item, dict)
+                          and ((item.get("kind") == "predicted")
+                               or (item.get("kind") == "ice"
+                                   and item.get("source") in {"ice-srflx", "ice-prflx"}))
+                          and isinstance(item.get("source"), str)
+                          and re.fullmatch(r"[a-z0-9_-]{1,32}", item["source"])
+                          and isinstance(item.get("port"), int) and 1 <= item["port"] <= 65535]
+        for prediction in local_predictions[:4]:
+            for remote_target in remote_targets[:8]:
+                flow = next((row for row in entries if isinstance(row, dict)
+                             and remote_ip_hash in row.get("contacted_remote_ip_hashes", [])
+                             and remote_target["port"] in row.get("contacted_remote_ports", [])), None)
+                pair = f"{prediction['source']}->{remote_target['source']}"
+                prediction_matches_by_pair[side][pair] = (
+                    isinstance(flow, dict) and flow.get("mapped_port") == prediction["port"])
         peer_flow_observed = isinstance(peer_flow_row, dict)
         peer_mapping_matches = (isinstance(peer_flow_row, dict)
                                 and peer_flow_row.get("mapped_port") == candidate_port)
@@ -315,12 +339,16 @@ def _transparent_udp_reference_evidence(
         prediction_source = candidate_source.startswith("predicted-")
         prediction_matches_peer_mapping = bool(peer_flow_observed and peer_mapping_matches)
         if prediction_source:
+            if local_predictions:
+                prediction_matches_peer_mapping = any(
+                    prediction_matches_by_pair[side].values())
             profile_consistent = prediction_matches_peer_mapping
         by_side[side] = {
             "worker_live": status.get("status") == "RUNNING",
             "observer_candidate_matches_live_mapping": observer_matches,
             "prediction_matches_peer_mapping": prediction_matches_peer_mapping if prediction_source else None,
             "candidate_source": candidate_source,
+            "prediction_matches_by_candidate_pair": prediction_matches_by_pair[side],
             "peer_destination_flow_observed": peer_flow_observed,
             "peer_destination_reuses_observer_mapping": peer_mapping_matches,
             "expected_peer_destination_reuse": expected_peer_mapping_match,
@@ -350,6 +378,7 @@ def _transparent_udp_reference_evidence(
             side: bool(row["observer_candidate_matches_live_mapping"]) for side, row in by_side.items()},
         "prediction_matches_peer_mapping_by_side": {
             side: row["prediction_matches_peer_mapping"] for side, row in by_side.items()},
+        "prediction_matches_by_candidate_pair_by_side": prediction_matches_by_pair,
         "peer_mapping_behavior_matches_profile_by_side": {
             side: bool(row["mapping_profile_consistent"]) for side, row in by_side.items()},
         "peer_tuple_capture_counts_by_side": capture_counts,
@@ -1623,6 +1652,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
                         network, stable_eim_status_paths, observed_candidate_ports, packet_evidence,
                         mapping_by_side=mapping_by_side, filtering_by_side=filtering_by_side,
                         candidate_source_by_side=candidate_source_by_side,
+                        candidate_evidence=candidate_evidence,
                         observer_ip_by_side=(
                             {side: observer_ip for side in ("a", "b")} if observer_ip else
                             {"a": network.endpoint_public_ips["peer-b"],
