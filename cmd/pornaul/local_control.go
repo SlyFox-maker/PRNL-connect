@@ -793,6 +793,9 @@ func interactiveV3Result(session invite.InteractiveSession, extra map[string]any
 			acceptance = "awaiting_local_accept"
 		}
 	}
+	if session.ProofState != "" {
+		proof = interactiveProofResult(session)
+	}
 	switch session.State {
 	case "authenticated transport · proof pending":
 		proof = "pending"
@@ -824,6 +827,7 @@ func interactiveV3Result(session invite.InteractiveSession, extra map[string]any
 		"proof_state":                  proof,
 		"session_outcome":              outcome,
 		"acceptance_state":             acceptance,
+		"local_authorization_state":    session.AuthorizationState,
 		"local_time_remaining_seconds": int64(remaining / time.Second),
 		"remote_candidate_age":         "unknown",
 		"session_failure":              session.State == "unreachable" || session.State == "proof failed" || session.State == "connectivity budget exhausted",
@@ -845,12 +849,7 @@ func interactiveV4Result(session invite.InteractiveSession, extra map[string]any
 	if !session.ExpiresAt.IsZero() {
 		remaining = max(0, time.Until(session.ExpiresAt))
 	}
-	proof := "pending"
-	if session.State == "session authenticated" {
-		proof = "completed"
-	} else if session.State == "proof failed" || session.State == "unreachable" {
-		proof = "failed"
-	}
+	proof := interactiveProofResult(session)
 	result := map[string]any{
 		"protocol_version":             invite.InteractiveSessionV4Schema,
 		"session":                      session,
@@ -859,12 +858,46 @@ func interactiveV4Result(session invite.InteractiveSession, extra map[string]any
 		"transport":                    transport,
 		"transport_authenticated":      session.Transport != "",
 		"proof_state":                  proof,
+		"local_authorization_state":    session.AuthorizationState,
 		"local_time_remaining_seconds": int64(remaining / time.Second),
 	}
 	for key, value := range extra {
 		result[key] = value
 	}
 	return result
+}
+
+func interactiveProofResult(session invite.InteractiveSession) string {
+	switch session.ProofState {
+	case "response verified locally":
+		return "completed"
+	case "response sent · peer receipt unknown":
+		return "response_sent_peer_receipt_unknown"
+	case "request verified · response prepared for write", "response prepared for write":
+		return "response_prepared"
+	case "response write failed", "failed":
+		return "failed"
+	case "request sent · awaiting signed response":
+		return "pending_response"
+	case "request created", "awaiting peer proof request":
+		return "pending"
+	}
+	switch session.State {
+	case "authenticated transport · proof pending":
+		return "pending"
+	case "authenticated transport · awaiting initiator proof":
+		return "waiting_for_initiator_proof"
+	case "proof response sent · peer receipt unknown":
+		return "response_sent_peer_receipt_unknown"
+	case "session authenticated":
+		return "completed"
+	case "proof failed":
+		return "failed"
+	case "accepted · checking candidates", "accepted · bounded checks pending", "bounded connectivity checks", "connectivity budget exhausted", "unreachable", "cancelled", "expired":
+		return "not_completed"
+	default:
+		return "pending"
+	}
 }
 
 func interactiveV5Result(session invite.InteractiveSession, extra map[string]any) map[string]any {

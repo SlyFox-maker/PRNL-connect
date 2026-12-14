@@ -685,9 +685,45 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	if err != nil {
 		return "", n.interactiveSession(sessionID), err
 	}
+	n.interactiveMu.Lock()
+	entry = n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.v7RemoteRevision != lastRevision || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return "", n.interactiveSession(sessionID), errors.New("v7 session changed while validating candidate revision")
+	}
+	if entry.v4.proofResponseWritesPending > 0 {
+		n.interactiveMu.Unlock()
+		return "", n.interactiveSession(sessionID), errors.New("v7 proof response write is still in progress; candidate revision was not consumed")
+	}
+	if entry.v4.proofResponseSent {
+		entry.v5.v7RemoteRevision = update.Revision
+		entry.v5.v7UpdateURI = raw
+		entry.view.CandidateSequence = update.Revision
+		entry.view.UpdatedAt = n.wallNow()
+		view := n.sessionViewLocked(entry, n.wallNow())
+		n.interactiveMu.Unlock()
+		return "", view, nil
+	}
+	n.interactiveMu.Unlock()
 	pausedAttempt, err := n.pauseInteractiveV7Planner(sessionID)
 	if err != nil {
-		return "", n.interactiveSession(sessionID), err
+		n.interactiveMu.Lock()
+		entry := n.interactiveSessions[sessionID]
+		if entry != nil && entry.v4 != nil && entry.v4.proofResponseSent {
+			entry.v5.v7RemoteRevision = update.Revision
+			entry.v5.v7UpdateURI = raw
+			entry.view.CandidateSequence = update.Revision
+			entry.view.UpdatedAt = n.wallNow()
+			view := n.sessionViewLocked(entry, n.wallNow())
+			n.interactiveMu.Unlock()
+			return "", view, nil
+		}
+		view := invite.InteractiveSession{}
+		if entry != nil {
+			view = n.sessionViewLocked(entry, n.wallNow())
+		}
+		n.interactiveMu.Unlock()
+		return "", view, err
 	}
 	if err := n.expireInteractiveV5ICEForRefresh(sessionID); err != nil {
 		return "", n.interactiveSession(sessionID), err
@@ -719,6 +755,21 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 		n.interactiveMu.Unlock()
 		n.expireInteractiveV5ICE(sessionID, "v7 session changed while preparing readiness")
 		return "", n.interactiveSession(sessionID), errors.New("v7 session changed while preparing readiness")
+	}
+	if entry.v4.proofResponseWritesPending > 0 || entry.v4.proofResponseSent {
+		if entry.v4.proofResponseSent {
+			entry.v5.v7RemoteRevision = update.Revision
+			entry.v5.v7UpdateURI = raw
+			entry.view.CandidateSequence = update.Revision
+			entry.view.UpdatedAt = n.wallNow()
+			n.sessionViewLocked(entry, n.wallNow())
+			n.interactiveMu.Unlock()
+			n.expireInteractiveV5ICE(sessionID, "v7 proof completed before candidate revision installation")
+			return "", n.interactiveSession(sessionID), nil
+		}
+		n.interactiveMu.Unlock()
+		n.expireInteractiveV5ICE(sessionID, "v7 candidate refresh overlapped proof response write")
+		return "", n.interactiveSession(sessionID), errors.New("v7 proof response write is still in progress; candidate revision was not consumed")
 	}
 	entry.v4.candidateOverrides[update.Sender] = update.State
 	entry.v4.candidateOverrides[n.host.ID().String()] = state
@@ -804,6 +855,22 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 		if ready.Sender != confirmedV7Peer(expectedPeer) {
 			return "", n.interactiveSession(sessionID), errors.New("readiness signer differs from the explicitly confirmed v7 responder")
 		}
+		n.interactiveMu.Lock()
+		entry = n.interactiveSessions[sessionID]
+		if entry == nil || entry.v4 == nil || entry.v5 == nil || n.sessionExpiredLocked(entry, n.wallNow()) {
+			n.interactiveMu.Unlock()
+			return "", n.interactiveSession(sessionID), errors.New("v7 session changed while validating readiness")
+		}
+		if entry.v4.proofResponseWritesPending > 0 {
+			n.interactiveMu.Unlock()
+			return "", n.interactiveSession(sessionID), errors.New("v7 proof response write is still in progress; readiness was not consumed")
+		}
+		if entry.v4.proofResponseSent || entry.v5.v7Phase == "authenticated" {
+			view := n.sessionViewLocked(entry, n.wallNow())
+			n.interactiveMu.Unlock()
+			return "", view, nil
+		}
+		n.interactiveMu.Unlock()
 		if !n.interactiveV7LocalSnapshotCurrent(sessionID) {
 			state, deadlines, stateErr := n.localInteractiveCandidateStateV3(ctx)
 			if stateErr != nil {
@@ -863,6 +930,22 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 	if ack.Sender != confirmedV7Peer(expectedPeer) {
 		return "", n.interactiveSession(sessionID), errors.New("readiness acknowledgement signer differs from the explicitly confirmed v7 initiator")
 	}
+	n.interactiveMu.Lock()
+	entry = n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return "", n.interactiveSession(sessionID), errors.New("v7 session changed while validating readiness acknowledgement")
+	}
+	if entry.v4.proofResponseWritesPending > 0 {
+		n.interactiveMu.Unlock()
+		return "", n.interactiveSession(sessionID), errors.New("v7 proof response write is still in progress; readiness acknowledgement was not consumed")
+	}
+	if entry.v4.proofResponseSent || entry.v5.v7Phase == "authenticated" {
+		view := n.sessionViewLocked(entry, n.wallNow())
+		n.interactiveMu.Unlock()
+		return "", view, nil
+	}
+	n.interactiveMu.Unlock()
 	if !n.interactiveV7LocalSnapshotCurrent(sessionID) {
 		return "", n.interactiveSession(sessionID), errors.New("local v7 readiness snapshot expired; exchange a fresh candidate revision")
 	}
@@ -908,6 +991,7 @@ func (n *Node) beginInteractiveV7Attempt(sessionID string) error {
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
+		entry.v4.proofResponseWritesPending > 0 || entry.v4.proofResponseSent ||
 		entry.v5.v7Phase != "readiness acknowledged" && entry.v5.v7Phase != "waiting for readiness acknowledgement" &&
 			entry.v5.v7Phase != "revision sent" && entry.v5.v7Phase != "revision received" ||
 		entry.v5.v6ParentExpiryElapsed <= n.monotonicElapsed() || entry.v5.v6AttemptActive || n.sessionExpiredLocked(entry, n.wallNow()) {
@@ -939,7 +1023,8 @@ func (n *Node) pauseInteractiveV7Planner(sessionID string) (bool, error) {
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil ||
-		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || entry.v5.v7Phase == "authenticated" {
+		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || entry.v5.v7Phase == "authenticated" ||
+		entry.v4.proofResponseWritesPending > 0 || entry.v4.proofResponseSent {
 		n.interactiveMu.Unlock()
 		return false, errors.New("v7 planner cannot be paused for a changed or completed session")
 	}
@@ -970,6 +1055,7 @@ func (n *Node) resumeInteractiveV7Attempt(sessionID string) error {
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
+		entry.v4.proofResponseWritesPending > 0 || entry.v4.proofResponseSent ||
 		entry.v5.v7Phase != "revision received" || entry.v5.v6AttemptActive || !entry.v4.checkDeadlineSet ||
 		n.sessionExpiredLocked(entry, n.wallNow()) {
 		return fmt.Errorf("%w: v7 attempt cannot resume from its current state", invite.ErrSessionExpired)
@@ -991,6 +1077,7 @@ func (n *Node) beginInteractiveV7FastAttempt(sessionID string) error {
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
+		entry.v4.proofResponseWritesPending > 0 || entry.v4.proofResponseSent ||
 		(entry.v5.v7Phase != "fast-path-eligible" && entry.v5.v7Phase != "fast-path-confirmed") ||
 		entry.v5.v6ParentExpiryElapsed <= n.monotonicElapsed() || entry.v5.v6AttemptActive || n.sessionExpiredLocked(entry, n.wallNow()) {
 		return fmt.Errorf("%w: v7 fast path is unavailable or its bounded window has expired", invite.ErrSessionExpired)

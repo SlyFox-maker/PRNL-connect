@@ -159,6 +159,17 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 	if waiting["session_outcome"] != "pending" || waiting["acceptance_state"] != "accepted" {
 		t.Fatalf("accepted responder waiting for the initiator was misreported: outcome=%v acceptance=%v", waiting["session_outcome"], waiting["acceptance_state"])
 	}
+	proofPendingReceipt := interactiveV4Result(invite.InteractiveSession{
+		ProtocolVersion:    invite.InteractiveSessionV4Schema,
+		Direction:          "responder",
+		State:              "proof response sent · peer receipt unknown",
+		AuthorizationState: "invite consent confirmed locally",
+		ProofState:         "response sent · peer receipt unknown",
+	}, nil)
+	if proofPendingReceipt["proof_state"] != "response_sent_peer_receipt_unknown" ||
+		proofPendingReceipt["local_authorization_state"] != "invite consent confirmed locally" {
+		t.Fatalf("CLI did not distinguish local Invite consent, completed write, and unknown remote receipt: %#v", proofPendingReceipt)
+	}
 
 	secret := "prnlconnect://session/v3/invite/signed-secret"
 	response := localapi.Response{OK: true, Data: map[string]any{"protocol_version": invite.InteractiveSessionV3Schema, "token": secret, "action_required": "deliver_invite"}}

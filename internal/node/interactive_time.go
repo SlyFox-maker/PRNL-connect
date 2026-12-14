@@ -282,6 +282,21 @@ func (n *Node) sessionExpiredLocked(entry *interactiveSessionEntry, now time.Tim
 
 func (n *Node) sessionViewLocked(entry *interactiveSessionEntry, now time.Time) invite.InteractiveSession {
 	view := entry.view
+	if entry.v4 != nil {
+		switch {
+		case view.Direction == "responder" && entry.v4.responderConfirmed:
+			view.AuthorizationState = "invite consent confirmed locally"
+		case view.Direction == "responder":
+			view.AuthorizationState = "awaiting local invite consent"
+		case view.Direction == "initiator" && entry.v4.responderConfirmed:
+			view.AuthorizationState = "responder Peer ID confirmed locally"
+		case view.Direction == "initiator":
+			view.AuthorizationState = "awaiting responder Peer ID confirmation"
+		}
+		if entry.v4.proofState != "" {
+			view.ProofState = entry.v4.proofState
+		}
+	}
 	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
 		view.ProtocolVersion = invite.InteractiveSessionV7Schema
 	}

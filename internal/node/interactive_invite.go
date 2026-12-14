@@ -138,22 +138,25 @@ type interactiveV3Session struct {
 // interactiveV4Session stores only volatile signed-transcript state and the
 // bounded worker bookkeeping shared by the ordinary v4 Invite UX.
 type interactiveV4Session struct {
-	invite                *invite.InteractiveInviteV4
-	accept                *invite.InteractiveAcceptV4
-	responderConfirmed    bool
-	proofRequests         map[string]interactiveV4ProofReplay
-	grantWake             chan struct{}
-	checksRunning         bool
-	checksDone            chan struct{}
-	checkRunID            uint64
-	dialAttempts          int
-	coordinatorAttempts   int
-	checkDeadlineElapsed  time.Duration
-	checkDeadlineSet      bool
-	manualDeadlineElapsed time.Duration
-	coordinatorDeadlines  map[string]time.Duration
-	webRTCCandidateOffset int
-	candidateOverrides    map[string]invite.InteractiveCandidateStateV3
+	invite                     *invite.InteractiveInviteV4
+	accept                     *invite.InteractiveAcceptV4
+	responderConfirmed         bool
+	proofRequests              map[string]interactiveV4ProofReplay
+	proofResponseWritesPending int
+	proofResponseSent          bool
+	proofState                 string
+	grantWake                  chan struct{}
+	checksRunning              bool
+	checksDone                 chan struct{}
+	checkRunID                 uint64
+	dialAttempts               int
+	coordinatorAttempts        int
+	checkDeadlineElapsed       time.Duration
+	checkDeadlineSet           bool
+	manualDeadlineElapsed      time.Duration
+	coordinatorDeadlines       map[string]time.Duration
+	webRTCCandidateOffset      int
+	candidateOverrides         map[string]invite.InteractiveCandidateStateV3
 }
 
 type interactiveV4ProofReplay struct {

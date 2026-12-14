@@ -2084,7 +2084,14 @@ func (m *model) submit() tea.Cmd {
 				return nil
 			}
 			for _, session := range m.status.InteractiveSessions {
-				m.addOutput(fmt.Sprintf("%s · %s · %s · %d candidates · session %s · earliest candidate %s%s", session.ID, shortID(peer.ID(session.PeerID)), session.State, session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil), sessionErrorSuffix(session.LastError)))
+				line := fmt.Sprintf("%s · %s · %s · %d candidates · session %s · earliest candidate %s", session.ID, shortID(peer.ID(session.PeerID)), session.State, session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil))
+				if session.AuthorizationState != "" {
+					line += " · local authorization " + session.AuthorizationState
+				}
+				if session.ProofState != "" {
+					line += " · proof " + session.ProofState
+				}
+				m.addOutput(line + sessionErrorSuffix(session.LastError))
 			}
 			return nil
 		}

@@ -2,6 +2,8 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -310,6 +312,155 @@ func TestInteractiveV7FastPathUsesAuthenticatedBootstrapAndExplicitPeerReview(t 
 	b.interactiveMu.Unlock()
 	if !sent {
 		t.Fatal("signed Accept was not delivered over the authenticated fast path")
+	}
+}
+
+func TestInteractiveV7LateRevisionAfterProofDoesNotRestartGenesis(t *testing.T) {
+	setTestConfigRootForGenesis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	gateB := &asymmetricGenesisGater{blocked: idA}
+	start := func(key libcrypto.PrivKey, gate *asymmetricGenesisGater) *Node {
+		opts := Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, PortMappingMode: "disabled",
+			RelayDiagnostic: true, STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+			Version: "0.5.17.5.2"}
+		if gate != nil {
+			opts.testConnectionGater = gate
+		}
+		n, err := StartWithOptions(ctx, key, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close() })
+		return n
+	}
+	a, b := start(keyA, nil), start(keyB, gateB)
+	for _, n := range []*Node{a, b} {
+		if err := waitFor(10*time.Second, func() bool { return n.reachability.snapshot(n.wallNow()).NetworkGeneration > 0 }); err != nil {
+			t.Fatalf("network monitor did not become ready: %v", err)
+		}
+	}
+
+	inviteURI, created, err := a.CreateInteractiveInviteV7(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.ProcessInteractiveInviteV7(ctx, inviteURI, ""); err == nil {
+		t.Fatal("v7 responder accepted the Invite before explicit local identity confirmation")
+	}
+	if a.Connected(idB) || b.Connected(idA) || len(b.interactiveSnapshot()) != 0 {
+		t.Fatal("unconfirmed Invite created a target connection or local accepted session")
+	}
+	acceptURI, responder, err := b.ProcessInteractiveInviteV7(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatalf("confirmed v7 Invite could not be accepted: %v", err)
+	}
+	if responder.AuthorizationState != "invite consent confirmed locally" || !responder.ChecksRunning {
+		t.Fatalf("local responder consent or bounded planner start was not visible: %+v", responder)
+	}
+	if err := waitFor(10*time.Second, func() bool { return gateB.attempts.Load() > 0 }); err != nil {
+		t.Fatalf("blocked responder-first dial was not observed: %v", err)
+	}
+
+	// This models the delayed OOB Accept/revision ordering: the recipient's
+	// first outbound attempt cannot reach the Invite creator, so the creator
+	// imports the signed Accept and connects in the opposite direction.
+	revisionURI, connected, err := a.ProcessInteractiveInviteV7(ctx, acceptURI, idB)
+	if err != nil || revisionURI == "" {
+		t.Fatalf("Invite creator did not produce the signed delayed candidate revision: session=%+v err=%v", connected, err)
+	}
+	if err := waitFor(20*time.Second, func() bool {
+		return a.interactiveSession(created.ID).State == "session authenticated" &&
+			b.interactiveSession(responder.ID).State == "proof response sent · peer receipt unknown" &&
+			!b.interactiveSession(responder.ID).ChecksRunning && a.Connected(idB) && b.Connected(idA)
+	}); err != nil {
+		t.Fatalf("opposite-direction Genesis did not finish the local proof lifecycle: creator=%+v recipient=%+v: %v",
+			a.interactiveSession(created.ID), b.interactiveSession(responder.ID), err)
+	}
+
+	before := b.interactiveSession(responder.ID)
+	if before.ProofState != "response sent · peer receipt unknown" || before.AuthorizationState != "invite consent confirmed locally" {
+		t.Fatalf("responder did not expose its local authorization/proof boundary: %+v", before)
+	}
+	if revisionURI == "" {
+		t.Fatal("delayed candidate revision was not available for the regression check")
+	}
+	message, after, err := b.ProcessInteractiveInviteV7(ctx, revisionURI, "")
+	if err != nil {
+		t.Fatalf("valid late candidate revision should be safely consumed after local proof response: %v", err)
+	}
+	if message != "" || after.State != before.State || after.ProofState != before.ProofState ||
+		after.AuthorizationState != before.AuthorizationState || after.ChecksRunning || after.Attempts != before.Attempts {
+		t.Fatalf("late revision changed completed proof state or restarted Genesis: before=%+v after=%+v message=%q", before, after, message)
+	}
+	b.interactiveMu.Lock()
+	phase := b.interactiveSessions[responder.ID].v5.v7Phase
+	b.interactiveMu.Unlock()
+	if phase != "proof-response-sent" {
+		t.Fatalf("responder v7 phase = %q, want local proof response sent", phase)
+	}
+
+	for _, direction := range []struct {
+		from  *Node
+		to    peer.ID
+		label string
+	}{{a, idB, "creator to recipient"}, {b, idA, "recipient to creator"}} {
+		state, err := direction.from.ControlState(ctx, direction.to)
+		if err != nil || state.PeerID != direction.to.String() {
+			t.Fatalf("Control failed %s after proof: state=%+v err=%v", direction.label, state, err)
+		}
+		if _, err := direction.from.Ping(ctx, direction.to); err != nil {
+			t.Fatalf("Ping failed %s after proof: %v", direction.label, err)
+		}
+		chat, err := direction.from.SendChat(ctx, direction.to, "late v7 revision proof state "+direction.label)
+		if err != nil || chat.Status != "delivered" {
+			t.Fatalf("Chat failed %s after proof: message=%+v err=%v", direction.label, chat, err)
+		}
+	}
+
+	const failedWriteSession = "proof-write-failure"
+	requestFrame := []byte("synthetic signed proof frame for write-failure state test")
+	digest := sha256.Sum256(requestFrame)
+	requestDigest := hex.EncodeToString(digest[:])
+	b.interactiveMu.Lock()
+	b.interactiveSessions[failedWriteSession] = &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: failedWriteSession, PeerID: idA.String(), Direction: "responder", State: "waiting for v4 initiator"},
+		v4: &interactiveV4Session{proofRequests: map[string]interactiveV4ProofReplay{
+			"nonce": {requestDigest: requestDigest},
+		}, proofResponseWritesPending: 1, proofState: "request verified · response prepared for write"},
+		v5: &interactiveV5Session{inviteV6Protocol: invite.InteractiveSessionV7ProtocolID, v7Phase: "revision received"},
+	}
+	b.interactiveMu.Unlock()
+	b.completeInteractiveV4ProofResponseWrite(failedWriteSession, "nonce", requestFrame, errors.New("test-only response write failure"))
+	failedWrite := b.interactiveSession(failedWriteSession)
+	b.interactiveMu.Lock()
+	failedPhase := b.interactiveSessions[failedWriteSession].v5.v7Phase
+	delete(b.interactiveSessions, failedWriteSession)
+	b.interactiveMu.Unlock()
+	if failedWrite.State != "waiting for v4 initiator" || failedWrite.ProofState != "response write failed" || failedPhase != "revision received" {
+		t.Fatalf("failed local write was reported as a sent proof response: session=%+v phase=%q", failedWrite, failedPhase)
+	}
+
+	const cancelledSession = "cancelled-during-proof-write"
+	b.interactiveMu.Lock()
+	b.interactiveSessions[cancelledSession] = &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: cancelledSession, PeerID: idA.String(), Direction: "responder", State: "cancelled"},
+		v4: &interactiveV4Session{proofRequests: map[string]interactiveV4ProofReplay{
+			"nonce": {requestDigest: requestDigest},
+		}, proofResponseWritesPending: 1, proofState: "request verified · response prepared for write"},
+		v5: &interactiveV5Session{inviteV6Protocol: invite.InteractiveSessionV7ProtocolID, v7Phase: "revision received"},
+	}
+	b.interactiveMu.Unlock()
+	b.completeInteractiveV4ProofResponseWrite(cancelledSession, "nonce", requestFrame, nil)
+	cancelled := b.interactiveSession(cancelledSession)
+	b.interactiveMu.Lock()
+	cancelledPhase := b.interactiveSessions[cancelledSession].v5.v7Phase
+	delete(b.interactiveSessions, cancelledSession)
+	b.interactiveMu.Unlock()
+	if cancelled.State != "cancelled" || cancelled.ProofState != "response sent · peer receipt unknown" || cancelledPhase != "proof-response-sent" {
+		t.Fatalf("successful proof write resurrected or erased a terminal session state: session=%+v phase=%q", cancelled, cancelledPhase)
 	}
 }
 

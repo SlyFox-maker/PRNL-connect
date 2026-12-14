@@ -195,7 +195,7 @@ func (n *Node) acceptInteractiveInviteV4(ctx context.Context, raw string, confir
 		return "", invite.InteractiveSession{}, err
 	}
 	now := n.wallNow()
-	view := invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV4Schema, PeerID: value.Initiator, Direction: "responder", State: "waiting for v4 initiator", CandidateCount: len(value.State.Candidates) + len(state.Candidates), IssuedAt: now, ExpiresAt: now.Add(invite.InteractiveSessionV4MaxLifetime), UpdatedAt: now}
+	view := invite.InteractiveSession{ID: value.SessionID, ProtocolVersion: invite.InteractiveSessionV4Schema, PeerID: value.Initiator, Direction: "responder", State: "waiting for v4 initiator", AuthorizationState: "locally confirmed", ProofState: "awaiting peer proof request", CandidateCount: len(value.State.Candidates) + len(state.Candidates), IssuedAt: now, ExpiresAt: now.Add(invite.InteractiveSessionV4MaxLifetime), UpdatedAt: now}
 	entry := &interactiveSessionEntry{view: view, acceptURI: uri, v4: &interactiveV4Session{invite: &value, accept: &answer, responderConfirmed: true, proofRequests: make(map[string]interactiveV4ProofReplay), grantWake: make(chan struct{}, 1), coordinatorDeadlines: make(map[string]time.Duration)}}
 	n.interactiveMu.Lock()
 	if n.interactiveClosing || n.ctx.Err() != nil {
@@ -365,6 +365,11 @@ func (n *Node) startInteractiveV4Checks(sessionID string) error {
 	if entry.v4.checksRunning {
 		n.interactiveMu.Unlock()
 		return nil
+	}
+	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID &&
+		(entry.v4.proofResponseWritesPending > 0 || entry.v4.proofResponseSent) {
+		n.interactiveMu.Unlock()
+		return errors.New("interactive v7 session proof response is already in progress or sent")
 	}
 	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID && entry.v5.v7Phase != "connecting" {
 		n.interactiveMu.Unlock()
@@ -841,6 +846,9 @@ func (n *Node) runInteractiveV4Proof(sessionID string, target peer.ID, ctx conte
 	original, answer := *entry.v4.invite, *entry.v4.accept
 	entry.v4.dialAttempts++ // one bounded proof stream per authenticated attempt
 	entry.view.Attempts = entry.v4.dialAttempts
+	entry.v4.proofState = "request created"
+	entry.view.ProofState = entry.v4.proofState
+	entry.view.UpdatedAt = n.wallNow()
 	n.interactiveMu.Unlock()
 	request, err := invite.NewInteractiveSessionProofRequestV4(n.host.Peerstore().PrivKey(n.host.ID()), original, answer)
 	if err != nil {
@@ -863,6 +871,7 @@ func (n *Node) runInteractiveV4Proof(sessionID string, target peer.ID, ctx conte
 	if err := writeV3Frame(stream, frame, invite.InteractiveSessionV4ProofFrame); err != nil {
 		return err
 	}
+	n.setInteractiveV4ProofState(sessionID, "request sent · awaiting signed response")
 	responseFrame, err := readV3Frame(stream, invite.InteractiveSessionV4ProofFrame)
 	if err != nil {
 		return err
@@ -881,8 +890,13 @@ func (n *Node) runInteractiveV4Proof(sessionID string, target peer.ID, ctx conte
 		return errors.New("v4 session ended before proof completion")
 	}
 	entry.view.State = "session authenticated"
+	entry.v4.proofState = "response verified locally"
+	entry.view.ProofState = entry.v4.proofState
 	entry.view.LastError = ""
 	entry.view.Transport = interactiveConnectedTransport(n, target.String())
+	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
+		entry.v5.v7Phase = "authenticated"
+	}
 	entry.view.UpdatedAt = n.wallNow()
 	view := entry.view
 	n.interactiveMu.Unlock()
@@ -1024,9 +1038,17 @@ func (n *Node) handleInteractiveV4Proof(stream network.Stream) {
 		return
 	}
 	encoded, err := invite.MarshalInteractiveSessionProofResponseV4(response)
-	if err != nil || writeV3Frame(stream, encoded, invite.InteractiveSessionV4ProofFrame) != nil {
+	if err != nil {
+		n.completeInteractiveV4ProofResponseWrite(request.SessionID, request.Nonce, frame, err)
 		_ = stream.Reset()
+		return
 	}
+	if err := writeV3Frame(stream, encoded, invite.InteractiveSessionV4ProofFrame); err != nil {
+		n.completeInteractiveV4ProofResponseWrite(request.SessionID, request.Nonce, frame, err)
+		_ = stream.Reset()
+		return
+	}
+	n.completeInteractiveV4ProofResponseWrite(request.SessionID, request.Nonce, frame, nil)
 }
 
 func (n *Node) acceptInteractiveV4Proof(request invite.InteractiveSessionProofRequestV4, raw []byte, remote peer.ID) (invite.InteractiveSessionProofResponseV4, error) {
@@ -1047,6 +1069,11 @@ func (n *Node) acceptInteractiveV4Proof(request invite.InteractiveSessionProofRe
 	if cached, ok := entry.v4.proofRequests[request.Nonce]; ok {
 		if cached.requestDigest != requestDigest {
 			return invite.InteractiveSessionProofResponseV4{}, errors.New("v4 proof nonce was replayed with different signed bytes")
+		}
+		entry.v4.proofResponseWritesPending++
+		if !entry.v4.proofResponseSent {
+			entry.v4.proofState = "response prepared for write"
+			entry.view.ProofState = entry.v4.proofState
 		}
 		return cached.response, nil
 	}
@@ -1075,11 +1102,63 @@ func (n *Node) acceptInteractiveV4Proof(request invite.InteractiveSessionProofRe
 		return invite.InteractiveSessionProofResponseV4{}, err
 	}
 	entry.v4.proofRequests[request.Nonce] = interactiveV4ProofReplay{requestDigest: requestDigest, response: response}
+	entry.v4.proofResponseWritesPending++
 	runtime.proofLast[remote] = elapsed
-	entry.view.State = "proof response sent · peer receipt unknown"
+	entry.v4.proofState = "request verified · response prepared for write"
+	entry.view.ProofState = entry.v4.proofState
 	entry.view.Transport = interactiveConnectedTransport(n, remote.String())
 	entry.view.UpdatedAt = n.wallNow()
 	return response, nil
+}
+
+func (n *Node) completeInteractiveV4ProofResponseWrite(sessionID, nonce string, raw []byte, writeErr error) {
+	digest := sha256.Sum256(raw)
+	requestDigest := hex.EncodeToString(digest[:])
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.proofResponseWritesPending <= 0 {
+		n.interactiveMu.Unlock()
+		return
+	}
+	replay, ok := entry.v4.proofRequests[nonce]
+	if !ok || replay.requestDigest != requestDigest {
+		n.interactiveMu.Unlock()
+		return
+	}
+	entry.v4.proofResponseWritesPending--
+	if writeErr == nil {
+		entry.v4.proofResponseSent = true
+		entry.v4.proofState = "response sent · peer receipt unknown"
+		entry.view.ProofState = entry.v4.proofState
+		if !interactiveV4SessionTerminal(entry.view.State) {
+			entry.view.State = "proof response sent · peer receipt unknown"
+		}
+		entry.view.Transport = interactiveConnectedTransport(n, entry.view.PeerID)
+		if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
+			entry.v5.v7Phase = "proof-response-sent"
+		}
+	} else if !entry.v4.proofResponseSent && entry.v4.proofResponseWritesPending == 0 {
+		entry.v4.proofState = "response write failed"
+		entry.view.ProofState = entry.v4.proofState
+	}
+	entry.view.UpdatedAt = n.wallNow()
+	view := n.sessionViewLocked(entry, n.wallNow())
+	n.interactiveMu.Unlock()
+	if writeErr == nil {
+		n.emitInteractive("interactive-v4-proof-response-written", view, nil)
+	} else {
+		n.emitInteractive("interactive-v4-proof-response-write-failed", view, writeErr)
+	}
+}
+
+func (n *Node) setInteractiveV4ProofState(sessionID, state string) {
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil {
+		entry.v4.proofState = state
+		entry.view.ProofState = state
+		entry.view.UpdatedAt = n.wallNow()
+	}
+	n.interactiveMu.Unlock()
 }
 
 func (n *Node) validateV4Grant(_ context.Context, coordinator peer.ID, grant coordination.GrantV2) error {
@@ -1261,6 +1340,10 @@ func (n *Node) finishInteractiveV4(sessionID, state string, cause error) {
 		return
 	}
 	entry.view.State = state
+	if state == "proof failed" {
+		entry.v4.proofState = "failed"
+		entry.view.ProofState = entry.v4.proofState
+	}
 	entry.view.UpdatedAt = n.wallNow()
 	if cause != nil {
 		entry.view.LastError = cause.Error()

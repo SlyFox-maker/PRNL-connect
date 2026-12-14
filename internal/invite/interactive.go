@@ -157,6 +157,8 @@ type InteractiveSession struct {
 	PeerID                     string    `json:"peer_id"`
 	Direction                  string    `json:"direction"`
 	State                      string    `json:"state"`
+	AuthorizationState         string    `json:"local_authorization_state,omitempty"`
+	ProofState                 string    `json:"proof_state,omitempty"`
 	CandidateCount             int       `json:"candidate_count"`
 	Attempts                   int       `json:"attempts"`
 	IssuedAt                   time.Time `json:"issued_at"`

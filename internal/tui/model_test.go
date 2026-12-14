@@ -1878,6 +1878,28 @@ func TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle(t *testing.T) {
 	}
 }
 
+func TestSessionStatusShowsLocalAuthorizationAndProofBoundaries(t *testing.T) {
+	peerID := testPeerID(t)
+	core := testCore(testPeerID(t))
+	core.snapshot.InteractiveSessions = []invite.InteractiveSession{{
+		ID:                 "session-proof-state",
+		PeerID:             peerID.String(),
+		Direction:          "responder",
+		State:              "proof response sent · peer receipt unknown",
+		AuthorizationState: "invite consent confirmed locally",
+		ProofState:         "response sent · peer receipt unknown",
+	}}
+	m := newModel(context.Background(), core, "test")
+	if cmd := issueCommandForTUI(t, &m, "session status"); cmd != nil {
+		t.Fatal("session status unexpectedly scheduled a background operation")
+	}
+	output := strings.Join(m.output, "\n")
+	if !strings.Contains(output, "local authorization invite consent confirmed locally") ||
+		!strings.Contains(output, "proof response sent · peer receipt unknown") {
+		t.Fatalf("TUI hid the local authorization/proof receipt boundary: %s", output)
+	}
+}
+
 func makeInteractiveV7PairForTUI(t *testing.T) (inviteURI, acceptURI string, inviterID, responderID peer.ID) {
 	t.Helper()
 	inviterKey, _, err := crypto.GenerateEd25519Key(rand.Reader)
