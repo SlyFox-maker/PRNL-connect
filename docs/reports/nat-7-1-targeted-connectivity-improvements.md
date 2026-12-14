@@ -39,4 +39,9 @@ The coordinator check localized the stop to first-hop participant→coordinator 
 - `python3 -B -m unittest lab.test_lab.ExperimentModelTests.test_production_active_window_timeout_is_preserved_end_to_end lab.test_lab.ExperimentModelTests.test_full_window_subprocess_timeout_allows_owned_cleanup_before_reading_result lab.test_lab.ExperimentModelTests.test_local_v4_runner_accepts_production_120_second_window`: **PASS**, 3 focused tests on final harness code.
 - `python3 -B scripts/test_research_harness.py`: **PASS**, 70 tests, one existing skip.
 - `git diff --check`: **PASS**. No Go production source, module/dependency, candidate policy, or production deadline changed. Full Go suite, vet, Race, platform builds, WAN and full LAB.7 matrix were not repeated.
-- Graphify will be refreshed once after this report update; generated Graphify files remain uncommitted.
+- Graphify was refreshed in the feature worktree after the final report update: 6,443 nodes, 17,568 edges, 274 communities; generated output remains ignored and uncommitted.
+
+
+## Integration closure
+
+Feature checkpoint `4fb5bd1cf9a4f94b890976b3e7f6d44c0f206327` was pushed and fast-forward merged into `main`. Production Core remained unchanged relative to verified LAB.7 source `49de6d7d15b252b69e95e232d6baf75bfa25c11d`; no Go, Race, vet, cross-build, WAN, or network experiment was repeated for closure. Freeze tags and Data Plane refs were not modified.
