@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
-  "title": "Connectivity Evidence Index — historical LAB/NAT evidence and active NAT.7.2 validation",
-  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB records remain intact; NAT.7 and LAB.6 evidence retain their original cohorts, while NAT.7.2 records the v7 source correction and two authorized WAN orientations with explicit limits.",
-  "as_of_checkpoint": "NAT.7.2 tested production source 8f512e9af84d3869c71ba39c450e94766f8ec8ce",
-  "record_count": 65,
+  "title": "Connectivity Evidence Index — historical NAT/LAB evidence and current NAT.7.2 source validation",
+  "purpose": "Privacy-safe source-linked evidence projection. Historical main/LAB cohorts remain intact. NAT.7.2 records both the historical 8f512e9 v7 TIMEOUT cohort and current 1424b4d 90-minute v7 / WAN evidence separately, with explicit topology and proof-state limitations.",
+  "as_of_checkpoint": "NAT.7.2 tested production source 1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+  "record_count": 69,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -4081,6 +4081,251 @@
         "invite-v7-compact-session-lifecycle"
       ],
       "comparison_group": "Authorized current/current WAN run; one fresh task profile pair per orientation; no matched baseline or repeated run"
+    },
+    {
+      "id": "nat72-wan-1424-v7-arch-to-ubuntu-fast-path",
+      "stage": "NAT.7.2",
+      "mechanism": "Current-source Invite v7 WAN connectivity and lifecycle validation",
+      "evidence_layer": "authorized_current_current_wan",
+      "implementation_status": "Production source 1424b4d2d4eeaa1a4f3011e65b775335ffce2840; published to feature branch, not merged",
+      "topology": "Authorized current/current Arch Linux Mexico ↔ Ubuntu Pornaul research endpoint; NAT-to-public control only, no private-to-private NAT peer",
+      "invite_orientation": "Arch Linux Mexico → Ubuntu Pornaul",
+      "transport": "Authenticated Direct QUIC/IPv4",
+      "seed": "Fresh task-owned identity/profile pair; no controlled NAT seed",
+      "model_parameters": "Standard production defaults: automatic port mapping; Relay Auto; internal/external STUN Auto with Russian providers denied; no forced transport; fresh task-owned profiles; exact clean standard source/build; One manual OOB URI transfer; Accept was delivered automatically over the authenticated contact route after explicit identity review.",
+      "candidate_provenance": "Signed candidates and revisions produced by standard Core; no raw endpoints retained",
+      "lifecycle": "Bare invite v7 → one OOB Invite → responder consent/identity review → signed Accept returned through authenticated Fast Path → target authentication/proof → Control/Ping/Chat → controlled disconnect → Recovery",
+      "path": "Direct · QUIC · IPv4; no Relay path observed",
+      "outcomes": {
+        "transport_establishment": "PASS; Direct QUIC/IPv4",
+        "authenticated_core_direct": "PASS; expected task peer authenticated over Direct",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "Initiator reported session authenticated; responder reported proof response sent with peer receipt unknown.",
+        "control": "PASS; Control readiness/state confirmed",
+        "ping": "PASS; bidirectional",
+        "chat": "PASS; bidirectional delivery acknowledged",
+        "recovery": "PASS; same Direct QUIC path recovered and post-recovery Ping passed.",
+        "ice_nomination": "NOT_RECORDED; observed path was QUIC",
+        "cleanup": "CLI stop succeeded and PIDs exited; wrapper exit status was not recorded; no panic/fatal output."
+      },
+      "latency_ms": {
+        "readiness_to_authenticated": {
+          "status": "NOT_MEASURED"
+        }
+      },
+      "attempts": {
+        "status": "NOT_ATTRIBUTED; no per-strategy raw attempt count retained"
+      },
+      "resource_usage": {
+        "process_health": "IPC alive around operations; no panic/fatal log match",
+        "oom_counter": "unavailable in exposed remote cgroup path"
+      },
+      "failure_category": "NONE for Direct/application path; session-state evidence is described separately where asymmetric",
+      "limitations": [
+        "One default-v7 WAN orientation only for Fast Path.",
+        "Remote full status exceeded the local API response-size limit after peer discovery; smaller IPC commands remained available.",
+        "First-run wrapper exit status was not recorded, although CLI stop succeeded and PIDs exited.",
+        "NAT-to-public control only; no private-to-private proof."
+      ],
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#current-source-wan-validation-and-user-flow--1424b4d",
+        "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+        "local_linux_sha256": "72535f92ad75a02ef27835af6aa2fdaec1cd1760d5f4989de0778c40ae1e35b9",
+        "remote_ubuntu_sha256": "f37395bbab977aff03a26a90a2ea9364247912c0d8f5bf6813ed6bc89cc582ac"
+      },
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle"
+      ],
+      "comparison_group": "Same-version/current-source WAN control; each orientation used fresh task-owned profiles; not a private-to-private or predictive-NAT cohort",
+      "user_experience_measurements": {
+        "invite_uri_chars_excluding_newline": 1780,
+        "manual_oob_uri_transfers": 1,
+        "accept_oob_transfer": "NONE; automatic Fast Path",
+        "identity_reviews": 2
+      }
+    },
+    {
+      "id": "nat72-wan-1424-v61-arch-to-ubuntu",
+      "stage": "NAT.7.2",
+      "mechanism": "Current-source Invite v6.1 WAN connectivity and lifecycle validation",
+      "evidence_layer": "authorized_current_current_wan",
+      "implementation_status": "Production source 1424b4d2d4eeaa1a4f3011e65b775335ffce2840; published to feature branch, not merged",
+      "topology": "Authorized current/current Arch Linux Mexico ↔ Ubuntu Pornaul research endpoint; NAT-to-public control only, no private-to-private NAT peer",
+      "invite_orientation": "Arch Linux Mexico → Ubuntu Pornaul",
+      "transport": "Authenticated Direct QUIC/IPv4",
+      "seed": "Fresh task-owned identity/profile pair; no controlled NAT seed",
+      "model_parameters": "Standard production defaults: automatic port mapping; Relay Auto; internal/external STUN Auto with Russian providers denied; no forced transport; fresh task-owned profiles; exact clean standard source/build; Two out-of-band URI transfers; legacy explicit version used as matched current-source baseline.",
+      "candidate_provenance": "Signed candidates and revisions produced by standard Core; no raw endpoints retained",
+      "lifecycle": "Explicit v6.1 Invite/Accept exchange → target authentication/proof → Control/Ping/Chat",
+      "path": "Direct · QUIC · IPv4; no Relay path observed",
+      "outcomes": {
+        "transport_establishment": "PASS; Direct QUIC/IPv4",
+        "authenticated_core_direct": "PASS; expected task peer authenticated over Direct",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "Initiator reported session authenticated; responder reported proof response sent with peer receipt unknown.",
+        "control": "PASS; Control readiness/state confirmed",
+        "ping": "PASS; bidirectional",
+        "chat": "PASS; bidirectional delivery acknowledged",
+        "recovery": "NOT_RUN; Recovery was required only for one successful current-v7 session and was performed there.",
+        "ice_nomination": "NOT_RECORDED; observed path was QUIC",
+        "cleanup": "PASS; both task wrappers recorded exit status 0."
+      },
+      "latency_ms": {
+        "readiness_to_authenticated": {
+          "status": "NOT_MEASURED"
+        }
+      },
+      "attempts": {
+        "status": "NOT_ATTRIBUTED; no per-strategy raw attempt count retained"
+      },
+      "resource_usage": {
+        "process_health": "IPC alive around operations; no panic/fatal log match",
+        "oom_counter": "unavailable in exposed remote cgroup path"
+      },
+      "failure_category": "NONE for Direct/application path; session-state evidence is described separately where asymmetric",
+      "limitations": [
+        "Legacy v6.1 parent lifetime remained unchanged.",
+        "NAT-to-public control only."
+      ],
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#current-source-wan-validation-and-user-flow--1424b4d",
+        "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+        "local_linux_sha256": "72535f92ad75a02ef27835af6aa2fdaec1cd1760d5f4989de0778c40ae1e35b9",
+        "remote_ubuntu_sha256": "f37395bbab977aff03a26a90a2ea9364247912c0d8f5bf6813ed6bc89cc582ac"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle"
+      ],
+      "comparison_group": "Same-version/current-source WAN control; each orientation used fresh task-owned profiles; not a private-to-private or predictive-NAT cohort",
+      "user_experience_measurements": {
+        "invite_uri_chars_excluding_newline": 6712,
+        "accept_uri_chars_excluding_newline": 7944,
+        "manual_oob_uri_transfers": 2
+      }
+    },
+    {
+      "id": "nat72-wan-1424-v61-ubuntu-to-arch",
+      "stage": "NAT.7.2",
+      "mechanism": "Current-source Invite v6.1 WAN connectivity and lifecycle validation",
+      "evidence_layer": "authorized_current_current_wan",
+      "implementation_status": "Production source 1424b4d2d4eeaa1a4f3011e65b775335ffce2840; published to feature branch, not merged",
+      "topology": "Authorized current/current Arch Linux Mexico ↔ Ubuntu Pornaul research endpoint; NAT-to-public control only, no private-to-private NAT peer",
+      "invite_orientation": "Ubuntu Pornaul → Arch Linux Mexico",
+      "transport": "Authenticated Direct QUIC/IPv4",
+      "seed": "Fresh task-owned identity/profile pair; no controlled NAT seed",
+      "model_parameters": "Standard production defaults: automatic port mapping; Relay Auto; internal/external STUN Auto with Russian providers denied; no forced transport; fresh task-owned profiles; exact clean standard source/build; Two out-of-band URI transfers; independent reverse orientation.",
+      "candidate_provenance": "Signed candidates and revisions produced by standard Core; no raw endpoints retained",
+      "lifecycle": "Independent fresh-profile explicit v6.1 Invite/Accept exchange → target authentication/proof → Control/Ping/Chat",
+      "path": "Direct · QUIC · IPv4; no Relay path observed",
+      "outcomes": {
+        "transport_establishment": "PASS; Direct QUIC/IPv4",
+        "authenticated_core_direct": "PASS; expected task peer authenticated over Direct",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "Initiator authentication recorded; responder UI remained waiting at final sample, so responder-side state convergence is not confirmed.",
+        "control": "PASS; Control readiness/state confirmed",
+        "ping": "PASS; bidirectional",
+        "chat": "PASS; bidirectional delivery acknowledged",
+        "recovery": "NOT_RUN; no controlled disconnect in this orientation.",
+        "ice_nomination": "NOT_RECORDED; observed path was QUIC",
+        "cleanup": "PASS; both task wrappers recorded exit status 0."
+      },
+      "latency_ms": {
+        "readiness_to_authenticated": {
+          "status": "NOT_MEASURED"
+        }
+      },
+      "attempts": {
+        "status": "NOT_ATTRIBUTED; no per-strategy raw attempt count retained"
+      },
+      "resource_usage": {
+        "process_health": "IPC alive around operations; no panic/fatal log match",
+        "oom_counter": "unavailable in exposed remote cgroup path"
+      },
+      "failure_category": "NONE for Direct/application path; session-state evidence is described separately where asymmetric",
+      "limitations": [
+        "Responder UI did not converge to an authenticated state in the final sample.",
+        "NAT-to-public control only."
+      ],
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#current-source-wan-validation-and-user-flow--1424b4d",
+        "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+        "local_linux_sha256": "72535f92ad75a02ef27835af6aa2fdaec1cd1760d5f4989de0778c40ae1e35b9",
+        "remote_ubuntu_sha256": "f37395bbab977aff03a26a90a2ea9364247912c0d8f5bf6813ed6bc89cc582ac"
+      },
+      "mechanism_ids": [
+        "invite-v6-signed-candidate-lifecycle"
+      ],
+      "comparison_group": "Same-version/current-source WAN control; each orientation used fresh task-owned profiles; not a private-to-private or predictive-NAT cohort",
+      "user_experience_measurements": {
+        "invite_uri_chars_excluding_newline": 6391,
+        "accept_uri_chars_excluding_newline": 8264,
+        "manual_oob_uri_transfers": 2
+      }
+    },
+    {
+      "id": "nat72-wan-1424-v7-delayed-expired-snapshot-ubuntu-to-arch",
+      "stage": "NAT.7.2",
+      "mechanism": "Current-source Invite v7 WAN connectivity and lifecycle validation",
+      "evidence_layer": "authorized_current_current_wan",
+      "implementation_status": "Production source 1424b4d2d4eeaa1a4f3011e65b775335ffce2840; published to feature branch, not merged",
+      "topology": "Authorized current/current Arch Linux Mexico ↔ Ubuntu Pornaul research endpoint; NAT-to-public control only, no private-to-private NAT peer",
+      "invite_orientation": "Ubuntu Pornaul → Arch Linux Mexico",
+      "transport": "Authenticated Direct QUIC/IPv4",
+      "seed": "Fresh task-owned identity/profile pair; no controlled NAT seed",
+      "model_parameters": "Standard production defaults: automatic port mapping; Relay Auto; internal/external STUN Auto with Russian providers denied; no forced transport; fresh task-owned profiles; exact clean standard source/build; Three OOB URI transfers: Invite 1370 chars, Accept 2255 chars, candidate revision 1456 chars (all exclude trailing newline). No separate readiness/ack URI was exported; the revision used the same connect <URL> command.",
+      "candidate_provenance": "Signed candidates and revisions produced by standard Core; no raw endpoints retained",
+      "lifecycle": "Wait for original signed candidate snapshot to expire → transfer parent Invite while 90-minute session remains valid → explicit identity review and signed Accept → fresh signed candidate revision through connect <URL> → Direct QUIC and application checks",
+      "path": "Direct · QUIC · IPv4; no Relay path observed",
+      "outcomes": {
+        "transport_establishment": "PASS; Direct QUIC/IPv4",
+        "authenticated_core_direct": "PASS; expected task peer authenticated over Direct",
+        "authenticated_relay": "NOT_USED",
+        "session_proof": "Ubuntu initiator reported session authenticated; Arch responder remained waiting for v4 initiator and its local worker ended at its deadline. No proof-rejected event occurred. Initiator-side proof completion is observed, but full two-sided session-state convergence is inconclusive.",
+        "control": "PASS; Control readiness/state confirmed",
+        "ping": "PASS; bidirectional",
+        "chat": "PASS; bidirectional delivery acknowledged",
+        "recovery": "NOT_RUN for this delayed session; Recovery was performed in the separate default-v7 run.",
+        "ice_nomination": "NOT_RECORDED; observed path was QUIC",
+        "cleanup": "PASS; both wrappers recorded exit status 0, PIDs exited, no panic/fatal output."
+      },
+      "latency_ms": {
+        "readiness_to_authenticated": {
+          "status": "NOT_MEASURED"
+        }
+      },
+      "attempts": {
+        "status": "NOT_ATTRIBUTED; no per-strategy raw attempt count retained"
+      },
+      "resource_usage": {
+        "process_health": "IPC alive around operations; no panic/fatal log match",
+        "oom_counter": "unavailable in exposed remote cgroup path"
+      },
+      "failure_category": "NONE for Direct/application path; session-state evidence is described separately where asymmetric",
+      "limitations": [
+        "Candidate expiry did not expire the parent Invite; parent remained valid with about 80 minutes left.",
+        "No expired observation was renewed; the new Accept/revision carried fresh local data.",
+        "Responder session UI/state did not converge before its local worker deadline; no cause is established and this is not classified as a confirmed defect.",
+        "No ICE nomination was recorded; observed path was Direct QUIC.",
+        "NAT-to-public control only; no private-to-private proof."
+      ],
+      "source": {
+        "path": "docs/reports/nat-7-2-unified-compact-invite.md#current-source-wan-validation-and-user-flow--1424b4d",
+        "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+        "local_linux_sha256": "72535f92ad75a02ef27835af6aa2fdaec1cd1760d5f4989de0778c40ae1e35b9",
+        "remote_ubuntu_sha256": "f37395bbab977aff03a26a90a2ea9364247912c0d8f5bf6813ed6bc89cc582ac"
+      },
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle"
+      ],
+      "comparison_group": "Same-version/current-source WAN control; each orientation used fresh task-owned profiles; not a private-to-private or predictive-NAT cohort",
+      "user_experience_measurements": {
+        "invite_uri_chars_excluding_newline": 1370,
+        "accept_uri_chars_excluding_newline": 2255,
+        "candidate_revision_uri_chars_excluding_newline": 1456,
+        "manual_oob_uri_transfers": 3,
+        "parent_remaining_at_accept_approx_minutes": 80,
+        "initial_candidate_snapshot": "expired before acceptance; age approximately 10 minutes"
+      }
     }
   ],
   "mechanism_coverage": [
@@ -4094,9 +4339,13 @@
         "lab32-core-matrix",
         "nat4-wan-lab",
         "integration-wan-v6",
-        "nat7-current-current-wan-v61"
+        "nat7-current-current-wan-v61",
+        "nat72-wan-1424-v7-arch-to-ubuntu-fast-path",
+        "nat72-wan-1424-v7-delayed-expired-snapshot-ubuntu-to-arch",
+        "nat72-wan-1424-v61-arch-to-ubuntu",
+        "nat72-wan-1424-v61-ubuntu-to-arch"
       ],
-      "limitation": "No universal NAT reachability claim."
+      "limitation": "Current-source runs confirm Direct QUIC to the public research endpoint, not private-to-private traversal; no ICE nomination recorded. See source-specific NAT.7.2 records."
     },
     {
       "family": "TCP",
@@ -4384,6 +4633,19 @@
         "nat7-predictive-authenticated-core-attribution"
       ],
       "limitation": "Current fixtures cannot seed deterministic policy-valid production observations in standard Core; no policy bypass or harness extension was introduced."
+    },
+    {
+      "family": "NAT.7.2 compact Invite v7 current-source WAN lifecycle",
+      "mechanism_ids": [
+        "invite-v7-compact-session-lifecycle",
+        "quic-direct"
+      ],
+      "maturity": "production feature source; current-source WAN partially validated",
+      "evidence_record_ids": [
+        "nat72-wan-1424-v7-arch-to-ubuntu-fast-path",
+        "nat72-wan-1424-v7-delayed-expired-snapshot-ubuntu-to-arch"
+      ],
+      "limitation": "One default-v7 Fast Path orientation and one delayed reverse orientation reached Direct QUIC with application checks; delayed responder session-state convergence is inconclusive. Arch↔Ubuntu is NAT-to-public control, no ICE nomination, not private-to-private proof."
     }
   ],
   "feature_evidence": {
@@ -4406,8 +4668,8 @@
     "state": "IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS",
     "branch": "feature/nat-7-2-unified-compact-invite",
     "base_checkpoint": "9c67bf5740b6e9dd44e2eeefc0ad38a0ec6cb7b2",
-    "tested_production_source": "8f512e9af84d3869c71ba39c450e94766f8ec8ce",
-    "tested_binary_sha256": "116e569ccf3a26f58b913b7af3f30ae69382aab512292daa366eeb0b25348b49",
+    "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
+    "tested_binary_sha256": "local_linux_amd64=72535f92ad75a02ef27835af6aa2fdaec1cd1760d5f4989de0778c40ae1e35b9; remote_ubuntu_amd64=f37395bbab977aff03a26a90a2ea9364247912c0d8f5bf6813ed6bc89cc582ac",
     "manifest": "N/A; bounded two-orientation WAN validation",
     "manifest_sha256": "N/A",
     "outcomes": "docs/reports/nat-7-2-unified-compact-invite.md#wan-results",
@@ -4415,10 +4677,14 @@
     "records": [
       "nat72-wan-arch-to-ubuntu-v7",
       "nat72-wan-ubuntu-to-arch-v7",
-      "nat72-v7-snapshot-issue-time-fix"
+      "nat72-v7-snapshot-issue-time-fix",
+      "nat72-wan-1424-v7-arch-to-ubuntu-fast-path",
+      "nat72-wan-1424-v61-arch-to-ubuntu",
+      "nat72-wan-1424-v61-ubuntu-to-arch",
+      "nat72-wan-1424-v7-delayed-expired-snapshot-ubuntu-to-arch"
     ],
-    "findings": "Corrected delayed v7 Accept issue-time regression. Both authorized current/current WAN orientations completed the signed v7 exchange but timed out before target authentication; no direct-dial event or selected Relay path. Five OOB URI transfers per cold session; signed short-lived revisions/readiness expired during manual exchange delays.",
-    "limitations": "No authenticated Core Direct/Relay, proof, peer Control, Ping/Chat, or Recovery-after-success. No packet-level target dial evidence; timeout cause not attributed. Physical Windows runtime NOT RUN. No automatic v7 OOB exchange path for cold join."
+    "findings": "Current 90-minute v7 source: default v7 Arch→Ubuntu completed Fast Path, authenticated Direct QUIC, Control, bidirectional Ping/Chat and Recovery; delayed reverse v7 accepted after the initial candidate snapshot expired and established Direct QUIC/apps with asymmetric responder session-state evidence. Explicit v6.1 current-source controls connected in both orientations. Historical 8f512e9 v7 WAN timeouts remain separate.",
+    "limitations": "Arch/Ubuntu are NAT-to-public controls, not private-to-private evidence. No ICE nomination was recorded. Delayed v7 responder session-state convergence remains inconclusive; no production defect/root cause is assigned. Physical Windows runtime NOT RUN. Historical 8f512e9 TIMEOUT cohort preserved."
   },
   "feature_evidence_additional": [
     {
@@ -4429,8 +4695,8 @@
       "evidence_record_ids": [
         "nat72-invite-v7-matched-size-matrix"
       ],
-      "status": "Feature branch implemented; full Go suite/vet/targeted Race/Linux and Windows amd64 builds pass; matched protocol-size and delayed authenticated-Core lifecycle evidence pass; no WAN, physical Windows runtime, or merge.",
-      "tested_production_revision": "source tree based on 969dfa545d8aef62106cea6f7d561ed0eabaa5fb; final local checkpoint is created after these validations"
+      "status": "Current production source 1424b4d: 90-minute v7 parent/120-second active window and controlled-clock 30m/60m/89:59 plus expiry tests pass; default-v7 Fast Path WAN A→B reached Direct QUIC and Recovery; delayed reverse v7 reached Direct QUIC/apps after original candidate expiry but responder state was inconclusive; explicit v6.1 controls connected both ways. Full suite/vet/Race/Linux and Windows cross-build pass; physical Windows runtime NOT RUN. Historical 8f512e9 two-orientation TIMEOUTs remain preserved.",
+      "tested_production_revision": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840"
     }
   ]
 }
