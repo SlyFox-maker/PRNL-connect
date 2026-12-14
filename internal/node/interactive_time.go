@@ -264,6 +264,15 @@ func (n *Node) sessionExpiredLocked(entry *interactiveSessionEntry, now time.Tim
 	if entry == nil {
 		return true
 	}
+	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID && entry.v5.v6ParentExpiryElapsed > 0 {
+		elapsed := n.monotonicElapsed()
+		if elapsed < entry.v5.v6ParentExpiryElapsed {
+			return false
+		}
+		// Only an attempt started while the signed parent Invite was valid may
+		// finish inside its original bounded connection window.
+		return !entry.v5.v6AttemptActive || elapsed >= entry.v5.v6AttemptDeadline
+	}
 	if !entry.localExpirySet {
 		return !now.Before(entry.view.ExpiresAt)
 	}
@@ -274,7 +283,9 @@ func (n *Node) sessionViewLocked(entry *interactiveSessionEntry, now time.Time) 
 	view := entry.view
 	view.ChecksRunning = entry.v3 != nil && entry.v3.checksRunning || entry.v4 != nil && entry.v4.checksRunning
 	elapsed := n.monotonicElapsed()
-	if entry.localExpirySet {
+	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID && !entry.v5.v6ParentExpiresAt.IsZero() {
+		view.ExpiresAt = entry.v5.v6ParentExpiresAt
+	} else if entry.localExpirySet {
 		remaining := entry.localExpiryElapsed - elapsed
 		if remaining < 0 {
 			remaining = 0

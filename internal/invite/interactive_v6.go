@@ -24,6 +24,8 @@ const (
 	InteractiveSessionV6ProtocolID       = "/pornaul/interactive-invite/6.0.0"
 	InteractiveSessionV61ProtocolID      = "/pornaul/interactive-invite/6.1.0"
 	InteractiveV6URIPath                 = "prnlconnect://session/v6/"
+	InteractiveV61SessionLifetime        = 30 * time.Minute
+	InteractiveV61ConnectWindow          = 120 * time.Second
 	InteractiveV6MaxBytes                = 64 << 10
 	InteractiveV6MaxPayload              = 48 << 10
 	InteractiveV6MaxTTL                  = 15 * time.Second
@@ -219,6 +221,14 @@ func NewInteractiveInviteV6(key libcrypto.PrivKey, coreURI string, prediction *P
 // envelope. The legacy v6.0 constructor remains available for compatibility;
 // ordinary production invite creation uses this explicitly versioned form.
 func NewInteractiveInviteV61(key libcrypto.PrivKey, coreURI string, predictions []PredictedCandidateV6, profile ConnectivityProfileV61) (InteractiveInviteV6, error) {
+	return NewInteractiveInviteV61At(key, coreURI, predictions, profile, time.Now())
+}
+
+// NewInteractiveInviteV61At validates short-lived signed evidence against the
+// caller's current wall-clock sample. Core uses this to keep injected clock
+// semantics consistent across profile creation, session expiry and tests.
+func NewInteractiveInviteV61At(key libcrypto.PrivKey, coreURI string, predictions []PredictedCandidateV6,
+	profile ConnectivityProfileV61, now time.Time) (InteractiveInviteV6, error) {
 	if key == nil {
 		return InteractiveInviteV6{}, errors.New("v6.1 identity key is required")
 	}
@@ -234,11 +244,11 @@ func NewInteractiveInviteV61(key libcrypto.PrivKey, coreURI string, predictions 
 	if err := validateV61Extension("invite-v6.1", id.String(), core.SessionID, digestString([]byte(coreURI)), core.ICE, predictions, profileCopy); err != nil {
 		return InteractiveInviteV6{}, err
 	}
-	if !ConnectivityProfileFreshV61(&profile, time.Now()) {
+	if !ConnectivityProfileFreshV61(&profile, now) {
 		return InteractiveInviteV6{}, errors.New("v6.1 connectivity profile is stale")
 	}
 	for index := range predictions {
-		if !PredictionFreshV6(&predictions[index], time.Now()) {
+		if !PredictionFreshV6(&predictions[index], now) {
 			return InteractiveInviteV6{}, errors.New("v6.1 predicted candidate is stale")
 		}
 	}
@@ -322,6 +332,15 @@ func NewInteractiveAcceptV6(key libcrypto.PrivKey, inviteURI, coreAcceptURI stri
 // NewInteractiveAcceptV61 answers only an exact v6.1 Invite and binds its
 // profile and candidate portfolio to the signed v5 Accept transcript.
 func NewInteractiveAcceptV61(key libcrypto.PrivKey, inviteURI, coreAcceptURI string, predictions []PredictedCandidateV6, profile ConnectivityProfileV61) (InteractiveAcceptV6, error) {
+	return NewInteractiveAcceptV61At(key, inviteURI, coreAcceptURI, predictions, profile, time.Now())
+}
+
+// NewInteractiveAcceptV61At is the clock-consistent form used by the running
+// Core. The nested remote Invite may be older but must still be within its
+// signed parent-session lifetime; only this local response profile and its
+// optional candidates must be fresh at the supplied time.
+func NewInteractiveAcceptV61At(key libcrypto.PrivKey, inviteURI, coreAcceptURI string,
+	predictions []PredictedCandidateV6, profile ConnectivityProfileV61, now time.Time) (InteractiveAcceptV6, error) {
 	if key == nil {
 		return InteractiveAcceptV6{}, errors.New("v6.1 identity key is required")
 	}
@@ -346,11 +365,11 @@ func NewInteractiveAcceptV61(key libcrypto.PrivKey, inviteURI, coreAcceptURI str
 	if err := validateV61Extension("accept-v6.1", coreAccept.Responder, inv.SessionID, digestString([]byte(coreAcceptURI)), coreAccept.ICE, predictions, &profile); err != nil {
 		return InteractiveAcceptV6{}, err
 	}
-	if !ConnectivityProfileFreshV61(&profile, time.Now()) {
+	if !ConnectivityProfileFreshV61(&profile, now) {
 		return InteractiveAcceptV6{}, errors.New("v6.1 connectivity profile is stale")
 	}
 	for index := range predictions {
-		if !PredictionFreshV6(&predictions[index], time.Now()) {
+		if !PredictionFreshV6(&predictions[index], now) {
 			return InteractiveAcceptV6{}, errors.New("v6.1 predicted candidate is stale")
 		}
 	}
@@ -695,6 +714,34 @@ func ConnectivityProfileFreshV61(profile *ConnectivityProfileV61, now time.Time)
 	}
 	issued := time.UnixMilli(profile.IssuedAtUnixMillis)
 	return !issued.After(now) && now.Before(issued.Add(time.Duration(profile.TTLMillis)*time.Millisecond))
+}
+
+// InteractiveV61SessionExpiry derives the parent Invite lifetime from the
+// signed v6.1 profile issue time. Profile/candidate TTLs remain independent
+// short freshness bounds and are never renewed by importing the message.
+func InteractiveV61SessionExpiry(profile *ConnectivityProfileV61) (time.Time, bool) {
+	if profile == nil || profile.IssuedAtUnixMillis <= 0 || profile.TTLMillis == 0 ||
+		time.Duration(profile.TTLMillis)*time.Millisecond > InteractiveV6MaxTTL {
+		return time.Time{}, false
+	}
+	issued := time.UnixMilli(profile.IssuedAtUnixMillis)
+	return issued.Add(InteractiveV61SessionLifetime), true
+}
+
+// InteractiveV61SessionFresh reports whether the signed parent Invite is
+// within its user-facing lifetime. It deliberately does not imply that any
+// short-lived endpoint, ICE credential, STUN observation, or prediction is
+// still fresh.
+func InteractiveV61SessionFresh(profile *ConnectivityProfileV61, now time.Time) bool {
+	if profile == nil || now.IsZero() {
+		return false
+	}
+	expires, ok := InteractiveV61SessionExpiry(profile)
+	if !ok {
+		return false
+	}
+	issued := time.UnixMilli(profile.IssuedAtUnixMillis)
+	return !issued.After(now) && now.Before(expires)
 }
 
 func clonePredictionsV61(predictions []PredictedCandidateV6) []PredictedCandidateV6 {

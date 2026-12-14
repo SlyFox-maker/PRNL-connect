@@ -84,6 +84,31 @@ func TestInteractiveV6SignedPredictionRoundTripAndExactTranscriptBinding(t *test
 	}
 }
 
+func TestInteractiveV61ParentLifetimeDoesNotRenewShortLivedEvidence(t *testing.T) {
+	issued := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	profile := &ConnectivityProfileV61{IssuedAtUnixMillis: issued.UnixMilli(), TTLMillis: uint32(InteractiveV6MaxTTL / time.Millisecond)}
+	for _, delay := range []time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute, 29*time.Minute + 59*time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			now := issued.Add(delay)
+			if !InteractiveV61SessionFresh(profile, now) {
+				t.Fatalf("parent Invite was rejected after %s, before its 30-minute expiry", delay)
+			}
+			if ConnectivityProfileFreshV61(profile, now) {
+				t.Fatalf("15-second connectivity profile was artificially refreshed after %s", delay)
+			}
+			if expiry, ok := InteractiveV61SessionExpiry(profile); !ok || !expiry.Equal(issued.Add(InteractiveV61SessionLifetime)) {
+				t.Fatalf("signed parent expiry = %v, valid=%t", expiry, ok)
+			}
+		})
+	}
+	if InteractiveV61SessionFresh(profile, issued.Add(InteractiveV61SessionLifetime)) {
+		t.Fatal("parent Invite remained valid at the exact 30-minute boundary")
+	}
+	if InteractiveV61SessionFresh(profile, issued.Add(InteractiveV61SessionLifetime+time.Nanosecond)) {
+		t.Fatal("parent Invite remained valid after its 30-minute boundary")
+	}
+}
+
 func TestInteractiveV6PredictionIsLowPriorityPublicFreshAndSocketBound(t *testing.T) {
 	_, _, _, _, coreInvite, _ := v5TestPair(t)
 	coreURI, _ := FormatInteractiveInviteV4URI(coreInvite)

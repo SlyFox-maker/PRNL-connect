@@ -1726,6 +1726,9 @@ func TestInteractiveInviteV6TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T
 	if cmd := issueCommandForTUI(t, &responder, "connect "+inviteURI); cmd != nil || responder.pendingInvitationReview == nil || responder.pendingInvitationReview.kind != "v6-invite" {
 		t.Fatal("connect <URL> did not detect v6 Invite and require consent")
 	}
+	if expiry, ok := invite.InteractiveV61SessionExpiry(parsed.Profile); !ok || !responder.pendingInvitationReview.session.ExpiresAt.Equal(expiry) {
+		t.Fatalf("TUI review did not show the signed 30-minute parent expiry: got=%s want=%s valid=%t", responder.pendingInvitationReview.session.ExpiresAt, expiry, ok)
+	}
 	if len(core.acceptedBy) != 0 {
 		t.Fatal("v6 Invite was accepted before explicit consent")
 	}
@@ -1741,6 +1744,9 @@ func TestInteractiveInviteV6TUIUsesSimpleConsentReviewedConnectFlow(t *testing.T
 	initiator := newModel(context.Background(), core, "test")
 	if cmd := issueCommandForTUI(t, &initiator, "connect "+acceptURI); cmd != nil || initiator.pendingInvitationReview == nil || initiator.pendingInvitationReview.kind != "v6-accept" {
 		t.Fatal("connect <URL> did not detect v6 Accept and require responder confirmation")
+	}
+	if !initiator.pendingInvitationReview.session.ExpiresAt.IsZero() {
+		t.Fatal("TUI inferred a new parent-session lifetime from the Accept issue time")
 	}
 	if !strings.Contains(strings.Join(initiator.renderInteractiveV3PendingReview(180), "\n"), responderID.String()) || len(core.connectedTo) != 0 {
 		t.Fatal("v6 Accept review omitted the full responder identity or began dialing early")
@@ -1852,7 +1858,11 @@ func makeInteractiveV6PairForTUI(t *testing.T) (inviteURI, acceptURI string, inv
 	if err != nil {
 		t.Fatal(err)
 	}
-	v6Invite, err := invite.NewInteractiveInviteV6(inviterKey, coreV5InviteURI, nil)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	inviteProfile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase,
+		SessionID: sessionID, TranscriptSHA256: invite.InteractiveV5Digest(coreV5InviteURI),
+		IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond), Capabilities: []string{}}
+	v6Invite, err := invite.NewInteractiveInviteV61At(inviterKey, coreV5InviteURI, nil, inviteProfile, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1876,7 +1886,10 @@ func makeInteractiveV6PairForTUI(t *testing.T) (inviteURI, acceptURI string, inv
 	if err != nil {
 		t.Fatal(err)
 	}
-	v6Accept, err := invite.NewInteractiveAcceptV6(responderKey, inviteURI, coreV5AcceptURI, nil)
+	acceptProfile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase,
+		SessionID: sessionID, TranscriptSHA256: invite.InteractiveV5Digest(coreV5AcceptURI),
+		IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond), Capabilities: []string{}}
+	v6Accept, err := invite.NewInteractiveAcceptV61At(responderKey, inviteURI, coreV5AcceptURI, nil, acceptProfile, now)
 	if err != nil {
 		t.Fatal(err)
 	}

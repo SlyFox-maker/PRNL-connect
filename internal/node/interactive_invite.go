@@ -81,6 +81,10 @@ type interactiveV5Session struct {
 	status                string
 	remoteProfile         *invite.ConnectivityProfileV61
 	remoteProfileRequired bool
+	v6ParentExpiresAt     time.Time
+	v6ParentExpiryElapsed time.Duration
+	v6AttemptDeadline     time.Duration
+	v6AttemptActive       bool
 }
 
 // interactiveV3Session stores only ephemeral, process-local protocol state.

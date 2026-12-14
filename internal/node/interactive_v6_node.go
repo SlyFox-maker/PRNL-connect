@@ -40,7 +40,7 @@ func (n *Node) CreateInteractiveInviteV6(ctx context.Context) (string, invite.In
 	}
 	predictions := n.interactiveV6Predictions(view.ID)
 	profile := n.interactiveV6ConnectivityProfile(view.ID, invite.InteractiveV5Digest(coreURI))
-	value, err := invite.NewInteractiveInviteV61(n.host.Peerstore().PrivKey(n.host.ID()), coreURI, predictions, profile)
+	value, err := invite.NewInteractiveInviteV61At(n.host.Peerstore().PrivKey(n.host.ID()), coreURI, predictions, profile, n.wallNow())
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v6 Invite creation failed")
 		return "", view, err
@@ -61,8 +61,14 @@ func (n *Node) CreateInteractiveInviteV6(ctx context.Context) (string, invite.In
 	entry.v5.inviteV6Protocol = value.Protocol
 	entry.view.ProtocolVersion = invite.InteractiveSessionV6Schema
 	entry.view.UpdatedAt = n.wallNow()
-	view = entry.view
 	n.interactiveMu.Unlock()
+	if value.Protocol == invite.InteractiveSessionV61ProtocolID {
+		if err := n.setInteractiveV61ParentLifetime(view.ID, &profile, n.wallNow(), n.monotonicElapsed(), false); err != nil {
+			n.expireInteractiveV5ICE(view.ID, "v6.1 parent Invite expired during creation")
+			return "", invite.InteractiveSession{}, err
+		}
+	}
+	view = n.interactiveSession(view.ID)
 	return uri, view, nil
 }
 
@@ -127,6 +133,10 @@ func (n *Node) AcceptInteractiveInviteV6(ctx context.Context, raw string, confir
 	if confirmedInitiator == "" || confirmedInitiator.String() != value.Initiator {
 		return "", invite.InteractiveSession{}, errors.New("the full v6 Invite signer Peer ID must be explicitly confirmed")
 	}
+	acceptStartedWall, acceptStartedElapsed := n.wallNow(), n.monotonicElapsed()
+	if value.Protocol == invite.InteractiveSessionV61ProtocolID && !invite.InteractiveV61SessionFresh(value.Profile, acceptStartedWall) {
+		return "", invite.InteractiveSession{}, fmt.Errorf("%w: signed v6.1 Invite parent lifetime has expired", invite.ErrSessionExpired)
+	}
 	if ctx == nil {
 		ctx = n.ctx
 	}
@@ -160,7 +170,7 @@ func (n *Node) AcceptInteractiveInviteV6(ctx context.Context, raw string, confir
 	if value.Protocol == invite.InteractiveSessionV61ProtocolID {
 		predictions := n.interactiveV6Predictions(view.ID)
 		profile := n.interactiveV6ConnectivityProfile(view.ID, invite.InteractiveV5Digest(coreAcceptURI))
-		answer, err = invite.NewInteractiveAcceptV61(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAcceptURI, predictions, profile)
+		answer, err = invite.NewInteractiveAcceptV61At(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAcceptURI, predictions, profile, n.wallNow())
 	} else {
 		prediction := n.interactiveV6Prediction(view.ID)
 		answer, err = invite.NewInteractiveAcceptV6(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAcceptURI, prediction)
@@ -178,6 +188,15 @@ func (n *Node) AcceptInteractiveInviteV6(ctx context.Context, raw string, confir
 		n.expireInteractiveV5ICE(view.ID, "v6 Accept binding failed")
 		return "", view, err
 	}
+	n.setInteractiveV6Version(view.ID, value.Protocol)
+	if value.Protocol == invite.InteractiveSessionV61ProtocolID {
+		if err := n.setInteractiveV61ParentLifetime(view.ID, value.Profile, acceptStartedWall, acceptStartedElapsed, true); err != nil {
+			n.expireInteractiveV5ICE(view.ID, "v6.1 parent Invite expired during Accept")
+			return "", view, err
+		}
+		n.capInteractiveV61RemoteCandidates(view.ID, value.Profile.IssuedAtUnixMillis)
+		n.anchorInteractiveV61RemoteICE(view.ID, value.Profile)
+	}
 	// A prediction is optional. If the signed hint is stale or the current
 	// endpoint/generation/candidate policy no longer admits it, continue with
 	// the exact wrapped v5 candidate set and budgets.
@@ -186,8 +205,8 @@ func (n *Node) AcceptInteractiveInviteV6(ctx context.Context, raw string, confir
 		n.installInteractiveV6Prediction(view.ID, invite.InteractiveV5Digest(value.CoreInviteURI), invite.InteractiveV5Digest(coreAcceptURI), value.Initiator, value.Prediction)
 	}
 	n.installInteractiveV6Profile(view.ID, value.Profile)
-	n.setInteractiveV6Version(view.ID)
 	if err := n.startInteractiveV4Checks(view.ID); err != nil {
+		n.endInteractiveV61Attempt(view.ID)
 		return "", view, err
 	}
 	return acceptURI, n.interactiveSession(view.ID), nil
@@ -206,6 +225,7 @@ func (n *Node) ConnectInteractiveInviteV6(ctx context.Context, raw string, confi
 	if confirmedResponder == "" || confirmedResponder.String() != answer.Responder {
 		return invite.InteractiveSession{}, errors.New("the full v6 responder Peer ID must be explicitly confirmed")
 	}
+	connectStartedElapsed := n.monotonicElapsed()
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[answer.SessionID]
 	if entry == nil || entry.v5 == nil || entry.v4 == nil || entry.v4.invite == nil || entry.view.Direction != "initiator" {
@@ -213,6 +233,7 @@ func (n *Node) ConnectInteractiveInviteV6(ctx context.Context, raw string, confi
 		return invite.InteractiveSession{}, errors.New("no active local v6 Invite matches this Accept")
 	}
 	outerDigest, coreDigest, expectedOuterProtocol := entry.v5.inviteV6Digest, entry.v5.inviteDigest, entry.v5.inviteV6Protocol
+	parentExpiresAt, parentExpiryElapsed := entry.v5.v6ParentExpiresAt, entry.v5.v6ParentExpiryElapsed
 	if outerDigest == "" || outerDigest != answer.InviteDigest {
 		n.interactiveMu.Unlock()
 		return invite.InteractiveSession{}, fmt.Errorf("%w: v6 Accept references another exact Invite", invite.ErrReplayDetected)
@@ -233,21 +254,36 @@ func (n *Node) ConnectInteractiveInviteV6(ctx context.Context, raw string, confi
 	if err := invite.VerifyInteractiveAcceptV5ForInvite(coreAccept, coreDigest, localInvite); err != nil {
 		return invite.InteractiveSession{}, err
 	}
+	if answer.Protocol == invite.InteractiveSessionV61ProtocolID {
+		if parentExpiryElapsed <= 0 || connectStartedElapsed >= parentExpiryElapsed || parentExpiresAt.IsZero() ||
+			time.UnixMilli(answer.Profile.IssuedAtUnixMillis).After(parentExpiresAt) {
+			return invite.InteractiveSession{}, fmt.Errorf("%w: v6.1 Accept is outside the signed parent Invite lifetime", invite.ErrSessionExpired)
+		}
+		if err := n.beginInteractiveV61Attempt(answer.SessionID, connectStartedElapsed); err != nil {
+			return invite.InteractiveSession{}, err
+		}
+	}
 	view, err := n.connectInteractiveInviteV5(ctx, answer.CoreAcceptURI, confirmedResponder, false)
 	if err != nil {
 		return view, err
 	}
 	if view.State == "session authenticated" {
-		n.setInteractiveV6Version(answer.SessionID)
+		n.endInteractiveV61Attempt(answer.SessionID)
+		n.setInteractiveV6Version(answer.SessionID, answer.Protocol)
 		return n.interactiveSession(answer.SessionID), nil
+	}
+	if answer.Protocol == invite.InteractiveSessionV61ProtocolID {
+		n.capInteractiveV61RemoteCandidates(answer.SessionID, answer.Profile.IssuedAtUnixMillis)
+		n.anchorInteractiveV61RemoteICE(answer.SessionID, answer.Profile)
 	}
 	n.installInteractiveV6Predictions(answer.SessionID, coreDigest, invite.InteractiveV5Digest(answer.CoreAcceptURI), answer.Responder, answer.Predictions)
 	if answer.Prediction != nil {
 		n.installInteractiveV6Prediction(answer.SessionID, coreDigest, invite.InteractiveV5Digest(answer.CoreAcceptURI), answer.Responder, answer.Prediction)
 	}
 	n.installInteractiveV6Profile(answer.SessionID, answer.Profile)
-	n.setInteractiveV6Version(answer.SessionID)
+	n.setInteractiveV6Version(answer.SessionID, answer.Protocol)
 	if err := n.startInteractiveV4Checks(answer.SessionID); err != nil {
+		n.endInteractiveV61Attempt(answer.SessionID)
 		return view, err
 	}
 	return n.interactiveSession(answer.SessionID), nil
@@ -651,13 +687,153 @@ func (n *Node) hasInteractiveTransport(target peer.ID, transport string) bool {
 	return false
 }
 
-func (n *Node) setInteractiveV6Version(sessionID string) {
+func (n *Node) setInteractiveV6Version(sessionID, protocol string) {
 	n.interactiveMu.Lock()
 	if entry := n.interactiveSessions[sessionID]; entry != nil {
+		if entry.v5 != nil {
+			entry.v5.inviteV6Protocol = protocol
+		}
 		entry.view.ProtocolVersion = invite.InteractiveSessionV6Schema
 		entry.view.UpdatedAt = n.wallNow()
 	}
 	n.interactiveMu.Unlock()
+}
+
+// setInteractiveV61ParentLifetime separates the signed user-facing session
+// lifetime from every shorter candidate/credential lifetime. The monotonic
+// local deadline is anchored at the action's start, while the signed profile
+// supplies the common 30-minute parent expiry.
+func (n *Node) setInteractiveV61ParentLifetime(sessionID string, profile *invite.ConnectivityProfileV61,
+	startedWall time.Time, startedElapsed time.Duration, startAttempt bool) error {
+	expiresAt, ok := invite.InteractiveV61SessionExpiry(profile)
+	if !ok || startedWall.Before(time.UnixMilli(profile.IssuedAtUnixMillis)) || !startedWall.Before(expiresAt) {
+		return fmt.Errorf("%w: invalid or expired signed v6.1 parent Invite", invite.ErrSessionExpired)
+	}
+	parentExpiryElapsed := startedElapsed + expiresAt.Sub(startedWall)
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV61ProtocolID {
+		return errors.New("active v6.1 session is unavailable")
+	}
+	entry.v5.v6ParentExpiresAt = expiresAt
+	entry.v5.v6ParentExpiryElapsed = parentExpiryElapsed
+	entry.view.IssuedAt = time.UnixMilli(profile.IssuedAtUnixMillis)
+	entry.view.ExpiresAt = expiresAt
+	entry.localExpiryElapsed = parentExpiryElapsed + invite.InteractiveV61ConnectWindow
+	entry.localExpirySet = true
+	entry.v4.manualDeadlineElapsed = entry.localExpiryElapsed
+	if entry.candidateExpiryElapsed == nil {
+		entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	}
+	if startAttempt {
+		attemptDeadline := startedElapsed + invite.InteractiveV61ConnectWindow
+		if attemptDeadline > entry.localExpiryElapsed {
+			attemptDeadline = entry.localExpiryElapsed
+		}
+		if attemptDeadline <= n.monotonicElapsed() {
+			return fmt.Errorf("%w: v6.1 connection window expired before connectivity checks started", invite.ErrSessionExpired)
+		}
+		entry.v5.v6AttemptActive = true
+		entry.v5.v6AttemptDeadline = attemptDeadline
+		entry.v4.checkDeadlineElapsed = attemptDeadline
+		entry.v4.checkDeadlineSet = true
+	}
+	entry.view.UpdatedAt = n.wallNow()
+	n.interactiveStarted[sessionID] = entry.localExpiryElapsed
+	return nil
+}
+
+func (n *Node) beginInteractiveV61Attempt(sessionID string, startedElapsed time.Duration) error {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV61ProtocolID ||
+		entry.v5.v6ParentExpiryElapsed <= 0 || startedElapsed >= entry.v5.v6ParentExpiryElapsed {
+		return fmt.Errorf("%w: v6.1 Invite is no longer valid", invite.ErrSessionExpired)
+	}
+	deadline := startedElapsed + invite.InteractiveV61ConnectWindow
+	if deadline > entry.localExpiryElapsed {
+		deadline = entry.localExpiryElapsed
+	}
+	if deadline <= n.monotonicElapsed() {
+		return fmt.Errorf("%w: v6.1 connection window expired", invite.ErrSessionExpired)
+	}
+	entry.v5.v6AttemptActive = true
+	entry.v5.v6AttemptDeadline = deadline
+	entry.v4.checkDeadlineElapsed = deadline
+	entry.v4.checkDeadlineSet = true
+	entry.v4.manualDeadlineElapsed = deadline
+	return nil
+}
+
+func (n *Node) endInteractiveV61Attempt(sessionID string) {
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v5 != nil {
+		entry.v5.v6AttemptActive = false
+	}
+	n.interactiveMu.Unlock()
+}
+
+// capInteractiveV61RemoteCandidates preserves the original signed envelope
+// age. v4 candidate claims lack their own issue timestamps; the v6.1 signed
+// profile is the only available receipt-independent age anchor.
+func (n *Node) capInteractiveV61RemoteCandidates(sessionID string, issuedAtUnixMillis int64) {
+	if n == nil || issuedAtUnixMillis <= 0 {
+		return
+	}
+	issued := time.UnixMilli(issuedAtUnixMillis)
+	now, elapsed := n.wallNow(), n.monotonicElapsed()
+	deadline, ok := monotonicDeadline(now, elapsed, issued.Add(interactiveCandidateTTL), 0)
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil {
+		return
+	}
+	var state invite.InteractiveCandidateStateV3
+	if entry.view.Direction == "responder" && entry.v4.invite != nil {
+		state = entry.v4.invite.State
+	} else if entry.view.Direction == "initiator" && entry.v4.accept != nil {
+		state = entry.v4.accept.State
+	}
+	for _, candidate := range state.Candidates {
+		key := interactiveV4CandidateDeadlineKey(state.PeerID, candidate.ObservationID)
+		if !ok || deadline <= elapsed {
+			delete(entry.candidateExpiryElapsed, key)
+			continue
+		}
+		if current, exists := entry.candidateExpiryElapsed[key]; !exists || current > deadline {
+			entry.candidateExpiryElapsed[key] = deadline
+		}
+	}
+}
+
+// anchorInteractiveV61RemoteICE uses the sender's signed envelope issue time
+// as the only timestamp available for the nested v5 credentials. It never
+// restarts their TTL at local receipt; an expired offer is omitted and the
+// unchanged v4/Genesis fallback remains available.
+func (n *Node) anchorInteractiveV61RemoteICE(sessionID string, profile *invite.ConnectivityProfileV61) {
+	if n == nil || profile == nil || profile.IssuedAtUnixMillis <= 0 {
+		return
+	}
+	now, elapsed := n.wallNow(), n.monotonicElapsed()
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v5 == nil || !entry.v5.remoteICE.Available {
+		return
+	}
+	expires := time.UnixMilli(profile.IssuedAtUnixMillis).Add(time.Duration(entry.v5.remoteICE.TTLMillis) * time.Millisecond)
+	deadline, ok := monotonicDeadline(now, elapsed, expires, 0)
+	if !ok || deadline <= elapsed {
+		entry.v5.remoteICE = invite.InteractiveICEParametersV5{}
+		entry.v5.remoteDeadlineElapsed = elapsed
+		entry.v5.status = "expired · v4 fallback"
+		entry.view.ICEStatus = entry.v5.status
+	} else {
+		entry.v5.remoteDeadlineElapsed = deadline
+	}
 }
 
 func (n *Node) interactiveV6Prediction(sessionID string) *invite.PredictedCandidateV6 {

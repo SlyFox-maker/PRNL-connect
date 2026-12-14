@@ -371,7 +371,11 @@ func (n *Node) startInteractiveV4Checks(sessionID string) error {
 		return errors.New("the v4 connectivity check window has expired")
 	}
 	if !entry.v4.checkDeadlineSet {
-		entry.v4.checkDeadlineElapsed = elapsed + invite.InteractiveSessionV4CheckWindow
+		window := invite.InteractiveSessionV4CheckWindow
+		if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID {
+			window = invite.InteractiveV61ConnectWindow
+		}
+		entry.v4.checkDeadlineElapsed = elapsed + window
 		entry.v4.checkDeadlineSet = true
 	}
 	remaining := entry.v4.checkDeadlineElapsed - elapsed
@@ -424,6 +428,9 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.checkRunID == runID {
 			entry.v4.checksRunning = false
 			entry.cancel = nil
+			if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID {
+				entry.v5.v6AttemptActive = false
+			}
 		}
 		n.interactiveMu.Unlock()
 		n.wakeRecovery()
