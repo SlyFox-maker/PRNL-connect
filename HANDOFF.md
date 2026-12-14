@@ -2,24 +2,29 @@
 
 **Updated:** 2026-12-14 (America/Mexico_City)
 
-## Current state
+## Active task
 
-LAB.7 — Independent Held-Out Validation is complete and integrated in `main` from `feature/lab-7-independent-heldout-validation` at checkpoint `c48860fadfa117dd4230cf34ca0db3cd0b6c700e`. Base main: `c6533f1e2f728718ab7d3312debbe60e3abce9c9`. Telemetry source: `49de6d7d15b252b69e95e232d6baf75bfa25c11d`. Held-out manifest: `5c24284ca127818e54e034182521fb50461f772e`, SHA-256 `04b842acb170ce81317ee342312f7bac167f287ce50ff02cb09dd1e8a3121c81`; frozen before the first Core run and unchanged.
+NAT.7.1 — Targeted Connectivity Improvements. Branch/worktree: `feature/nat-7-1-connectivity-improvements`, `/home/sly/PRNL Connect-nat71`. Base: main `a97e5b01f0a21c9c3c803deab442304b4c01a419` (LAB.7 integration plus documentation-only closure).
 
-## Results
+## Objective and boundaries
 
-The fixed set has 14 scenarios: 13 valid network rows (26 orientation runs), plus H13 rejected before topology/Core startup due to an unmanifested CLI option. Results: 8 authenticated Direct QUIC, 2 authenticated Relay over TCP, 16 TIMEOUT, and 1 SETUP_FAILURE scenario. These heterogeneous outcomes are not a pooled NAT success rate. H03 ran before H02 due to operator ordering error and was retained without replacement. Full matrix, sanitized evidence, caveats and recommendations are in [the LAB.7 report](docs/reports/lab-7-independent-heldout-validation.md) and [outcomes JSON](docs/reports/lab-7-outcomes.json).
+Use LAB.6/LAB.7 evidence to diagnose H03–H06 ADM failures, H08 APDM/APDM no nomination, H11 QUIC failure/fallback under the 20 s lab bound, and perform a separate correct coordinator-assisted check corresponding to H13. Fix only confirmed Core defects with regression tests. Preserve predictors, candidate/transport policy, deadlines, budgets, authentication, Relay, Recovery and existing successful paths. No new algorithms/transports/stages, no full LAB.7 rerun, no Invite redesign, Grand Challenge, NAT.7.2, push, merge or WAN without separate authorization.
 
-The exact clean standard Linux binary used for runs came from `49de6d7`, SHA-256 `7b0990fadfd238530e7360fe2b5115329299af39ff03af3bb36cbd6a0fdc6c7d`, with exact `vcs.revision`, `vcs.modified=false`, no lab build tags. N+1 was automatically selected in H07 successful sessions, but ordinary EIM candidates were also viable; causal/marginal attribution remains UNKNOWN. H08 mapping matches did not nominate. Relay in H14 is not Direct. No production defect was confirmed and no production policy changed.
+## Completion criteria
 
-## Validation
+Small discriminating diagnostics for the prioritized cells; source-backed cause or explicit unresolved limitation; any fix supported by RED→GREEN regression and matched standard-binary lab validation. Preserve all prior outcomes and immutable LAB.7 manifest. Update stage report, evidence, inventory, Knowledge Base where warranted, ROADMAP, PROJECT_CONTEXT, HANDOFF and Graphify. Risk-based gates, one local checkpoint.
 
-- Focused Go regressions, shared-socket ICE test, Race, research harness tests (70, one existing skip), and lab unit tests (117) passed.
-- Full `go test -p 1 ./... -count=1`: PASS, 17 package results; `internal/node` 329.895s.
-- `go vet -p 1 ./...`: PASS.
-- Linux and Windows amd64 production cross-builds: PASS. Physical Windows runtime: NOT RUN. Final worktree builds include documentation-dirty VCS metadata, but Go/module/embed production sources are unchanged from the tested binary source checkpoint `49de6d7`.
-- WAN: NOT RUN. No public probes, push, merge, release, or LAB.7.1 work.
+## Starting evidence
 
-## Closure disposition
+LAB.7 report and immutable manifest/outcomes are in `docs/reports/lab-7-independent-heldout-validation.md`, `docs/reports/lab-7-heldout-manifest.json`, and `docs/reports/lab-7-outcomes.json`. H03–H06 timed out before ICE nomination; H08's matching N+1 mappings did not nominate; H11 nominated but QUIC remained pending until the 20 s fixture bound; H13 was a pre-Core CLI setup failure and was not a connectivity run. H14 authenticated Relay fallback passed. Do not reclassify or repeat those rows. NAT.7.1 H13 is a new diagnostic execution with corrected options.
 
-LAB.7 was fast-forward integrated into `main` at `c48860fadfa117dd4230cf34ca0db3cd0b6c700e`. The feature checkpoint was pushed and the local main merge completed. No held-out row or completed test was rerun during closure. This HANDOFF is being updated to record post-merge state; no release or LAB.7.1 work is included.
+## Work completed in this checkpoint
+
+- Graphify rebuilt and CURRENT (6,427 nodes, 17,549 edges, 279 communities).
+- Corrected H13-like standard-binary run passed environment/coordinator/v6 readiness but timed out before a v6 interactive session or grant; cleanup passed. This is separate from immutable LAB.7 H13.
+- H11 full-window attempt was blocked by the lab CLI's 90-second bound. A temporary local bound adjustment yielded `harness_result_invalid` before a valid run record; the adjustment was reverted. No network conclusion is available.
+- Reviewed LAB.7 H03–H06/H08/H11/H14 evidence. No production defect is confirmed. See `docs/reports/nat-7-1-targeted-connectivity-improvements.md`.
+
+## Disposition
+
+NAT.7.1 is not closed: ADM/APDM cause attribution, a valid H11 full-window run, and actual transport-fallback evidence remain unresolved. Do not repeat an identical run without a setup correction or discriminator. No production policy, deadlines, budgets, predictors, or strategy order changed. No push, merge, WAN, NAT.7.2, or Grand Challenge work.
