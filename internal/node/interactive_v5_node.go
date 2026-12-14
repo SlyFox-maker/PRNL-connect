@@ -322,6 +322,10 @@ func (n *Node) attachInteractiveV5Remote(sessionID, inviteDigest, acceptDigest, 
 	entry.v5.acceptURI = acceptURI
 	entry.v5.target = id
 	entry.v5.remoteICE = cloneInteractiveICE(remote)
+	entry.v5.remoteCandidateModels = make(map[string]string, len(remote.Candidates))
+	for _, candidate := range remote.Candidates {
+		entry.v5.remoteCandidateModels[candidate] = "ordinary"
+	}
 	if remote.Available {
 		entry.v5.remoteDeadlineElapsed = n.monotonicElapsed() + time.Duration(remote.TTLMillis)*time.Millisecond
 	} else {
@@ -581,6 +585,7 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		n.setInteractiveV5ICEStatus(sessionID, "failed · v4 fallback", err)
 		return fmt.Errorf("wait for ICE connectivity check start: %w", err)
 	}
+	iceStarted := time.Now()
 	result, err := engine.Connect(checkCtx, iceconnectivity.Parameters{UsernameFragment: remote.UsernameFragment, Password: remote.Password,
 		Candidates: remote.Candidates, Role: interactiveV5Role(remote.Role)})
 	if err != nil {
@@ -592,6 +597,24 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		entry.view.ICENominated = true
 		entry.view.ICEPairLocalType = result.Pair.LocalType.String()
 		entry.view.ICEPairRemoteType = result.Pair.RemoteType.String()
+		entry.view.ICEPairState = result.Checks.State
+		entry.view.ICEPairStatsAvailable = result.Checks.StatsAvailable
+		entry.view.ICEPairCountersAvailable = result.Checks.CountersAvailable
+		entry.view.ICEPairRequestsSent = result.Checks.RequestsSent
+		entry.view.ICEPairRequestsReceived = result.Checks.RequestsReceived
+		entry.view.ICEPairResponsesSent = result.Checks.ResponsesSent
+		entry.view.ICEPairResponsesReceived = result.Checks.ResponsesReceived
+		entry.view.ICEElapsedMillis = time.Since(iceStarted).Milliseconds()
+		if model, ok := state.remoteCandidateModels[result.Pair.Remote]; ok {
+			if model == "ordinary" {
+				entry.view.ICESelectedCandidateOrigin = "ordinary"
+			} else {
+				entry.view.ICESelectedCandidateOrigin = "predicted"
+				entry.view.ICESelectedPredictionModel = model
+			}
+		} else {
+			entry.view.ICESelectedCandidateOrigin = "unattributed"
+		}
 		entry.v5.status = "nominated · QUIC pending"
 		entry.view.ICEStatus = entry.v5.status
 		entry.view.UpdatedAt = n.wallNow()

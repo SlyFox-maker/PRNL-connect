@@ -553,6 +553,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
                     "ice_candidate_count": max(0, min(16, int(value.get("ice_candidate_count", 0) or 0))),
                     "ice_nominated": bool(value.get("ice_nominated", False)),
                     "ice_quic_path_matched": bool(value.get("ice_quic_path_matched", False)),
+                    "core_session_diagnostics": value.get("core_session_diagnostics", "NOT_AVAILABLE"),
                     "last_error_category": last_error.get("category", "unknown") if isinstance(last_error, dict) else "unknown",
                 })
     cleanup_pass = all(item.get("status") == "PASS" for item in cleanup)
@@ -577,6 +578,31 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         status = "FAIL"
     connection = paths[0]["connection_type"] if paths else "unknown"
     transport = paths[0]["transport"] if paths else "unknown"
+    core_session_diagnostics = []
+    attempt_counts = []
+    emitted_prediction_models = []
+    for item in auth:
+        diagnostics = item.get("core_session_diagnostics", {})
+        if isinstance(diagnostics, dict):
+            for role in ("initiator", "responder"):
+                value = diagnostics.get(role)
+                if isinstance(value, dict):
+                    core_session_diagnostics.append({"role": role, **value})
+                    count = value.get("attempt_count")
+                    if isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= 32:
+                        attempt_counts.append({"role": role, "attempt_count": count})
+        emitted = item.get("prediction_models_emitted", {})
+        if isinstance(emitted, dict):
+            for message in ("invite", "accept"):
+                models = emitted.get(message, [])
+                if isinstance(models, list):
+                    emitted_prediction_models.append({
+                        "message": message,
+                        "models": [model for model in models[:4] if model in {
+                            "n_plus_1", "evm", "psm", "variable_increment",
+                            "adaptive_statistical", "combined",
+                        }],
+                    })
     dcutr_results = [str(item.get("dcutr_outcome", "NOT_REPORTED")) for item in auth]
     dcutr_failures = sorted({
         str(value)
@@ -656,7 +682,9 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "peer_id_order": readiness.get("peer_id_order", "unknown"),
         "core_start_order": readiness.get("core_start_order", "unknown"),
         "time_to_connection_ms": [item.get("connectivity_duration_ms") for item in auth],
-        "attempt_count": "UNAVAILABLE_FROM_CURRENT_CORE_DIAGNOSTICS",
+        "attempt_count": attempt_counts if attempt_counts else "NOT_AVAILABLE",
+        "core_session_diagnostics": core_session_diagnostics if core_session_diagnostics else "NOT_AVAILABLE",
+        "predictor_candidate_emission": emitted_prediction_models if emitted_prediction_models else "NOT_AVAILABLE",
         "control_ping": status == "PASS" and all(
             item.get("control_synced_both_directions") is True
             and item.get("ping_both_directions") is True for item in auth

@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	interactiveV4ProofsPerSession       = 4
-	interactiveV4MaxCoordinatorAttempts = 3
+	interactiveV4ProofsPerSession        = 4
+	interactiveV4MaxCoordinatorAttempts  = 3
+	interactiveV4MaxStrategyObservations = 8
 )
 
 // CreateInteractiveInviteV4 creates an unpinned Invite and automatically asks
@@ -461,6 +462,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		if ctx.Err() != nil || n.Connected(target) {
 			break
 		}
+		observation, strategyStarted := n.beginInteractiveStrategyObservation(sessionID, strategy)
 		switch strategy {
 		case strategyInteractiveICE:
 			lastErr = n.runInteractiveV5ICE(ctx, sessionID, target)
@@ -469,6 +471,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		case strategyInteractiveWebRTC:
 			lastErr = n.dialInteractiveV6WebRTCState(ctx, sessionID, target)
 		}
+		n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, lastErr, ctx.Err() != nil, n.Connected(target))
 	}
 	if n.Connected(target) {
 		if initiator {
@@ -485,11 +488,14 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 	// attempt before a responder waits for coordinator grants; coordinator
 	// availability must not decide whether the ordinary candidate path runs.
 	if !initiator && connectivityPlanHas(plan, strategyInteractiveCoordination) {
+		observation, strategyStarted := n.beginInteractiveStrategyObservation(sessionID, strategyInteractiveCoordination)
 		n.runInteractiveV4CoordinatorWaits(ctx, sessionID)
 		if ctx.Err() != nil {
+			n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, ctx.Err(), true, false)
 			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
 			return
 		}
+		n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, nil, false, n.Connected(target))
 	}
 	if n.Connected(target) {
 		if initiator {
@@ -503,6 +509,10 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		return
 	}
 	if connectivityPlanHas(plan, strategyInteractiveCoordination) {
+		observation, strategyStarted := -1, time.Time{}
+		if initiator {
+			observation, strategyStarted = n.beginInteractiveStrategyObservation(sessionID, strategyInteractiveCoordination)
+		}
 		for _, coordinatorEntry := range n.interactiveV4CoordinatorEntries(sessionID) {
 			if !initiator {
 				break
@@ -544,9 +554,14 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 			}
 			_, _ = n.waitInteractiveForPeerOrDelay(ctx, target, boundedWait(ctx, 2*time.Second))
 		}
+		if initiator {
+			n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, nil, ctx.Err() != nil, n.Connected(target))
+		}
 	}
 	if connectivityPlanHas(plan, strategyInteractiveDirectRetry) && ctx.Err() == nil && !n.Connected(target) {
+		observation, strategyStarted := n.beginInteractiveStrategyObservation(sessionID, strategyInteractiveDirectRetry)
 		lastErr = n.retryInteractiveV4Direct(ctx, sessionID, target, remoteInvite, lastErr)
+		n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, lastErr, ctx.Err() != nil, n.Connected(target))
 	}
 	if n.Connected(target) {
 		if initiator {
@@ -565,7 +580,10 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		return
 	}
 	if connectivityPlanHas(plan, strategyInteractiveRelay) && ctx.Err() == nil && !n.Connected(target) {
-		if err := n.dialInteractiveV4State(ctx, sessionID, target, false, true); err == nil && n.Connected(target) {
+		observation, strategyStarted := n.beginInteractiveStrategyObservation(sessionID, strategyInteractiveRelay)
+		relayErr := n.dialInteractiveV4State(ctx, sessionID, target, false, true)
+		n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, relayErr, ctx.Err() != nil, n.Connected(target))
+		if relayErr == nil && n.Connected(target) {
 			if proofErr := n.runInteractiveV4Proof(sessionID, target, ctx); proofErr != nil {
 				n.finishInteractiveV4(sessionID, "proof failed", proofErr)
 			}
@@ -586,6 +604,49 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		state = "waiting for v4 initiator"
 	}
 	n.finishInteractiveV4(sessionID, state, ctx.Err())
+}
+
+func (n *Node) beginInteractiveStrategyObservation(sessionID string, strategy connectivityStrategy) (int, time.Time) {
+	started := time.Now()
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || len(entry.connectivityStrategies) >= interactiveV4MaxStrategyObservations {
+		return -1, started
+	}
+	entry.connectivityStrategies = append(entry.connectivityStrategies, connectivityStrategyObservation{
+		name: strategy, outcome: "running",
+	})
+	entry.view.UpdatedAt = n.wallNow()
+	return len(entry.connectivityStrategies) - 1, started
+}
+
+func (n *Node) finishInteractiveStrategyObservation(sessionID string, index int, started time.Time, err error, cancelled, connected bool) {
+	if index < 0 {
+		return
+	}
+	outcome := "completed"
+	switch {
+	case connected:
+		outcome = "connected"
+	case cancelled:
+		outcome = "cancelled"
+	case err != nil:
+		outcome = "failed"
+	}
+	elapsed := time.Since(started).Milliseconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || index >= len(entry.connectivityStrategies) {
+		return
+	}
+	entry.connectivityStrategies[index].outcome = outcome
+	entry.connectivityStrategies[index].elapsed = time.Duration(elapsed) * time.Millisecond
+	entry.view.UpdatedAt = n.wallNow()
 }
 
 func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteInvite bool) []connectivityStrategy {

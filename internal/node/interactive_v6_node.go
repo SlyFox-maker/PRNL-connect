@@ -352,6 +352,10 @@ func (n *Node) installInteractiveV6Prediction(sessionID, inviteDigest, acceptDig
 		return false
 	}
 	state.remoteICE.Candidates = append(state.remoteICE.Candidates, prediction.Candidate)
+	if state.remoteCandidateModels == nil {
+		state.remoteCandidateModels = make(map[string]string)
+	}
+	state.remoteCandidateModels[prediction.Candidate] = prediction.Model
 	entry.view.ICECandidateCount = len(state.remoteICE.Candidates)
 	entry.view.UpdatedAt = now
 	n.interactiveMu.Unlock()

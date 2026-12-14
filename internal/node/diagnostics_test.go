@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -37,5 +38,48 @@ func TestInteractiveSessionSnapshotCarriesVersionAndDeadline(t *testing.T) {
 	view := n.interactiveSession("session")
 	if view.ProtocolVersion != 2 || view.InteractionDeadline.IsZero() || view.ExpiresAt.Sub(now) < 89*time.Minute {
 		t.Fatalf("incomplete v2 session view: %+v", view)
+	}
+}
+
+func TestInteractiveSessionICEObservabilityIsSanitized(t *testing.T) {
+	const secretEndpoint = "198.51.100.77:45678"
+	view := invite.InteractiveSession{
+		ID: "session", ICEPairState: "succeeded", ICEPairStatsAvailable: true,
+		ICEPairRequestsSent: 2, ICEPairRequestsReceived: 1,
+		ICEPairResponsesSent: 1, ICEPairResponsesReceived: 2,
+		ICEElapsedMillis: 42, ICESelectedCandidateOrigin: "predicted",
+		ICESelectedPredictionModel: "n_plus_1", ConnectivityStrategyTrace: "interactive-ice|connected|42",
+	}
+	data, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serialized := string(data)
+	for _, want := range []string{`"ice_pair_state":"succeeded"`, `"ice_pair_stats_available":true`, `"ice_pair_requests_sent":2`, `"ice_elapsed_ms":42`, `"ice_selected_prediction_model":"n_plus_1"`, `"connectivity_strategy_trace":"interactive-ice|connected|42"`} {
+		if !strings.Contains(serialized, want) {
+			t.Fatalf("ICE diagnostic field %q missing from %s", want, serialized)
+		}
+	}
+	if strings.Contains(serialized, secretEndpoint) || strings.Contains(serialized, "local_candidate") || strings.Contains(serialized, "remote_candidate") {
+		t.Fatalf("interactive session diagnostic serialized endpoint identity: %s", serialized)
+	}
+}
+
+func TestInteractiveStrategyDiagnosticSnapshotIsImmutable(t *testing.T) {
+	n := &Node{interactiveSessions: map[string]*interactiveSessionEntry{
+		"session": {view: invite.InteractiveSession{ID: "session"}},
+	}}
+	index, started := n.beginInteractiveStrategyObservation("session", strategyInteractiveICE)
+	if index != 0 {
+		t.Fatalf("unexpected strategy observation index: %d", index)
+	}
+	snapshot := n.interactiveSession("session")
+	n.finishInteractiveStrategyObservation("session", index, started, nil, false, false)
+	current := n.interactiveSession("session")
+	if snapshot.ConnectivityStrategyTrace != "interactive-ice|running|0" {
+		t.Fatalf("previous session snapshot changed after later diagnostic update: %q", snapshot.ConnectivityStrategyTrace)
+	}
+	if !strings.HasPrefix(current.ConnectivityStrategyTrace, "interactive-ice|completed|") {
+		t.Fatalf("current session snapshot omitted completed diagnostic update: %q", current.ConnectivityStrategyTrace)
 	}
 }

@@ -32,6 +32,7 @@ const (
 
 type interactiveSessionEntry struct {
 	view                       invite.InteractiveSession
+	connectivityStrategies     []connectivityStrategyObservation
 	invite                     invite.InteractiveInvite
 	accept                     *invite.InteractiveAccept
 	confirm                    *invite.InteractiveConfirm
@@ -57,6 +58,12 @@ type interactiveSessionEntry struct {
 	cancel                     context.CancelFunc
 }
 
+type connectivityStrategyObservation struct {
+	name    connectivityStrategy
+	outcome string
+	elapsed time.Duration
+}
+
 // interactiveV5Session owns only short-lived, volatile ICE material layered
 // over the existing v4 transcript. Its timer clears credentials and closes
 // the logical dispatcher endpoint independently of the longer Invite TTL.
@@ -69,6 +76,7 @@ type interactiveV5Session struct {
 	acceptURI             string
 	localICE              invite.InteractiveICEParametersV5
 	remoteICE             invite.InteractiveICEParametersV5
+	remoteCandidateModels map[string]string
 	engine                *iceconnectivity.Session
 	expiryTimer           *time.Timer
 	deadlineElapsed       time.Duration

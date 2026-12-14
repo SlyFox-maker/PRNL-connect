@@ -439,7 +439,10 @@ def validate_lab_operation(core_mode: str, binary_name: str, args: list[str],
     if core_mode != "lab":
         return
     if args[:1] == ["stun"] and args[1:2] == ["external"]:
-        is_lab_binary = (binary_name == "pornaul-lab" or binary_name.startswith("pornaul-lab-"))
+        # LAB Core tests intentionally use the standard production binary.
+        # Namespace and observer allowlisting, not the executable filename,
+        # prevent this diagnostic request from reaching an external provider.
+        del binary_name
         observer_ip = profile.get("observer_ip") if profile else None
         mapped_ip = profile.get("expected_mapped_ip") if profile else None
         try:
@@ -2416,6 +2419,74 @@ def v4_session(h: ResearchHarness, profile: str, session_id: str, protocol_versi
                        f"v{protocol_version}_session_missing")
 
 
+def interactive_session_diagnostics(session: dict[str, Any]) -> dict[str, Any]:
+    """Return only bounded, allowlisted local Core diagnostics for LAB evidence."""
+    models = {"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical", "combined"}
+    origins = {"ordinary", "predicted", "unattributed"}
+    strategy_names = {
+        "interactive-ice", "interactive-direct", "interactive-webrtc-direct",
+        "interactive-coordination", "interactive-direct-retry", "interactive-relay",
+        "recovery-direct", "recovery-refresh", "recovery-direct-retry", "recovery-coordination",
+    }
+    outcomes = {"running", "connected", "completed", "failed", "cancelled"}
+
+    def bounded_int(name: str, maximum: int) -> int | None:
+        value = field(session, name, None)
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= maximum else None
+
+    available = field(session, "ice_pair_stats_available", None)
+    counters_available = field(session, "ice_pair_counters_available", None)
+    selected_model = field(session, "ice_selected_prediction_model", "")
+    selected_origin = field(session, "ice_selected_candidate_origin", "")
+    pair_state = field(session, "ice_pair_state", "")
+    raw_trace = field(session, "connectivity_strategy_trace", "")
+    trace = []
+    if isinstance(raw_trace, str):
+        for item in raw_trace[:1024].split(";")[:8]:
+            parts = item.split("|", 2)
+            if len(parts) != 3:
+                continue
+            name, outcome, elapsed_raw = parts
+            try:
+                elapsed = int(elapsed_raw)
+            except ValueError:
+                elapsed = None
+            if name not in strategy_names or outcome not in outcomes:
+                continue
+            trace.append({
+                "name": name,
+                "outcome": outcome,
+                "elapsed_ms": elapsed if isinstance(elapsed, int) and not isinstance(elapsed, bool)
+                and 0 <= elapsed <= 120_000 else None,
+            })
+    nominated = field(session, "ice_nominated", None)
+    quic_path_matched = field(session, "ice_quic_path_matched", None)
+    result: dict[str, Any] = {
+        "attempt_count": bounded_int("attempts", 32),
+        "candidate_count": bounded_int("candidate_count", 32),
+        "ice_candidate_count": bounded_int("ice_candidate_count", 16),
+        "ice_nominated": nominated if isinstance(nominated, bool) else None,
+        "ice_quic_path_matched": quic_path_matched if isinstance(quic_path_matched, bool) else None,
+        "ice_elapsed_ms": bounded_int("ice_elapsed_ms", 120_000),
+        "ice_pair_stats_available": available if isinstance(available, bool) else None,
+        "ice_pair_counters_available": counters_available if isinstance(counters_available, bool) else None,
+        "ice_pair_state": pair_state if isinstance(pair_state, str) and pair_state in {
+            "frozen", "waiting", "in-progress", "succeeded", "failed", "selected",
+        } else None,
+        "ice_selected_candidate_origin": selected_origin if isinstance(selected_origin, str) and selected_origin in origins else "unattributed",
+        "ice_selected_prediction_model": selected_model if isinstance(selected_model, str) and selected_model in models else None,
+        "strategy_observations": trace,
+        "endpoint_data_retained": False,
+    }
+    if counters_available is True:
+        for field_name in ("ice_pair_requests_sent", "ice_pair_requests_received",
+                           "ice_pair_responses_sent", "ice_pair_responses_received"):
+            result[field_name] = bounded_int(field_name, 1_000_000)
+    else:
+        result["ice_pair_counters"] = "NOT_AVAILABLE"
+    return result
+
+
 def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                          session_profile: str, session_id: str, expected_peer: str,
                          timeout: float = 45.0, protocol_version: int = 4) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -2439,6 +2510,7 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                                    "ice_candidate_count": max(0, min(16, int(field(core_session, "ice_candidate_count", 0) or 0))),
                                    "ice_nominated": bool(field(core_session, "ice_nominated", False)),
                                    "ice_quic_path_matched": bool(field(core_session, "ice_quic_path_matched", False)),
+                                   "core_session_diagnostics": interactive_session_diagnostics(core_session),
                                    "last_error": safe_error("unknown", last_error) if last_error else None,
                                })
         if (state == "session authenticated" and field(session, "peer_id", "") == expected_peer
@@ -2457,6 +2529,7 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
         "ice_candidate_count": max(0, min(16, int(field(session, "ice_candidate_count", 0) or 0))),
         "ice_nominated": bool(field(session, "ice_nominated", False)),
         "ice_quic_path_matched": bool(field(session, "ice_quic_path_matched", False)),
+        "core_session_diagnostics": interactive_session_diagnostics(session),
         "transport_authenticated": bool(field(session, "transport", "")),
         "target_connected_a": is_connected(sa, bid),
         "target_connected_b": is_connected(sb, aid),
@@ -2890,6 +2963,18 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                coordinator_removed_after_direct=coordinator_removed,
                warm_reconnect_without_coordinator_ms=warm_recovery_ms,
                wss_relay_underlay=wss_relay,
+               core_session_diagnostics={
+                   "initiator": interactive_session_diagnostics(session),
+                   "responder": interactive_session_diagnostics(responder_proof_session),
+               },
+               prediction_models_emitted={
+                   "invite": invite_candidates.get("prediction_models", [])[:4],
+                   "accept": accept_candidates.get("prediction_models", [])[:4],
+               },
+               prediction_candidate_counts={
+                   "invite": invite_candidates.get("prediction_candidate_count", 0),
+                   "accept": accept_candidates.get("prediction_candidate_count", 0),
+               },
                coordinator_paths_a=coordinator_paths_by_profile.get(a, []),
                coordinator_paths_b=coordinator_paths_by_profile.get(b, []),
                relay_reservations_before=relay_before,

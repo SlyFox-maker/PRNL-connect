@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -282,6 +283,14 @@ func (n *Node) sessionExpiredLocked(entry *interactiveSessionEntry, now time.Tim
 func (n *Node) sessionViewLocked(entry *interactiveSessionEntry, now time.Time) invite.InteractiveSession {
 	view := entry.view
 	view.ChecksRunning = entry.v3 != nil && entry.v3.checksRunning || entry.v4 != nil && entry.v4.checksRunning
+	var strategyTrace strings.Builder
+	for index, observation := range entry.connectivityStrategies {
+		if index > 0 {
+			strategyTrace.WriteByte(';')
+		}
+		_, _ = fmt.Fprintf(&strategyTrace, "%s|%s|%d", observation.name, observation.outcome, observation.elapsed.Milliseconds())
+	}
+	view.ConnectivityStrategyTrace = strategyTrace.String()
 	elapsed := n.monotonicElapsed()
 	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV61ProtocolID && !entry.v5.v6ParentExpiresAt.IsZero() {
 		view.ExpiresAt = entry.v5.v6ParentExpiresAt

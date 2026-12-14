@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,17 @@ func TestInteractiveV5ICEQUICPathAndProof(t *testing.T) {
 	}
 	if view := a.interactiveSession(inviter.ID); view.ProtocolVersion != invite.InteractiveSessionV5Schema || !view.ICENominated || !view.ICEQUICPathMatched {
 		t.Fatalf("ICE was not followed by QUIC on the nominated endpoint/shared socket: %+v", view)
+	}
+	if view := a.interactiveSession(inviter.ID); !view.ICENominated {
+		t.Fatalf("ICE nomination missing: %+v", view)
+	} else if !view.ICEPairStatsAvailable && (view.ICEPairState != "" || view.ICEPairCountersAvailable || view.ICEPairRequestsSent != 0 || view.ICEPairResponsesReceived != 0) {
+		t.Fatalf("unavailable Pion pair stats were represented as measured counters: %+v", view)
+	}
+	if view := a.interactiveSession(inviter.ID); view.ICESelectedCandidateOrigin != "ordinary" || view.ICESelectedPredictionModel != "" {
+		t.Fatalf("ordinary nominated candidate attribution incorrect: %+v", view)
+	}
+	if view := a.interactiveSession(inviter.ID); !strings.HasPrefix(view.ConnectivityStrategyTrace, "interactive-ice|connected|") {
+		t.Fatalf("actual executed Genesis strategy was not recorded: %q", view.ConnectivityStrategyTrace)
 	}
 	if _, err := a.Ping(ctx, idB); err != nil {
 		t.Fatalf("Control/Ping over the preserved fallback connection failed: %v", err)

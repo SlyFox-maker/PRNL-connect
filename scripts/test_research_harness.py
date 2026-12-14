@@ -60,6 +60,53 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertEqual(harness.active_path(snapshot, "expected-peer"), paths[0])
         self.assertEqual(harness.active_paths(snapshot, "other-peer"), [])
 
+    def test_interactive_session_diagnostics_are_bounded_and_allowlisted(self):
+        value = harness.interactive_session_diagnostics({
+            "attempts": 3,
+            "candidate_count": 5,
+            "ice_candidate_count": 8,
+            "ice_nominated": True,
+            "ice_quic_path_matched": True,
+            "ice_elapsed_ms": 910,
+            "ice_pair_stats_available": True,
+            "ice_pair_counters_available": False,
+            "ice_pair_state": "succeeded",
+            "ice_selected_candidate_origin": "predicted",
+            "ice_selected_prediction_model": "evm",
+            "connectivity_strategy_trace": (
+                "interactive-ice|connected|800;interactive-relay|failed|10;evil|connected|1"
+            ),
+            "last_error": "198.51.100.7:43434 private-secret",
+        })
+        self.assertEqual(value["attempt_count"], 3)
+        self.assertEqual(value["ice_selected_prediction_model"], "evm")
+        self.assertEqual(value["ice_pair_counters"], "NOT_AVAILABLE")
+        self.assertEqual([item["name"] for item in value["strategy_observations"]],
+                         ["interactive-ice", "interactive-relay"])
+        self.assertNotIn("last_error", value)
+        self.assertFalse(value["endpoint_data_retained"])
+
+    def test_result_summary_retains_per_session_attempts_and_prediction_labels(self):
+        records = [
+            {"stage": "local-v6", "status": "PASS", "config_root_removed_after_run": True},
+            {"stage": "scenario.authentication", "status": "PASS", "proof_complete": True,
+             "path_a": {"connection_type": "Direct", "transport": "QUIC"},
+             "path_b": {"connection_type": "Direct", "transport": "QUIC"},
+             "core_session_diagnostics": {
+                 "initiator": {"attempt_count": 2, "strategy_observations": [
+                     {"name": "interactive-ice", "outcome": "connected", "elapsed_ms": 810}]},
+                 "responder": {"attempt_count": 1, "strategy_observations": []}},
+             "prediction_models_emitted": {"invite": ["n_plus_1"], "accept": []}},
+            {"stage": "scenario.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "cleanup.scenario", "status": "PASS"},
+        ]
+        summary = __import__("lab.cli", fromlist=["_summarize"])._summarize(records)
+        self.assertEqual(summary["status"], "PASS")
+        self.assertEqual([item["attempt_count"] for item in summary["attempt_count"]], [2, 1])
+        self.assertEqual(summary["predictor_candidate_emission"][0]["models"], ["n_plus_1"])
+        self.assertEqual(summary["core_session_diagnostics"][0]["strategy_observations"][0]["name"],
+                         "interactive-ice")
+
     def test_research_harness_file_entrypoint_imports_lab_models(self):
         completed = subprocess.run(["python3", "-B", str(MODULE_PATH), "local-v3", "--help"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -100,12 +147,11 @@ class HarnessHelpersTest(unittest.TestCase):
     def test_local_platform_label_is_not_misreported(self):
         self.assertEqual(harness.local_platform_label(), "Windows" if os.name == "nt" else "Arch")
 
-    def test_lab_external_stun_guard_requires_only_the_isolated_observer(self):
+    def test_lab_external_stun_guard_allows_standard_binary_only_for_isolated_observer(self):
         observer = {"observer_ip": "8.8.8.9", "expected_mapped_ip": "8.8.8.8"}
         harness.validate_lab_operation("local", "pornaul", ["stun", "external"], None)
         harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "external"], observer)
-        with self.assertRaises(harness.HarnessError):
-            harness.validate_lab_operation("lab", "pornaul", ["stun", "external"], observer)
+        harness.validate_lab_operation("lab", "pornaul", ["stun", "external"], observer)
         with self.assertRaises(harness.HarnessError):
             harness.validate_lab_operation("lab", "pornaul-lab", ["stun", "external"], None)
         with self.assertRaises(harness.HarnessError):

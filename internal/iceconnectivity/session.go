@@ -89,11 +89,26 @@ type CandidatePair struct {
 	RemoteType ice.CandidateType
 }
 
+// PairChecks contains bounded counters for the nominated checklist pair.
+// Pion v4.0.10 does not expose failed-pair history or retransmission counters
+// through its public stats API; callers must not interpret missing values as 0.
+type PairChecks struct {
+	StatsAvailable    bool
+	CountersAvailable bool
+	State             string
+	Nominated         bool
+	RequestsSent      uint64
+	RequestsReceived  uint64
+	ResponsesSent     uint64
+	ResponsesReceived uint64
+}
+
 // Result contains the ICE-nominated path. This is connectivity evidence only;
 // PRNL will continue to use authenticated libp2p transports for application data.
 type Result struct {
-	Pair CandidatePair
-	Role Role
+	Pair   CandidatePair
+	Checks PairChecks
+	Role   Role
 }
 
 // Session owns a Pion Agent and its Pion UDP mux over one dispatcher-managed
@@ -349,10 +364,27 @@ func (s *Session) Connect(ctx context.Context, remote Parameters) (*Result, erro
 		}
 		return nil, errors.New("ICE connected without a nominated candidate pair")
 	}
+	checks := PairChecks{}
+	for _, stats := range s.agent.GetCandidatePairsStats() {
+		if stats.LocalCandidateID != pair.Local.ID() || stats.RemoteCandidateID != pair.Remote.ID() {
+			continue
+		}
+		checks = PairChecks{StatsAvailable: true, CountersAvailable: true, State: stats.State.String(), Nominated: stats.Nominated,
+			RequestsSent: stats.RequestsSent, RequestsReceived: stats.RequestsReceived,
+			ResponsesSent: stats.ResponsesSent, ResponsesReceived: stats.ResponsesReceived}
+		break
+	}
+	if !checks.StatsAvailable {
+		if selected, ok := s.agent.GetSelectedCandidatePairStats(); ok &&
+			selected.LocalCandidateID == pair.Local.ID() && selected.RemoteCandidateID == pair.Remote.ID() {
+			checks = PairChecks{StatsAvailable: true, State: selected.State.String(), Nominated: selected.Nominated,
+				ResponsesReceived: selected.ResponsesReceived}
+		}
+	}
 	return &Result{Pair: CandidatePair{
 		Local: pair.Local.Marshal(), Remote: pair.Remote.Marshal(),
 		LocalType: pair.Local.Type(), RemoteType: pair.Remote.Type(),
-	}, Role: role}, nil
+	}, Checks: checks, Role: role}, nil
 }
 
 // Close stops Pion workers and closes the logical ICE endpoint without
