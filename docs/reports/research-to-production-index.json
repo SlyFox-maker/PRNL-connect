@@ -831,6 +831,7 @@
     "base_checkpoint": "43fa97ac116685939929846a13528d91375338d9",
     "implementation_checkpoint": "f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc",
     "report": "docs/reports/lab-6-adaptive-connectivity-optimization.md",
-    "status": "LAB.6 CLOSED — MEASURED / PARTIALLY ATTRIBUTED WITH KNOWN LIMITATIONS; six f8 standard-Core runs PASS; no production optimization justified; local only, no push or merge."
+    "status": "LAB.6 INTEGRATED IN MAIN via b5fe1419459839d77cb2ada71d7a9a3702235c2d; CLOSED — MEASURED / PARTIALLY ATTRIBUTED WITH KNOWN LIMITATIONS; six f8 standard-Core runs PASS; model-specific marginal contribution UNKNOWN; no production optimization justified.",
+    "integration_checkpoint": "b5fe1419459839d77cb2ada71d7a9a3702235c2d"
   }
 }
