@@ -1,0 +1,171 @@
+{
+  "schema": "prnl-lab7-heldout-manifest-v1",
+  "status": "FROZEN_BEFORE_FIRST_CORE_RUN",
+  "frozen_date": "2026-12-14",
+  "stage": "LAB.7 Independent Held-Out Validation",
+  "base_checkpoint": "c6533f1e2f728718ab7d3312debbe60e3abce9c9",
+  "instrumentation_checkpoint": "49de6d7d15b252b69e95e232d6baf75bfa25c11d",
+  "binary": {
+    "path": "/var/tmp/prnl-lab7-build-49de6d7/pornaul",
+    "sha256": "7b0990fadfd238530e7360fe2b5115329299af39ff03af3bb36cbd6a0fdc6c7d",
+    "go_version": "go1.27.3-X:nodwarf5",
+    "vcs_revision": "49de6d7d15b252b69e95e232d6baf75bfa25c11d",
+    "vcs_modified": false,
+    "build_tags": "none; standard production binary"
+  },
+  "runner": "python3 -B -m lab.cli run",
+  "protocol": "Invite v6, the standard current protocol; normal production predictor selection; no forced predictor or synthetic observation",
+  "common_conditions": {
+    "invite_directions": ["a-to-b", "b-to-a"],
+    "fresh_task_owned_profiles_per_direction": true,
+    "fresh_nat_state_per_direction": true,
+    "replicates_per_direction_per_scenario": 1,
+    "connect_timeout_seconds": 20,
+    "packet_capture": true,
+    "relay": "disabled unless the row explicitly enables the isolated PRNL coordinator Relay fixture",
+    "coordinator": "absent unless the row explicitly enables the isolated third Core",
+    "turn": "disabled",
+    "manual_port_forwarding": "disabled",
+    "external_network_access": false,
+    "port_mapping": "lab startup policy unchanged; no manual/static mapping",
+    "candidate_policy": "production defaults; no forced candidates or bypass",
+    "timeouts_retries_budgets_or_weights_tuned": false
+  },
+  "outcome_rules": {
+    "authenticated_direct_pass": "Expected Peer ID, transport authentication, session proof, Direct target path, Control, bidirectional Ping/Chat, and cleanup all pass.",
+    "authenticated_relay_pass": "The same authentication/application checks pass and final target path is Relay; never count as Direct.",
+    "timeout": "The run reached Core connectivity but did not complete target authentication/proof before the fixed 20 second bound.",
+    "failure": "A completed Core attempt failed with a non-timeout reason; retain its sanitized category and measured diagnostics.",
+    "setup_failure": "Preflight, namespace, listener, process, IPC, or harness failed before a valid Core connectivity attempt; exclude from connectivity denominator and do not rerun this held-out cell.",
+    "unsupported": "The existing fixture explicitly cannot represent the requested behavior; record outside the measured denominator."
+  },
+  "resource_rules": {
+    "preflight": "Run the existing adaptive rootless lab preflight before each row.",
+    "fixed_available_ram_threshold": false,
+    "parallelism": "one scenario invocation at a time",
+    "max_live_core_processes": 3,
+    "disk_reserve_bytes": 5368709120,
+    "unsafe_guard_result": "Do not start or continue the row; stop only task-owned lab/Core processes. Preserve its slot as SETUP_FAILURE or UNSUPPORTED with resource evidence."
+  },
+  "analysis_rules": {
+    "direct_and_relay_denominators_separate": true,
+    "setup_failures_excluded_from_connectivity_denominator": true,
+    "no_repeat_or_replacement_after_observing_outcome": true,
+    "two_directions_are_independent_fresh_runs_not_paired_nat_state": true,
+    "heterogeneous_scenarios_not_pooled_into_one_rate": true,
+    "candidate_mapping_match_is_not_authenticated_predictor_contribution": true,
+    "conditional_or_marginal_predictor_utility_without_valid_matched_control": "UNKNOWN",
+    "p95": "Do not report across a two-orientation cell; retain per-orientation latency and range only.",
+    "inaccessible_measurements": "NOT_AVAILABLE, never inferred as zero"
+  },
+  "scenarios": [
+    {
+      "id": "H01-public-public-control",
+      "seed": 770700,
+      "topology": "public-public",
+      "conditions": {"invite_protocol": "v6", "packet_capture": true},
+      "purpose": "Non-NAT positive control for the standard Invite v6 lifecycle."
+    },
+    {
+      "id": "H02-eim-eif-eim-eif",
+      "seed": 770701,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "endpoint-independent", "filtering": "endpoint-independent"}, "b": {"mapping": "endpoint-independent", "filtering": "endpoint-independent"}, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "Held-out EIM/EIF reference for cold Direct and ordinary-candidate behavior."
+    },
+    {
+      "id": "H03-eim-eif-adm-eif",
+      "seed": 770702,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "endpoint-independent", "filtering": "endpoint-independent"}, "b": {"mapping": "address-dependent", "filtering": "endpoint-independent"}, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "Asymmetric mapping classes with permissive filtering."
+    },
+    {
+      "id": "H04-eim-apdf-adm-apdf",
+      "seed": 770703,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "endpoint-independent", "filtering": "address-port-dependent"}, "b": {"mapping": "address-dependent", "filtering": "address-port-dependent"}, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "Matched restrictive filtering with asymmetric mapping classes."
+    },
+    {
+      "id": "H05-adm-eif-adm-eif",
+      "seed": 770704,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "address-dependent", "filtering": "endpoint-independent"}, "b": {"mapping": "address-dependent", "filtering": "endpoint-independent"}, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "ADM/EIF in both peers and both Invite directions."
+    },
+    {
+      "id": "H06-adm-apdf-adm-apdf",
+      "seed": 770705,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "address-dependent", "filtering": "address-port-dependent"}, "b": {"mapping": "address-dependent", "filtering": "address-port-dependent"}, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "ADM/APDF in both peers."
+    },
+    {
+      "id": "H07-apdm-apdf-eim-apdf",
+      "seed": 770706,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "address-port-dependent", "filtering": "address-port-dependent"}, "b": {"mapping": "endpoint-independent", "filtering": "address-port-dependent"}, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "One destination-dependent side, actual standard-binary predictor emission and selected-candidate attribution."
+    },
+    {
+      "id": "H08-apdm-apdf-both",
+      "seed": 770707,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "address-port-dependent", "filtering": "address-port-dependent"}, "b": {"mapping": "address-port-dependent", "filtering": "address-port-dependent"}, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "Two APDM/APDF peers; preserve both successful and timeout outcomes."
+    },
+    {
+      "id": "H09-short-mapping-lifetime",
+      "seed": 770708,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "address-port-dependent", "filtering": "address-port-dependent"}, "b": {"mapping": "endpoint-independent", "filtering": "address-port-dependent"}, "mapping_lifetime_ms": 250, "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "Cold authenticated Core outcome under a deliberately short test-NAT mapping lifetime; not a candidate-freshness delay test."
+    },
+    {
+      "id": "H10-latency-loss",
+      "seed": 770709,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "endpoint-independent", "filtering": "address-port-dependent"}, "b": {"mapping": "endpoint-independent", "filtering": "address-port-dependent"}, "delay_ms": 50, "loss_percent": 1, "jitter": "unsupported", "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "Matched deterministic delay and loss control; this fixture has no jitter parameter."
+    },
+    {
+      "id": "H11-peer-quic-restricted",
+      "seed": 770710,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "address-port-dependent", "filtering": "address-port-dependent"}, "b": {"mapping": "endpoint-independent", "filtering": "address-port-dependent"}, "peer_quic": "blocked by the existing fixed-bit lab guard", "coordinator": "none", "relay": "disabled", "stun_observer": "independent-ip", "packet_capture": true},
+      "purpose": "Observe actual Core fallback after direct peer QUIC packets are blocked; identify whether TCP or another existing path wins."
+    },
+    {
+      "id": "H12-single-double-nat-depth",
+      "seed": 770711,
+      "topology": "nat-nat-single-double",
+      "conditions": {"mapping_profile": "kernel-napt-approx", "packet_capture": true, "mapping_filtering_fidelity": "APPROXIMATED"},
+      "purpose": "Asymmetric NAT depth with the existing Linux conntrack approximation, not a claimed router/CGNAT model."
+    },
+    {
+      "id": "H13-coordinator-assisted-direct",
+      "seed": 770712,
+      "topology": "nat-nat",
+      "conditions": {"mapping_profile": "transparent-udp-reference", "a": {"mapping": "address-port-dependent", "filtering": "address-port-dependent"}, "b": {"mapping": "endpoint-independent", "filtering": "address-port-dependent"}, "coordinator": "one task-owned third PRNL Core", "relay_to_target": "disabled by coordinator-direct-control", "packet_capture": true},
+      "purpose": "Measure current coordinator-assisted introduction while requiring the final target path to be Direct."
+    },
+    {
+      "id": "H14-udp-unavailable-relay-fallback",
+      "seed": 770713,
+      "topology": "udp-unavailable",
+      "conditions": {"mapping_profile": "kernel-napt-approx", "coordinator": "one task-owned third PRNL Core", "relay": "enabled on that coordinator", "packet_capture": true, "mapping_filtering_fidelity": "APPROXIMATED"},
+      "purpose": "Verify authenticated final Relay fallback when target UDP is unavailable; do not count as Direct."
+    }
+  ],
+  "predeclared_not_run_or_unsupported": [
+    {"scope": "shared CGNAT allocation/contention", "status": "UNSUPPORTED", "reason": "Existing lab does not model shared provider public-address allocation or subscriber contention."},
+    {"scope": "direction-specific asymmetric firewall/filter rules", "status": "UNSUPPORTED", "reason": "Existing topology does not implement independent directional packet policies."},
+    {"scope": "variable allocator increments and concurrent background allocations through standard Core", "status": "NOT_RUN", "reason": "Existing transparent Core fixture does not create a controlled interleaved allocator history; standalone emulator vectors are not authenticated Core evidence."},
+    {"scope": "jitter", "status": "UNSUPPORTED", "reason": "Existing lab CLI exposes deterministic latency and loss but no jitter option."},
+    {"scope": "Invite v6 delayed Accept / candidate-expiry lifecycle", "status": "UNSUPPORTED", "reason": "The existing delayed-Accept fixture is limited to Invite v5; no protocol downgrade or custom signer will be introduced."},
+    {"scope": "Invite v6 Recovery / coordinator removal before Recovery", "status": "UNSUPPORTED", "reason": "The existing Invite v4/v5/v6 runner is cold-only; previous Recovery evidence is reused and no Recovery claim is made from these rows."},
+    {"scope": "isolated WebRTC-only fallback with TCP also unavailable", "status": "NOT_RUN", "reason": "The current Core lab fixture cannot block peer TCP while preserving WebRTC UDP and standard Invite v6. H11 tests observed fallback without claiming WebRTC-specific activation."},
+    {"scope": "predictor-specific eligibility rejection reasons, complete failed ICE pair order, retransmission counts, per-Core CPU and peak RSS", "status": "NOT_AVAILABLE", "reason": "Current production/ pinned Pion APIs do not expose these without a broader scheduler or monitor change; no values will be inferred."}
+  ]
+}
