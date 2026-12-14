@@ -35,6 +35,7 @@ const (
 	ConnectivityProfileV61SchemaBase     = 1
 	ConnectivityProfileV61SchemaWebRTC   = 2
 	InteractiveV6MaxCapabilities         = 12
+	InteractiveV7MaxCapabilities         = 32
 	interactiveV6InviteDomain            = "PRNL CONNECT Interactive Invite v6 prediction\x00"
 	interactiveV6AcceptDomain            = "PRNL CONNECT Interactive Accept v6 prediction\x00"
 	interactiveV61InviteDomain           = "PRNL CONNECT Interactive Invite v6.1 connectivity profile\x00"
@@ -89,6 +90,8 @@ type ConnectivityProfileV61 struct {
 	OwnerNetworkGeneration uint64                     `json:"owner_network_generation,omitempty"`
 	OwnerSocketGeneration  uint64                     `json:"owner_socket_generation,omitempty"`
 	Capabilities           []string                   `json:"capabilities"`
+	EnabledCapabilities    []string                   `json:"enabled_capabilities,omitempty"`
+	AvailableCapabilities  []string                   `json:"available_capabilities,omitempty"`
 	WebRTCDirectCandidates []WebRTCDirectCandidateV61 `json:"webrtc_direct_candidates,omitempty"`
 }
 
@@ -612,17 +615,26 @@ func validateV6EnvelopeExtension(protocolID, messageType, owner string, predicti
 
 func validateV61Extension(messageType, owner, sessionID, transcriptDigest string, iceParameters InteractiveICEParametersV5,
 	predictions []PredictedCandidateV6, profile *ConnectivityProfileV61) error {
+	return validateConnectivityExtension(messageType, owner, sessionID, transcriptDigest, iceParameters, predictions, profile, InteractiveV6MaxTTL)
+}
+
+func validateConnectivityExtension(messageType, owner, sessionID, transcriptDigest string, iceParameters InteractiveICEParametersV5,
+	predictions []PredictedCandidateV6, profile *ConnectivityProfileV61, maxProfileTTL time.Duration) error {
 	if (messageType != "invite-v6.1" && messageType != "accept-v6.1") || profile == nil {
 		return errors.New("v6.1 requires a signed connectivity profile")
 	}
 	if len(predictions) > InteractiveV6MaxPredictions {
 		return errors.New("v6.1 predicted candidates exceed the shared candidate budget")
 	}
+	maxCapabilities := InteractiveV6MaxCapabilities
+	if maxProfileTTL > InteractiveV6MaxTTL {
+		maxCapabilities = InteractiveV7MaxCapabilities
+	}
 	if (profile.SchemaVersion != connectivityProfileV61SchemaBase && profile.SchemaVersion != connectivityProfileV61SchemaWebRTC) || profile.SessionID != sessionID ||
 		!validHexSize(profile.SessionID, 16) || profile.TranscriptSHA256 != transcriptDigest ||
 		!validHexSize(profile.TranscriptSHA256, 32) || profile.IssuedAtUnixMillis <= 0 || profile.TTLMillis == 0 ||
-		time.Duration(profile.TTLMillis)*time.Millisecond > InteractiveV6MaxTTL ||
-		len(profile.Capabilities) > InteractiveV6MaxCapabilities {
+		time.Duration(profile.TTLMillis)*time.Millisecond > maxProfileTTL ||
+		len(profile.Capabilities) > maxCapabilities {
 		return errors.New("v6.1 connectivity profile is malformed or outside its bounds")
 	}
 	if profile.SchemaVersion == connectivityProfileV61SchemaBase && len(profile.WebRTCDirectCandidates) != 0 {
@@ -637,16 +649,17 @@ func validateV61Extension(messageType, owner, sessionID, transcriptDigest string
 	}
 	previous := ""
 	for _, capability := range profile.Capabilities {
-		if !validConnectivityCapabilityV61(capability) || capability <= previous {
+		if !validConnectivityCapabilityV7(capability, maxProfileTTL > InteractiveV6MaxTTL) || capability <= previous {
 			return errors.New("v6.1 connectivity profile capabilities are unknown, duplicated, or unordered")
 		}
 		previous = capability
 	}
+	if err := validateCapabilitySetV7(profile.Capabilities, profile.EnabledCapabilities, profile.AvailableCapabilities,
+		maxCapabilities, maxProfileTTL > InteractiveV6MaxTTL); err != nil {
+		return err
+	}
 	if profile.SchemaVersion == connectivityProfileV61SchemaWebRTC && !containsString(profile.Capabilities, "webrtc-direct") {
 		return errors.New("v6.1 WebRTC profile is missing its signed transport capability")
-	}
-	if profile.SchemaVersion == connectivityProfileV61SchemaBase && containsString(profile.Capabilities, "webrtc-direct") {
-		return errors.New("v6.1 base profile cannot claim WebRTC Direct candidates it does not carry")
 	}
 	if len(profile.WebRTCDirectCandidates) > 0 {
 		if owner == "" || profile.OwnerNetworkGeneration == 0 {
@@ -695,13 +708,185 @@ func validateV61Extension(messageType, owner, sessionID, transcriptDigest string
 	return nil
 }
 
+func validateV7ProfileExtension(messageType, owner, sessionID, transcriptDigest string, iceParameters InteractiveICEParametersV5,
+	predictions []PredictedCandidateV6, profile *ConnectivityProfileV61) error {
+	if err := validateConnectivityExtension(messageType, owner, sessionID, transcriptDigest, iceParameters, predictions, profile, InteractiveV7MaxSnapshotTTL); err != nil {
+		return err
+	}
+	return validateV7PredictorCapabilities(predictions, profile)
+}
+
+func validateV7PredictorCapabilities(predictions []PredictedCandidateV6, profile *ConnectivityProfileV61) error {
+	if profile == nil {
+		return errors.New("v7 predictive capability profile is missing")
+	}
+	supported := make(map[string]struct{}, len(profile.Capabilities))
+	enabled := make(map[string]struct{}, len(profile.EnabledCapabilities))
+	available := make(map[string]struct{}, len(profile.AvailableCapabilities))
+	for _, capability := range profile.Capabilities {
+		supported[capability] = struct{}{}
+	}
+	for _, capability := range profile.EnabledCapabilities {
+		enabled[capability] = struct{}{}
+	}
+	for _, capability := range profile.AvailableCapabilities {
+		available[capability] = struct{}{}
+	}
+	models := make(map[string]struct{}, len(predictions))
+	for _, prediction := range predictions {
+		capability, ok := PredictionCapabilityV7(prediction.Model)
+		if !ok {
+			return errors.New("v7 prediction has no registered capability")
+		}
+		models[capability] = struct{}{}
+		if _, ok := supported[capability]; !ok {
+			return errors.New("v7 prediction model is absent from supported capabilities")
+		}
+		if _, ok := enabled[capability]; !ok {
+			return errors.New("v7 prediction model is not marked enabled")
+		}
+		if _, ok := available[capability]; !ok {
+			return errors.New("v7 prediction model is not marked available")
+		}
+	}
+	for capability := range available {
+		if strings.HasPrefix(capability, "predictor-") {
+			if _, ok := models[capability]; !ok {
+				return errors.New("v7 available predictor has no signed candidate")
+			}
+		}
+	}
+	_, predictiveAvailable := available["predictive-traversal"]
+	if predictiveAvailable != (len(predictions) > 0) {
+		return errors.New("v7 aggregate predictive availability differs from signed candidates")
+	}
+	return nil
+}
+
 func validConnectivityCapabilityV61(capability string) bool {
 	switch capability {
-	case "direct-genesis", "ice-assisted-quic", "predictive-traversal", "coordination-v2", "relay-v2", "dcutr", "webrtc-direct":
+	case "coordination-v2", "dcutr", "direct-genesis", "ice-assisted-quic", "predictive-traversal", "relay-v2", "webrtc-direct":
 		return true
 	default:
 		return false
 	}
+}
+
+func validConnectivityCapabilityV7(capability string, allowV7Only bool) bool {
+	if validConnectivityCapabilityV61(capability) {
+		return true
+	}
+	switch capability {
+	case "automatic-port-mapping", "distributed-stun", "external-stun", "ipv4", "ipv6", "nat-self-discovery",
+		"peer-assisted-coordination", "predictor-adaptive-statistical", "predictor-combined-portfolio", "predictor-evm",
+		"predictor-n-plus-one", "predictor-psm", "predictor-variable-increment", "quic", "recovery", "tcp", "wss":
+		return allowV7Only
+	case "wss-coordinator-underlay":
+		return allowV7Only
+	default:
+		return false
+	}
+}
+
+// PredictionCapabilityV7 maps production model identifiers to their signed
+// capability name. Unknown model labels remain invalid; callers must not
+// advertise a capability from an unrecognized prediction.
+func PredictionCapabilityV7(model string) (string, bool) {
+	switch model {
+	case "adaptive_statistical":
+		return "predictor-adaptive-statistical", true
+	case "combined":
+		return "predictor-combined-portfolio", true
+	case "evm":
+		return "predictor-evm", true
+	case "n_plus_1":
+		return "predictor-n-plus-one", true
+	case "psm":
+		return "predictor-psm", true
+	case "variable_increment":
+		return "predictor-variable-increment", true
+	default:
+		return "", false
+	}
+}
+
+func validateV7CoordinatorCapabilities(profile *ConnectivityProfileV61, coordinators []InteractiveCoordinatorEntryV4) error {
+	if profile == nil {
+		return errors.New("v7 coordinator capability profile is missing")
+	}
+	available := make(map[string]struct{}, len(profile.AvailableCapabilities))
+	for _, capability := range profile.AvailableCapabilities {
+		available[capability] = struct{}{}
+	}
+	hasCurrentEntry, hasWSSUnderlay := false, false
+	for _, entry := range coordinators {
+		if entry.TTLMillis == 0 || len(entry.Candidates) == 0 {
+			continue
+		}
+		for _, candidate := range entry.Candidates {
+			if candidate.FreshnessTTLMillis == 0 {
+				continue
+			}
+			hasCurrentEntry = true
+			if candidate.Transport == "wss" {
+				hasWSSUnderlay = true
+			}
+		}
+	}
+	for _, capability := range []string{"coordination-v2", "peer-assisted-coordination"} {
+		if _, claimed := available[capability]; claimed && !hasCurrentEntry {
+			return fmt.Errorf("v7 available capability %q has no signed current coordinator candidate", capability)
+		}
+	}
+	if _, claimed := available["wss-coordinator-underlay"]; claimed && !hasWSSUnderlay {
+		return errors.New("v7 WSS coordinator-underlay availability has no signed WSS coordinator candidate")
+	}
+	return nil
+}
+
+// validateCapabilitySetV7 preserves the distinction between mechanisms built
+// into the implementation, locally enabled policy, and currently usable
+// evidence. Availability is never inferred from support alone.
+func validateCapabilitySetV7(supported, enabled, available []string, maxCapabilities int, allowV7Only bool) error {
+	validate := func(name string, values []string) error {
+		if len(values) > maxCapabilities {
+			return fmt.Errorf("v7 %s capability list exceeds its bound", name)
+		}
+		previous := ""
+		for _, value := range values {
+			if !validConnectivityCapabilityV7(value, allowV7Only) || value <= previous {
+				return fmt.Errorf("v7 %s capabilities are unknown, duplicated, or unordered", name)
+			}
+			previous = value
+		}
+		return nil
+	}
+	if err := validate("supported", supported); err != nil {
+		return err
+	}
+	if err := validate("enabled", enabled); err != nil {
+		return err
+	}
+	if err := validate("available", available); err != nil {
+		return err
+	}
+	supportedSet := make(map[string]struct{}, len(supported))
+	for _, value := range supported {
+		supportedSet[value] = struct{}{}
+	}
+	enabledSet := make(map[string]struct{}, len(enabled))
+	for _, value := range enabled {
+		if _, ok := supportedSet[value]; !ok {
+			return fmt.Errorf("v7 enabled capability %q is not supported", value)
+		}
+		enabledSet[value] = struct{}{}
+	}
+	for _, value := range available {
+		if _, ok := enabledSet[value]; !ok {
+			return fmt.Errorf("v7 available capability %q is not enabled", value)
+		}
+	}
+	return nil
 }
 
 // ConnectivityProfileFreshV61 bounds the signed profile to the sender's
@@ -710,6 +895,18 @@ func validConnectivityCapabilityV61(capability string) bool {
 func ConnectivityProfileFreshV61(profile *ConnectivityProfileV61, now time.Time) bool {
 	if profile == nil || now.IsZero() || profile.IssuedAtUnixMillis <= 0 || profile.TTLMillis == 0 ||
 		time.Duration(profile.TTLMillis)*time.Millisecond > InteractiveV6MaxTTL {
+		return false
+	}
+	issued := time.UnixMilli(profile.IssuedAtUnixMillis)
+	return !issued.After(now) && now.Before(issued.Add(time.Duration(profile.TTLMillis)*time.Millisecond))
+}
+
+// ConnectivityProfileFreshV7 validates the longer parent-session capability
+// record. Individual candidates, ICE credentials, predictions, and WebRTC
+// hints retain their own independently signed freshness windows.
+func ConnectivityProfileFreshV7(profile *ConnectivityProfileV61, now time.Time) bool {
+	if profile == nil || now.IsZero() || profile.IssuedAtUnixMillis <= 0 || profile.TTLMillis == 0 ||
+		time.Duration(profile.TTLMillis)*time.Millisecond > InteractiveV7MaxSnapshotTTL {
 		return false
 	}
 	issued := time.UnixMilli(profile.IssuedAtUnixMillis)
@@ -757,6 +954,8 @@ func cloneConnectivityProfileV61(profile *ConnectivityProfileV61) *ConnectivityP
 	}
 	copy := *profile
 	copy.Capabilities = append([]string(nil), profile.Capabilities...)
+	copy.EnabledCapabilities = append([]string(nil), profile.EnabledCapabilities...)
+	copy.AvailableCapabilities = append([]string(nil), profile.AvailableCapabilities...)
 	copy.WebRTCDirectCandidates = append([]WebRTCDirectCandidateV61(nil), profile.WebRTCDirectCandidates...)
 	return &copy
 }

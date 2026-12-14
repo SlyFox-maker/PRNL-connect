@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
 	ice "github.com/pion/ice/v4"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/natprediction"
 )
 
 // CreateInteractiveInviteV7 creates the current self-contained compact Invite
@@ -49,7 +52,7 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		return "", view, err
 	}
 	predictions := n.interactiveV6Predictions(view.ID)
-	profile := n.interactiveV6ConnectivityProfile(view.ID, placeholderDigest)
+	profile := n.interactiveV7ConnectivityProfile(view.ID, placeholderDigest, core.State, localICE, predictions)
 	issued, err := interactiveV7SnapshotIssuedAt(profile)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite snapshot issue time unavailable")
@@ -93,6 +96,139 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 	return uri, n.interactiveSession(view.ID), nil
 }
 
+// interactiveV7ConnectivityProfile reports the compiled mechanism portfolio,
+// local policy switches, and evidence actually present in this signed
+// snapshot as separate sets. Candidate endpoints and observations remain in
+// their existing bounded fields; this profile never fabricates availability.
+func (n *Node) interactiveV7ConnectivityProfile(sessionID, transcriptDigest string,
+	state invite.InteractiveCandidateStateV3, localICE invite.InteractiveICEParametersV5,
+	predictions []invite.PredictedCandidateV6) invite.ConnectivityProfileV61 {
+	profile := n.interactiveV6ConnectivityProfile(sessionID, transcriptDigest)
+	profile.Capabilities = []string{
+		"automatic-port-mapping", "coordination-v2", "dcutr", "direct-genesis", "distributed-stun",
+		"external-stun", "ice-assisted-quic", "ipv4", "ipv6", "nat-self-discovery",
+		"peer-assisted-coordination", "predictive-traversal", "predictor-adaptive-statistical", "predictor-combined-portfolio",
+		"predictor-evm", "predictor-n-plus-one", "predictor-psm", "predictor-variable-increment",
+		"quic", "recovery", "relay-v2", "tcp", "webrtc-direct", "wss", "wss-coordinator-underlay",
+	}
+	portfolio := natprediction.ProductionPortfolio()
+	modelCapabilities := make(map[string]struct{}, len(portfolio.Names()))
+	for _, model := range portfolio.Names() {
+		if capability, ok := invite.PredictionCapabilityV7(model); ok {
+			modelCapabilities[capability] = struct{}{}
+		}
+	}
+
+	enabled := map[string]bool{
+		"direct-genesis": true, "ipv4": true, "ipv6": true, "tcp": true, "quic": true, "wss": true,
+		"webrtc-direct": true, "ice-assisted-quic": n != nil && n.quicSockets != nil,
+		"nat-self-discovery":         n != nil && n.natProfiler != nil,
+		"peer-assisted-coordination": n != nil && n.coordinationV2 != nil,
+		"coordination-v2":            n != nil && n.coordinationV2 != nil,
+		"recovery":                   n != nil && n.ctx != nil && n.ctx.Err() == nil,
+		"predictive-traversal":       n != nil && len(modelCapabilities) != 0,
+		"automatic-port-mapping":     n != nil && n.portMapping != nil,
+		"distributed-stun":           n != nil && n.stun != nil && string(n.stun.Mode()) != "disabled",
+		"external-stun":              n != nil && n.externalSTUN != nil && n.externalSTUN.snapshot(n.wallNow(), state.NetworkGeneration).Policy.Mode != "disabled",
+		"relay-v2":                   n != nil && n.relayModeValue() != "disabled",
+		"dcutr":                      n != nil && n.holePunchLocal != nil,
+		"wss-coordinator-underlay":   n != nil && n.coordinationV2 != nil,
+	}
+	for capability := range modelCapabilities {
+		enabled[capability] = n != nil
+	}
+	for capability, isEnabled := range enabled {
+		if isEnabled {
+			profile.EnabledCapabilities = append(profile.EnabledCapabilities, capability)
+		}
+	}
+	sort.Strings(profile.EnabledCapabilities)
+
+	available := make(map[string]struct{})
+	for _, candidate := range state.Candidates {
+		if candidate.Family == "ipv4" || candidate.Family == "ipv6" {
+			available[candidate.Family] = struct{}{}
+		}
+		switch candidate.Transport {
+		case "tcp", "libp2p-tcp":
+			available["tcp"] = struct{}{}
+		case "quic", "quic-v1", "libp2p-quic-v1":
+			available["quic"] = struct{}{}
+		case "wss", "libp2p-websocket":
+			available["wss"] = struct{}{}
+		case "webrtc-direct", "libp2p-webrtc-direct":
+			available["webrtc-direct"] = struct{}{}
+		case "relay-v2", "libp2p-relay-v2":
+			available["relay-v2"] = struct{}{}
+		}
+		if candidate.Transport != "relay-v2" && candidate.Transport != "libp2p-relay-v2" {
+			available["direct-genesis"] = struct{}{}
+		}
+		switch candidate.Source {
+		case "distributed-stun":
+			available["distributed-stun"] = struct{}{}
+		case "external-stun":
+			available["external-stun"] = struct{}{}
+		case "port-mapping":
+			available["automatic-port-mapping"] = struct{}{}
+		}
+	}
+	for _, coordinator := range n.interactiveV4CoordinatorEntries(sessionID) {
+		if !n.v4CoordinatorCurrent(sessionID, coordinator.Coordinator) {
+			continue
+		}
+		if len(coordinator.Candidates) != 0 {
+			available["coordination-v2"] = struct{}{}
+			available["peer-assisted-coordination"] = struct{}{}
+		}
+		for _, candidate := range coordinator.Candidates {
+			if candidate.Transport == "wss" && candidate.FreshnessTTLMillis > 0 {
+				available["wss-coordinator-underlay"] = struct{}{}
+				break
+			}
+		}
+	}
+	if localICE.Available {
+		available["ice-assisted-quic"] = struct{}{}
+	}
+	if len(predictions) != 0 {
+		available["predictive-traversal"] = struct{}{}
+		for _, prediction := range predictions {
+			if capability, ok := invite.PredictionCapabilityV7(prediction.Model); ok {
+				available[capability] = struct{}{}
+			}
+		}
+	}
+	if len(profile.WebRTCDirectCandidates) != 0 {
+		available["webrtc-direct"] = struct{}{}
+	}
+	if _, relay := available["relay-v2"]; relay {
+		if _, direct := available["direct-genesis"]; direct && enabled["dcutr"] {
+			available["dcutr"] = struct{}{}
+		}
+	}
+	if len(state.Candidates) != 0 {
+		available["recovery"] = struct{}{}
+	}
+	for capability := range available {
+		if enabled[capability] {
+			profile.AvailableCapabilities = append(profile.AvailableCapabilities, capability)
+		}
+	}
+	sort.Strings(profile.Capabilities)
+	sort.Strings(profile.AvailableCapabilities)
+	return profile
+}
+
+func (n *Node) relayModeValue() string {
+	if n == nil {
+		return "disabled"
+	}
+	value := n.relayMode.Load()
+	mode, _ := value.(string)
+	return mode
+}
+
 // interactiveV7SnapshotIssuedAt keeps the outer signed message timestamp
 // identical to the timestamp used for its profile and WebRTC candidates.
 // Candidate observations are created while collecting the profile; signing
@@ -118,6 +254,16 @@ func (n *Node) ProcessInteractiveInviteV7(ctx context.Context, raw string, confi
 	}
 	switch invite.InteractiveV7URIType(raw) {
 	case "invite":
+		if sessionID, err := invite.InteractiveV7MessageSessionID(raw); err == nil {
+			n.interactiveMu.Lock()
+			entry := n.interactiveSessions[sessionID]
+			pendingFastPath := entry != nil && entry.view.Direction == "initiator" && entry.v5 != nil &&
+				entry.v5.v7InviteURI == raw && entry.v5.v7FastPathAcceptURI != ""
+			n.interactiveMu.Unlock()
+			if pendingFastPath {
+				return n.confirmInteractiveV7FastPath(ctx, sessionID, raw, confirmedPeer)
+			}
+		}
 		return n.acceptInteractiveInviteV7(ctx, raw, confirmedPeer)
 	case "accept":
 		return n.connectInteractiveAcceptV7(ctx, raw, confirmedPeer)
@@ -143,6 +289,17 @@ func (n *Node) InteractiveV7ExpectedPeer(raw string) (peer.ID, error) {
 		value, err := invite.ParseInteractiveInviteV7URI(raw)
 		if err != nil {
 			return "", err
+		}
+		if value.Core.Initiator == n.host.ID().String() {
+			n.interactiveMu.Lock()
+			entry := n.interactiveSessions[value.Core.SessionID]
+			if entry != nil && entry.view.Direction == "initiator" && entry.v5 != nil && entry.v5.v7InviteURI == raw &&
+				entry.v5.v7FastPathAcceptURI != "" && entry.v5.v7FastPathPeer != "" {
+				id := entry.v5.v7FastPathPeer
+				n.interactiveMu.Unlock()
+				return id, nil
+			}
+			n.interactiveMu.Unlock()
 		}
 		return peer.Decode(value.Core.Initiator)
 	case "accept":
@@ -229,7 +386,7 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		return "", view, err
 	}
 	predictions := n.interactiveV6Predictions(view.ID)
-	profile := n.interactiveV6ConnectivityProfile(view.ID, invite.InteractiveV5Digest(coreAcceptURI))
+	profile := n.interactiveV7ConnectivityProfile(view.ID, invite.InteractiveV5Digest(coreAcceptURI), coreAccept.State, localICE, predictions)
 	issued, err := interactiveV7SnapshotIssuedAt(profile)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept snapshot issue time unavailable")
@@ -243,11 +400,6 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 	acceptURI, err := invite.FormatInteractiveAcceptV7URI(accept, raw)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept formatting failed")
-		return "", view, err
-	}
-	if err := n.attachInteractiveV5Remote(view.ID, inviteDigest, invite.InteractiveV5Digest(acceptURI), acceptURI,
-		value.Core.Initiator, value.ICE); err != nil {
-		n.expireInteractiveV5ICE(view.ID, "v7 Invite remote state attachment failed")
 		return "", view, err
 	}
 	n.interactiveMu.Lock()
@@ -273,9 +425,49 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		n.expireInteractiveV5ICE(view.ID, "v7 parent Invite expired during Accept")
 		return "", invite.InteractiveSession{}, err
 	}
+	freshness, freshnessErr := n.installInteractiveV7ReceivedSnapshot(view.ID, inviteDigest,
+		invite.InteractiveV5Digest(acceptURI), confirmed, value.Core.State, value.ICE, value.Predictions, value.Profile)
+	if freshnessErr != nil {
+		n.expireInteractiveV5ICE(view.ID, "v7 Invite snapshot freshness validation failed")
+		return "", n.interactiveSession(view.ID), freshnessErr
+	}
+	if freshness.ICERemaining > 0 && value.ICE.Available {
+		if err := n.attachInteractiveV5Remote(view.ID, inviteDigest, invite.InteractiveV5Digest(acceptURI), acceptURI,
+			value.Core.Initiator, value.ICE); err != nil {
+			n.expireInteractiveV5ICE(view.ID, "v7 Invite remote state attachment failed")
+			return "", n.interactiveSession(view.ID), err
+		}
+	}
+	if freshness.ProfileRemaining > 0 && n.interactiveV7FastPathHasFreshTargetRoute(view.ID, confirmed.String()) {
+		n.interactiveMu.Lock()
+		if entry := n.interactiveSessions[view.ID]; entry != nil && entry.v4 != nil && entry.v5 != nil && !entry.v4.checksRunning {
+			entry.v5.v7Phase = "fast-path-eligible"
+			entry.view.State = "v7 fast path · shared Genesis planner starting"
+			entry.view.UpdatedAt = n.wallNow()
+		}
+		n.interactiveMu.Unlock()
+		if err := n.beginInteractiveV7FastAttempt(view.ID); err == nil {
+			if err := n.startInteractiveV4Checks(view.ID); err != nil {
+				n.endInteractiveV61Attempt(view.ID)
+				n.interactiveMu.Lock()
+				if entry := n.interactiveSessions[view.ID]; entry != nil && entry.v5 != nil {
+					entry.v5.v7Phase = "waiting for candidate revision"
+					entry.view.State = "waiting for signed candidate refresh"
+				}
+				n.interactiveMu.Unlock()
+			}
+		} else {
+			n.interactiveMu.Lock()
+			if entry := n.interactiveSessions[view.ID]; entry != nil && entry.v5 != nil {
+				entry.v5.v7Phase = "waiting for candidate revision"
+			}
+			n.interactiveMu.Unlock()
+		}
+	}
 	// The Invite may have spent most of its parent lifetime out of band. Its
-	// short-lived snapshots are not re-anchored on receipt; the signed revision
-	// and readiness exchange refresh them immediately before Genesis.
+	// signed candidate deadlines are installed only for the remaining lifetime;
+	// an expired contact snapshot goes directly to the existing signed refresh
+	// fallback and is never revived on receipt.
 	if gatherErr != nil {
 		n.setInteractiveV5ICEStatus(view.ID, "unavailable · existing connectivity fallback", gatherErr)
 	}
@@ -380,6 +572,24 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	if ctx == nil {
 		ctx = n.ctx
 	}
+	answer, err := invite.ParseInteractiveAcceptV7URI(acceptURI, inviteURI)
+	if err != nil {
+		n.expireInteractiveV5ICE(sessionID, "v7 signed Accept could not be revalidated before candidate refresh")
+		return "", n.interactiveSession(sessionID), err
+	}
+	responderID, err := peer.Decode(responderPeer)
+	if err != nil {
+		return "", n.interactiveSession(sessionID), err
+	}
+	freshness, err := n.installInteractiveV7ReceivedSnapshot(sessionID, outerDigest, invite.InteractiveV5Digest(acceptURI),
+		responderID, answer.Core.State, answer.ICE, answer.Predictions, answer.Profile)
+	if err != nil {
+		return "", n.interactiveSession(sessionID), err
+	}
+	remoteICE = answer.ICE
+	if freshness.ICERemaining <= 0 {
+		remoteICE = invite.InteractiveICEParametersV5{}
+	}
 	localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV5ICE(ctx, sessionID, "controlling", state)
 	if gatherErr != nil {
 		localICE = invite.InteractiveICEParametersV5{}
@@ -390,13 +600,15 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 		}
 		return "", n.interactiveSession(sessionID), err
 	}
-	if err := n.attachInteractiveV5Remote(sessionID, outerDigest, invite.InteractiveV5Digest(acceptURI), acceptURI,
-		responderPeer, remoteICE); err != nil {
-		n.expireInteractiveV5ICE(sessionID, "v7 candidate revision remote ICE binding failed")
-		return "", n.interactiveSession(sessionID), err
+	if remoteICE.Available {
+		if err := n.attachInteractiveV5Remote(sessionID, outerDigest, invite.InteractiveV5Digest(acceptURI), acceptURI,
+			responderPeer, remoteICE); err != nil {
+			n.expireInteractiveV5ICE(sessionID, "v7 candidate revision remote ICE binding failed")
+			return "", n.interactiveSession(sessionID), err
+		}
 	}
 	predictions := n.interactiveV6Predictions(sessionID)
-	profile := n.interactiveV6ConnectivityProfile(sessionID, interactiveV7TranscriptDigestNode(inviteURI, acceptURI))
+	profile := n.interactiveV7ConnectivityProfile(sessionID, interactiveV7TranscriptDigestNode(inviteURI, acceptURI), state, localICE, predictions)
 	issued, err := interactiveV7SnapshotIssuedAt(profile)
 	if err != nil {
 		n.expireInteractiveV5ICE(sessionID, "v7 candidate revision snapshot issue time unavailable")
@@ -425,13 +637,20 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
 	entry.v5.v7LocalRevision = revision
 	entry.v5.v7UpdateURI = uri
-	entry.v5.v7Phase = "waiting for responder readiness"
+	entry.v5.v7Phase = "revision sent"
 	entry.view.CandidateSequence = revision
-	entry.view.State = "waiting for peer readiness"
+	entry.view.State = "signed candidate refresh sent · Genesis starting"
 	entry.view.UpdatedAt = n.wallNow()
 	n.interactiveMu.Unlock()
 	if gatherErr != nil {
 		n.setInteractiveV5ICEStatus(sessionID, "unavailable · existing connectivity fallback", gatherErr)
+	}
+	if err := n.beginInteractiveV7Attempt(sessionID); err != nil {
+		return "", n.interactiveSession(sessionID), err
+	}
+	if err := n.startInteractiveV4Checks(sessionID); err != nil {
+		n.endInteractiveV61Attempt(sessionID)
+		return "", n.interactiveSession(sessionID), err
 	}
 	return uri, n.interactiveSession(sessionID), nil
 }
@@ -444,7 +663,8 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil || entry.v5 == nil ||
-		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || entry.view.Direction != "responder" || n.sessionExpiredLocked(entry, n.wallNow()) {
+		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || entry.view.Direction != "responder" ||
+		entry.v5.v7Phase == "authenticated" || n.sessionExpiredLocked(entry, n.wallNow()) {
 		n.interactiveMu.Unlock()
 		return "", invite.InteractiveSession{}, errors.New("candidate revision has no active consented v7 session")
 	}
@@ -455,10 +675,6 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 		n.interactiveMu.Unlock()
 		return ready, view, nil
 	}
-	if entry.v4.checksRunning {
-		n.interactiveMu.Unlock()
-		return "", n.interactiveSession(sessionID), errors.New("candidate revision arrived after the shared connectivity attempt started")
-	}
 	n.interactiveMu.Unlock()
 	update, err := invite.ParseInteractiveCandidateRevisionV7URI(raw, inviteURI, acceptURI, n.host.ID(), lastRevision)
 	if err != nil {
@@ -466,6 +682,10 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	}
 	freshness, err := invite.InteractiveV7SnapshotFreshnessAt(update.Sender, sessionID, update.State,
 		update.ICE, update.Predictions, update.Profile, n.wallNow())
+	if err != nil {
+		return "", n.interactiveSession(sessionID), err
+	}
+	pausedAttempt, err := n.pauseInteractiveV7Planner(sessionID)
 	if err != nil {
 		return "", n.interactiveSession(sessionID), err
 	}
@@ -486,28 +706,12 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 		}
 		return "", n.interactiveSession(sessionID), err
 	}
-	if err := n.attachInteractiveV5Remote(sessionID, invite.InteractiveV5Digest(inviteURI), invite.InteractiveV5Digest(acceptURI), acceptURI,
-		update.Sender, update.ICE); err != nil {
-		n.expireInteractiveV5ICE(sessionID, "v7 revision remote ICE binding failed")
-		return "", n.interactiveSession(sessionID), err
-	}
-	profile := n.interactiveV6ConnectivityProfile(sessionID, interactiveV7TranscriptDigestNode(inviteURI, acceptURI))
-	predictions := n.interactiveV6Predictions(sessionID)
-	issued, err := interactiveV7SnapshotIssuedAt(profile)
-	if err != nil {
-		n.expireInteractiveV5ICE(sessionID, "v7 readiness snapshot issue time unavailable")
-		return "", n.interactiveSession(sessionID), err
-	}
-	ready, err := invite.NewInteractiveReadinessV7(n.host.Peerstore().PrivKey(n.host.ID()), inviteURI, acceptURI, raw,
-		state, localICE, predictions, profile, issued)
-	if err != nil {
-		n.expireInteractiveV5ICE(sessionID, "v7 readiness signing failed")
-		return "", n.interactiveSession(sessionID), err
-	}
-	readyURI, err := invite.FormatInteractiveReadinessV7URI(ready, inviteURI, acceptURI, raw)
-	if err != nil {
-		n.expireInteractiveV5ICE(sessionID, "v7 readiness formatting failed")
-		return "", n.interactiveSession(sessionID), err
+	if freshness.ICERemaining > 0 && update.ICE.Available {
+		if err := n.attachInteractiveV5Remote(sessionID, invite.InteractiveV5Digest(inviteURI), invite.InteractiveV5Digest(acceptURI), acceptURI,
+			update.Sender, update.ICE); err != nil {
+			n.expireInteractiveV5ICE(sessionID, "v7 revision remote ICE binding failed")
+			return "", n.interactiveSession(sessionID), err
+		}
 	}
 	n.interactiveMu.Lock()
 	entry = n.interactiveSessions[sessionID]
@@ -523,10 +727,10 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
 	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, update.State, freshness.CandidateRemaining)
 	entry.v5.v7RemoteRevision = update.Revision
-	entry.v5.v7UpdateURI, entry.v5.v7ReadinessURI = raw, readyURI
-	entry.v5.v7Phase = "waiting for readiness acknowledgement"
+	entry.v5.v7UpdateURI = raw
+	entry.v5.v7Phase = "revision received"
 	entry.view.CandidateSequence = update.Revision
-	entry.view.State = "waiting for peer readiness confirmation"
+	entry.view.State = "signed candidate refresh accepted · Genesis starting"
 	entry.view.UpdatedAt = n.wallNow()
 	n.interactiveMu.Unlock()
 	n.installInteractiveV7RemoteICEDeadline(sessionID, freshness.ICERemaining, update.ICE.Available)
@@ -535,7 +739,19 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	if gatherErr != nil {
 		n.setInteractiveV5ICEStatus(sessionID, "unavailable · existing connectivity fallback", gatherErr)
 	}
-	return readyURI, n.interactiveSession(sessionID), nil
+	if pausedAttempt {
+		err = n.resumeInteractiveV7Attempt(sessionID)
+	} else {
+		err = n.beginInteractiveV7Attempt(sessionID)
+	}
+	if err != nil {
+		return "", n.interactiveSession(sessionID), err
+	}
+	if err := n.startInteractiveV4Checks(sessionID); err != nil {
+		n.endInteractiveV61Attempt(sessionID)
+		return "", n.interactiveSession(sessionID), err
+	}
+	return "", n.interactiveSession(sessionID), nil
 }
 
 func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (string, invite.InteractiveSession, error) {
@@ -692,7 +908,8 @@ func (n *Node) beginInteractiveV7Attempt(sessionID string) error {
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
-		entry.v5.v7Phase != "readiness acknowledged" && entry.v5.v7Phase != "waiting for readiness acknowledgement" ||
+		entry.v5.v7Phase != "readiness acknowledged" && entry.v5.v7Phase != "waiting for readiness acknowledgement" &&
+			entry.v5.v7Phase != "revision sent" && entry.v5.v7Phase != "revision received" ||
 		entry.v5.v6ParentExpiryElapsed <= n.monotonicElapsed() || entry.v5.v6AttemptActive || n.sessionExpiredLocked(entry, n.wallNow()) {
 		return fmt.Errorf("%w: v7 participants have not completed bounded session readiness", invite.ErrSessionExpired)
 	}
@@ -709,6 +926,90 @@ func (n *Node) beginInteractiveV7Attempt(sessionID string) error {
 	entry.localExpiryElapsed, entry.localExpirySet = connectExpiry, true
 	entry.v4.manualDeadlineElapsed = connectExpiry
 	entry.v4.checkDeadlineElapsed, entry.v4.checkDeadlineSet = deadline, true
+	entry.v4.manualDeadlineElapsed = deadline
+	entry.v5.v7Phase = "connecting"
+	return nil
+}
+
+// pauseInteractiveV7Planner cancels one existing shared-worker run so a fresh
+// signed revision can replace stale evidence. The parent attempt deadline and
+// accumulated dial count remain unchanged; the caller must resume that same
+// window rather than starting a new one.
+func (n *Node) pauseInteractiveV7Planner(sessionID string) (bool, error) {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil ||
+		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || entry.v5.v7Phase == "authenticated" {
+		n.interactiveMu.Unlock()
+		return false, errors.New("v7 planner cannot be paused for a changed or completed session")
+	}
+	if !entry.v4.checksRunning {
+		n.interactiveMu.Unlock()
+		return false, nil
+	}
+	cancel, done := entry.cancel, entry.v4.checksDone
+	n.interactiveMu.Unlock()
+	if cancel == nil || done == nil {
+		return false, errors.New("v7 planner cancellation state is incomplete")
+	}
+	cancel()
+	timer := time.NewTimer(operationTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true, nil
+	case <-timer.C:
+		return false, errors.New("v7 shared planner did not stop after cancellation")
+	case <-n.ctx.Done():
+		return false, errors.New("node closed while pausing v7 planner")
+	}
+}
+
+func (n *Node) resumeInteractiveV7Attempt(sessionID string) error {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
+		entry.v5.v7Phase != "revision received" || entry.v5.v6AttemptActive || !entry.v4.checkDeadlineSet ||
+		n.sessionExpiredLocked(entry, n.wallNow()) {
+		return fmt.Errorf("%w: v7 attempt cannot resume from its current state", invite.ErrSessionExpired)
+	}
+	now := n.monotonicElapsed()
+	if entry.v4.checkDeadlineElapsed <= now || entry.v5.v6AttemptDeadline != entry.v4.checkDeadlineElapsed {
+		return fmt.Errorf("%w: original v7 connectivity deadline expired during revision exchange", invite.ErrSessionExpired)
+	}
+	entry.v5.v6AttemptActive = true
+	entry.v4.manualDeadlineElapsed = entry.v4.checkDeadlineElapsed
+	entry.v5.v7Phase = "connecting"
+	entry.view.State = "fresh signed candidate revision · shared Genesis resumed"
+	entry.view.UpdatedAt = n.wallNow()
+	return nil
+}
+
+func (n *Node) beginInteractiveV7FastAttempt(sessionID string) error {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
+		(entry.v5.v7Phase != "fast-path-eligible" && entry.v5.v7Phase != "fast-path-confirmed") ||
+		entry.v5.v6ParentExpiryElapsed <= n.monotonicElapsed() || entry.v5.v6AttemptActive || n.sessionExpiredLocked(entry, n.wallNow()) {
+		return fmt.Errorf("%w: v7 fast path is unavailable or its bounded window has expired", invite.ErrSessionExpired)
+	}
+	now := n.monotonicElapsed()
+	deadline := now + invite.InteractiveV7ConnectWindow
+	parentLimit := entry.v5.v6ParentExpiryElapsed + invite.InteractiveV7ConnectWindow
+	if deadline > parentLimit {
+		deadline = parentLimit
+	}
+	if deadline <= now {
+		return fmt.Errorf("%w: v7 fast path connectivity window expired", invite.ErrSessionExpired)
+	}
+	entry.v5.v6AttemptActive = true
+	entry.v5.v6AttemptDeadline = deadline
+	entry.localExpiryElapsed = parentLimit
+	entry.localExpirySet = true
+	entry.v4.checkDeadlineElapsed = deadline
+	entry.v4.checkDeadlineSet = true
 	entry.v4.manualDeadlineElapsed = deadline
 	entry.v5.v7Phase = "connecting"
 	return nil
@@ -781,6 +1082,15 @@ func (n *Node) refreshInteractiveV7LocalCandidateDeadlinesLocked(entry *interact
 }
 
 func (n *Node) interactiveV7StateWithCurrentFreshness(sessionID string, state invite.InteractiveCandidateStateV3) (invite.InteractiveCandidateStateV3, error) {
+	stableListeners := make(map[string]struct{})
+	if n != nil && n.host != nil {
+		for _, address := range n.host.Network().ListenAddresses() {
+			if publicInviteEndpoint(address) {
+				stableListeners[address.String()] = struct{}{}
+			}
+		}
+	}
+	currentGeneration := n.currentNetworkGeneration(n.wallNow())
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
@@ -790,14 +1100,30 @@ func (n *Node) interactiveV7StateWithCurrentFreshness(sessionID string, state in
 	elapsed := n.monotonicElapsed()
 	for index := range state.Candidates {
 		candidate := &state.Candidates[index]
-		deadline := entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(state.PeerID, candidate.ObservationID)]
+		key := interactiveV4CandidateDeadlineKey(state.PeerID, candidate.ObservationID)
+		deadline := entry.candidateExpiryElapsed[key]
+		if candidate.Source == "listener" && candidate.Claim == "observed-unverified" &&
+			candidate.NetworkGeneration != 0 && candidate.NetworkGeneration == currentGeneration {
+			if address, err := ma.NewMultiaddr(candidate.Multiaddr); err == nil {
+				base, target := peer.SplitAddr(address)
+				if base != nil && target.String() == state.PeerID {
+					if _, stillListening := stableListeners[base.String()]; stillListening {
+						// The listener is actively rechecked at signing time and remains
+						// bound to this network generation. This extends only the stable
+						// listener hint; observed mappings retain their signed lease.
+						deadline = elapsed + invite.InteractiveV7ParentLifetime
+						entry.candidateExpiryElapsed[key] = deadline
+					}
+				}
+			}
+		}
 		remaining := deadline - elapsed
 		millis := uint64(remaining / time.Millisecond)
 		if deadline <= elapsed || millis == 0 {
 			return invite.InteractiveCandidateStateV3{}, fmt.Errorf("v7 candidate freshness is unavailable for candidate %d", index)
 		}
-		if millis > uint64(invite.InteractiveV6MaxTTL/time.Millisecond) {
-			millis = uint64(invite.InteractiveV6MaxTTL / time.Millisecond)
+		if millis > uint64(invite.InteractiveV7MaxSnapshotTTL/time.Millisecond) {
+			millis = uint64(invite.InteractiveV7MaxSnapshotTTL / time.Millisecond)
 		}
 		candidate.FreshnessTTLMillis = uint32(millis)
 	}
@@ -868,7 +1194,7 @@ func (n *Node) installInteractiveV7Profile(sessionID string, profile invite.Conn
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
-	if entry == nil || entry.v5 == nil || profile.SessionID != sessionID || profile.TTLMillis == 0 || time.Duration(profile.TTLMillis)*time.Millisecond > invite.InteractiveV6MaxTTL {
+	if entry == nil || entry.v5 == nil || profile.SessionID != sessionID || profile.TTLMillis == 0 || time.Duration(profile.TTLMillis)*time.Millisecond > invite.InteractiveV7MaxSnapshotTTL {
 		return false
 	}
 	state := entry.v5
@@ -884,6 +1210,8 @@ func (n *Node) installInteractiveV7Profile(sessionID string, profile invite.Conn
 	}
 	copy := profile
 	copy.Capabilities = append([]string(nil), profile.Capabilities...)
+	copy.EnabledCapabilities = append([]string(nil), profile.EnabledCapabilities...)
+	copy.AvailableCapabilities = append([]string(nil), profile.AvailableCapabilities...)
 	copy.WebRTCDirectCandidates = append([]invite.WebRTCDirectCandidateV61(nil), profile.WebRTCDirectCandidates...)
 	state.remoteProfile = &copy
 	state.remoteProfileDeadline = now + freshness.ProfileRemaining

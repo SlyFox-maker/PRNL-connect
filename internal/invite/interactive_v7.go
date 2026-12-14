@@ -22,8 +22,9 @@ const (
 	InteractiveV7URIPath             = "prnlconnect://session/v7/"
 	InteractiveV7MaxBytes            = 64 << 10
 	InteractiveV7MaxPayload          = 48 << 10
-	InteractiveV7ParentLifetime      = 30 * time.Minute
+	InteractiveV7ParentLifetime      = 90 * time.Minute // User-facing session validity; independent of evidence freshness.
 	InteractiveV7ConnectWindow       = 120 * time.Second
+	InteractiveV7MaxSnapshotTTL      = 30 * time.Minute // Per-snapshot ceiling; never extends the parent session.
 	interactiveV7InviteDomain        = "PRNL CONNECT Unified Invite v7\x00"
 	interactiveV7AcceptDomain        = "PRNL CONNECT Unified Accept v7\x00"
 	interactiveV7UpdateDomain        = "PRNL CONNECT Candidate Revision v7\x00"
@@ -222,6 +223,8 @@ type v7Profile struct {
 	OwnerSocketGeneration  uint64              `cbor:"5,keyasint"`
 	Capabilities           []uint8             `cbor:"6,keyasint"`
 	WebRTCDirectCandidates []v7WebRTCCandidate `cbor:"7,keyasint"`
+	EnabledCapabilities    []uint8             `cbor:"8,keyasint,omitempty"`
+	AvailableCapabilities  []uint8             `cbor:"9,keyasint,omitempty"`
 }
 
 func NewInteractiveInviteV7(key libcrypto.PrivKey, core InteractiveInviteV4, issued time.Time,
@@ -249,15 +252,15 @@ func NewInteractiveInviteV7(key libcrypto.PrivKey, core InteractiveInviteV4, iss
 	profile.SessionID = core.SessionID
 	profile.TranscriptSHA256 = digestString([]byte(coreURI))
 	profile.IssuedAtUnixMillis = issued.UnixMilli()
-	profile.TTLMillis = uint32(InteractiveV6MaxTTL / time.Millisecond)
+	profile.TTLMillis = uint32(InteractiveV7MaxSnapshotTTL / time.Millisecond)
 	if iceParameters.Available {
 		profile.OwnerNetworkGeneration = iceParameters.NetworkGeneration
 		profile.OwnerSocketGeneration = iceParameters.SocketGeneration
 	}
-	if err := validateV61Extension("invite-v6.1", core.Initiator, core.SessionID, profile.TranscriptSHA256, iceParameters, predictions, &profile); err != nil {
+	if err := validateV7ProfileExtension("invite-v6.1", core.Initiator, core.SessionID, profile.TranscriptSHA256, iceParameters, predictions, &profile); err != nil {
 		return InteractiveInviteV7{}, err
 	}
-	if !ConnectivityProfileFreshV61(&profile, issued) {
+	if !ConnectivityProfileFreshV7(&profile, issued) {
 		return InteractiveInviteV7{}, errors.New("Invite v7 connectivity profile is stale")
 	}
 	for index := range predictions {
@@ -320,7 +323,10 @@ func VerifyInteractiveInviteV7(v InteractiveInviteV7) error {
 	if profile == nil || profile.SessionID != v.Core.SessionID || profile.TranscriptSHA256 != digestString([]byte(coreURI)) {
 		return errors.New("v7 Invite profile is not bound to its compact core")
 	}
-	if err := validateV61Extension("invite-v6.1", v.Core.Initiator, v.Core.SessionID, profile.TranscriptSHA256, v.ICE, v.Predictions, profile); err != nil {
+	if err := validateV7ProfileExtension("invite-v6.1", v.Core.Initiator, v.Core.SessionID, profile.TranscriptSHA256, v.ICE, v.Predictions, profile); err != nil {
+		return err
+	}
+	if err := validateV7CoordinatorCapabilities(profile, v.Core.Coordinators); err != nil {
 		return err
 	}
 	if err := validateV7CandidateFreshness(v.Core.State, profile.TTLMillis); err != nil {
@@ -396,14 +402,14 @@ func NewInteractiveAcceptV7(key libcrypto.PrivKey, inviteURI string, core Intera
 	profile.SessionID = core.SessionID
 	profile.TranscriptSHA256 = digestString([]byte(coreURI))
 	profile.IssuedAtUnixMillis = issued.UnixMilli()
-	profile.TTLMillis = uint32(InteractiveV6MaxTTL / time.Millisecond)
+	profile.TTLMillis = uint32(InteractiveV7MaxSnapshotTTL / time.Millisecond)
 	if iceParameters.Available {
 		profile.OwnerNetworkGeneration, profile.OwnerSocketGeneration = iceParameters.NetworkGeneration, iceParameters.SocketGeneration
 	}
-	if err := validateV61Extension("accept-v6.1", core.Responder, core.SessionID, profile.TranscriptSHA256, iceParameters, predictions, &profile); err != nil {
+	if err := validateV7ProfileExtension("accept-v6.1", core.Responder, core.SessionID, profile.TranscriptSHA256, iceParameters, predictions, &profile); err != nil {
 		return InteractiveAcceptV7{}, err
 	}
-	if !ConnectivityProfileFreshV61(&profile, issued) {
+	if !ConnectivityProfileFreshV7(&profile, issued) {
 		return InteractiveAcceptV7{}, errors.New("Accept v7 connectivity profile is stale")
 	}
 	for index := range predictions {
@@ -473,7 +479,10 @@ func VerifyInteractiveAcceptV7(v InteractiveAcceptV7, inviteURI string) error {
 	if profile == nil || profile.SessionID != v.Core.SessionID || profile.TranscriptSHA256 != digestString([]byte(coreURI)) {
 		return errors.New("v7 Accept profile is not bound to its compact core")
 	}
-	if err := validateV61Extension("accept-v6.1", v.Core.Responder, v.Core.SessionID, profile.TranscriptSHA256, v.ICE, v.Predictions, profile); err != nil {
+	if err := validateV7ProfileExtension("accept-v6.1", v.Core.Responder, v.Core.SessionID, profile.TranscriptSHA256, v.ICE, v.Predictions, profile); err != nil {
+		return err
+	}
+	if err := validateV7CoordinatorCapabilities(profile, inv.Core.Coordinators); err != nil {
 		return err
 	}
 	if err := validateV7CandidateFreshness(v.Core.State, profile.TTLMillis); err != nil {
@@ -904,12 +913,12 @@ func v7DecodeState(w v7CandidateState, owner peer.ID) (InteractiveCandidateState
 }
 
 func validateV7CandidateFreshness(state InteractiveCandidateStateV3, snapshotTTL uint32) error {
-	if snapshotTTL == 0 || time.Duration(snapshotTTL)*time.Millisecond > InteractiveV6MaxTTL {
+	if snapshotTTL == 0 || time.Duration(snapshotTTL)*time.Millisecond > InteractiveV7MaxSnapshotTTL {
 		return errors.New("v7 candidate snapshot freshness window is invalid")
 	}
 	for _, candidate := range state.Candidates {
 		if candidate.FreshnessTTLMillis == 0 || candidate.FreshnessTTLMillis > snapshotTTL ||
-			time.Duration(candidate.FreshnessTTLMillis)*time.Millisecond > InteractiveV6MaxTTL {
+			time.Duration(candidate.FreshnessTTLMillis)*time.Millisecond > InteractiveV7MaxSnapshotTTL {
 			return errors.New("v7 candidate freshness is missing or exceeds its signed snapshot window")
 		}
 	}
@@ -1125,16 +1134,52 @@ func v7DecodePredictions(values []v7Prediction) ([]PredictedCandidateV6, error) 
 
 func v7CapabilityCode(v string) (uint8, error) {
 	switch v {
+	case "automatic-port-mapping":
+		return 8, nil
 	case "direct-genesis":
 		return 1, nil
+	case "distributed-stun":
+		return 9, nil
+	case "external-stun":
+		return 10, nil
 	case "ice-assisted-quic":
 		return 2, nil
+	case "ipv4":
+		return 11, nil
+	case "ipv6":
+		return 12, nil
+	case "nat-self-discovery":
+		return 13, nil
+	case "peer-assisted-coordination":
+		return 14, nil
 	case "predictive-traversal":
 		return 3, nil
+	case "predictor-adaptive-statistical":
+		return 19, nil
+	case "predictor-combined-portfolio":
+		return 20, nil
+	case "predictor-evm":
+		return 21, nil
+	case "predictor-n-plus-one":
+		return 22, nil
+	case "predictor-psm":
+		return 23, nil
+	case "predictor-variable-increment":
+		return 24, nil
+	case "wss-coordinator-underlay":
+		return 25, nil
+	case "quic":
+		return 15, nil
+	case "recovery":
+		return 16, nil
 	case "coordination-v2":
 		return 4, nil
 	case "relay-v2":
 		return 5, nil
+	case "tcp":
+		return 17, nil
+	case "wss":
+		return 18, nil
 	case "dcutr":
 		return 6, nil
 	case "webrtc-direct":
@@ -1145,16 +1190,52 @@ func v7CapabilityCode(v string) (uint8, error) {
 }
 func v7CapabilityName(v uint8) (string, error) {
 	switch v {
+	case 8:
+		return "automatic-port-mapping", nil
 	case 1:
 		return "direct-genesis", nil
+	case 9:
+		return "distributed-stun", nil
+	case 10:
+		return "external-stun", nil
 	case 2:
 		return "ice-assisted-quic", nil
+	case 11:
+		return "ipv4", nil
+	case 12:
+		return "ipv6", nil
+	case 13:
+		return "nat-self-discovery", nil
+	case 14:
+		return "peer-assisted-coordination", nil
 	case 3:
 		return "predictive-traversal", nil
+	case 19:
+		return "predictor-adaptive-statistical", nil
+	case 20:
+		return "predictor-combined-portfolio", nil
+	case 21:
+		return "predictor-evm", nil
+	case 22:
+		return "predictor-n-plus-one", nil
+	case 23:
+		return "predictor-psm", nil
+	case 24:
+		return "predictor-variable-increment", nil
+	case 25:
+		return "wss-coordinator-underlay", nil
+	case 15:
+		return "quic", nil
+	case 16:
+		return "recovery", nil
 	case 4:
 		return "coordination-v2", nil
 	case 5:
 		return "relay-v2", nil
+	case 17:
+		return "tcp", nil
+	case 18:
+		return "wss", nil
 	case 6:
 		return "dcutr", nil
 	case 7:
@@ -1164,19 +1245,34 @@ func v7CapabilityName(v uint8) (string, error) {
 	}
 }
 func v7EncodeProfile(v ConnectivityProfileV61) (v7Profile, error) {
-	caps := make([]uint8, len(v.Capabilities))
-	for i, s := range v.Capabilities {
-		code, e := v7CapabilityCode(s)
-		if e != nil {
-			return v7Profile{}, e
+	encodeCaps := func(values []string) ([]uint8, error) {
+		caps := make([]uint8, len(values))
+		for i, s := range values {
+			code, e := v7CapabilityCode(s)
+			if e != nil {
+				return nil, e
+			}
+			caps[i] = code
 		}
-		caps[i] = code
+		return caps, nil
+	}
+	caps, err := encodeCaps(v.Capabilities)
+	if err != nil {
+		return v7Profile{}, err
+	}
+	enabled, err := encodeCaps(v.EnabledCapabilities)
+	if err != nil {
+		return v7Profile{}, err
+	}
+	available, err := encodeCaps(v.AvailableCapabilities)
+	if err != nil {
+		return v7Profile{}, err
 	}
 	digest, e := hex.DecodeString(v.TranscriptSHA256)
 	if e != nil || len(digest) != 32 {
 		return v7Profile{}, errors.New("profile transcript digest is invalid")
 	}
-	out := v7Profile{SchemaVersion: uint8(v.SchemaVersion), TranscriptSHA256: digest, IssuedAtUnixMillis: v.IssuedAtUnixMillis, TTLMillis: v.TTLMillis, OwnerNetworkGeneration: v.OwnerNetworkGeneration, OwnerSocketGeneration: v.OwnerSocketGeneration, Capabilities: caps, WebRTCDirectCandidates: make([]v7WebRTCCandidate, len(v.WebRTCDirectCandidates))}
+	out := v7Profile{SchemaVersion: uint8(v.SchemaVersion), TranscriptSHA256: digest, IssuedAtUnixMillis: v.IssuedAtUnixMillis, TTLMillis: v.TTLMillis, OwnerNetworkGeneration: v.OwnerNetworkGeneration, OwnerSocketGeneration: v.OwnerSocketGeneration, Capabilities: caps, EnabledCapabilities: enabled, AvailableCapabilities: available, WebRTCDirectCandidates: make([]v7WebRTCCandidate, len(v.WebRTCDirectCandidates))}
 	for i, c := range v.WebRTCDirectCandidates {
 		a, e := ma.NewMultiaddr(c.Address)
 		if e != nil {
@@ -1187,18 +1283,33 @@ func v7EncodeProfile(v ConnectivityProfileV61) (v7Profile, error) {
 	return out, nil
 }
 func v7DecodeProfile(v v7Profile) (ConnectivityProfileV61, error) {
-	caps := make([]string, len(v.Capabilities))
-	for i, c := range v.Capabilities {
-		s, e := v7CapabilityName(c)
-		if e != nil {
-			return ConnectivityProfileV61{}, e
+	decodeCaps := func(values []uint8) ([]string, error) {
+		caps := make([]string, len(values))
+		for i, c := range values {
+			s, e := v7CapabilityName(c)
+			if e != nil {
+				return nil, e
+			}
+			caps[i] = s
 		}
-		caps[i] = s
+		return caps, nil
+	}
+	caps, err := decodeCaps(v.Capabilities)
+	if err != nil {
+		return ConnectivityProfileV61{}, err
+	}
+	enabled, err := decodeCaps(v.EnabledCapabilities)
+	if err != nil {
+		return ConnectivityProfileV61{}, err
+	}
+	available, err := decodeCaps(v.AvailableCapabilities)
+	if err != nil {
+		return ConnectivityProfileV61{}, err
 	}
 	if len(v.TranscriptSHA256) != 32 {
 		return ConnectivityProfileV61{}, errors.New("compact profile transcript digest has invalid size")
 	}
-	out := ConnectivityProfileV61{SchemaVersion: int(v.SchemaVersion), TranscriptSHA256: hex.EncodeToString(v.TranscriptSHA256), IssuedAtUnixMillis: v.IssuedAtUnixMillis, TTLMillis: v.TTLMillis, OwnerNetworkGeneration: v.OwnerNetworkGeneration, OwnerSocketGeneration: v.OwnerSocketGeneration, Capabilities: caps, WebRTCDirectCandidates: make([]WebRTCDirectCandidateV61, len(v.WebRTCDirectCandidates))}
+	out := ConnectivityProfileV61{SchemaVersion: int(v.SchemaVersion), TranscriptSHA256: hex.EncodeToString(v.TranscriptSHA256), IssuedAtUnixMillis: v.IssuedAtUnixMillis, TTLMillis: v.TTLMillis, OwnerNetworkGeneration: v.OwnerNetworkGeneration, OwnerSocketGeneration: v.OwnerSocketGeneration, Capabilities: caps, EnabledCapabilities: enabled, AvailableCapabilities: available, WebRTCDirectCandidates: make([]WebRTCDirectCandidateV61, len(v.WebRTCDirectCandidates))}
 	for i, c := range v.WebRTCDirectCandidates {
 		a, e := ma.NewMultiaddrBytes(c.Address)
 		if e != nil {

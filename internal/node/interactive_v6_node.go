@@ -391,6 +391,8 @@ func (n *Node) installInteractiveV6Profile(sessionID string, profile *invite.Con
 	}
 	copy := *profile
 	copy.Capabilities = append([]string(nil), profile.Capabilities...)
+	copy.EnabledCapabilities = append([]string(nil), profile.EnabledCapabilities...)
+	copy.AvailableCapabilities = append([]string(nil), profile.AvailableCapabilities...)
 	copy.WebRTCDirectCandidates = append([]invite.WebRTCDirectCandidateV61(nil), profile.WebRTCDirectCandidates...)
 	entry.v5.remoteProfile = &copy
 	return true
@@ -553,6 +555,8 @@ func (n *Node) interactiveV6RemoteSupportsICE(sessionID string) bool {
 	}
 	profile := *entry.v5.remoteProfile
 	profile.Capabilities = append([]string(nil), entry.v5.remoteProfile.Capabilities...)
+	profile.EnabledCapabilities = append([]string(nil), entry.v5.remoteProfile.EnabledCapabilities...)
+	profile.AvailableCapabilities = append([]string(nil), entry.v5.remoteProfile.AvailableCapabilities...)
 	v7 := entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID
 	monotonicDeadline := entry.v5.remoteProfileDeadline
 	n.interactiveMu.Unlock()
@@ -579,6 +583,8 @@ func (n *Node) interactiveV6WebRTCCandidates(sessionID string, target peer.ID) [
 	}
 	profile := *entry.v5.remoteProfile
 	profile.Capabilities = append([]string(nil), profile.Capabilities...)
+	profile.EnabledCapabilities = append([]string(nil), profile.EnabledCapabilities...)
+	profile.AvailableCapabilities = append([]string(nil), profile.AvailableCapabilities...)
 	profile.WebRTCDirectCandidates = append([]invite.WebRTCDirectCandidateV61(nil), profile.WebRTCDirectCandidates...)
 	v7 := entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID
 	profileDeadline := entry.v5.remoteProfileDeadline

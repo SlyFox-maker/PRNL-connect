@@ -786,7 +786,7 @@ func v7PrepareSnapshotProfile(profile ConnectivityProfileV61, sessionID string, 
 	profile.SessionID = sessionID
 	profile.TranscriptSHA256 = transcript
 	profile.IssuedAtUnixMillis = issued.UnixMilli()
-	profile.TTLMillis = uint32(InteractiveV6MaxTTL / time.Millisecond)
+	profile.TTLMillis = uint32(InteractiveV7MaxSnapshotTTL / time.Millisecond)
 	if iceParameters.Available {
 		profile.OwnerNetworkGeneration = iceParameters.NetworkGeneration
 		profile.OwnerSocketGeneration = iceParameters.SocketGeneration
@@ -813,11 +813,11 @@ func validateV7Snapshot(owner, sessionID string, state InteractiveCandidateState
 		return err
 	}
 	transcript := profile.TranscriptSHA256
-	if err := validateV61Extension("invite-v6.1", owner, sessionID, transcript, iceParameters, predictions, &profile); err != nil {
+	if err := validateV7ProfileExtension("invite-v6.1", owner, sessionID, transcript, iceParameters, predictions, &profile); err != nil {
 		return err
 	}
 	if !issued.IsZero() {
-		if !ConnectivityProfileFreshV61(&profile, issued) {
+		if !ConnectivityProfileFreshV7(&profile, issued) {
 			return errors.New("v7 snapshot profile is stale at signing")
 		}
 		for index := range predictions {

@@ -8,7 +8,7 @@ NAT.7.2 adds versioned Invite v7 as the default for ordinary `invite` and `invit
 
 The implementation is additive to the existing Core. It reconstructs and verifies the signed v4 identity/consent core, carries the existing ICE/profile/predictor data in canonical bounded CBOR, and begins the existing Genesis/Recovery planner only after the signed readiness exchange. Candidate revisions are bounded, monotonically sequenced, bound to the exact Invite and Accept digests, both participants, recipient challenge, session, generation, and signatures. Reordered, replayed, cross-session, wrong-recipient, or changed-transcript values are rejected. Initial offline Invite/Accept endpoint snapshots are not treated as fresh after import.
 
-The 30-minute parent session lifetime is separate from the maximum 120-second active connectivity window and each connectivity item's shorter freshness. Readiness started just before parent expiry receives the full active window. Local monotonic deadlines control elapsed session and candidate lifetime after local validation; clock jumps after conversion do not renew them.
+The current v7 parent Invite lifetime is 90 minutes, separate from the maximum 120-second active connectivity window and each connectivity item's shorter freshness. The signed connectivity snapshot itself remains capped at 30 minutes, and ordinary candidate, ICE, WebRTC, and prediction evidence retains its own stricter TTL. Readiness started just before parent expiry receives the full active window. Local monotonic deadlines control elapsed session and candidate lifetime after local validation; clock jumps after conversion do not renew them. The earlier WAN runs below used source `8f512e9`, whose parent lifetime was 30 minutes; they are historical evidence and are not validation of the 90-minute extension.
 
 ## Freshness and clock handling
 
@@ -33,7 +33,7 @@ The same deterministic identities, semantic candidate/profile contents, and sess
 
 Measured by `TestInteractiveV7MatchedV61SizeMatrix`. This is a deterministic protocol-size test, not a user-typing study or a connectivity result. Compact coordinator encoding preserves the signed WSS underlay (`TestInteractiveV7CompactCoordinatorPreservesSignedWSSUnderlay`).
 
-## Delayed signed refresh and authenticated lifecycle
+## Historical delayed signed refresh validation on the 30-minute source
 
 `TestInteractiveV7AcceptAtRequestedDelaysKeepsSignedParentDeadline` uses two fresh real libp2p Core hosts and a controlled manual clock, avoiding wall-clock waiting while preserving the production Invite/session checks. For each delay, the original Invite's short-lived initial profile is expired and omitted; the recipient returns a fresh signed Accept, the initiator sends a signed candidate revision, the responder sends readiness, and both sides acknowledge before the existing Genesis worker starts.
 
@@ -104,16 +104,34 @@ Sizes below are exact ASCII URI characters, excluding the one trailing file newl
 
 The protocol requires five out-of-band URI transfers in this cold-join flow. The WAN operator moved the signed values through task-owned files over the authorized SSH path; the application itself sent none over an authenticated channel. In ordinary user flow these are five manual copy/paste exchanges. TUI/CLI automatically recognized each message through the same `connect <URL>` entry. Each side still performed the existing explicit identity review when first receiving the other participant's Invite/Accept. Source inspection found no v7 readiness/revision sender over Control or another pre-existing authenticated stream; a cold join has no such channel before Genesis. Therefore current v7 does not remove these five manual OOB transfers.
 
-The delayed runs demonstrate that the parent Invite remains acceptable after its initial short-lived snapshot has expired, but do **not** demonstrate a usable refreshed snapshot after arbitrarily slow manual exchanges. In the first orientation, the Invite was more than 15 seconds old before Accept creation, and the later revision was over 83 seconds old by checks start. In the reverse orientation, the newly written revision file preceded readiness processing by about 17 seconds and readiness preceded acknowledgement processing by about 20 seconds. v7 candidate/profile/ICE item TTLs are capped at 15 seconds; expired data was not revived. Both sessions entered the bounded worker with ICE unavailable/expired and no direct-dial event, then timed out. This is a measured OOB freshness limitation, not evidence that the remote network rejected a dial. Manual exchange time is not bounded by the 30-minute parent lifetime.
+The delayed WAN runs on source `8f512e9` demonstrate that the then-30-minute parent Invite remained acceptable after its initial short-lived snapshot had expired, but do **not** demonstrate a usable refreshed snapshot after arbitrarily slow manual exchanges. In the first orientation, the Invite was more than 15 seconds old before Accept creation, and the later revision was over 83 seconds old by checks start. In the reverse orientation, the newly written revision file preceded readiness processing by about 17 seconds and readiness preceded acknowledgement processing by about 20 seconds. v7 candidate/profile/ICE item TTLs are capped at 15 seconds; expired data was not revived. Both sessions entered the bounded worker with ICE unavailable/expired and no direct-dial event, then timed out. This is a measured OOB freshness limitation, not evidence that the remote network rejected a dial. Manual exchange time was not bounded by the then-current 30-minute parent lifetime.
 
 ### Clock resilience boundary
 
 No computer or server clock was changed. Existing controlled-clock regression coverage confirms:
 
-- Parent Invite lifetime is 30 minutes. A receiver clock 5 minutes ahead conservatively leaves 25 minutes; a clock 5 minutes behind the signed issue time is rejected as beyond the accepted future-time tolerance. Parent lifetime therefore is not universally resilient to arbitrary clock skew.
+- In the earlier tested source `8f512e9`, parent Invite lifetime was 30 minutes; a receiver clock 5 minutes ahead conservatively left 25 minutes, and a clock 5 minutes behind the signed issue time was rejected as beyond the accepted future-time tolerance. The current 90-minute parent uses the same bounded clock policy; this is not universal resilience to arbitrary clock skew.
 - Signed candidate/profile/ICE/WebRTC/predictor freshness is computed from the signed issue point and remaining TTL. With a 15-second item, a 5-second receive offset leaves 10 seconds and a 16-second offset leaves none. Expired items are omitted rather than refreshed at receipt.
 - Once converted, local monotonic deadlines are unaffected by a simulated three-hour wall-clock jump and still expire at their original duration.
-- The 120-second active connection window is distinct from both the 30-minute parent acceptance window and every short-lived item. Passing the clock tests does not establish connectivity when short-lived signed updates expire during OOB transfer.
+- The 120-second active connection window is distinct from both the parent acceptance window (90 minutes in the current v7 source; 30 minutes in historical WAN artifacts) and every short-lived item. Passing the clock tests does not establish connectivity when short-lived signed updates expire during OOB transfer.
+
+## Current 90-minute parent lifetime correction
+
+The current corrective source sets the signed standard Invite v7 parent lifetime to 90 minutes while keeping `InteractiveV7MaxSnapshotTTL` at 30 minutes and `InteractiveV7ConnectWindow` at 120 seconds. Candidate, ICE, WebRTC and predictor freshness remain individually bounded; no import, receipt, or parent extension restarts those clocks. At 30, 60, and 89:59, the controlled-clock Core test accepts the still-valid parent Invite, drops expired original evidence, creates a fresh signed Accept, and completes a fresh revision/readiness exchange before authenticated Direct TCP, Invite proof, Control, bidirectional Ping and Chat. At exactly 90 minutes and one second later, the Core rejects the Invite with `ErrSessionExpired` and creates no session or Accept.
+
+The TUI consent review derives the displayed expiry from the signed v7 parent fields. Automation CLI/IPC's returned session expiry and remaining-seconds value come from the same Core monotonic deadline; the regression confirms the default `invite` command produces a signed 90-minute v7 Invite. Legacy Invite lifetimes are unchanged; existing v6.1 30-minute tests remain the compatibility control. Expired candidate snapshots do not by themselves invalidate a parent session: the user proceeds through the same `connect <URL>` review and signed refresh lifecycle. Fast Path remains available only when a fresh authenticated contact route and eligible signed evidence exist; otherwise the existing Interactive fallback applies.
+
+Targeted validation on the current uncommitted delta:
+
+- `GOMAXPROCS=1 go test -p 1 ./internal/invite -run '^TestInteractiveV7Parent' -count=1 -timeout=120s`: **PASS**.
+- `GOMAXPROCS=1 go test -p 1 ./internal/node -run '^(TestInteractiveV7AcceptAtRequestedDelaysKeepsSignedParentDeadline|TestInteractiveV7AcceptRejectsInviteAfterParentLifetime)$' -count=1 -timeout=360s`: **PASS**; 30m, 60m, 89:59 accepted with fresh signed lifecycle; 90m and 90m+1s rejected.
+- `GOMAXPROCS=1 go test -p 1 ./internal/tui -run '^TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle$' -count=1 -timeout=120s`: **PASS**, including expiry shown from the signed parent.
+- `GOMAXPROCS=1 go test -p 1 ./cmd/pornaul -run '^TestInteractiveInviteV7AutomationCLIAndIPCUsesDefaultInviteAndSingleConnectLifecycle$' -count=1 -timeout=180s`: **PASS**, including CLI/IPC signed TTL and Core session expiry.
+- Legacy Invite v6 and v6.1 lifetime checks: **PASS**, including `GOMAXPROCS=1 go test -p 1 ./internal/node -run '^TestInteractiveV61(ParentLifetimeAndActiveConnectWindow|AcceptAtRequestedDelaysUsesParentExpiryAndFreshness)$' -count=1 -timeout=360s`; their 30-minute parent remains unchanged.
+- Full `GOMAXPROCS=1 GOMEMLIMIT=1500MiB go test -p 1 ./... -count=1`: **PASS**, all packages, `internal/node` 332.681s. The test-only fixture was subsequently simplified to avoid replacing a live Core Host during worker startup; that exact test then passed under the targeted Race run.
+- `GOMAXPROCS=1 go vet -p 1 ./...`: **PASS**.
+- `GOMAXPROCS=1 GOMEMLIMIT=1500MiB go test -race -p 1 ./internal/node -run '^(TestInteractiveV7.*|TestInteractiveInviteV7.*)$' -count=1 -timeout=360s`: **PASS** after removing the test-only Host replacement race.
+- Linux/Windows builds, final Graphify, and authorized WAN validation of the 90-minute source remain pending.
 
 ### Corrective-source validation
 

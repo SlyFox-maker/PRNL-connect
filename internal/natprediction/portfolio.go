@@ -76,6 +76,20 @@ func NewPortfolio(strategies ...Strategy) Portfolio {
 	return Portfolio{strategies: append([]Strategy(nil), strategies...)}
 }
 
+// Names returns the registered strategy identifiers in stable order. It is a
+// capability inventory only; it does not imply that any model has sufficient
+// observations for the current session.
+func (p Portfolio) Names() []string {
+	names := make([]string, 0, len(p.strategies))
+	for _, strategy := range p.strategies {
+		if strategy != nil {
+			names = append(names, strategy.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // Select chooses the best distinct hypothesis, preserving the existing v6
 // single-prediction wire and attempt budget. Callers must filter source,
 // socket, transport and generation before selection.

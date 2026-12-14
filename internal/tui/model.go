@@ -765,14 +765,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v7 %s · session %s · %s", stage, msg.session.ID, msg.session.State)))
 				switch stage {
 				case "invite":
-					m.addOutput("Share this signed Accept with the Invite creator using the same `connect <URL>` command.")
+					m.addOutput("The signed Accept is sent automatically over an authenticated contact path when available. Share it with the Invite creator only if the automatic path is unavailable.")
 				case "accept":
-					m.addOutput("Share this signed fresh candidate revision with the other participant using `connect <URL>`.")
+					m.addOutput("Share this signed fresh candidate revision only if automatic authenticated exchange is unavailable.")
 				case "update":
-					m.addOutput("Share this signed readiness message using `connect <URL>`; no connectivity attempt starts until both sides acknowledge readiness.")
+					m.addOutput("Share this signed readiness message only if no authenticated contact route is available.")
 				case "ready":
 					if msg.token != "" {
-						m.addOutput("Share the signed readiness acknowledgement using `connect <URL>`. Both peers now start the existing bounded Genesis planner.")
+						m.addOutput("Share the signed readiness acknowledgement only if automatic exchange was unavailable; the existing bounded Genesis planner is running.")
 					} else {
 						m.addOutput("Readiness acknowledgement accepted. The existing bounded Genesis planner is running; check `session status`.")
 					}
@@ -2194,17 +2194,23 @@ func (m *model) submit() tea.Cmd {
 					m.addOutput(errorStyle.Render("Interactive Invite v7 rejected: " + parseErr.Error()))
 					return nil
 				}
-				peerID, parseErr := peer.Decode(value.Core.Initiator)
+				peerID, parseErr := api.InteractiveV7ExpectedPeer(address)
 				if parseErr != nil {
-					m.addOutput(errorStyle.Render("Interactive Invite v7 signer identity is invalid."))
+					m.addOutput(errorStyle.Render("Interactive Invite v7 participant identity is invalid."))
 					return nil
 				}
 				expiresAt := time.UnixMilli(value.IssuedAtUnixMillis).Add(time.Duration(value.ParentTTLMillis) * time.Millisecond)
+				state, direction := "awaiting explicit consent", "responder"
+				message := "Review the full signed v7 Invite signer Peer ID. Press Y to accept; a fresh authenticated contact path will be attempted automatically when available."
+				if peerID.String() != value.Core.Initiator {
+					state, direction = "awaiting responder identity confirmation", "initiator"
+					message = "Review the full responder Peer ID received over an authenticated contact path. Press Y to confirm; transport authentication alone does not authorize the Invite session."
+				}
 				m.pendingInvitationReview = &invitationReview{kind: "v7-invite", raw: address, session: invite.InteractiveSession{
-					ID: value.Core.SessionID, ProtocolVersion: invite.InteractiveSessionV7Schema, PeerID: peerID.String(), Direction: "responder",
-					State: "awaiting explicit consent", CandidateCount: len(value.Core.State.Candidates) + len(value.ICE.Candidates) + len(value.Predictions), ExpiresAt: expiresAt,
+					ID: value.Core.SessionID, ProtocolVersion: invite.InteractiveSessionV7Schema, PeerID: peerID.String(), Direction: direction,
+					State: state, CandidateCount: len(value.Core.State.Candidates) + len(value.ICE.Candidates) + len(value.Predictions), ExpiresAt: expiresAt,
 				}}
-				m.addOutput("Review the full signed v7 Invite signer Peer ID. Press Y to accept; no connection attempt starts until both peers complete the signed readiness exchange.")
+				m.addOutput(message)
 				return nil
 			case "accept":
 				peerID, parseErr := api.InteractiveV7ExpectedPeer(address)
@@ -3774,6 +3780,14 @@ func (m *model) handleNetworkEvent(event node.Event) {
 	now := time.Now()
 	followLatest := len(m.events) == 0 || m.selectedEvent == len(m.events)-1
 	m.events = append(m.events, formatEvent(now, event))
+	if event.Kind == "interactive-v7-fast-path-identity-review" && event.InteractiveSession != nil && event.PeerID != "" {
+		if parsed, err := invite.ParseInteractiveInviteV7URI(m.lastInvitationToken); err == nil && parsed.Core.SessionID == event.InteractiveSession.ID {
+			m.pendingInvitationReview = &invitationReview{kind: "v7-invite", raw: m.lastInvitationToken,
+				session: invite.InteractiveSession{ID: event.InteractiveSession.ID, ProtocolVersion: invite.InteractiveSessionV7Schema,
+					PeerID: event.PeerID.String(), Direction: "initiator", State: "awaiting responder identity confirmation"}}
+			m.addOutput(warningStyle.Render("Authenticated v7 contact established. Review the full responder Peer ID and press Y to authorize this Invite session; transport authentication alone is not session authorization."))
+		}
+	}
 	switch event.Kind {
 	case "bootstrap-connected":
 		m.bootstrapEverConnected = true

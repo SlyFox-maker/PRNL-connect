@@ -669,6 +669,12 @@ func (n *Node) localInteractiveCandidateStateV3(ctx context.Context) (invite.Int
 			networkGeneration = generation
 		}
 		deadline, ok := monotonicDeadline(now, point.Elapsed, time.UnixMilli(candidate.ExpiresAt), invite.AdvancedCandidateMaxAge)
+		if ok && candidate.Source == "diagnostic" {
+			diagnosticDeadline := point.Elapsed + invite.InteractiveV6MaxTTL
+			if deadline > diagnosticDeadline {
+				deadline = diagnosticDeadline
+			}
+		}
 		var freshnessTTL uint32
 		if ok && deadline > point.Elapsed {
 			remainingMillis := uint64((deadline - point.Elapsed) / time.Millisecond)

@@ -741,6 +741,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	n.control = control.New(h, version, roles)
 	h.SetStreamHandler(invite.InteractiveSessionV3ProtocolID, n.handleInteractiveV3Proof)
 	h.SetStreamHandler(invite.InteractiveSessionV4ProtocolID, n.handleInteractiveV4Proof)
+	h.SetStreamHandler(interactiveV7FastPathProtocolID, n.handleInteractiveV7FastPathAccept)
 	n.control.ConfigureClock(func() (networkclock.Point, uint64) {
 		point := n.clock.Point()
 		return point, n.reachability.snapshot(point.Wall).NetworkGeneration

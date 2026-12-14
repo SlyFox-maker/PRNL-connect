@@ -78,6 +78,10 @@ type interactiveV5Session struct {
 	v7ReadinessURI                 string
 	v7ReadyURI                     string
 	v7ReadyAckURI                  string
+	v7FastPathAcceptURI            string
+	v7FastPathPeer                 peer.ID
+	v7FastPathAcceptSent           bool
+	v7FastPathAcceptAttempted      bool
 	v7LocalRevision                uint64
 	v7RemoteRevision               uint64
 	v7Phase                        string
@@ -140,6 +144,7 @@ type interactiveV4Session struct {
 	proofRequests         map[string]interactiveV4ProofReplay
 	grantWake             chan struct{}
 	checksRunning         bool
+	checksDone            chan struct{}
 	checkRunID            uint64
 	dialAttempts          int
 	coordinatorAttempts   int

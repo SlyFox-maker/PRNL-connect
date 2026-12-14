@@ -19,6 +19,20 @@ func TestInteractivePlannerUsesRecentDirectEvidenceBeforeICE(t *testing.T) {
 	}
 }
 
+func TestInteractivePlannerPreservesShortLivedV7DirectCandidatesBeforeICE(t *testing.T) {
+	plan := planInteractiveGenesis(interactivePlanFacts{ICEReady: true, DirectCandidates: true,
+		DirectBeforeICE: true, RelayCandidates: true})
+	want := []connectivityStrategy{strategyInteractiveDirect, strategyInteractiveICE, strategyInteractiveDirectRetry, strategyInteractiveRelay}
+	if len(plan) != len(want) {
+		t.Fatalf("short-lived v7 candidate plan=%v, want %v", plan, want)
+	}
+	for i := range want {
+		if plan[i] != want[i] {
+			t.Fatalf("short-lived v7 candidate plan=%v, want %v", plan, want)
+		}
+	}
+}
+
 func TestInteractivePlannerIncludesOnlyAvailableWebRTCStage(t *testing.T) {
 	without := planInteractiveGenesis(interactivePlanFacts{DirectCandidates: true})
 	if connectivityPlanHas(without, strategyInteractiveWebRTC) {

@@ -14,6 +14,8 @@ invite
 
 This creates a v7 Invite carrying the bounded v6.1 connectivity portfolio when it has eligible evidence. Send the complete URI to B. B enters `connect <URL>`, reviews the full signer Peer ID, and explicitly accepts; PRNL returns a signed Accept. A enters `connect <URL>` with that Accept and confirms the full responder Peer ID. The v7 lifecycle then exchanges signed candidate revision and readiness values through the same `connect <URL>` flow before the existing Genesis planner starts. Authentication and target session proof remain required; predictions and endpoint candidates remain unverified hints.
 
+The signed v7 parent Invite is valid for 90 minutes. The active connectivity window is at most 120 seconds once the participants are ready. Individual candidates and ICE/WebRTC/prediction observations can expire much sooner; that does not expire the parent Invite or require creating another one. PRNL uses a fresh signed update through the same session when a valid path permits automatic exchange, or the same `connect <URL>` review flow when Interactive fallback is needed. It skips expired observations rather than extending their freshness.
+
 The Automation CLI uses the same lifecycle: `pornaul --profile alice invite --output invite.txt --json`; B uses `connect --input invite.txt --json`, reviews `identity_confirmation_required`, then repeats with `--confirm-peer <FULL_PEER_ID> --output accept.txt`. A processes the Accept with `connect --input accept.txt --confirm-peer <FULL_PEER_ID> --output update.txt --json`; B processes that revision with the same `connect` command and outputs readiness; A processes readiness and returns the acknowledgement; B processes the acknowledgement and starts the shared attempt. Each value is a complete signed URI, and all exchange steps use the same `connect` command. Short-lived connectivity hints keep only their signed remaining freshness; if out-of-band exchange is delayed past expiry, stale hints are skipped. No predictor or transport command is needed.
 
 Explicit protocol commands remain available: `invite v4`, `invite v5`, and `invite v6`; CLI `invite create v1|v2|v3` selects legacy formats. The TUI's short `invite v3` remains the one-way Advanced Invite v2 workflow. Existing v1–v6 wire formats are unchanged.
@@ -210,9 +212,9 @@ An Invite signature, imported candidate, external STUN response, or connection a
 
 ## 13. Common errors
 
-- **No usable candidates / failed dial:** the token is only a hint. Ask for a fresh Invite or use another reachable entry point/Relay. Do not extend TTLs.
+- **No usable candidates / failed dial:** candidates are hints, not reachability proof. For v7, complete a fresh signed revision in the same still-valid parent session when available; do not recreate an unexpired Invite only because its candidates expired. Create a new Invite only after the parent session itself expires or is otherwise unusable. Do not extend evidence TTLs.
 - **Peer ID mismatch:** stop and verify the full identity with the other participant. Do not approve an unexpected identity.
-- **Expired or stale token:** create a fresh Invite or use a signed Candidate Update for the existing supported session.
+- **Expired parent Invite:** create a fresh Invite. Stale v7 candidate/ICE/WebRTC hints alone do not expire its 90-minute parent; use the current session's signed refresh path. Legacy versions keep their own lifetimes.
 - **Damaged signature / unsupported URI:** transfer the original complete URI again. PRNL will not repair signed content.
 - **Paste rejected:** paste one token only. Use file import for multiline content; wrapping is normalized only inside supported encoded URI payload/query fields.
 - **Clipboard unavailable:** export to a new file; no copy success is claimed without backend confirmation.

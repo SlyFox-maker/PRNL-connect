@@ -398,6 +398,7 @@ func (n *Node) startInteractiveV4Checks(sessionID string) error {
 	entry.v4.checkRunID++
 	runID := entry.v4.checkRunID
 	entry.v4.checksRunning = true
+	entry.v4.checksDone = make(chan struct{})
 	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
 		entry.v5.v7Phase = "attempt started"
 	}
@@ -436,6 +437,10 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil && entry.v4.checkRunID == runID {
 			entry.v4.checksRunning = false
 			entry.cancel = nil
+			if entry.v4.checksDone != nil {
+				close(entry.v4.checksDone)
+				entry.v4.checksDone = nil
+			}
 			if entry.v5 != nil && isInteractiveV61OrV7(entry.v5.inviteV6Protocol) {
 				entry.v5.v6AttemptActive = false
 			}
@@ -450,6 +455,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 			}
 		}
 		if !initiator {
+			_ = n.sendInteractiveV7FastPathAccept(ctx, sessionID, target)
 			n.waitInteractiveV4Responder(ctx, sessionID, target)
 			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
 		}
@@ -486,6 +492,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 				n.finishInteractiveV4(sessionID, "proof failed", proofErr)
 			}
 		} else {
+			_ = n.sendInteractiveV7FastPathAccept(ctx, sessionID, target)
 			n.waitInteractiveV4Responder(ctx, sessionID, target)
 			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
 		}
@@ -510,6 +517,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 				n.finishInteractiveV4(sessionID, "proof failed", err)
 			}
 		} else {
+			_ = n.sendInteractiveV7FastPathAccept(ctx, sessionID, target)
 			n.waitInteractiveV4Responder(ctx, sessionID, target)
 			n.finishInteractiveV4Wait(sessionID, initiator, ctx)
 		}
@@ -582,6 +590,9 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		return
 	}
 	if !initiator {
+		if n.Connected(target) {
+			_ = n.sendInteractiveV7FastPathAccept(ctx, sessionID, target)
+		}
 		n.waitInteractiveV4Responder(ctx, sessionID, target)
 		n.finishInteractiveV4Wait(sessionID, initiator, ctx)
 		return
@@ -666,11 +677,19 @@ func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteIn
 	return planInteractiveGenesis(interactivePlanFacts{
 		ICEReady:           n.interactiveV5ICEPlanReady(sessionID) && n.interactiveV6RemoteSupportsICE(sessionID),
 		DirectCandidates:   direct,
+		DirectBeforeICE:    n.interactiveV7ShortLivedDirectCandidates(sessionID),
 		WebRTCCandidates:   len(n.interactiveV6WebRTCCandidates(sessionID, target)) > 0,
 		Coordinator:        len(n.interactiveV4CoordinatorEntries(sessionID)) > 0,
 		RelayCandidates:    relay,
 		PreviousDirectPath: n.hasFreshAuthenticatedDirectPath(target),
 	})
+}
+
+func (n *Node) interactiveV7ShortLivedDirectCandidates(sessionID string) bool {
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	return entry != nil && entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID
 }
 
 func (n *Node) hasFreshAuthenticatedDirectPath(target peer.ID) bool {
@@ -759,6 +778,9 @@ func (n *Node) dialInteractiveV4State(ctx context.Context, sessionID string, tar
 
 func (n *Node) waitInteractiveV4Responder(ctx context.Context, sessionID string, target peer.ID) {
 	for ctx.Err() == nil {
+		if n.Connected(target) {
+			_ = n.sendInteractiveV7FastPathAccept(ctx, sessionID, target)
+		}
 		if n.interactiveSession(sessionID).State == "session authenticated" {
 			return
 		}

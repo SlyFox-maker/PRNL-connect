@@ -889,7 +889,7 @@ func TestInteractiveInviteV6AutomationCLIAndIPCUsesConnectURL(t *testing.T) {
 }
 
 func TestInteractiveInviteV7AutomationCLIAndIPCUsesDefaultInviteAndSingleConnectLifecycle(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	userConfig, err := os.MkdirTemp(os.TempDir(), "p-")
 	if err != nil {
@@ -963,6 +963,20 @@ func TestInteractiveInviteV7AutomationCLIAndIPCUsesDefaultInviteAndSingleConnect
 	if err != nil || parsedInvite.Core.Initiator != idA.String() {
 		t.Fatalf("bare invite did not create a signed v7 envelope: %v", err)
 	}
+	if parsedInvite.ParentTTLMillis != uint32(invite.InteractiveV7ParentLifetime/time.Millisecond) {
+		t.Fatalf("Automation CLI created a v7 Invite with parent TTL %s, want %s", time.Duration(parsedInvite.ParentTTLMillis)*time.Millisecond, invite.InteractiveV7ParentLifetime)
+	}
+	var createdSession *invite.InteractiveSession
+	for _, session := range a.Snapshot().InteractiveSessions {
+		if session.ID == parsedInvite.Core.SessionID {
+			createdSession = &session
+			break
+		}
+	}
+	wantParentExpiry := time.UnixMilli(parsedInvite.IssuedAtUnixMillis).Add(invite.InteractiveV7ParentLifetime)
+	if createdSession == nil || !createdSession.ExpiresAt.Equal(wantParentExpiry) {
+		t.Fatalf("Automation CLI/IPC session expiry does not match the signed v7 parent lifetime: session=%+v want=%s", createdSession, wantParentExpiry)
+	}
 
 	connect := func(profile, input, confirm, output string) error {
 		t.Helper()
@@ -987,51 +1001,19 @@ func TestInteractiveInviteV7AutomationCLIAndIPCUsesDefaultInviteAndSingleConnect
 	if err := connect("v7-cli-b", inviteInput, "", ""); !isAutomationExitCode(err, 4) || b.Connected(idA) {
 		t.Fatalf("v7 Invite was not stopped for explicit identity review before dialing: %v", err)
 	}
-	acceptFile := filepath.Join(out, "accept-v7.txt")
+	acceptFile := filepath.Join(out, "accept-v7-fallback.txt")
 	if err := connect("v7-cli-b", inviteInput, idA.String(), acceptFile); err != nil {
 		t.Fatalf("connect v7 Invite after explicit identity confirmation: %v", err)
 	}
-	acceptURI, err := readAutomationInput(acceptFile, nil)
-	if err != nil {
-		t.Fatal(err)
+	if err := waitForCLISession(ctx, a, parsedInvite.Core.SessionID, "awaiting responder identity confirmation"); err != nil {
+		t.Fatalf("authenticated fast path did not deliver the signed Accept to the Invite creator: err=%v inviter=%+v responder=%+v inviter-events=%+v responder-events=%+v",
+			err, a.Snapshot().InteractiveSessions, b.Snapshot().InteractiveSessions, a.RecentEvents(12), b.RecentEvents(12))
 	}
-	parsedAccept, err := invite.ParseInteractiveAcceptV7URI(acceptURI, inviteURI)
-	if err != nil || !parsedAccept.Core.Consent || parsedAccept.Core.Responder != idB.String() {
-		t.Fatalf("connect did not return a consented v7 Accept bound to the exact Invite: %v", err)
+	if err := connect("v7-cli-a", inviteInput, "", ""); !isAutomationExitCode(err, 4) {
+		t.Fatalf("creator did not require explicit responder identity review: %v", err)
 	}
-	acceptInput := putToken("accept-input.txt", acceptURI)
-	if err := connect("v7-cli-a", acceptInput, "", ""); !isAutomationExitCode(err, 4) || a.Connected(idB) {
-		t.Fatalf("v7 Accept was not stopped for explicit responder review: %v", err)
-	}
-	updateFile := filepath.Join(out, "revision-v7.txt")
-	if err := connect("v7-cli-a", acceptInput, idB.String(), updateFile); err != nil {
-		t.Fatalf("connect v7 Accept after explicit identity confirmation: %v", err)
-	}
-	updateURI, err := readAutomationInput(updateFile, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	updateInput := putToken("revision-input.txt", updateURI)
-	readyFile := filepath.Join(out, "ready-v7.txt")
-	if err := connect("v7-cli-b", updateInput, "", readyFile); err != nil {
-		t.Fatalf("same connect command could not process signed candidate revision: %v", err)
-	}
-	readyURI, err := readAutomationInput(readyFile, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readyInput := putToken("ready-input.txt", readyURI)
-	ackFile := filepath.Join(out, "ack-v7.txt")
-	if err := connect("v7-cli-a", readyInput, "", ackFile); err != nil {
-		t.Fatalf("same connect command could not process signed readiness: %v", err)
-	}
-	ackURI, err := readAutomationInput(ackFile, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ackInput := putToken("ack-input.txt", ackURI)
-	if err := connect("v7-cli-b", ackInput, "", ""); err != nil {
-		t.Fatalf("same connect command could not process readiness acknowledgement: %v", err)
+	if err := connect("v7-cli-a", inviteInput, idB.String(), ""); err != nil {
+		t.Fatalf("same connect command could not confirm the authenticated responder: %v", err)
 	}
 	if err := waitForCLISession(ctx, a, parsedInvite.Core.SessionID, "session authenticated"); err != nil {
 		t.Fatalf("v7 IPC lifecycle did not complete authenticated Genesis and proof: %v", err)

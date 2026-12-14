@@ -1805,7 +1805,7 @@ func TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle(t *testing.T) {
 	readyURI := "prnlconnect://session/v7/ready/Q0Q"
 	core := &interactiveInviteV7FakeCore{
 		fakeCore: testCore(testPeerID(t)), inviteURI: inviteURI, acceptURI: acceptURI, updateURI: updateURI, readyURI: readyURI,
-		created:  invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, Direction: "initiator", State: "waiting for acceptance", ExpiresAt: time.Now().Add(30 * time.Minute)},
+		created:  invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, Direction: "initiator", State: "waiting for acceptance", ExpiresAt: time.Now().Add(invite.InteractiveV7ParentLifetime)},
 		response: invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, State: "waiting for peer readiness"},
 	}
 	for _, command := range []string{"invite", "invite create"} {
@@ -1826,6 +1826,14 @@ func TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle(t *testing.T) {
 	}
 	if len(core.processed) != 0 {
 		t.Fatal("v7 Invite caused processing before explicit TUI approval")
+	}
+	parsedInvite, err := invite.ParseInteractiveInviteV7URI(inviteURI)
+	if err != nil || parsedInvite.ParentTTLMillis != uint32(invite.InteractiveV7ParentLifetime/time.Millisecond) {
+		t.Fatalf("TUI did not receive the signed 90-minute v7 parent lifetime: parsed=%+v err=%v", parsedInvite, err)
+	}
+	wantExpiry := time.UnixMilli(parsedInvite.IssuedAtUnixMillis).Add(invite.InteractiveV7ParentLifetime)
+	if !responder.pendingInvitationReview.session.ExpiresAt.Equal(wantExpiry) {
+		t.Fatalf("TUI consent review does not show the signed parent expiry: got=%s want=%s", responder.pendingInvitationReview.session.ExpiresAt, wantExpiry)
 	}
 	acceptCmd := sendKey(&responder, press('y', "y"))
 	accepted, ok := acceptCmd().(inviteCreateResultMsg)

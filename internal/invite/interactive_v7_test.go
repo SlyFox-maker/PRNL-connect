@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -15,10 +16,40 @@ import (
 )
 
 func v7TestProfile(sessionID, transcript string, now time.Time) ConnectivityProfileV61 {
+	capabilities := []string{
+		"automatic-port-mapping", "coordination-v2", "dcutr", "direct-genesis", "distributed-stun", "external-stun",
+		"ice-assisted-quic", "ipv4", "ipv6", "nat-self-discovery", "peer-assisted-coordination", "predictive-traversal",
+		"predictor-adaptive-statistical", "predictor-combined-portfolio", "predictor-evm", "predictor-n-plus-one",
+		"predictor-psm", "predictor-variable-increment", "quic", "recovery", "relay-v2", "tcp", "webrtc-direct", "wss", "wss-coordinator-underlay",
+	}
 	return ConnectivityProfileV61{SchemaVersion: connectivityProfileV61SchemaBase, SessionID: sessionID,
 		TranscriptSHA256: transcript, IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(InteractiveV6MaxTTL / time.Millisecond),
 		OwnerNetworkGeneration: 9, OwnerSocketGeneration: 2,
-		Capabilities: []string{"direct-genesis", "ice-assisted-quic", "predictive-traversal", "relay-v2"}}
+		Capabilities: capabilities, EnabledCapabilities: append([]string(nil), capabilities...)}
+}
+
+func v7ProfileForPredictions(profile ConnectivityProfileV61, predictions []PredictedCandidateV6) ConnectivityProfileV61 {
+	for _, prediction := range predictions {
+		if capability, ok := PredictionCapabilityV7(prediction.Model); ok {
+			profile.AvailableCapabilities = append(profile.AvailableCapabilities, capability, "predictive-traversal")
+		}
+	}
+	sort.Strings(profile.AvailableCapabilities)
+	profile.AvailableCapabilities = compactStrings(profile.AvailableCapabilities)
+	return profile
+}
+
+func compactStrings(values []string) []string {
+	if len(values) < 2 {
+		return values
+	}
+	out := values[:1]
+	for _, value := range values[1:] {
+		if value != out[len(out)-1] {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 func v7TestFreshState(state InteractiveCandidateStateV3) InteractiveCandidateStateV3 {
@@ -101,6 +132,88 @@ func TestInteractiveV7CompactInviteAcceptRoundTripAndTranscriptBinding(t *testin
 	}
 }
 
+func TestInteractiveV7CapabilityPortfolioSemanticRoundTrip(t *testing.T) {
+	key, _, idA, _, coreInvite, _ := v5TestPair(t)
+	coreInvite.State = v7TestFreshState(coreInvite.State)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	coordinators := v7SizeCoordinators(t, idA, coreInvite.SessionID, 1, 1)
+	coreInvite, err := NewInteractiveInviteV4(key, coreInvite.SessionID, coreInvite.InitiatorChallenge, coreInvite.State, coordinators)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := v7TestProfile(coreInvite.SessionID, "", now)
+	profile.Capabilities = []string{
+		"automatic-port-mapping", "coordination-v2", "dcutr", "direct-genesis", "distributed-stun",
+		"external-stun", "ice-assisted-quic", "ipv4", "ipv6", "nat-self-discovery",
+		"peer-assisted-coordination", "predictive-traversal", "predictor-adaptive-statistical", "predictor-combined-portfolio",
+		"predictor-evm", "predictor-n-plus-one", "predictor-psm", "predictor-variable-increment",
+		"quic", "recovery", "relay-v2", "tcp", "webrtc-direct", "wss", "wss-coordinator-underlay",
+	}
+	profile.EnabledCapabilities = append([]string(nil), profile.Capabilities...)
+	profile.AvailableCapabilities = []string{"coordination-v2", "direct-genesis", "ice-assisted-quic", "peer-assisted-coordination",
+		"predictive-traversal", "predictor-evm", "predictor-n-plus-one", "predictor-psm", "predictor-variable-increment",
+		"quic", "tcp", "wss-coordinator-underlay"}
+	sort.Strings(profile.Capabilities)
+	sort.Strings(profile.EnabledCapabilities)
+	sort.Strings(profile.AvailableCapabilities)
+	iceParams := v5TestICE("controlling", "8.8.8.8", 4101)
+	predictions := v7SizePredictions(t, iceParams, InteractiveV6MaxPredictions, now, 12)
+	value, err := NewInteractiveInviteV7(key, coreInvite, now, iceParams, predictions, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := FormatInteractiveInviteV7URI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseInteractiveInviteV7URI(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(parsed.Profile.Capabilities, profile.Capabilities) ||
+		!reflect.DeepEqual(parsed.Profile.EnabledCapabilities, profile.EnabledCapabilities) ||
+		!reflect.DeepEqual(parsed.Profile.AvailableCapabilities, profile.AvailableCapabilities) {
+		t.Fatalf("compact v7 capability portfolio changed semantically: got supported=%v enabled=%v available=%v",
+			parsed.Profile.Capabilities, parsed.Profile.EnabledCapabilities, parsed.Profile.AvailableCapabilities)
+	}
+	if !reflect.DeepEqual(parsed.Predictions, predictions) {
+		t.Fatalf("compact v7 predictor portfolio changed semantically: got=%+v want=%+v", parsed.Predictions, predictions)
+	}
+	if !containsString(parsed.Profile.Capabilities, "webrtc-direct") || len(parsed.Profile.WebRTCDirectCandidates) != 0 {
+		t.Fatal("a supported WebRTC Direct mechanism was dropped when this snapshot had no current candidate")
+	}
+	invalid := parsed
+	invalid.Profile.AvailableCapabilities = append(invalid.Profile.AvailableCapabilities, "automatic-port-mapping")
+	sort.Strings(invalid.Profile.AvailableCapabilities)
+	if err := VerifyInteractiveInviteV7(invalid); err == nil {
+		t.Fatal("an available mechanism absent from enabled capabilities was accepted")
+	}
+	invalid = parsed
+	invalid.Profile.AvailableCapabilities = append(invalid.Profile.AvailableCapabilities, "predictor-combined-portfolio")
+	sort.Strings(invalid.Profile.AvailableCapabilities)
+	if err := VerifyInteractiveInviteV7(invalid); err == nil {
+		t.Fatal("a predictor was marked available without a signed candidate from that model")
+	}
+}
+
+func TestInteractiveV61CapabilityBoundsAndVocabularyRemainUnchanged(t *testing.T) {
+	if err := validateCapabilitySetV7([]string{"wss-coordinator-underlay"}, nil, nil, InteractiveV6MaxCapabilities, false); err == nil {
+		t.Fatal("v6.1 accepted a capability introduced for the v7 profile")
+	}
+	if err := validateCapabilitySetV7([]string{"ipv4"}, nil, nil, InteractiveV6MaxCapabilities, false); err == nil {
+		t.Fatal("v6.1 accepted an expanded v7 capability vocabulary")
+	}
+	if err := validateCapabilitySetV7([]string{
+		"coordination-v2", "dcutr", "direct-genesis", "ice-assisted-quic", "predictive-traversal", "relay-v2",
+		"ipv4", "ipv6", "tcp", "quic", "wss", "webrtc-direct", "external-stun",
+	}, nil, nil, InteractiveV6MaxCapabilities, false); err == nil {
+		t.Fatal("v6.1 capability limit changed while extending the v7 profile")
+	}
+	if err := validateCapabilitySetV7([]string{"wss-coordinator-underlay"}, nil, nil, InteractiveV7MaxCapabilities, true); err != nil {
+		t.Fatalf("v7 rejected its signed coordinator-underlay capability: %v", err)
+	}
+}
+
 func TestInteractiveV7AcceptSigningUsesWebRTCSnapshotIssueTime(t *testing.T) {
 	keyA, keyB, _, responderID, coreInvite, coreAccept := v5TestPair(t)
 	coreInvite.State = v7TestFreshState(coreInvite.State)
@@ -123,8 +236,6 @@ func TestInteractiveV7AcceptSigningUsesWebRTCSnapshotIssueTime(t *testing.T) {
 	snapshotIssued := inviteIssued.Add(time.Second)
 	profile := v7TestProfile(coreAccept.SessionID, "", snapshotIssued)
 	profile.SchemaVersion = connectivityProfileV61SchemaWebRTC
-	profile.Capabilities = append(profile.Capabilities, "webrtc-direct")
-	sort.Strings(profile.Capabilities)
 	profile.WebRTCDirectCandidates = v7SizeWebRTCProfile(t, responderID, snapshotIssued, 1)
 	iceParameters := v5TestICE("controlled", "1.1.1.1", 4202)
 
@@ -324,6 +435,12 @@ func TestInteractiveV7ParentLifetimeDoesNotDependOnRemoteWallClock(t *testing.T)
 	if parsed.ParentTTLMillis != uint32(InteractiveV7ParentLifetime/time.Millisecond) {
 		t.Fatalf("parent lifetime = %dms, want %dms", parsed.ParentTTLMillis, InteractiveV7ParentLifetime.Milliseconds())
 	}
+	if parsed.ParentTTLMillis != uint32((90*time.Minute)/time.Millisecond) ||
+		parsed.Profile.TTLMillis != uint32(InteractiveV7MaxSnapshotTTL/time.Millisecond) ||
+		InteractiveV7MaxSnapshotTTL != 30*time.Minute || InteractiveV7ConnectWindow != 120*time.Second {
+		t.Fatalf("v7 parent, snapshot, or active window limits changed unexpectedly: parent=%s snapshot=%s connect=%s",
+			time.Duration(parsed.ParentTTLMillis)*time.Millisecond, time.Duration(parsed.Profile.TTLMillis)*time.Millisecond, InteractiveV7ConnectWindow)
+	}
 }
 
 func TestInteractiveV7ParentRemainingHonorsSignedExpiryAndClockResilience(t *testing.T) {
@@ -336,11 +453,14 @@ func TestInteractiveV7ParentRemainingHonorsSignedExpiryAndClockResilience(t *tes
 		wantError error
 	}{
 		{name: "fresh", now: issued, want: InteractiveV7ParentLifetime},
-		{name: "delayed 15 minutes", now: issued.Add(15 * time.Minute), want: 15 * time.Minute},
+		{name: "delayed 30 minutes", now: issued.Add(30 * time.Minute), want: 60 * time.Minute},
+		{name: "delayed 60 minutes", now: issued.Add(60 * time.Minute), want: 30 * time.Minute},
+		{name: "delayed 89 minutes 59 seconds", now: issued.Add(89*time.Minute + 59*time.Second), want: time.Second},
 		{name: "near expiry", now: issued.Add(InteractiveV7ParentLifetime - time.Second), want: time.Second},
 		{name: "expired", now: issued.Add(InteractiveV7ParentLifetime), wantError: ErrSessionExpired},
+		{name: "expired after 90 minutes", now: issued.Add(InteractiveV7ParentLifetime + time.Second), wantError: ErrSessionExpired},
 		{name: "clock behind beyond tolerance", now: issued.Add(-5 * time.Minute), wantError: ErrIssuedInFuture},
-		{name: "clock ahead shortens validity", now: issued.Add(5 * time.Minute), want: 25 * time.Minute},
+		{name: "clock ahead shortens validity", now: issued.Add(5 * time.Minute), want: 85 * time.Minute},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := InteractiveV7ParentRemaining(issued.UnixMilli(), ttl, test.now)
@@ -488,6 +608,7 @@ func v7SizeCoordinators(t *testing.T, inviter peer.ID, sessionID string, count, 
 				ObservationID: fmt.Sprintf("%032x", candidateIndex+1),
 				Multiaddr:     fmt.Sprintf("/ip4/9.9.%d.%d/tcp/%d/tls/sni/relay.example.test/ws/p2p/%s", index+1, candidateIndex+1, 443+candidateIndex, coordinatorID),
 				Transport:     "wss", Family: "ipv4", Source: "listener", Claim: "observed-unverified", NetworkGeneration: 9,
+				FreshnessTTLMillis: uint32(InteractiveV6MaxTTL / time.Millisecond),
 			})
 		}
 		entry, err := NewInteractiveCoordinatorEntryV4(key, inviter.String(), sessionID,
@@ -518,15 +639,16 @@ func TestInteractiveV7SnapshotFreshnessDoesNotRestartAtReceipt(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	iceParams := v5TestICE("controlling", "8.8.8.8", 4101)
 	prediction := v6PredictionModel("n_plus_1", "8.8.8.8", 4101, "9.9.9.9", 5101, now)
-	value, err := NewInteractiveInviteV7(keyA, coreInvite, now, iceParams, []PredictedCandidateV6{*prediction},
-		v7TestProfile(coreInvite.SessionID, "", now))
+	predictions := []PredictedCandidateV6{*prediction}
+	value, err := NewInteractiveInviteV7(keyA, coreInvite, now, iceParams, predictions,
+		v7ProfileForPredictions(v7TestProfile(coreInvite.SessionID, "", now), predictions))
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := value.Core.State
 	fractional, err := InteractiveV7SnapshotFreshnessAt(value.Core.Initiator, value.Core.SessionID,
 		state, value.ICE, value.Predictions, value.Profile, now.Add(500*time.Millisecond))
-	if err != nil || fractional.ProfileRemaining != InteractiveV6MaxTTL-500*time.Millisecond {
+	if err != nil || fractional.ProfileRemaining != InteractiveV7MaxSnapshotTTL-500*time.Millisecond {
 		t.Fatalf("fractional receipt time extended signed TTL: remaining=%s err=%v", fractional.ProfileRemaining, err)
 	}
 	fresh, err := InteractiveV7SnapshotFreshnessAt(value.Core.Initiator, value.Core.SessionID,
@@ -534,7 +656,7 @@ func TestInteractiveV7SnapshotFreshnessDoesNotRestartAtReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.ProfileRemaining != 10*time.Second || fresh.ICERemaining != 10*time.Second ||
+	if fresh.ProfileRemaining != InteractiveV7MaxSnapshotTTL-5*time.Second || fresh.ICERemaining != 55*time.Second ||
 		fresh.CandidateRemaining[state.Candidates[0].ObservationID] != 10*time.Second ||
 		fresh.PredictionRemaining[value.Predictions[0].Candidate] != 10*time.Second {
 		t.Fatalf("receipt restarted rather than reduced the signed TTLs: %+v", fresh)
@@ -544,7 +666,7 @@ func TestInteractiveV7SnapshotFreshnessDoesNotRestartAtReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if delayed.ProfileRemaining != 0 || delayed.ICERemaining != 0 || len(delayed.CandidateRemaining) != 0 || len(delayed.PredictionRemaining) != 0 {
+	if delayed.ProfileRemaining <= 0 || delayed.ICERemaining != 44*time.Second || len(delayed.CandidateRemaining) != 0 || len(delayed.PredictionRemaining) != 0 {
 		t.Fatalf("expired signed snapshot was revived at receipt: %+v", delayed)
 	}
 	clockBehind, err := InteractiveV7SnapshotFreshnessAt(value.Core.Initiator, value.Core.SessionID,
@@ -552,7 +674,7 @@ func TestInteractiveV7SnapshotFreshnessDoesNotRestartAtReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if clockBehind.ProfileRemaining != 10*time.Second {
+	if clockBehind.ProfileRemaining != InteractiveV7MaxSnapshotTTL-5*time.Second {
 		t.Fatalf("clock uncertainty was not handled conservatively: remaining=%s", clockBehind.ProfileRemaining)
 	}
 }
@@ -667,7 +789,25 @@ func TestInteractiveV7MatchedV61SizeMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			newInvite, err := NewInteractiveInviteV7(keyA, coreInvite, now, iceA, predA, profileA)
+			profileV7A := v7TestProfile(coreInvite.SessionID, "", now)
+			profileV7B := v7TestProfile(coreInvite.SessionID, "", now)
+			profileV7A.SchemaVersion, profileV7B.SchemaVersion = profileA.SchemaVersion, profileB.SchemaVersion
+			profileV7A.OwnerNetworkGeneration, profileV7B.OwnerNetworkGeneration = profileA.OwnerNetworkGeneration, profileB.OwnerNetworkGeneration
+			profileV7A.OwnerSocketGeneration, profileV7B.OwnerSocketGeneration = profileA.OwnerSocketGeneration, profileB.OwnerSocketGeneration
+			profileV7A.WebRTCDirectCandidates = append([]WebRTCDirectCandidateV61(nil), profileA.WebRTCDirectCandidates...)
+			profileV7B.WebRTCDirectCandidates = append([]WebRTCDirectCandidateV61(nil), profileB.WebRTCDirectCandidates...)
+			profileV7A.AvailableCapabilities = append(profileV7A.AvailableCapabilities, caps...)
+			profileV7B.AvailableCapabilities = append(profileV7B.AvailableCapabilities, caps...)
+			if fixture.coordinatorCount > 0 {
+				coordinatorCapabilities := []string{"coordination-v2", "peer-assisted-coordination", "wss-coordinator-underlay"}
+				profileV7A.AvailableCapabilities = append(profileV7A.AvailableCapabilities, coordinatorCapabilities...)
+				profileV7B.AvailableCapabilities = append(profileV7B.AvailableCapabilities, coordinatorCapabilities...)
+			}
+			profileV7A = v7ProfileForPredictions(profileV7A, predA)
+			profileV7B = v7ProfileForPredictions(profileV7B, predB)
+			profileV7A.AvailableCapabilities = compactStrings(profileV7A.AvailableCapabilities)
+			profileV7B.AvailableCapabilities = compactStrings(profileV7B.AvailableCapabilities)
+			newInvite, err := NewInteractiveInviteV7(keyA, coreInvite, now, iceA, predA, profileV7A)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -675,7 +815,7 @@ func TestInteractiveV7MatchedV61SizeMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			newAccept, err := NewInteractiveAcceptV7(keyB, newInviteURI, coreAccept, now, iceB, predB, profileB)
+			newAccept, err := NewInteractiveAcceptV7(keyB, newInviteURI, coreAccept, now, iceB, predB, profileV7B)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -18,6 +18,7 @@ const (
 type interactivePlanFacts struct {
 	ICEReady           bool
 	DirectCandidates   bool
+	DirectBeforeICE    bool
 	WebRTCCandidates   bool
 	Coordinator        bool
 	RelayCandidates    bool
@@ -29,7 +30,12 @@ type interactivePlanFacts struct {
 // cancellation, coordinator grants, and Relay fallback.
 func planInteractiveGenesis(facts interactivePlanFacts) []connectivityStrategy {
 	plan := make([]connectivityStrategy, 0, 6)
-	if facts.PreviousDirectPath && facts.DirectCandidates {
+	if facts.DirectBeforeICE && facts.DirectCandidates {
+		plan = append(plan, strategyInteractiveDirect)
+		if facts.ICEReady {
+			plan = append(plan, strategyInteractiveICE)
+		}
+	} else if facts.PreviousDirectPath && facts.DirectCandidates {
 		plan = append(plan, strategyInteractiveDirect)
 		if facts.ICEReady {
 			plan = append(plan, strategyInteractiveICE)
