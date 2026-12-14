@@ -1,12 +1,13 @@
 # LAB.6 — Adaptive Connectivity Optimization
 
-**Status:** **IN PROGRESS — baseline and targeted production-Core measurements recorded; completion criteria not yet met.** No production source, policy, predictor weights, candidate budgets, or transport order changed.
+**Status:** **COMPLETE — MEASURED / PARTIALLY ATTRIBUTED WITH KNOWN LIMITATIONS.** No LAB.6 optimization was justified, and no production policy, predictor weights, candidate budgets, or transport order changed. The current f8 cohort closes the bounded measurement task; exact nominated-model causality and predictor marginal gain remain **UNKNOWN**.
 
 ## Scope and evidence boundary
 
 - Branch/worktree: `feature/lab-6-adaptive-connectivity-optimization`, `/home/sly/PRNL Connect-lab6`.
-- Base: `main` checkpoint `43fa97ac116685939929846a13528d91375338d9`.
-- Core source is unchanged from the integrated NAT.7 production source. The standard Linux binary was built from a clean detached checkout at the base checkpoint: SHA-256 `7150601951c1f198aa1393bd153f5d7a8deebe37c55be043bcd080c508550f23`; `go version -m` reported the exact revision and `vcs.modified=false`.
+- Frozen NAT.7 baseline source: `43fa97ac116685939929846a13528d91375338d9`. Current LAB.6 lifecycle-correction source: `f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc`.
+- The original NAT.7 baseline uses the then-current short v6.1 profile/evidence lifecycle (maximum signed profile TTL 15 seconds); it is retained as a separate cohort. The f8 cohort uses a 30-minute signed parent Invite and up to a 120-second active attempt, while candidate/evidence freshness remains separately bounded (including the 15-second v6.1 profile/prediction TTL). These are different budgets and their results are not pooled.
+- Standard f8 Linux binary was built from a clean detached checkout; SHA-256 `9fc4ce9fb5c2f7d09a65089650f6dc93fa626797e9737d8a98ec3958c5c75a1e`, embedded revision exact and `vcs.modified=false`. A clean Windows amd64 cross-build was also made from f8; SHA-256 `202e28405fe8f566ca5cd973e4e6bb97cf5a120237278439a654f94b0f245bf4`, embedded revision exact and `vcs.modified=false`.
 - Tests used the existing rootless, task-owned Linux namespace laboratory and a transparent UDP reference mapper. External access was disabled; no coordinator, Relay, TURN, manual mapping, inbound exception, or production observation injection was used. STUN requests and candidate observations were actual packets from the standard Core.
 - Full per-model prediction match, conditional/marginal benefit, and cumulative success cannot be inferred from independent runs. Production Invite v6 carries an ordered bounded candidate portfolio into one shared ICE checklist; it does not expose which prediction caused nomination in the current sanitized Core result.
 - Prior NAT.7 EIM/APDF evidence is retained as historical context, not a new LAB.6 run. It is not pooled with the APDM runs below.
@@ -117,7 +118,7 @@ That WRTC WAN run confirmed no new transport defect, so it added no WRTC-specifi
 
 ## Checkpoint disposition
 
-This report is a **partial measurement checkpoint, not LAB.6 closure**. The fixed EIM/APDF baseline and both APDM/EIM Invite orientations are represented. Same-seed candidate-to-mapping evidence is now available for combined/PSM and for no-drop N+1, with authenticated Core PASS in each completed run. No standard-lifecycle no-prediction APDM/EIM control was obtained: one attempt was resource-guard rejected and its sole healthy retry automatically emitted N+1. Reverse-direction WRTC WAN Genesis and WRTC Recovery now pass for the authorized Arch/Pornaul endpoint pair, but private-to-private traversal and fallback after an actual QUIC/TCP or WRTC failure remain untested. Remaining criteria include matched cohorts for individual/conditional/marginal/cumulative utility, authenticated Core evidence identifying a nominated later candidate after another candidate fails (if the shared ICE checklist can expose that distinction), and the remaining applicable transport/Relay/fallback measurements. The Core's current result does not expose candidate-model selection or attempt counts; do not infer sequential fallthrough from a signed portfolio or mapping match. Do not repeat completed cells without a new discriminating hypothesis. Preserve the LAB.7 held-out set unchanged.
+This report initially recorded a partial measurement checkpoint. The final f8 cohort and closure disposition are appended below. The older NAT.7 measurements remain historical baseline data; the f8 lifetime correction is accounted separately and does not turn its delayed-Accept tests into delayed authenticated-connectivity evidence.
 
 ## Invite lifecycle timeout correction
 
@@ -141,4 +142,69 @@ The tests are lifecycle/freshness checks, not five delayed authenticated-connect
 | `GOMAXPROCS=1 GOMEMLIMIT=1200MiB CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p 1 -o /var/tmp/prnl-lab6-timeout-correction-722e8abc/pornaul-windows-amd64.exe ./cmd/pornaul` | **PASS**, Windows amd64 cross-build; physical Windows runtime **NOT RUN**. |
 | `git diff --check` | **PASS** before final Graphify refresh; rerun after docs settle. |
 
-At the time of this check, `/` had 8.2 GB free, `MemAvailable` about 2.0 GiB, free swap about 6.1 GB, memory PSI avg10 0, and no fixed-RAM gate was applied. The broader LAB.6 acceptance, full suite, WAN, and stage closure remain outside this correction; do not describe them as run here.
+At the time of the lifecycle correction, `/` had 8.2 GB free, `MemAvailable` about 2.0 GiB, free swap about 6.1 GB, and memory PSI avg10 0. The following final LAB.6 block records the later full suite/vet and current-budget Core measurements separately.
+
+## Final matched cohort and LAB.6 disposition
+
+The f8 cohort uses the standard production binary built from the exact, clean source checkpoint `f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc`. It is kept separate from the historical NAT.7 baseline at `43fa97ac116685939929846a13528d91375338d9`; no latencies, success counts, or budgets are pooled across those source/lifecycle checkpoints. The new Invite parent and active-attempt windows are 30 minutes and at most 120 seconds. Every measured connection completed in under 2.4 seconds, so this cohort does not test delayed connectivity, candidate refresh, or use of the full 120-second window. Candidate evidence freshness and the four-prediction cap were unchanged.
+
+### Bounded current-source comparison
+
+All six runs used fresh task-owned identities and NAT state, the packet-validated transparent UDP reference, an independent local STUN observer, stateful APDF filtering, no coordinator, no Relay/TURN, no manual/static mapping, and disabled external access. Each APDM↔EIM seed had a full-observer arm and a bounded observer-response-drop arm; only the response availability condition changed within each same-seed/direction pair. The drop arm is not a predictor-off control. The two EIM/APDF runs are a current-source no-prediction/fallback reference, not a counterfactual for APDM/EIM.
+
+| Seed / Invite direction | Observation condition and automatic signed predictions | Candidate-to-mapping evidence | Authenticated Core result | Connectivity latency |
+|---|---|---|---|---:|
+| `650607`, A→B | Full independent observer; one `n_plus_1` prediction on APDM side | N+1 matched APDM's peer-specific mapping; ordinary APDM observer candidate missed; EIM ordinary candidate matched | **PASS** Direct QUIC, ICE nominated and QUIC path matched, expected-peer authentication, proof, Control, bidirectional Ping/Chat, cleanup | 2,131 ms |
+| `650607`, A→B | Two bounded observer-response drops; `combined` + `psm` predictions on APDM side | `combined` matched; PSM and ordinary APDM candidate missed; EIM ordinary candidate matched | **PASS** same application/security/path checks | 2,134 ms |
+| `650608`, B→A | Full independent observer; one `n_plus_1` prediction on APDM side (in Accept) | N+1 matched APDM's peer-specific mapping; ordinary APDM observer candidate missed; EIM ordinary candidate matched | **PASS** same application/security/path checks | 2,154 ms |
+| `650608`, B→A | Two bounded observer-response drops; one `combined` prediction on APDM side (in Accept) | `combined` matched; ordinary APDM candidate missed; EIM ordinary candidate matched | **PASS** same application/security/path checks | 2,137 ms |
+| `650609`, A→B | EIM/APDF↔EIM/APDF, full observer; no signed prediction | Both ordinary candidates matched their reference mappings | **PASS** Direct QUIC, ICE nominated/path matched, proof and applications passed | 2,361 ms |
+| `650610`, B→A | Same EIM/APDF reference composition, independent seed; no signed prediction | Both ordinary candidates matched their reference mappings | **PASS** same checks | 2,152 ms |
+
+All six runs passed authenticated Direct QUIC, ICE nomination, ICE→QUIC path match, Invite session proof, Control, bidirectional Ping/Chat and cleanup. There was no Relay use or setup failure in this cohort. The APDM/EIM matched pairs each passed in both observation conditions. Their full-observer versus observer-drop latency differences were +3 ms (A→B) and −17 ms (B→A); one run per cell is too small to infer a performance effect. The no-prediction EIM/APDF control also passed 2/2 in the current f8 lifecycle. It demonstrates that the ordinary path remains available when no prediction is emitted; because its NAT mapping class differs, it does not measure predictor marginal utility on APDM/EIM.
+
+Exact bounded commands (all use the same verified f8 binary and source checkpoint):
+
+```sh
+python3 -B -m lab.cli run --topology nat-nat --invite-protocol v6 --mapping-profile transparent-udp-reference --nat-a-mapping address-port-dependent --nat-a-filtering address-port-dependent --nat-b-mapping endpoint-independent --nat-b-filtering address-port-dependent --stun-observer-placement independent-ip --capture-packets --direction a-to-b --binary /var/tmp/prnl-lab6/pornaul-f8-linux --commit f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc --source-state checkpoint --seed 650607 --results /var/tmp/prnl-lab6/f8-apdm-eim-full-a2b-seed650607.jsonl
+python3 -B -m lab.cli run --topology nat-nat --invite-protocol v6 --mapping-profile transparent-udp-reference --nat-a-mapping address-port-dependent --nat-a-filtering address-port-dependent --nat-b-mapping endpoint-independent --nat-b-filtering address-port-dependent --stun-observer-placement independent-ip --predictive-observer-drop-ports 3479,3481 --capture-packets --direction a-to-b --binary /var/tmp/prnl-lab6/pornaul-f8-linux --commit f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc --source-state checkpoint --seed 650607 --results /var/tmp/prnl-lab6/f8-apdm-eim-drop-a2b-seed650607.jsonl
+python3 -B -m lab.cli run --topology nat-nat --invite-protocol v6 --mapping-profile transparent-udp-reference --nat-a-mapping address-port-dependent --nat-a-filtering address-port-dependent --nat-b-mapping endpoint-independent --nat-b-filtering address-port-dependent --stun-observer-placement independent-ip --capture-packets --direction b-to-a --binary /var/tmp/prnl-lab6/pornaul-f8-linux --commit f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc --source-state checkpoint --seed 650608 --results /var/tmp/prnl-lab6/f8-apdm-eim-full-b2a-seed650608.jsonl
+python3 -B -m lab.cli run --topology nat-nat --invite-protocol v6 --mapping-profile transparent-udp-reference --nat-a-mapping address-port-dependent --nat-a-filtering address-port-dependent --nat-b-mapping endpoint-independent --nat-b-filtering address-port-dependent --stun-observer-placement independent-ip --predictive-observer-drop-ports 3479,3481 --capture-packets --direction b-to-a --binary /var/tmp/prnl-lab6/pornaul-f8-linux --commit f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc --source-state checkpoint --seed 650608 --results /var/tmp/prnl-lab6/f8-apdm-eim-drop-b2a-seed650608.jsonl
+python3 -B -m lab.cli run --topology nat-nat --invite-protocol v6 --mapping-profile transparent-udp-reference --nat-a-mapping endpoint-independent --nat-a-filtering address-port-dependent --nat-b-mapping endpoint-independent --nat-b-filtering address-port-dependent --stun-observer-placement independent-ip --capture-packets --direction a-to-b --binary /var/tmp/prnl-lab6/pornaul-f8-linux --commit f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc --source-state checkpoint --seed 650609 --results /var/tmp/prnl-lab6/f8-eim-eim-a2b-seed650609.jsonl
+python3 -B -m lab.cli run --topology nat-nat --invite-protocol v6 --mapping-profile transparent-udp-reference --nat-a-mapping endpoint-independent --nat-a-filtering address-port-dependent --nat-b-mapping endpoint-independent --nat-b-filtering address-port-dependent --stun-observer-placement independent-ip --capture-packets --direction b-to-a --binary /var/tmp/prnl-lab6/pornaul-f8-linux --commit f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc --source-state checkpoint --seed 650610 --results /var/tmp/prnl-lab6/f8-eim-eim-b2a-seed650610.jsonl
+```
+
+### Utility, ordering, and cost
+
+| Measure | Result | Interpretation |
+|---|---|---|
+| Individual mapping match | N+1: **2/2**; `combined`: **2/2**; PSM: **0/1**; EIM ordinary srflx: **4/4** in APDM/EIM and **2/2** in EIM/APDF | Packet/reference candidate correlation, not selected-candidate proof. The ordinary EIM path matched in every APDM/EIM success and can explain or co-contribute to Direct. PSM's single miss is not a generalized PSM failure. |
+| Conditional system outcome | **4/4** APDM/EIM authenticated Direct across full-observer and response-drop conditions, both directions | Success is conditioned on the whole automatic Invite/Accept/ICE lifecycle. It cannot be attributed to the model that happened to be present. |
+| Marginal utility by model | **UNKNOWN** | No same-topology, same-observation production counterfactual with predictions suppressed is available; do not remove candidates or add a predictor-disable policy to manufacture one. |
+| Cumulative authenticated outcome | **4/4** APDM/EIM; **2/2** EIM/APDF without predictions | These are separate profile denominators, not a combined success rate or a general NAT success rate. No predictor-versus-no-predictor cumulative gain is established. |
+| Candidate selection/order | The registry evaluates its existing models, discards inapplicable hypotheses, deduplicates equal endpoints, sorts by confidence/model rank, and caps predictions at four. Signed hypotheses enter one shared ICE checklist; no model receives a separate retry loop or budget. | N+1 and `combined` appeared automatically under their respective real-observation conditions. Variable-increment, EVM, adaptive-statistical, and other PSM cases were not emitted in this six-run cohort; their per-session eligibility/rejection reasons are not exposed and are **NOT ATTRIBUTED**, not failed. |
+| Attempt consumption | Source path charges the existing shared attempt once for each participating ICE worker; all six runs nominated from that shared checklist. Per-candidate check/retransmission counts and numeric `InteractiveSession.Attempts` values were not retained in the harness artifacts. | The model count in an Invite is not an attempt count. No separate per-model attempts occurred. The common session/deadline/candidate budgets did not change. |
+| Latency | Predictor-eligible APDM/EIM runs: **2.131–2.154 s**, median **2.136 s**. No-prediction EIM/APDF controls: **2.152–2.361 s**, median **2.257 s**. | Small, non-rate sample; different mapping profiles mean the medians are not a predictor effect. |
+| Resources | Rootless preflight snapshots across the six runs: MemAvailable **0.72–1.41 GiB**, free swap **4.84–5.14 GiB**, OOM counter **0**; all resource guards passed and each task topology cleaned. | These are host-wide snapshots, not per-Core peak RSS/CPU. Per-process CPU and peak memory were not measured. No task-owned process remained. |
+
+### Source ordering and recommendations
+
+N+1/EVM/PSM/etc. are candidate-generation models, not independent transport strategies. For the tested cold sessions the planner used one bounded ICE operation with the signed ordinary/predicted candidates, then Direct QUIC to the nominated endpoint; every run passed before Relay was needed. This confirms ordinary strategy availability when the portfolio emits nothing, but does not benchmark failed ICE/Direct fallback, Relay preservation, WebRTC, or Recovery; those remain covered by their prior separate evidence and are not re-run here. No source ordering, weight, timeout, candidate budget or attempt budget change is justified.
+
+- **LAB.7 recommendation:** Keep its held-out data untouched. When that stage is separately authorized, use its fixed held-out cohort to measure selected candidate identity and check outcomes within the existing checklist, with a sanitized local model label and no raw endpoint retention. Compare only applicable candidates under the current shared budget; do not treat packet matches as a causal Core contribution.
+- **NAT.7.1 recommendation:** Do not activate or reorder EVM/PSM/variable/adaptive models based on this cohort. Require repeatable incremental authenticated utility against a policy-valid matched baseline and a measured resource benefit before changing standard selection. Do not add model-specific retries or expand budgets.
+- Existing Invite lifecycle limits stand: a valid parent Invite is 30 minutes and one active connection action is capped at 120 seconds; signed candidates and ICE/WebRTC evidence remain short-lived. All six tests completed in about 2.1 seconds, so they neither exercise the longer window nor prove freshness across delayed connectivity. NAT.7.2 remains the owner for signed candidate revisions/readiness and per-candidate freshness.
+
+### Final validation and closure
+
+| Gate | Result |
+|---|---|
+| Six standard-binary f8 Core runs | **PASS 6/6** authenticated Direct QUIC; ICE nomination/path match, proof, Control, bidirectional Ping/Chat, cleanup. External access disabled; no coordinator/Relay; no resource/setup rejections. |
+| Full Go suite: `GOMAXPROCS=1 GOMEMLIMIT=700MiB GOTMPDIR=/var/tmp/prnl-lab6-go-tmp-f8 go test -p 1 ./... -count=1` | **PASS**, all 17 packages; `internal/node` 329.747 s. |
+| `GOMAXPROCS=1 GOMEMLIMIT=700MiB GOTMPDIR=/var/tmp/prnl-lab6-go-tmp-f8 go vet -p 1 ./...` | **PASS**, exit code 0. |
+| Targeted Race on Invite lifecycle correction | **PASS** on exact f8 source, as recorded above; not rerun because source/tests were unchanged. |
+| Standard Linux build from exact f8 | **PASS**, binary SHA-256 `9fc4ce9fb5c2f7d09a65089650f6dc93fa626797e9737d8a98ec3958c5c75a1e`, `vcs.modified=false`. |
+| Windows amd64 cross-build from exact f8 | **PASS**, binary SHA-256 `202e28405fe8f566ca5cd973e4e6bb97cf5a120237278439a654f94b0f245bf4`, `vcs.modified=false`; physical Windows runtime **NOT RUN**. |
+| WAN, full Direct benchmark, WRTC repeats, LAB.7 held-out data | **NOT RUN**; no relevant criterion required a repeat. |
+
+LAB.6 is **CLOSED — MEASURED / PARTIALLY ATTRIBUTED WITH KNOWN LIMITATIONS**, not a claim of universal traversal or measured predictor success rates. The held-out LAB.7 dataset and all failed/historical outcomes remain unchanged. No new research direction or production optimization is opened; the local closure checkpoint is ready for review, with no push, merge, or LAB.7 transition performed.
