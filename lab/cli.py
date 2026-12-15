@@ -42,10 +42,13 @@ HARNESS_SETUP_AND_TEARDOWN_SECONDS = 60
 HARNESS_INTERRUPT_GRACE_SECONDS = 45
 
 
-def _harness_supervisor_timeout(connect_timeout: int, direction: str = "") -> int:
+def _harness_supervisor_timeout(connect_timeout: int, direction: str = "",
+                                invite_accept_delay_seconds: int = 0,
+                                warm_recovery: bool = False) -> int:
     """Bound the outer process for every requested direction plus lab setup/cleanup."""
     runs = 1 if direction else 2
-    return runs * connect_timeout + HARNESS_SETUP_AND_TEARDOWN_SECONDS
+    windows = connect_timeout * (2 if warm_recovery else 1)
+    return runs * (windows + invite_accept_delay_seconds) + HARNESS_SETUP_AND_TEARDOWN_SECONDS
 
 
 def _print(value: dict[str, Any]) -> None:
@@ -794,7 +797,9 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  v5_check_start_barrier: bool = False,
                  predictive_method: str = "none", predictive_side: str = "both", predictive_seed: int = 0,
                  invite_accept_delay_ms: int = 0,
+                 invite_accept_delay_seconds: int = 0,
                  pcp_gateway_mode: str = "disabled",
+                 nat_inspector_record: bool = False,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5", "v6", "v7"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -817,15 +822,22 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     if coordinator_entry_transport not in {"tcp", "quic"}:
         raise LabError("coordinator entry transport is outside the lab allowlist",
                        "coordinator_entry_transport_invalid")
-    if invite_protocol in {"v4", "v5", "v6", "v7"} and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
-        raise LabError("the v4/v5/v6/v7 lab runners support cold runs only; this fixture is not implemented",
+    if invite_protocol in {"v4", "v5", "v6"} and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
+        raise LabError("the v4/v5/v6 lab runners support cold runs only; this fixture is not implemented",
                        "unsupported_v4_lab_scenario")
-    if invite_protocol == "v7" and (coordinator_relay or coordinator_direct_control or
-                                     coordinator_remove_before_recovery or wss_relay):
-        raise LabError("the existing coordinator/Relay fixture is not wired to Invite v7",
-                       "v7_coordinator_fixture_unsupported")
+    if invite_protocol == "v7" and (fixed_quic_listener_side or fixed_quic_listener_ports):
+        raise LabError("v7 fixed-listener controls are not part of the registered current-default scenarios",
+                       "unsupported_v7_lab_scenario")
+    if warm_generation_change and not warm_recovery:
+        raise LabError("network-generation Recovery requires warm Recovery",
+                       "warm_generation_fixture_invalid")
+    if invite_protocol == "v7" and warm_recovery and (
+            coordinator_relay or coordinator_direct_control or coordinator_remove_before_recovery
+            or wss_relay or tcp_only):
+        raise LabError("v7 warm Recovery requires the two-Core default transport fixture",
+                       "unsupported_v7_lab_scenario")
     if coordinator_remove_before_recovery and (
-            invite_protocol not in {"v4", "v5"} or not coordinator_relay
+            invite_protocol not in {"v4", "v5", "v7"} or not coordinator_relay
             or not coordinator_direct_control or wss_relay):
         raise LabError("coordinator-free warm Recovery requires the isolated direct-control fixture",
                        "unsupported_v4_lab_scenario")
@@ -851,13 +863,20 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                         "--predictive-seed", str(predictive_seed)])
     if invite_accept_delay_ms:
         command.extend(["--invite-accept-delay-ms", str(invite_accept_delay_ms)])
+    if invite_accept_delay_seconds:
+        if invite_protocol != "v7" or not 1 <= invite_accept_delay_seconds <= 5280:
+            raise LabError("long Invite delay is limited to Invite v7 and must leave time in its 90-minute lifetime",
+                           "invalid_invite_accept_delay")
+        command.extend(["--invite-accept-delay-seconds", str(invite_accept_delay_seconds)])
     if pcp_gateway_mode != "disabled":
         command.extend(["--pcp-gateway-mode", pcp_gateway_mode])
+    if nat_inspector_record:
+        command.append("--nat-inspector-record")
     if work_dir is not None:
         command.extend(["--work-dir", str(work_dir)])
     if coordinator_relay:
         command.append("--three-core-relay")
-        if invite_protocol in {"v4", "v5"}:
+        if invite_protocol in {"v4", "v5", "v7"}:
             command.extend(["--coordinator-entry-transport", coordinator_entry_transport])
     if coordinator_direct_control:
         command.append("--coordinator-direct-control")
@@ -881,8 +900,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     if keep_artifacts:
         command.append("--keep")
     if wss_relay:
-        if invite_protocol not in {"v4", "v5"} or not coordinator_relay:
-            raise LabError("WSS relay requires the isolated v4/v5 coordinator fixture",
+        if invite_protocol not in {"v4", "v5", "v7"} or not coordinator_relay:
+            raise LabError("WSS relay requires the isolated v4/v5/v7 coordinator fixture",
                            "invalid_wss_relay_fixture")
         command.append("--wss-relay")
     env = os.environ.copy()
@@ -911,7 +930,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
     try:
-        _, stderr = process.communicate(timeout=_harness_supervisor_timeout(connect_timeout, direction))
+        _, stderr = process.communicate(timeout=_harness_supervisor_timeout(
+            connect_timeout, direction, invite_accept_delay_seconds, warm_recovery))
     except KeyboardInterrupt:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
@@ -1323,6 +1343,7 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
     if topology == "public-nat":
         return "peer-b", "8.8.8.8"
     if topology in {"nat-nat", "nat-nat-single-double", "nat-nat-double-single",
+                    "nat-nat-double-double",
                     "nat-nat-single-double-portmap-a", "nat-nat-single-double-portmap-b", "udp-unavailable",
                     "double-nat", "cascaded-nat"}:
         return "peer-a", "8.8.8.1"
@@ -1366,6 +1387,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             raise LabError("commit must be a 7..64 digit hexadecimal revision", "commit_invalid")
         core_topologies = {"public-public", "nat-public", "public-nat", "nat-nat", "udp-unavailable",
                            "nat-nat-single-double", "nat-nat-double-single",
+                           "nat-nat-double-double",
                            "nat-nat-single-double-portmap-a", "nat-nat-single-double-portmap-b",
                            "double-nat", "cascaded-nat", "no-route"}
         if args.topology not in core_topologies:
@@ -1434,6 +1456,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["v5_check_start_barrier"] = True
         if args.invite_accept_delay_ms:
             experiment_conditions["invite_accept_delay_ms"] = args.invite_accept_delay_ms
+        if args.invite_accept_delay_seconds:
+            experiment_conditions["invite_accept_delay_seconds"] = args.invite_accept_delay_seconds
         if args.pcp_gateway_mode != "disabled":
             experiment_conditions["pcp_gateway_mode"] = args.pcp_gateway_mode
         if args.stun_observer_placement != "peer-ip":
@@ -1594,7 +1618,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   tcp_only=args.tcp_only,
                                                   wss_relay=args.wss_relay,
                                                   invite_accept_delay_ms=args.invite_accept_delay_ms,
+                                                  invite_accept_delay_seconds=args.invite_accept_delay_seconds,
                                                   pcp_gateway_mode=args.pcp_gateway_mode,
+                                                  nat_inspector_record=args.nat_inspector_record,
                                                   require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
                                                                           and not args.fixed_listener_ports),
                                                   require_preinstalled_stable_mapping=(
@@ -2538,6 +2564,10 @@ def main() -> int:
                      help="transparent test-only NAT mapping idle lifetime, 50..3600000 ms")
     run.add_argument("--invite-accept-delay-ms", type=int, default=0,
                      help="test-only wait after Invite v5 creation and before Accept, 0..10000 ms")
+    run.add_argument("--invite-accept-delay-seconds", type=int, default=0,
+                     help="test-only delay after default Invite v7 creation, maximum 5280 seconds")
+    run.add_argument("--nat-inspector-record", action="store_true",
+                     help="record and analyze bounded per-Core NAT Inspector bundles")
     run.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
                      default="disabled",
                      help="test-only isolated PCP gateway fixture; supported mode enables Core port mapping")
@@ -2713,16 +2743,22 @@ def main() -> int:
             parser.error("invite-accept-delay-ms must be 0..10000")
         if args.invite_accept_delay_ms and args.invite_protocol != "v5":
             parser.error("invite-accept-delay-ms is available only for Invite v5")
+        if (not 0 <= args.invite_accept_delay_seconds <= 5280
+                or (args.invite_accept_delay_seconds and (
+                    args.invite_protocol != "v7" or args.invite_accept_delay_ms
+                    or args.coordinator_relay or args.wss_relay))):
+            parser.error("invite-accept-delay-seconds must be 0..5280 and is available only for isolated no-coordinator Invite v7")
         if args.stun_observer_placement == "independent-ip" and (
-                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v6"}
+                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v6", "v7"}
                 or args.mapping_profile != "transparent-udp-reference" or not args.capture_packets
                 or args.coordinator_relay or args.wss_relay):
-            parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5/v6 with the transparent reference")
+            parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5/v6/v7 with the transparent reference")
         if args.stun_observer_placement == "none" and (
-                args.topology != "nat-nat" or args.invite_protocol != "v5"
+                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v7"}
                 or args.mapping_profile not in {"transparent-udp-reference", "kernel-napt-approx"}
-                or not args.capture_packets or args.coordinator_relay or args.wss_relay):
-            parser.error("observer-free run requires captured two-Core NAT-NAT Invite v5 without coordination or Relay")
+                or not args.capture_packets
+                or (args.invite_protocol == "v5" and (args.coordinator_relay or args.wss_relay))):
+            parser.error("observer-free run requires captured NAT-NAT Invite v5/v7 with a supported mapping profile")
         if args.invite_accept_delay_ms and (
                 args.topology != "nat-nat" or args.mapping_profile != "transparent-udp-reference"
                 or args.coordinator_relay or args.wss_relay or not args.capture_packets):
@@ -2735,14 +2771,15 @@ def main() -> int:
             parser.error("per-side NAT models require --mapping-profile transparent-udp-reference")
         if args.block_peer_quic and (args.topology != "nat-nat"
                                      or args.mapping_profile != "transparent-udp-reference"
+                                     or args.invite_protocol not in {"v5", "v6", "v7"}
                                      or args.coordinator_relay or args.wss_relay or not args.capture_packets):
             parser.error("peer QUIC filtering requires captured two-Core direct-only transparent NAT-NAT mode")
         if args.pcp_gateway_mode != "disabled" and (
-                args.topology != "nat-nat" or args.invite_protocol != "v5"
+                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v7"}
                 or args.mapping_profile != "kernel-napt-approx" or args.stun_observer_placement != "none"
                 or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
                 or args.fixed_listener_ports or args.fixed_listener_ports_after_observation):
-            parser.error("PCP gateway fixture requires cold two-Core kernel-NAPT Invite v5, no STUN/Relay, dynamic listeners, and packet capture")
+            parser.error("PCP gateway fixture requires cold two-Core kernel-NAPT Invite v5/v7, no STUN/Relay, dynamic listeners, and packet capture")
     if args.command == "run" and args.mapping_profile == "stable-port-preserving" and (
             args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5"}
             or not args.capture_packets or args.coordinator_relay or args.wss_relay
@@ -2755,11 +2792,11 @@ def main() -> int:
             or TOPOLOGIES[args.topology].static_port_forward_side):
         parser.error("stable-eim-apdf-reference requires cold NAT-NAT Invite v5, packet capture, no coordinator/Relay, and no static forward")
     if args.command == "run" and args.mapping_profile == "transparent-udp-reference" and (
-            args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5", "v6"}
+            args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5", "v6", "v7"}
             or not args.capture_packets or args.wss_relay or args.tcp_only
             or args.fixed_listener_ports_after_observation
             or TOPOLOGIES[args.topology].static_port_forward_side):
-        parser.error("transparent-udp-reference requires cold NAT-NAT Invite v4/v5/v6, packet capture, no WSS/TCP-only, and no static forward")
+        parser.error("transparent-udp-reference requires cold NAT-NAT Invite v4/v5/v6/v7, packet capture, no WSS/TCP-only, and no static forward")
     if args.command == "run" and args.fixed_listener_ports and (
             args.mapping_profile not in {"stable-port-preserving", "stable-eim-apdf-reference",
                                          "transparent-udp-reference"}
@@ -2787,8 +2824,8 @@ def main() -> int:
         parser.error("--coordinator-direct-control requires --coordinator-relay on nat-nat")
     if args.command == "run" and args.coordinator_remove_before_recovery and (
             args.topology != "nat-nat" or not args.coordinator_relay or not args.coordinator_direct_control
-            or args.invite_protocol not in {"v4", "v5"} or args.wss_relay):
-        parser.error("--coordinator-remove-before-recovery requires v4/v5 NAT-NAT direct-control coordinator mode")
+            or args.invite_protocol not in {"v4", "v5", "v7"} or args.wss_relay):
+        parser.error("--coordinator-remove-before-recovery requires v4/v5/v7 NAT-NAT direct-control coordinator mode")
     if args.command == "run" and args.coordinator_direct_control and args.wss_relay:
         parser.error("--coordinator-direct-control cannot be combined with the WSS Relay target-path scenario")
     if args.command == "run" and args.warm_recovery and (
@@ -2796,9 +2833,12 @@ def main() -> int:
         parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")
     if args.command == "run" and args.warm_generation_change and not args.warm_recovery:
         parser.error("--warm-generation-change requires --warm-recovery")
-    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6", "v7"} and (
+    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6"} and (
             args.warm_recovery or args.warm_generation_change):
-        parser.error("the Invite v4/v5/v6/v7 runner supports two-Core cold scenarios only")
+        parser.error("the Invite v4/v5/v6 runner supports two-Core cold scenarios only")
+    if args.command == "run" and args.invite_protocol == "v7" and args.warm_recovery and (
+            args.coordinator_relay or args.wss_relay or args.tcp_only or args.pcp_gateway_mode != "disabled"):
+        parser.error("Invite v7 warm Recovery requires the two-Core default transport fixture")
     if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6", "v7"} and args.invite_pinning is not None:
         parser.error("--invite-pinning applies to v3; Invite v4/v5/v6/v7 is unpinned")
     if args.command == "run" and args.invite_protocol == "v6" and args.predictive_method != "none":
@@ -2832,9 +2872,9 @@ def main() -> int:
     if args.command == "run" and args.topology == "udp-unavailable" and not args.capture_packets:
         parser.error("udp-unavailable requires --capture-packets to verify target TCP traversal evidence")
     if args.command == "run" and args.wss_relay and (
-            args.topology != "nat-nat" or not args.coordinator_relay or args.invite_protocol not in {"v4", "v5"}
+            args.topology != "nat-nat" or not args.coordinator_relay or args.invite_protocol not in {"v4", "v5", "v7"}
             or args.tcp_only or not args.capture_packets):
-        parser.error("--wss-relay requires nat-nat, --coordinator-relay, Invite v4, and --capture-packets")
+        parser.error("--wss-relay requires nat-nat, --coordinator-relay, Invite v4/v5/v7, and --capture-packets")
     if args.command in {"run", "topology-check"}:
         if not os.environ.get("PRNL_LAB_INNER"):
             subcommand = [args.command, *sys.argv[2:]]

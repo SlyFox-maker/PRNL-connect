@@ -673,7 +673,7 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
 
 def empty_v7_candidate_summary() -> dict[str, Any]:
     """Represent compact-v7 metadata as unavailable without re-parsing its signed wire format."""
-    return {"candidate_count": None, "coordinator_count": 0, "ice_candidate_count": None,
+    return {"candidate_count": None, "coordinator_count": None, "ice_candidate_count": None,
             "prediction_candidate_count": None, "prediction_models": None,
             "webrtc_direct_candidate_count": None, "candidate_sources": None,
             "candidate_transports": None, "candidate_families": None}
@@ -1044,6 +1044,130 @@ class ResearchHarness:
         self.lab_namespace_map = load_lab_namespace_map(self.env) if core_mode == "lab" else {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.logs: list[Any] = []
+        self.nat_recording_profiles: set[str] = set()
+        self.nat_recording_enabled = False
+
+    def start_nat_recording(self, profile: str, started: float) -> dict[str, Any]:
+        """Start the Core's bounded recorder; do not inspect raw event payloads here."""
+        try:
+            response = self.cli(profile, ["nat", "record", "start"], timeout=10)
+            status = field(response, "data", {}) or {}
+            enabled = field(status, "enabled", False) is True
+            if enabled:
+                self.nat_recording_profiles.add(profile)
+            return {"status": "PASS" if enabled else "INCONCLUSIVE", "enabled": enabled,
+                    "event_count": max(0, min(1024, int(field(status, "event_count", 0) or 0))),
+                    "dropped_events": max(0, min(1_000_000, int(field(status, "dropped_events", 0) or 0)))}
+        except HarnessError as exc:
+            return {"status": "INCONCLUSIVE", "enabled": False, "reason_code": exc.code}
+
+    def stop_and_summarize_nat_recording(self, profile: str, started: float) -> dict[str, Any] | None:
+        """Export and analyze one task-owned recorder bundle, returning allowlisted aggregates only."""
+        if profile not in self.nat_recording_profiles:
+            return None
+        self.nat_recording_profiles.discard(profile)
+        result: dict[str, Any] = {"status": "INCONCLUSIVE", "reason": "recording_export_not_completed"}
+        try:
+            stopped = self.cli(profile, ["nat", "record", "stop"], timeout=10)
+            stop_data = field(stopped, "data", {}) or {}
+            bundle = self.config_root.parent / f"nat-inspector-{profile}.zip"
+            if bundle.exists() or bundle.is_symlink():
+                raise HarnessError("task-owned NAT Inspector export path already exists", "nat_bundle_path_exists")
+            exported = self.cli(profile, ["nat", "export", str(bundle)], timeout=20)
+            export_data = field(exported, "data", {}) or {}
+            if not bundle.is_file() or bundle.is_symlink() or bundle.stat().st_size > 4 * 1024 * 1024:
+                raise HarnessError("NAT Inspector export is absent or exceeds its 4 MiB bound", "nat_bundle_invalid")
+            completed = subprocess.run([str(self.executable), "nat", "analyze", str(bundle), "--json"],
+                                       env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, timeout=15, check=False)
+            if completed.returncode != 0 or len(completed.stdout) > 1024 * 1024:
+                raise HarnessError("the production NAT Inspector analyzer rejected the task-owned bundle",
+                                   "nat_bundle_analysis_failed")
+            analysis = json.loads(completed.stdout.decode("utf-8"))
+            if not isinstance(analysis, dict):
+                raise HarnessError("NAT Inspector analyzer returned a non-object result", "nat_bundle_analysis_invalid")
+            def bounded_map(value: Any, allowed: set[str], maximum: int = 1024) -> dict[str, int]:
+                if not isinstance(value, dict):
+                    return {}
+                return {str(key): max(0, min(maximum, int(count))) for key, count in value.items()
+                        if key in allowed and isinstance(count, int) and not isinstance(count, bool)}
+            components_allowed = {"core", "planner", "predictor", "candidate", "invite", "recovery",
+                                  "transport", "session", "coordination", "relay", "ice", "network"}
+            outcomes_allowed = {"started", "completed", "succeeded", "failed", "skipped", "unknown",
+                                "available", "unavailable", "selected", "rejected", "authenticated"}
+            strategy_allowed = {"interactive-ice", "interactive-direct", "interactive-webrtc-direct",
+                                "interactive-coordination", "interactive-direct-retry", "interactive-relay",
+                                "recovery-direct", "recovery-refresh", "recovery-direct-retry",
+                                "recovery-coordination"}
+            model_allowed = {"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical", "combined"}
+            paths_allowed = {"direct", "relayed", "direct + relayed", "unknown"}
+            transports_allowed = {"quic", "quic-v1", "tcp", "wss", "libp2p-wss", "webrtc", "unknown"}
+            def enum_values(items: Any, allowed: set[str]) -> list[str]:
+                if not isinstance(items, list):
+                    return []
+                return sorted({item for item in items if isinstance(item, str) and item in allowed})[:8]
+            sessions = []
+            raw_sessions = analysis.get("sessions", [])
+            if isinstance(raw_sessions, list):
+                for session in raw_sessions[:16]:
+                    if not isinstance(session, dict):
+                        continue
+                    sessions.append({
+                        "event_count": max(0, min(1024, int(session.get("event_count", 0) or 0))),
+                        "first_boundary": str(session.get("first_observed_boundary", "unknown"))[:64],
+                        "last_boundary": str(session.get("last_observed_boundary", "unknown"))[:64],
+                        "last_confirmed_boundary": str(session.get("last_confirmed_boundary", "unknown"))[:64],
+                        "proof_state": str(session.get("last_proof_state", "unknown"))[:32],
+                        "authorization_state": str(session.get("last_authorization_state", "unknown"))[:32],
+                        "directions": enum_values(session.get("connection_directions"), {"inbound", "outbound", "unknown"}),
+                        "dial_initiators": enum_values(session.get("dial_initiators"), {"local", "remote", "unknown"}),
+                        "paths": enum_values(session.get("paths"), paths_allowed),
+                        "transports": enum_values(session.get("transports"), transports_allowed),
+                    })
+            strategies = []
+            raw_strategies = analysis.get("strategies", [])
+            if isinstance(raw_strategies, list):
+                for strategy in raw_strategies[:16]:
+                    if not isinstance(strategy, dict) or strategy.get("name") not in strategy_allowed:
+                        continue
+                    strategies.append({key: max(0, min(1024, int(strategy.get(source, 0) or 0)))
+                                       for key, source in (("scheduled", "scheduled_events"),
+                                                           ("started", "started_events"),
+                                                           ("finished", "finished_events"),
+                                                           ("skipped", "skipped_events"))} |
+                                       {"name": strategy["name"]})
+            predictors = []
+            raw_predictors = analysis.get("predictors", [])
+            if isinstance(raw_predictors, list):
+                for predictor in raw_predictors[:8]:
+                    if isinstance(predictor, dict) and predictor.get("model") in model_allowed:
+                        predictors.append({"model": predictor["model"],
+                                           "evaluated": max(0, min(1024, int(predictor.get("evaluated_events", 0) or 0))),
+                                           "generated": max(0, min(1024, int(predictor.get("generated_candidates", 0) or 0)))})
+            result = {
+                "status": "PASS" if int(analysis.get("schema_version", 0) or 0) == 1 else "INCONCLUSIVE",
+                "schema_version": max(0, min(16, int(analysis.get("schema_version", 0) or 0))),
+                "event_count": max(0, min(1024, int(analysis.get("event_count", 0) or 0))),
+                "session_count": max(0, min(64, int(analysis.get("session_count", 0) or 0))),
+                "dropped_events": max(0, min(1_000_000, int(analysis.get("dropped_events", 0) or 0))),
+                "exported_event_count": max(0, min(1024, int(export_data.get("event_count", 0) or 0))),
+                "recording_stop_event_count": max(0, min(1024, int(stop_data.get("event_count", 0) or 0))),
+                "components": bounded_map(analysis.get("components"), components_allowed),
+                "outcomes": bounded_map(analysis.get("outcomes"), outcomes_allowed),
+                "strategies": strategies, "predictors": predictors, "sessions": sessions,
+                "diagnostic_gaps": enum_values(analysis.get("diagnostic_gaps"), {
+                    "no diagnostic events were recorded",
+                    "one or more events were dropped at the configured resource bound",
+                    "some event outcomes remain unknown",
+                    "planner and predictor traces report recorded execution boundaries only; absence of an event is not evidence that a mechanism was eligible, attempted, rejected, or causally selected",
+                }),
+                "raw_bundle_retained_only_in_task_run_directory": True,
+            }
+        except (HarnessError, OSError, subprocess.SubprocessError, UnicodeDecodeError, json.JSONDecodeError,
+                TypeError, ValueError, AttributeError) as exc:
+            result = {"status": "INCONCLUSIVE", "reason": str(exc.code) if isinstance(exc, HarnessError)
+                      else type(exc).__name__, "raw_values_retained": False}
+        return result
 
     def lab_observer(self, profile: str) -> dict[str, Any] | None:
         item = self.lab_namespace_map.get(profile)
@@ -2577,14 +2701,14 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 bootstrap_address: str = "", coordinator_direct_control: bool = False,
                 wss_relay: bool = False, protocol: str = "v4",
                 fixed_quic_listener_ports: bool = False,
+                warm_recovery: bool = False, warm_generation_change: bool = False,
                 invite_accept_delay_ms: int = 0,
+                invite_accept_delay_seconds: int = 0,
                 pcp_gateway_mode: str = "disabled") -> dict[str, Any]:
     """Run the bounded v4-v7 CLI flow or the isolated predictive v6 wrapper."""
     if protocol not in {"v4", "v5", "v6", "v7"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
     relay_fixture = bool(coordinator_peer and bootstrap_address)
-    if protocol == "v7" and relay_fixture:
-        raise HarnessError("the current lab coordinator fixture is not wired to Invite v7", "v7_coordinator_fixture_unsupported")
     v6_lab_predictor = protocol == "v6" and getattr(h, "lab_predictive_method", "none") != "none"
     stage = "v6-lab" if v6_lab_predictor else protocol
     wire_protocol = "v6-lab" if v6_lab_predictor else protocol
@@ -2593,6 +2717,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         raise HarnessError("v4 direction is outside the allowlist", "invalid_connection_direction")
     if not 0 <= invite_accept_delay_ms <= 10000 or (invite_accept_delay_ms and protocol != "v5"):
         raise HarnessError("Invite-to-Accept delay is limited to 0..10000 ms for Invite v5",
+                           "invalid_invite_accept_delay")
+    if not 0 <= invite_accept_delay_seconds <= 5280 or (
+            invite_accept_delay_seconds and (protocol != "v7" or invite_accept_delay_ms
+                                             or relay_fixture or wss_relay)):
+        raise HarnessError("long Invite-to-Accept delay is limited to isolated no-coordinator Invite v7 runs",
                            "invalid_invite_accept_delay")
     if pcp_gateway_mode not in {"disabled", "supported", "unsupported"}:
         raise HarnessError("PCP fixture mode is outside the laboratory allowlist", "pcp_fixture_mode_invalid")
@@ -2608,6 +2737,13 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             not coordinator_direct_control or not coordinator_profile or wss_relay):
         raise HarnessError("coordinator removal and warm Recovery require the non-Relay direct-control fixture",
                            "coordinator_fixture_invalid")
+    if warm_generation_change and not warm_recovery:
+        raise HarnessError("network-generation Recovery requires warm Recovery",
+                           "warm_generation_fixture_invalid")
+    if warm_recovery and (protocol != "v7" or relay_fixture or wss_relay
+                          or coordinator_remove_before_recovery or invite_accept_delay_seconds):
+        raise HarnessError("v7 warm Recovery requires an independent two-Core current-default run",
+                           "unsupported_v7_lab_scenario")
     relay_reservations_required = _v4_relay_reservations_required(
         relay_fixture, coordinator_direct_control)
     suffix = direction
@@ -2635,6 +2771,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                          trace_profile=f"participant-{side}",
                          trace_role="invite-initiator" if profile == initiator else "invite-responder")
         sa, sb = h.wait_ready(a), h.wait_ready(b)
+        if h.nat_recording_enabled:
+            for profile in (a, b):
+                record_start = h.start_nat_recording(profile, started)
+                record_status = record_start.pop("status", "INCONCLUSIVE")
+                h.emit(f"{scenario}.{stage}.nat-record-start.{profile[-1]}", record_status, started,
+                       **record_start)
         pcp_readiness: dict[str, dict[str, Any]] = {}
         if pcp_gateway_mode != "disabled":
             for side, profile in (("a", a), ("b", b)):
@@ -2736,7 +2878,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         session_id = str(field(invite_session, "id", ""))
         if not session_id or field(invite_session, "peer_id", ""):
             raise HarnessError(f"{stage} Invite did not create an unpinned local session", f"{stage}_invite_contract_invalid")
-        if relay_fixture and invite_candidates["coordinator_count"] < 1:
+        if relay_fixture and protocol != "v7" and invite_candidates["coordinator_count"] < 1:
             raise HarnessError("v4 Invite omitted the explicitly opted-in connected coordinator",
                                "v4_coordinator_entry_missing")
         invite_uri = invite_path.read_text(encoding="ascii").rstrip("\n")
@@ -2759,6 +2901,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             time.sleep(invite_accept_delay_ms / 1000.0)
             h.emit(f"{scenario}.{stage}.invite-accept-delay", "PASS", started,
                    delay_ms=invite_accept_delay_ms, invite_values_and_peer_ids_redacted=True)
+        if invite_accept_delay_seconds:
+            time.sleep(invite_accept_delay_seconds)
+            h.emit(f"{scenario}.{stage}.invite-accept-delay", "PASS", started,
+                   delay_seconds=invite_accept_delay_seconds,
+                   parent_lifetime_seconds=5400, active_window_starts_after_accept=True,
+                   invite_values_and_peer_ids_redacted=True)
 
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
                                     "--output", str(accept_path)], timeout=30,
@@ -2832,17 +2980,27 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             sa, sb, session = wait_v4_connectivity(h, a, b, aid, bid, initiator, session_id,
                                                    responder_id, timeout, protocol_version)
         except HarnessError as exc:
-            if relay_fixture:
+            if relay_fixture and protocol != "v7":
                 diagnostic = dict(exc.diagnostic or {})
                 diagnostic["coordinator_grant_events"] = v4_coordinator_grant_observation(
                     h, initiator, responder)
                 raise HarnessError(str(exc), exc.code, diagnostic, exc.operation) from exc
+            if relay_fixture and protocol == "v7":
+                diagnostic = dict(exc.diagnostic or {})
+                diagnostic["coordinator_grant_events"] = "UNKNOWN_V7_EVENT_ATTRIBUTION_USE_NAT_INSPECTOR"
+                raise HarnessError(str(exc), exc.code, diagnostic, exc.operation) from exc
             raise
-        if relay_fixture:
+        if relay_fixture and relay_reservations_required:
             sa, sb = wait_hole_punch_result(h, a, b)
         coordinator_removed = False
         warm_recovery_ms: int | None = None
         if coordinator_remove_before_recovery:
+            if h.nat_recording_enabled:
+                diagnostic = h.stop_and_summarize_nat_recording(coordinator_profile, started)
+                if diagnostic is not None:
+                    h.emit(f"coordinator.{stage}.nat-record",
+                           str(diagnostic.get("status", "INCONCLUSIVE")), started,
+                           diagnostic=diagnostic, profile_name_redacted=True)
             if not h.stop_core(coordinator_profile):
                 raise HarnessError("coordinator Core did not stop cleanly after target authentication",
                                    "coordinator_stop_failed")
@@ -2957,8 +3115,15 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         ping_b = h.cli(b, ["ping", aid], timeout=15)
         chat_a = run_chat_check(h, a, b, aid, bid, f"{scenario}-{stage}-chat-ab")
         chat_b = run_chat_check(h, b, a, bid, aid, f"{scenario}-{stage}-chat-ba")
+        warm_recovery_result: dict[str, Any] | None = None
+        if warm_recovery:
+            warm_recovery_result = run_warm_state_recovery(
+                h, a, b, aid, bid, session, timeout=timeout,
+                change_generation=warm_generation_change)
         coordinator_grant_flow = "NOT_APPLICABLE"
-        if relay_fixture:
+        if relay_fixture and protocol == "v7":
+            coordinator_grant_flow = "UNKNOWN_V7_EVENT_ATTRIBUTION"
+        elif relay_fixture:
             inviter_events, responder_events = event_kinds(h, initiator), event_kinds(h, responder)
             grant_authorized = "interactive-v4-coordinator-grant-authorized" in inviter_events
             grant_received = "interactive-v4-coordinator-grant-received" in responder_events
@@ -3003,6 +3168,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    "initiator": interactive_session_diagnostics(session),
                    "responder": interactive_session_diagnostics(responder_proof_session),
                },
+               warm_recovery=warm_recovery_result,
                prediction_models_emitted={
                    "invite": bounded_prediction_models(invite_candidates),
                    "accept": bounded_prediction_models(accept_candidates),
@@ -3014,7 +3180,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                coordinator_paths_a=coordinator_paths_by_profile.get(a, []),
                coordinator_paths_b=coordinator_paths_by_profile.get(b, []),
                relay_reservations_before=relay_before,
-               relay_preserved_after_connect=relay_preserved if relay_fixture else None,
+               relay_reservations_required=relay_reservations_required,
+               relay_preserved_after_connect=relay_preserved,
                ice_status=str(field(session, "ice_status", "not reported")),
                ice_nominated=bool(field(session, "ice_nominated", False)),
                ice_quic_path_matched=bool(field(session, "ice_quic_path_matched", False)),
@@ -3034,9 +3201,17 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 "pcp_gateway_state": pcp_readiness,
                 "coordinator_removed_after_direct": coordinator_removed,
                 "warm_reconnect_without_coordinator_ms": warm_recovery_ms,
+                "warm_recovery": warm_recovery_result,
                 "wss_relay_underlay": wss_relay,
                 "relay_preserved_after_connect": relay_preserved if relay_fixture else None}
     finally:
+        if h.nat_recording_enabled:
+            for profile in (a, b):
+                diagnostic = h.stop_and_summarize_nat_recording(profile, started)
+                if diagnostic is not None:
+                    h.emit(f"{scenario}.{stage}.nat-record.{profile[-1]}",
+                           str(diagnostic.get("status", "INCONCLUSIVE")), started,
+                           diagnostic=diagnostic, profile_name_redacted=True)
         clean_a = h.stop_core(a)
         clean_b = h.stop_core(b)
         h.emit(f"{scenario}.{stage}.cleanup.{direction}", "PASS" if clean_a and clean_b else "FAIL", started,
@@ -3069,9 +3244,22 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             not args.three_core_relay or not args.coordinator_direct_control or args.wss_relay):
         raise HarnessError("coordinator-free warm Recovery requires the non-Relay direct-control fixture",
                            "coordinator_fixture_invalid")
-    if protocol == "v7" and (args.three_core_relay or args.coordinator_direct_control or
-                              getattr(args, "wss_relay", False) or getattr(args, "coordinator_remove_before_recovery", False)):
-        raise HarnessError("the existing coordinator/Relay fixture is not wired to Invite v7", "v7_coordinator_fixture_unsupported")
+    warm_recovery = bool(getattr(args, "warm_recovery", False))
+    warm_generation_change = bool(getattr(args, "warm_generation_change", False))
+    if warm_generation_change and not warm_recovery:
+        raise HarnessError("network-generation Recovery requires warm Recovery",
+                           "warm_generation_fixture_invalid")
+    if warm_recovery and (protocol != "v7" or args.three_core_relay or args.wss_relay
+                          or getattr(args, "coordinator_remove_before_recovery", False)
+                          or getattr(args, "invite_accept_delay_seconds", 0)):
+        raise HarnessError("v7 warm Recovery requires an independent two-Core current-default run",
+                           "unsupported_v7_lab_scenario")
+    accept_delay_seconds = getattr(args, "invite_accept_delay_seconds", 0)
+    if not 0 <= accept_delay_seconds <= 5280 or (
+            accept_delay_seconds and (protocol != "v7" or args.three_core_relay or args.wss_relay
+                                      or getattr(args, "invite_accept_delay_ms", 0))):
+        raise HarnessError("long Invite delay is limited to no-coordinator Invite v7 runs",
+                           "invalid_invite_accept_delay")
     stage = protocol
     owned_root = not args.work_dir
     run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp(f"prnl-{stage}-")
@@ -3090,6 +3278,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     h.lab_predictive_method = predictive_method
     h.lab_predictive_side = predictive_side
     h.lab_predictive_seed = predictive_seed
+    h.nat_recording_enabled = bool(getattr(args, "nat_inspector_record", False))
     barrier_text = os.environ.get("PRNL_LAB_V5_CHECK_BARRIER_DIR", "")
     if barrier_text:
         expected_barrier = run_root / "v5-check-barrier"
@@ -3137,6 +3326,11 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                          disable_hole_punch=True, relay_diagnostic=False, wss_relay=wss_relay)
             coordinator_started = True
             coordinator_snapshot = h.wait_ready(coordinator)
+            if h.nat_recording_enabled:
+                record_start = h.start_nat_recording(coordinator, started)
+                record_status = record_start.pop("status", "INCONCLUSIVE")
+                h.emit(f"coordinator.{stage}.nat-record-start", record_status, started,
+                       **record_start)
             coordinator_peer = peer_id(coordinator_snapshot)
             if not coordinator_peer:
                 raise HarnessError(f"temporary {stage} coordinator did not expose its local Peer ID",
@@ -3172,7 +3366,10 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             wss_relay=wss_relay, protocol=protocol,
                                             fixed_quic_listener_ports=getattr(
                                                 args, "lab_fixed_quic_listener_ports", False),
+                                            warm_recovery=warm_recovery,
+                                            warm_generation_change=warm_generation_change,
                                             invite_accept_delay_ms=getattr(args, "invite_accept_delay_ms", 0),
+                                            invite_accept_delay_seconds=accept_delay_seconds,
                                             pcp_gateway_mode=getattr(args, "pcp_gateway_mode", "disabled")))
             except HarnessError as exc:
                 failed = True
@@ -3193,6 +3390,12 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                error=safe_error("harness_internal_error", str(exc)))
     finally:
         if coordinator_started and not getattr(h, "coordinator_stopped", False):
+            if h.nat_recording_enabled:
+                diagnostic = h.stop_and_summarize_nat_recording(coordinator, started)
+                if diagnostic is not None:
+                    h.emit(f"coordinator.{stage}.nat-record",
+                           str(diagnostic.get("status", "INCONCLUSIVE")), started,
+                           diagnostic=diagnostic, profile_name_redacted=True)
             clean = h.stop_core(coordinator)
             h.emit(f"coordinator.{stage}.cleanup", "PASS" if clean else "FAIL", started,
                    temporary_profile_only=True, core_stopped=clean)
@@ -5455,6 +5658,10 @@ def main() -> int:
     local_v4.add_argument("--connect-timeout", type=float, default=45.0)
     local_v4.add_argument("--invite-accept-delay-ms", type=int, default=0,
                           help="test-only delay after writing Invite v5 and before responder Accept")
+    local_v4.add_argument("--invite-accept-delay-seconds", type=int, default=0,
+                          help="bounded test delay after default Invite v7 creation; maximum 5280 seconds")
+    local_v4.add_argument("--nat-inspector-record", action="store_true",
+                          help="record and analyze bounded per-Core NAT Inspector bundles")
     local_v4.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
                           default="disabled",
                           help="enable port mapping against an isolated test-only PCP gateway")
@@ -5473,6 +5680,10 @@ def main() -> int:
                           help="require a Direct target path while a coordinator is present; participant Relay reservations are not required")
     local_v4.add_argument("--coordinator-remove-before-recovery", action="store_true",
                           help="after target authentication, stop the coordinator and verify warm Direct reconnect")
+    local_v4.add_argument("--warm-recovery", action="store_true",
+                          help="after default v7 Direct, block task-namespace UDP and verify bounded TCP Recovery")
+    local_v4.add_argument("--warm-generation-change", action="store_true",
+                          help="combine v7 warm Recovery with a task-owned network generation change")
     local_v4.add_argument("--core-mode", choices=("local", "lab"), default="local")
     local_v4.add_argument("--core-launcher", help="argv-safe launcher used only for harness-owned Core processes")
     local_v4.add_argument("--run-id", help="caller-supplied sanitized result grouping identifier")
@@ -5546,9 +5757,22 @@ def main() -> int:
     if args.mode == "local-v4" and (args.invite_accept_delay_ms < 0 or args.invite_accept_delay_ms > 10000
                                      or (args.invite_accept_delay_ms and args.invite_protocol != "v5")):
         parser.error("invite-accept-delay-ms must be 0..10000 and is available only for Invite v5")
+    if args.mode == "local-v4" and (
+            args.invite_accept_delay_seconds < 0 or args.invite_accept_delay_seconds > 5280
+            or (args.invite_accept_delay_seconds and (args.invite_protocol != "v7"
+                                                       or args.invite_accept_delay_ms
+                                                       or args.three_core_relay or args.wss_relay))):
+        parser.error("invite-accept-delay-seconds must be 0..5280 and is available only for no-coordinator Invite v7")
+    if args.mode == "local-v4" and args.warm_generation_change and not args.warm_recovery:
+        parser.error("warm-generation-change requires warm-recovery")
+    if args.mode == "local-v4" and args.warm_recovery and (
+            args.invite_protocol != "v7" or args.three_core_relay or args.wss_relay
+            or args.coordinator_remove_before_recovery or args.invite_accept_delay_seconds):
+        parser.error("warm-recovery is limited to an independent two-Core default Invite v7 run")
     if args.mode == "local-v4" and args.pcp_gateway_mode != "disabled" and (
-            args.core_mode != "lab" or args.invite_protocol != "v5" or args.three_core_relay or args.wss_relay):
-        parser.error("PCP gateway mode requires two isolated lab Cores using Invite v5")
+            args.core_mode != "lab" or args.invite_protocol not in {"v5", "v7"}
+            or args.three_core_relay or args.wss_relay):
+        parser.error("PCP gateway mode requires two isolated lab Cores using Invite v5 or v7")
     if args.mode == "local-v3" and args.core_mode == "lab" and not args.core_launcher:
         parser.error("--core-mode lab requires --core-launcher")
     if args.mode == "local-v3" and args.tcp_only and (args.core_mode != "lab" or args.three_core_relay

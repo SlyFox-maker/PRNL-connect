@@ -188,6 +188,7 @@ python3 -B -m lab.cli topology-check --topology public-nat --seed 20261208
 python3 -B -m lab.cli topology-check --topology nat-nat --seed 20261208
 python3 -B -m lab.cli topology-check --topology nat-nat-single-double --seed 20261211
 python3 -B -m lab.cli topology-check --topology nat-nat-double-single --seed 20261212
+python3 -B -m lab.cli topology-check --topology nat-nat-double-double --seed 20261213
 python3 -B -m lab.cli topology-check --topology nat-nat-single-double-portmap-a --seed 20261211
 python3 -B -m lab.cli topology-check --topology nat-nat-single-double-portmap-b --seed 20261212
 python3 -B -m lab.cli topology-check --topology cascaded-nat --seed 20261208

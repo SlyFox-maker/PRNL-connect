@@ -107,6 +107,31 @@ class ExperimentModelTests(unittest.TestCase):
             self.assertEqual(research_harness.main(), 0)
         self.assertEqual(runner.call_args.args[0].connect_timeout, 120.0)
 
+    def test_local_v7_runner_accepts_bounded_delayed_exchange_and_recorder(self):
+        argv = ["research_harness", "local-v4", "--invite-protocol", "v7",
+                "--binary", "/task/pornaul", "--results", "/task/result.jsonl",
+                "--core-mode", "lab", "--core-launcher", "/task/launcher",
+                "--invite-accept-delay-seconds", "300", "--nat-inspector-record"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(research_harness, "local_v4_suite", return_value=0) as runner:
+            self.assertEqual(research_harness.main(), 0)
+        args = runner.call_args.args[0]
+        self.assertEqual(args.invite_protocol, "v7")
+        self.assertEqual(args.invite_accept_delay_seconds, 300)
+        self.assertTrue(args.nat_inspector_record)
+
+    def test_local_v7_runner_accepts_bounded_warm_recovery_controls(self):
+        argv = ["research_harness", "local-v4", "--invite-protocol", "v7",
+                "--binary", "/task/pornaul", "--results", "/task/result.jsonl",
+                "--core-mode", "lab", "--core-launcher", "/task/launcher",
+                "--warm-recovery", "--warm-generation-change"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(research_harness, "local_v4_suite", return_value=0) as runner:
+            self.assertEqual(research_harness.main(), 0)
+        args = runner.call_args.args[0]
+        self.assertTrue(args.warm_recovery)
+        self.assertTrue(args.warm_generation_change)
+
     def test_predictive_observer_drop_control_is_bounded_and_deterministic(self):
         self.assertEqual(_parse_predictive_observer_drop_ports("3479,3482"), (3479, 3482))
         for invalid in ("", "3479,3479", "3477", "3478,3480,3482", "abc,3482"):
@@ -1410,6 +1435,133 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertNotIn("--three-core-relay", command)
         self.assertNotIn("PRNL_LAB_CANDIDATE_EVIDENCE_PATH", environment)
 
+    def test_v7_three_core_harness_forwards_current_coordinator_and_recording_controls(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/result.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120,
+                direction="a-to-b", invite_protocol="v7", coordinator_relay=True,
+                coordinator_direct_control=True, coordinator_entry_transport="quic",
+                nat_inspector_record=True)
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("--invite-protocol") + 1], "v7")
+        self.assertIn("--three-core-relay", command)
+        self.assertIn("--coordinator-direct-control", command)
+        self.assertEqual(command[command.index("--coordinator-entry-transport") + 1], "quic")
+        self.assertIn("--nat-inspector-record", command)
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 180)
+
+    def test_v7_warm_recovery_harness_forwards_bounded_generation_control(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/result.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120,
+                direction="a-to-b", invite_protocol="v7", warm_recovery=True,
+                warm_generation_change=True)
+        command = popen.call_args.args[0]
+        self.assertIn("--warm-recovery", command)
+        self.assertIn("--warm-generation-change", command)
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 300)
+
+    def test_v7_delayed_harness_timeout_includes_manual_transfer_wait(self):
+        self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b", 300), 480)
+        self.assertEqual(lab_cli._harness_supervisor_timeout(120, "", 300), 900)
+        self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b", 0, warm_recovery=True), 300)
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/result.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120,
+                direction="a-to-b", invite_protocol="v7", invite_accept_delay_seconds=300)
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("--invite-accept-delay-seconds") + 1], "300")
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 480)
+
+    def test_lab_cli_allows_packet_validated_transparent_v7_and_nat_recording(self):
+        argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--mapping-profile", "transparent-udp-reference",
+                "--stun-observer-placement", "independent-ip", "--capture-packets",
+                "--nat-inspector-record"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"), \
+             mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+            self.assertEqual(lab_cli.main(), 0)
+        self.assertTrue(runner.called)
+
+    def test_lab_cli_allows_current_v7_three_core_wss_relay_fixture(self):
+        argv = ["lab.cli", "run", "--topology", "nat-nat", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--mapping-profile", "kernel-napt-approx",
+                "--stun-observer-placement", "none", "--coordinator-relay", "--wss-relay",
+                "--capture-packets", "--nat-inspector-record"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"), \
+             mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+            self.assertEqual(lab_cli.main(), 0)
+        self.assertTrue(runner.called)
+
+    def test_lab_cli_allows_current_v7_two_core_warm_recovery(self):
+        argv = ["lab.cli", "run", "--topology", "public-public", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--warm-recovery", "--direction", "a-to-b"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"), \
+             mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+            self.assertEqual(lab_cli.main(), 0)
+        self.assertTrue(runner.called)
+
+    def test_nat_inspector_bundle_evidence_is_bounded_and_drops_session_identifiers(self):
+        analysis = {
+            "schema_version": 1, "event_count": 3, "session_count": 1, "dropped_events": 0,
+            "components": {"planner": 2, "session": 1, "unexpected-private-value": 9},
+            "outcomes": {"started": 2, "completed": 1},
+            "strategies": [{"name": "interactive-direct", "scheduled_events": 1,
+                            "started_events": 1, "finished_events": 1, "skipped_events": 0}],
+            "predictors": [{"model": "n_plus_1", "evaluated_events": 1, "generated_candidates": 1}],
+            "sessions": [{"session": "session-secret", "event_count": 3,
+                          "first_observed_boundary": "invite:created:succeeded",
+                          "last_observed_boundary": "invite:proof-verified:succeeded",
+                          "last_confirmed_boundary": "invite:proof-verified:succeeded",
+                          "last_proof_state": "completed", "last_authorization_state": "authorized",
+                          "connection_directions": ["outbound"], "dial_initiators": ["local"],
+                          "paths": ["direct"], "transports": ["quic-v1"]}],
+            "diagnostic_gaps": [],
+        }
+        with tempfile.TemporaryDirectory(prefix="prnl-nat82-recorder-") as directory:
+            root = Path(directory)
+            harness = ResearchHarness(Path("/task/bin/pornaul"), root / "config", root / "result.jsonl")
+            harness.nat_recording_profiles.add("peer-a")
+
+            def fake_cli(_profile, args, **_kwargs):
+                if args == ["nat", "record", "stop"]:
+                    return {"data": {"enabled": False, "event_count": 3, "dropped_events": 0}}
+                if args[:2] == ["nat", "export"]:
+                    Path(args[2]).write_bytes(b"task-owned bounded test bundle")
+                    return {"data": {"event_count": 3}}
+                raise AssertionError(args)
+
+            with mock.patch.object(harness, "cli", side_effect=fake_cli), \
+                 mock.patch("scripts.research_harness.subprocess.run", return_value=
+                            subprocess.CompletedProcess([], 0, json.dumps(analysis).encode(), b"")):
+                result = harness.stop_and_summarize_nat_recording("peer-a", 0.0)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["components"], {"planner": 2, "session": 1})
+        self.assertEqual(result["sessions"][0]["paths"], ["direct"])
+        self.assertNotIn("session-secret", repr(result))
+        self.assertNotIn("unexpected-private-value", repr(result))
+
     def test_v7_candidate_summary_does_not_parse_compact_signed_invite(self):
         # The v7 production Core remains the sole semantic and signature parser.
         summary = candidate_summary_for_protocol(Path("/does/not/exist"), "v7")
@@ -2263,6 +2415,8 @@ class ExperimentModelTests(unittest.TestCase):
                 self.assertEqual(TOPOLOGIES[name].topology_setup, SUPPORTED)
                 self.assertEqual(TOPOLOGIES[name].core_experiment, "PASS")
         self.assertEqual(TOPOLOGIES["nat-nat"].core_attempt, "TIMEOUT")
+        self.assertEqual(TOPOLOGIES["nat-nat-double-double"].topology_setup, SUPPORTED)
+        self.assertEqual(TOPOLOGIES["nat-nat-double-double"].core_experiment, "NOT_RUN")
         self.assertEqual(TOPOLOGIES["cgnat"].topology_setup, UNSUPPORTED)
         self.assertEqual(TOPOLOGIES["hairpin-enabled"].topology_setup, APPROXIMATED)
         scenarios = {item["name"]: item["status"] for item in capability_matrix()["prnl_experiments"]}
@@ -2301,8 +2455,21 @@ class ExperimentModelTests(unittest.TestCase):
                 mock.call("peer-b", side_index=2, layers=1, static_port_forward=False,
                           start_stun_observer=True),
             ])
+            add_nat.reset_mock()
+            double_double = lab.build_topology("nat-nat-double-double")
+            self.assertEqual(double_double["nat_layers"], [2, 2])
+            self.assertEqual(double_double["router_count"], 4)
+            self.assertEqual(add_nat.call_args_list, [
+                mock.call("peer-a", side_index=1, layers=2, static_port_forward=False,
+                          start_stun_observer=True),
+                mock.call("peer-b", side_index=2, layers=2, static_port_forward=False,
+                          start_stun_observer=True),
+            ])
         self.assertEqual(single_double["mapping_model"], APPROXIMATED)
         self.assertEqual(double_single["filtering_model"], APPROXIMATED)
+        self.assertEqual(double_double["mapping_model"], APPROXIMATED)
+        self.assertEqual(TOPOLOGIES["nat-nat-double-double"].cgnat, False)
+        self.assertEqual(TOPOLOGIES["cgnat"].topology_setup, UNSUPPORTED)
 
     def test_static_port_mapping_is_single_sided_and_explicitly_lab_only(self):
         self.assertEqual(TOPOLOGIES["nat-nat-single-double-portmap-a"].static_port_forward_side, "A")
