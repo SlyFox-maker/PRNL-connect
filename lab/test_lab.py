@@ -440,6 +440,14 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(policy["warning_below_bytes"], None)
         self.assertEqual(policy["expected_artifact_reserve_bytes"], 0)
 
+    def test_disk_warning_is_bounded_by_optional_policy_threshold(self):
+        resources = {"task_temp_free_bytes": 4 * 1024**3}
+        self.assertFalse(lab_cli._disk_warning(lab_cli._run_resource_policy(), resources))
+        policy = {**lab_cli._run_resource_policy(), "warning_below_bytes": 5 * 1024**3}
+        self.assertTrue(lab_cli._disk_warning(policy, resources))
+        self.assertFalse(lab_cli._disk_warning(policy, {"task_temp_free_bytes": 5 * 1024**3}))
+        self.assertFalse(lab_cli._disk_warning(policy, {}))
+
     def test_public_topology_skips_local_stun_observer(self):
         self.assertFalse(lab_cli._needs_local_stun_observer("public-public"))
         self.assertFalse(lab_cli._needs_local_stun_observer("no-route"))

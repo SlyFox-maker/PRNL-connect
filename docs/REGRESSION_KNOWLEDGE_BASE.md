@@ -150,6 +150,18 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 
 ## Confirmed validation/setup incidents (not product connectivity defects)
 
+### PRNL-OPS-LAB-RESULT-001 — Final lab result projection referenced undefined disk warnings
+
+- **Symptoms:** an isolated standard-Core run reached the result projection after the runner's cleanup, then terminated with `NameError: disk_warning is not defined`; no structured result was written.
+- **Reproduction conditions:** invoke `lab.cli run` with an exact clean standard binary; the final JSON projection referenced `disk_warning` and `disk_warning_after`, neither initialized in the run path.
+- **Root cause:** warning fields were added to the output projection without computing them from the selected resource policy and before/after resource snapshots.
+- **Affected components:** `lab/cli.py` result serialization.
+- **Fix:** compute warnings only when the selected policy has an integer warning threshold and measured free space is below it. The standard 5 GiB stop policy is unchanged.
+- **Invariant:** a post-run harness reporting error does not turn an experiment into a network failure; preserve namespace/Core cleanup and do not infer an outcome when the structured record is absent.
+- **Regression tests:** `test_disk_warning_is_bounded_by_optional_policy_threshold`; rerun the affected standard-binary scenario after the fix.
+- **Related reports:** NAT.8.3 targeted runner correction; failed invocation had no result record and is excluded from connectivity counts.
+- **Experimental status:** the failure occurred after teardown; the runner correction is targeted-test validated, and the matched connectivity row remains to be rerun.
+
 ### PRNL-OPS-STUN-001 — Startup generation invalidated an in-flight External STUN fallback
 
 - **Symptoms:** a test reported zero External STUN requests or canceled candidate collection immediately after Core startup.

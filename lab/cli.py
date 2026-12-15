@@ -112,6 +112,13 @@ def _run_resource_policy() -> dict[str, int | str | None]:
             "warning_below_bytes": None, "expected_artifact_reserve_bytes": 0}
 
 
+def _disk_warning(policy: dict[str, int | str | None], resources: dict[str, Any]) -> bool:
+    threshold = policy.get("warning_below_bytes")
+    free_bytes = resources.get("task_temp_free_bytes")
+    return (isinstance(threshold, int) and isinstance(free_bytes, int)
+            and free_bytes < threshold)
+
+
 def _needs_local_stun_observer(topology: str) -> bool:
     """Use the isolated observer only when a topology includes a NAT mapping."""
     return topology not in {"public-public", "no-route"}
@@ -1462,6 +1469,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
     resources_ok, resource_reason, resources = _resources_allowed(
         minimum_free_bytes=int(disk_policy["minimum_free_bytes"]),
         expected_artifact_bytes=int(disk_policy["expected_artifact_reserve_bytes"]))
+    disk_warning = _disk_warning(disk_policy, resources)
     if not resources_ok:
         _print({"status": UNSUPPORTED, "reason": resource_reason, "resources": resources,
                 "resource_policy": disk_policy,
@@ -1874,6 +1882,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if not args.keep_artifacts:
                 shutil.rmtree(run_root)
         resources_after = resource_summary()
+        disk_warning_after = _disk_warning(disk_policy, resources_after)
         if not cleanup_pass:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
@@ -1944,8 +1953,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "host_network_namespace_modified": False,
             "resource_limits": resources,
             "resource_limits_after": resources_after,
-            "resource_policy": {**disk_policy, "warning_before": bool(disk_warning),
-                                "warning_after": bool(disk_warning_after)},
+            "resource_policy": {**disk_policy, "warning_before": disk_warning,
+                                "warning_after": disk_warning_after},
         })
         return 0 if return_code == 0 and overall_status in {
             "PASS", "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"} else 1
