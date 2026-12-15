@@ -1,0 +1,1460 @@
+{
+  "schema": "prnl-nat-8-2-grand-challenge-manifest-v1",
+  "stage": "NAT.8.2 Connectivity Grand Challenge",
+  "status": "PREREGISTERED",
+  "base_main": "78219d53f6b05fd6c482f8f3955433d2a0c355fe",
+  "branch": "feature/nat-8-2-grand-challenge",
+  "current_candidate": {
+    "invite": "standard default Invite v7 via bare invite / connect <URL>",
+    "production_source": "97fe91ae564b5b3e171380ade08d8f281f32bf82",
+    "validated_build_tree": "5ceb31a0600388b546a6fc37ed11707beb8cbd8e",
+    "tested_main_base": "78219d53f6b05fd6c482f8f3955433d2a0c355fe",
+    "build_requirements": [
+      "standard production binary",
+      "no lab build tag",
+      "vcs.modified=false",
+      "record SHA-256 and embedded revision"
+    ]
+  },
+  "immutable_rule": "This manifest is frozen by its containing commit before any primary NAT.8.2 lab or WAN connectivity run. Results, deviations, unsupported cases and setup failures are recorded in a separate file; this file is not edited after the first run.",
+  "principles": {
+    "scenario_weights": null,
+    "scenario_composition_mutable": false,
+    "primary_population_claim": false,
+    "unknown_is_preserved": true,
+    "unsupported_and_setup_failures_remain_visible": true,
+    "missing_diagnostic_event_is_not_proof_of_missing_network_action": true,
+    "legacy_cohorts_are_separate": true,
+    "no_new_production_traversal_strategies": true,
+    "no_main_or_freeze_or_data_plane_ref_changes": true
+  },
+  "historical_baselines": [
+    {
+      "id": "freeze-r1",
+      "checkpoint": "dd15c464bc5693af804ea28807507bbe30efd2a8",
+      "selector": "connectivity-core-freeze^{}",
+      "binary_policy": "standard native build; verify commit, SHA-256 and vcs.modified=false",
+      "comparison": "historical native Invite; not protocol-equivalent to v7"
+    },
+    {
+      "id": "freeze-r2",
+      "checkpoint": "13b8e23e1f84d23ce5007c780c58ea2ab6654fb4",
+      "selector": "connectivity-core-freeze-r2^{}",
+      "binary_policy": "standard native build; verify commit, SHA-256 and vcs.modified=false",
+      "comparison": "historical native Invite; retain the known partial mixed-version control separately"
+    },
+    {
+      "id": "nat-2-adaptive",
+      "checkpoint": "af998a3ae746a52455383b0145fa5f21176b4b2f",
+      "published_follow_up": "ea903f5c788b52912702a579841cb510c3ba1bca",
+      "binary_policy": "standard native build from the completed NAT.2.5 implementation source; verify source tree, SHA-256 and vcs.modified=false",
+      "comparison": "historical native Invite; report protocol and feature differences, do not make protocol-causal claims"
+    },
+    {
+      "id": "nat-8-1-current-r3",
+      "checkpoint": "78219d53f6b05fd6c482f8f3955433d2a0c355fe",
+      "production_source": "97fe91ae564b5b3e171380ade08d8f281f32bf82",
+      "binary_tree_evidence": "5ceb31a0600388b546a6fc37ed11707beb8cbd8e",
+      "comparison": "primary v7 candidate; use the exact main-base source or verify production-source equivalence"
+    }
+  ],
+  "baseline_scope": {
+    "scenario_ids": [
+      "L0-PP-COLD",
+      "L1-NAT-A-PUBLIC",
+      "L1-PUBLIC-NAT",
+      "L2-EIM-EIF",
+      "L2-EIM-APDF"
+    ],
+    "orientations": [
+      "A_TO_B",
+      "B_TO_A"
+    ],
+    "seeds": [
+      820000,
+      820001
+    ],
+    "protocol_policy": "Run each historical binary through its supported ordinary/default lifecycle. If the same Invite semantics cannot be run, record NOT_COMPARABLE for a causal comparison while preserving the native-protocol observation as a separate historical cohort.",
+    "fixture_policy": "Use the same topology, independent NAT state, declared seed, observer placement and impairment per paired case. Only claim matched outcomes when the fixture calibration and run conditions match.",
+    "seed_by_scenario": {
+      "L0-PP-COLD": [
+        820000,
+        820001
+      ],
+      "L1-NAT-A-PUBLIC": [
+        821000
+      ],
+      "L1-PUBLIC-NAT": [
+        821001
+      ],
+      "L2-EIM-EIF": [
+        822000
+      ],
+      "L2-EIM-APDF": [
+        822020
+      ]
+    }
+  },
+  "fixed_run_policy": {
+    "current_invite": "v7 default only; no manual predictor/transport selection",
+    "identity_and_profiles": "fresh task-owned identity/profile per cold orientation; no prior target connection",
+    "directions": [
+      "A_TO_B",
+      "B_TO_A"
+    ],
+    "default_repetitions_per_direction": 1,
+    "seeds": "Use the explicit ordered seed list on each scenario; no reseeding or replacing a difficult result after observing it.",
+    "active_connectivity_deadline_seconds": 120,
+    "invite_parent_lifetime_seconds": 5400,
+    "retry_policy": "Do not add retries or extend production deadlines; one cold session per declared orientation/repetition, except the separately declared L9 bounded repeat cohort.",
+    "cold_definition": "Fresh peers/profiles, fresh NAT/conntrack state, no pre-established target path, no warm connection reuse.",
+    "successful_direct": "Expected target Peer ID authenticated; Direct path; correct local Invite proof/authorization state; Control; Ping in both directions; acknowledged Chat in both directions; cleanup PASS.",
+    "successful_relay": "Expected target Peer ID authenticated over Relay; proof/authorization; Control, bidirectional Ping and acknowledged bidirectional Chat; cleanup PASS. Count separately from Direct.",
+    "application_checks": "Run only after authenticated connectivity, Control and Ping; otherwise SKIPPED.",
+    "attempts": "Report observable actual dial/strategy attempts separately from candidates, predictions and scheduled strategies; unavailable attribution is UNKNOWN.",
+    "statistics": "Publish exact n and scenario-level Wilson 95% intervals for descriptive proportions. Do not pool incompatible levels/cohorts or extrapolate to global NAT populations. Median requires n>=5; P95 requires n>=20 and an identical metric definition. No composite scenario weighting.",
+    "primary_control_independent_seeds_per_direction": 2,
+    "repetitions_per_seed_per_direction": 1
+  },
+  "lab_fidelity_policy": {
+    "isolation": "Existing rootless isolated namespace only, no default route, no host firewall/routes/sysctls/interface changes.",
+    "calibration_before_core": [
+      "packet delivery",
+      "mapping",
+      "filtering",
+      "mapping lifetime",
+      "external port allocation",
+      "reachability",
+      "transport restriction",
+      "nested topology",
+      "realized delay/loss/jitter"
+    ],
+    "models": "Linux nftables/conntrack is APPROXIMATED. Transparent UDP reference is independently calibrated only for the exact declared vectors. CGNAT, unsupported address families and absent controls are UNSUPPORTED, not failures.",
+    "cohort": "Store raw PCAPs/conntrack only under private task-owned /var/tmp directories; commit sanitized metadata only.",
+    "recording": "When enabled, use bounded segments shorter than 30 minutes; export before expiry. Retain event/byte drop counts and export/schema status. Each ZIP <=4 MiB."
+  },
+  "resource_limits": {
+    "execution": "Sequential by default; perform resource preflight before every heavy block and keep existing guard enabled.",
+    "concurrent_cores": "Two Cores for two-peer cases; three only for explicitly declared L7 coordinator rows; up to four only for the L9 two-session concurrency row and only if the existing resource guard allows it.",
+    "concurrent_experiments": 1,
+    "builds": 1,
+    "memory": "Use the lab's current adaptive guard. Never bypass it or impose a new fixed RAM threshold.",
+    "disk_floor_bytes": 5368709120,
+    "logs_and_results": "Bound and redact logs; store large captures and runtime artifacts outside the repository."
+  },
+  "scenarios": [
+    {
+      "id": "L0-PP-COLD",
+      "level": "L0",
+      "family": "public-public control",
+      "topology": "public-public",
+      "mapping_filtering": "none",
+      "observer": "none required",
+      "coordinator": "none",
+      "relay": "disabled unless the explicit paired Relay control is separately selected",
+      "transport": "default automatic",
+      "address_family": "IPv4 isolated IX",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        820000,
+        820001
+      ],
+      "repetitions_per_direction": 1,
+      "baselines": [
+        "freeze-r1",
+        "freeze-r2",
+        "nat-2-adaptive"
+      ],
+      "status": "PLANNED"
+    },
+    {
+      "id": "L0-PP-WARM-FASTPATH",
+      "level": "L0",
+      "family": "warm Fast Path and session reuse control",
+      "topology": "public-public",
+      "mapping_filtering": "none",
+      "observer": "none required",
+      "coordinator": "none",
+      "relay": "disabled unless separate control",
+      "transport": "default automatic",
+      "address_family": "IPv4 isolated IX",
+      "impairment": "none",
+      "lifecycle": "warm Fast Path after a successful authenticated v7 session; do not count as cold Genesis",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        820010
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L0-PP-DELAYED-ACCEPT",
+      "level": "L0",
+      "family": "delayed Invite/Accept and signed revision freshness",
+      "topology": "public-public",
+      "mapping_filtering": "none",
+      "observer": "none required",
+      "coordinator": "none",
+      "relay": "disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4 isolated IX",
+      "impairment": "accept delay 300 seconds; do not alter TTL",
+      "lifecycle": "v7 parent Invite remains within 90 minutes; active 120-second connection window starts at acceptance",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        820011
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L1-NAT-A-PUBLIC",
+      "level": "L1",
+      "family": "one-sided NAPT",
+      "topology": "nat-public",
+      "mapping_filtering": "one independently calibrated NAPT on A; kernel profile marked approximate unless independently transparent",
+      "observer": "default eligible isolated STUN policy and a separate no-observer control",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled in base row; separate PCP rows below",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        821000
+      ],
+      "repetitions_per_direction": 1,
+      "baselines": [
+        "freeze-r1",
+        "freeze-r2",
+        "nat-2-adaptive"
+      ],
+      "status": "PLANNED"
+    },
+    {
+      "id": "L1-PUBLIC-NAT",
+      "level": "L1",
+      "family": "one-sided NAPT",
+      "topology": "public-nat",
+      "mapping_filtering": "one independently calibrated NAPT on B; kernel profile marked approximate unless independently transparent",
+      "observer": "default eligible isolated STUN policy and a separate no-observer control",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled in base row; separate PCP rows below",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        821001
+      ],
+      "repetitions_per_direction": 1,
+      "baselines": [
+        "freeze-r1",
+        "freeze-r2",
+        "nat-2-adaptive"
+      ],
+      "status": "PLANNED"
+    },
+    {
+      "id": "L1-PCP-AUTO-MAPPING",
+      "level": "L1",
+      "family": "automatic gateway mapping",
+      "topology": "nat-public and public-nat, then NAT-NAT only if the existing fixture independently supports it",
+      "mapping_filtering": "calibrated gateway state; dynamic lease, no static inbound rule",
+      "observer": "none for mapping proof; STUN reported separately",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "production automatic mapping policy with task-owned PCP gateway only if v7 standard path supports it; explicit unsupported mode as control",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7; verify lease creation, expiry/release and authenticated path",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        821010
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L3-EIM-EIF-ADM-EIF",
+      "level": "L3",
+      "family": "heterogeneous mapping",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "EIF"
+        },
+        "B": {
+          "mapping": "ADM",
+          "filtering": "EIF"
+        }
+      },
+      "observer": "independent IX observer; peer-IP placement retained as a separately labeled historical match where feasible",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        823000
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L3-EIM-APDF-ADM-APDF",
+      "level": "L3",
+      "family": "heterogeneous mapping and strict filtering",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "APDF"
+        },
+        "B": {
+          "mapping": "ADM",
+          "filtering": "APDF"
+        }
+      },
+      "observer": "independent IX observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        823001
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L3-ADM-EIF-ADM-EIF",
+      "level": "L3",
+      "family": "address-dependent mapping",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "ADM",
+          "filtering": "EIF"
+        },
+        "B": {
+          "mapping": "ADM",
+          "filtering": "EIF"
+        }
+      },
+      "observer": "independent IX observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        823002
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L3-ADM-APDF-ADM-APDF",
+      "level": "L3",
+      "family": "address-dependent mapping with strict filtering",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "ADM",
+          "filtering": "APDF"
+        },
+        "B": {
+          "mapping": "ADM",
+          "filtering": "APDF"
+        }
+      },
+      "observer": "independent IX observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        823003
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L3-APDM-EIM-APDF",
+      "level": "L3",
+      "family": "asymmetric port-dependent mapping",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "APDM",
+          "filtering": "APDF"
+        },
+        "B": {
+          "mapping": "EIM",
+          "filtering": "APDF"
+        }
+      },
+      "observer": "independent IX observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        823004
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L3-APDM-APDF-BOTH",
+      "level": "L3",
+      "family": "two destination-port-dependent NATs",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "APDM",
+          "filtering": "APDF"
+        },
+        "B": {
+          "mapping": "APDM",
+          "filtering": "APDF"
+        }
+      },
+      "observer": "independent IX observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        823005
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L4-SINGLE-DOUBLE",
+      "level": "L4",
+      "family": "nested NAT depth",
+      "topology": "nat-nat-single-double",
+      "mapping_filtering": "two independent modeled layers on B; calibrated and labeled Linux NAPT approximation",
+      "observer": "recorded separately",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "no static mappings",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        824000
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L4-DOUBLE-SINGLE",
+      "level": "L4",
+      "family": "nested NAT depth",
+      "topology": "nat-nat-double-single",
+      "mapping_filtering": "two independent modeled layers on A; calibrated and labeled Linux NAPT approximation",
+      "observer": "recorded separately",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "no static mappings",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        824001
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L4-DOUBLE-DOUBLE",
+      "level": "L4",
+      "family": "nested NAT depth",
+      "topology": "two independent layers on each peer",
+      "mapping_filtering": "must be implemented and calibrated as a fixture; never substitute single-double",
+      "observer": "recorded separately",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "no static mappings",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        824002
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L4-PCP-INNER-LAYER",
+      "level": "L4",
+      "family": "mapping at inner gateway only",
+      "topology": "nested NAT",
+      "mapping_filtering": "independently verify which router owns the lease and the resulting outer endpoint",
+      "observer": "no inference from mapping success",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic PCP only at inner gateway",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7 and explicit unsupported-gateway control",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        824010
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L4-CGNAT-APPROX",
+      "level": "L4",
+      "family": "shared provider translation control",
+      "topology": "CGNAT approximation",
+      "mapping_filtering": "include only if a task-owned multi-subscriber shared allocator is independently validated; otherwise UNSUPPORTED",
+      "observer": "as supported",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "no static mapping",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        824020
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L5-LATENCY-LOSS-LOW",
+      "level": "L5",
+      "family": "impaired network",
+      "topology": "nat-nat and public-public control",
+      "mapping_filtering": "independently calibrated base profile",
+      "observer": "same across matched pair",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "no mapping changes",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "50ms each link, 1% loss, jitter unsupported unless independently verified",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        825000
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L5-LATENCY-LOSS-HIGH",
+      "level": "L5",
+      "family": "impaired network",
+      "topology": "cascaded-nat if packet-level qdisc checks pass",
+      "mapping_filtering": "Linux NAPT approximation, independently calibrated",
+      "observer": "same across matched pair",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "no mapping changes",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "150ms each link, 5% loss; realized qdisc required",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        825001
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L5-SHORT-MAPPING-LIFETIME",
+      "level": "L5",
+      "family": "mapping expiry",
+      "topology": "nat-nat transparent UDP reference",
+      "mapping_filtering": "packet-validated declared model; expire mapping before peer check",
+      "observer": "independent observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "250ms fixture lifetime; do not extend observation TTL",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "mapping lifetime only",
+      "lifecycle": "cold default v7; capture expiry and candidate freshness separately",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        825010
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L5-DELAYED-REVISION",
+      "level": "L5",
+      "family": "delayed out-of-band exchange and refreshed signed candidates",
+      "topology": "public-public plus one eligible NAT control",
+      "mapping_filtering": "independently calibrated",
+      "observer": "same/independent as declared paired row",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "no artificial renewal",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "300s manual transfer delay within 90-minute Invite lifetime",
+      "lifecycle": "v7 signed revision/readiness and freshness",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        825011
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L5-NETWORK-GENERATION-RECOVERY",
+      "level": "L5",
+      "family": "network generation change and Recovery",
+      "topology": "public-public",
+      "mapping_filtering": "none",
+      "observer": "not required",
+      "coordinator": "none",
+      "relay": "separate control",
+      "mapping": "no mapping changes",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "controlled task-namespace network generation change/address update only if the fixture performs a real declared change",
+      "lifecycle": "authenticated session, controlled interruption, Recovery",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        825020
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L6-QUIC-UNAVAILABLE-ALTERNATE",
+      "level": "L6",
+      "family": "transport restriction",
+      "topology": "nat-nat transparent reference",
+      "mapping_filtering": "EIM/APDF control first; no relay in peer-only row",
+      "observer": "independent observer",
+      "coordinator": "none",
+      "relay": "disabled for peer-only; separately enabled as fallback cohort",
+      "mapping": "disabled",
+      "transport": "block only peer QUIC fixed-bit packets while preserving non-QUIC UDP; verify packet counters",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7; classify ICE/WebRTC/TCP independently",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        826000
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L6-UDP-UNAVAILABLE",
+      "level": "L6",
+      "family": "transport unavailable",
+      "topology": "udp-unavailable isolated fabric",
+      "mapping_filtering": "stateful policy independently verified",
+      "observer": "recorded separately",
+      "coordinator": "isolated only when required to retain service path",
+      "relay": "separate authenticated fallback cohort",
+      "mapping": "disabled",
+      "transport": "peer UDP blocked; TCP/WSS assessed as actual available, not assumed",
+      "address_family": "IPv4",
+      "impairment": "UDP guard packet counters required",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        826001
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L6-IPv4-ONLY",
+      "level": "L6",
+      "family": "address family",
+      "topology": "public-public and nat-public IPv4-only namespace",
+      "mapping_filtering": "same as paired IPv4 control",
+      "observer": "same",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4 only, absence verified",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        826010
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L6-IPv6-ONLY",
+      "level": "L6",
+      "family": "address family",
+      "topology": "IPv6-only isolated fabric",
+      "mapping_filtering": "must be calibrated; otherwise UNSUPPORTED",
+      "observer": "only if available",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "disabled",
+      "transport": "default automatic",
+      "address_family": "IPv6 only",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        826011
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L6-WSS-CONTROL",
+      "level": "L6",
+      "family": "WSS as transport/control underlay",
+      "topology": "existing isolated WSS fixture",
+      "mapping_filtering": "endpoint reachability verified",
+      "observer": "not required",
+      "coordinator": "isolated Peer-ID-bound WSS coordinator only",
+      "relay": "Relay classified separately from WSS transport",
+      "mapping": "disabled",
+      "transport": "standard default selection; forced WSS may be a separate diagnostic control only",
+      "address_family": "IPv4",
+      "impairment": "peer direct paths restricted as declared",
+      "lifecycle": "v7 only if the existing fixture can preserve v7 authentication and proof",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        826020
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L7-COORDINATOR-DIRECT",
+      "level": "L7",
+      "family": "temporary peer-assisted signaling then target Direct",
+      "topology": "three-Core isolated NAT-NAT plus temporary ordinary PRNL peer",
+      "mapping_filtering": "calibrated target NATs",
+      "observer": "same declared profile",
+      "coordinator": "one consented authenticated temporary peer",
+      "relay": "target traffic Relay disabled; coordinator underlay classified separately",
+      "mapping": "disabled",
+      "transport": "default v7 planner",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold v7; disconnect coordinator after target Direct and verify target path remains",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        827000
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L7-COORDINATOR-RELAY-FALLBACK",
+      "level": "L7",
+      "family": "coordinator plus authenticated Relay fallback",
+      "topology": "three-Core isolated NAT-NAT",
+      "mapping_filtering": "kernel NAPT approximation plus packet validation",
+      "observer": "as declared",
+      "coordinator": "one temporary authenticated peer",
+      "relay": "enabled only in this separate cohort",
+      "mapping": "disabled",
+      "transport": "default v7; target path must be distinguished from coordinator path",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "v7 proof, Control, Ping/Chat, Relay retention, cleanup",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        827001
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L7-COORDINATOR-FAILOVER",
+      "level": "L7",
+      "family": "bounded coordinator failover",
+      "topology": "only if the existing authorization model supports multiple ordinary temporary peers within current limits",
+      "mapping_filtering": "calibrated",
+      "observer": "as declared",
+      "coordinator": "maximum three sequential eligible attempts, unchanged grant policy",
+      "relay": "separate",
+      "mapping": "disabled",
+      "transport": "default v7",
+      "address_family": "IPv4",
+      "impairment": "first coordinator unavailable; controlled first-attempt failure",
+      "lifecycle": "cold v7; no extra retries beyond existing limits",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        827002
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L7-RELAY-DCUTR-RETENTION",
+      "level": "L7",
+      "family": "Relay retention and DCUtR",
+      "topology": "three-Core NAT-NAT with reachable isolated Relay service",
+      "mapping_filtering": "kernel approximation, calibrated",
+      "observer": "as declared",
+      "coordinator": "explicitly authenticated/consented",
+      "relay": "enabled",
+      "mapping": "disabled",
+      "transport": "default v7; actual DCUtR tracer and target path required",
+      "address_family": "IPv4",
+      "impairment": "controlled first direct attempt failure",
+      "lifecycle": "retain authenticated Relay if upgrade fails, then Recovery and cleanup",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        827003
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L8-ADM-LOSS-EXPIRY",
+      "level": "L8",
+      "family": "combined difficult conditions",
+      "topology": "nat-nat transparent reference",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "APDF"
+        },
+        "B": {
+          "mapping": "APDM",
+          "filtering": "APDF"
+        }
+      },
+      "observer": "independent observer, record candidate generation separately",
+      "coordinator": "none in primary row; optional coordinator comparison separate",
+      "relay": "disabled in peer-only row",
+      "mapping": "250ms mapping lifetime",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "50ms delay, 1% loss",
+      "lifecycle": "cold v7 with delayed candidate/revision observation, no TTL extension",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        828000
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L8-NESTED-LOSS-COORD",
+      "level": "L8",
+      "family": "nested NAT, impaired links and temporary coordination",
+      "topology": "single-double NAT; use the exact nested fixture only",
+      "mapping_filtering": "packet-validated or explicitly approximate",
+      "observer": "as declared",
+      "coordinator": "temporary ordinary peer",
+      "relay": "separate fallback row",
+      "mapping": "no manual forwarding",
+      "transport": "default v7",
+      "address_family": "IPv4",
+      "impairment": "150ms delay, 5% loss, generation transition only if independently applied",
+      "lifecycle": "cold v7 and bounded Recovery",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        828001
+      ],
+      "repetitions_per_direction": 1,
+      "requires_harness_adaptation": true,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L8-NO-ROUTE-NEGATIVE",
+      "level": "L8",
+      "family": "known no-route negative control",
+      "topology": "no-route",
+      "mapping_filtering": "no route verified by namespace route lookup",
+      "observer": "none",
+      "coordinator": "none",
+      "relay": "none",
+      "mapping": "none",
+      "transport": "none available",
+      "address_family": "IPv4",
+      "impairment": "link/route removed",
+      "lifecycle": "cold default v7; setup health remains checked",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        828010
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L9-REPEATED-COLD",
+      "level": "L9",
+      "family": "bounded repeated cold establishment",
+      "topology": "public-public control plus one packet-validated NAT-NAT case",
+      "mapping_filtering": "same fixed profile per cohort",
+      "observer": "fixed",
+      "coordinator": "none",
+      "relay": "separately reported",
+      "mapping": "unchanged",
+      "transport": "default v7",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "five sequential fresh-identity sessions per direction; each cleanup verified",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        829000,
+        829001,
+        829002,
+        829003,
+        829004
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L9-CONCURRENT-UNRELATED",
+      "level": "L9",
+      "family": "bounded independent concurrent peer sessions",
+      "topology": "two isolated pairs, four Cores maximum only if resource guard allows",
+      "mapping_filtering": "same calibrated public/NAT control",
+      "observer": "fixed per pair",
+      "coordinator": "none",
+      "relay": "separately reported",
+      "mapping": "unchanged",
+      "transport": "default v7",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "two unrelated authenticated sessions overlap; verify no shared-worker/session interference and cleanup",
+      "directions": [
+        "A_TO_B",
+        "C_TO_D"
+      ],
+      "seeds": [
+        829010
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L9-LONG-SESSION",
+      "level": "L9",
+      "family": "bounded long-running session",
+      "topology": "public-public control",
+      "mapping_filtering": "none",
+      "observer": "none",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "none",
+      "transport": "default v7",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "25-minute maximum with recording exported before the 30-minute retention bound; monitor worker/socket cleanup and resource use",
+      "directions": [
+        "A_TO_B"
+      ],
+      "seeds": [
+        829020
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L9-RECOVERY-CYCLES",
+      "level": "L9",
+      "family": "bounded disconnect and Recovery cycles",
+      "topology": "public-public and one NAT control",
+      "mapping_filtering": "same fixed profile per cohort",
+      "observer": "fixed",
+      "coordinator": "none",
+      "relay": "separate control",
+      "mapping": "unchanged",
+      "transport": "default v7",
+      "address_family": "IPv4",
+      "impairment": "three controlled disconnect/reconnect cycles; unchanged production bounds",
+      "lifecycle": "verify authentication/path after each recovery and final cleanup",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        829030
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L9-DIAGNOSTICS-OVERHEAD",
+      "level": "L9",
+      "family": "recorder enabled versus disabled",
+      "topology": "matched public-public plus EIM/APDF NAT-NAT control",
+      "mapping_filtering": "same seed and fixture",
+      "observer": "same",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "unchanged",
+      "transport": "default v7",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "paired runs with explicit recorder enable/disable; report overhead only if measurement is reliable",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        829040,
+        829041,
+        829042
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L2-EIM-EIF",
+      "level": "L2",
+      "family": "favorable independent NAT",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "EIF"
+        },
+        "B": {
+          "mapping": "EIM",
+          "filtering": "EIF"
+        }
+      },
+      "external_ports": "dynamic; no port preservation assumed",
+      "observer": "independent IX STUN observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        822000
+      ],
+      "repetitions_per_direction": 1,
+      "baselines": [
+        "nat-2-adaptive"
+      ],
+      "status": "PLANNED"
+    },
+    {
+      "id": "L2-EIM-EIF-NO-STUN",
+      "level": "L2",
+      "family": "favorable independent NAT",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "EIF"
+        },
+        "B": {
+          "mapping": "EIM",
+          "filtering": "EIF"
+        }
+      },
+      "external_ports": "dynamic; no port preservation assumed",
+      "observer": "none; verify no STUN binding request/reply occurred",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        822002
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L2-EIM-ADF",
+      "level": "L2",
+      "family": "independent mapping with ADF filtering",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "ADF"
+        },
+        "B": {
+          "mapping": "EIM",
+          "filtering": "ADF"
+        }
+      },
+      "external_ports": "dynamic; no port preservation assumed",
+      "observer": "independent IX STUN observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        822010
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L2-EIM-ADF-NO-STUN",
+      "level": "L2",
+      "family": "independent mapping with ADF filtering",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "ADF"
+        },
+        "B": {
+          "mapping": "EIM",
+          "filtering": "ADF"
+        }
+      },
+      "external_ports": "dynamic; no port preservation assumed",
+      "observer": "none; verify no STUN binding request/reply occurred",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        822012
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    },
+    {
+      "id": "L2-EIM-APDF",
+      "level": "L2",
+      "family": "independent mapping with APDF filtering",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "APDF"
+        },
+        "B": {
+          "mapping": "EIM",
+          "filtering": "APDF"
+        }
+      },
+      "external_ports": "dynamic; no port preservation assumed",
+      "observer": "independent IX STUN observer",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        822020
+      ],
+      "repetitions_per_direction": 1,
+      "baselines": [
+        "nat-2-adaptive"
+      ],
+      "status": "PLANNED"
+    },
+    {
+      "id": "L2-EIM-APDF-NO-STUN",
+      "level": "L2",
+      "family": "independent mapping with APDF filtering",
+      "topology": "nat-nat",
+      "mapping_filtering_by_side": {
+        "A": {
+          "mapping": "EIM",
+          "filtering": "APDF"
+        },
+        "B": {
+          "mapping": "EIM",
+          "filtering": "APDF"
+        }
+      },
+      "external_ports": "dynamic; no port preservation assumed",
+      "observer": "none; verify no STUN binding request/reply occurred",
+      "coordinator": "none",
+      "relay": "disabled",
+      "mapping": "automatic port mapping disabled",
+      "transport": "default automatic",
+      "address_family": "IPv4",
+      "impairment": "none",
+      "lifecycle": "cold default v7",
+      "directions": [
+        "A_TO_B",
+        "B_TO_A"
+      ],
+      "seeds": [
+        822022
+      ],
+      "repetitions_per_direction": 1,
+      "status": "PLANNED"
+    }
+  ],
+  "wan_control": {
+    "authorization": "Only previously authorized Arch Linux Mexico and Ubuntu Pornaul research host; no other endpoints.",
+    "build": "Git-native exact feature/base SHA standard binary on each device; verify source revision, binary hash, vcs.modified=false; approved restricted SSH instruction only.",
+    "scenarios": [
+      {
+        "id": "WAN-V7-COLD-A-TO-B",
+        "orientation": "Arch initiates to Ubuntu",
+        "repetitions": 1,
+        "cold": true
+      },
+      {
+        "id": "WAN-V7-COLD-B-TO-A",
+        "orientation": "Ubuntu initiates to Arch",
+        "repetitions": 1,
+        "cold": true
+      },
+      {
+        "id": "WAN-V7-RECOVERY",
+        "orientation": "one successful session, controlled disconnect/recovery",
+        "repetitions": 1,
+        "conditional_on": "a prior cold session succeeds"
+      }
+    ],
+    "evidence": [
+      "exact authenticated target Peer ID",
+      "consent",
+      "Direct/Relay and transport",
+      "Invite proof",
+      "Control",
+      "bidirectional Ping/Chat",
+      "sanitized NAT Inspector bundle and dropped-event count",
+      "PID/exit/log/IPC/OOM health",
+      "cleanup"
+    ],
+    "prohibition": "NAT-to-public or one successful host control is not private-to-private WAN proof."
+  },
+  "outcome_categories": [
+    "PASS_DIRECT",
+    "PASS_RELAY",
+    "TIMEOUT",
+    "FAILED",
+    "SETUP_FAILURE",
+    "UNSUPPORTED",
+    "INCONCLUSIVE",
+    "RESOURCE_BLOCKED",
+    "NOT_COMPARABLE",
+    "NOT_RUN"
+  ],
+  "deviation_policy": "Never delete or replace a preregistered row. Record reason, evidence, source SHA and affected cohort in the separate results file. Exploratory runs use new IDs and do not alter the frozen denominator.",
+  "final_gates": [
+    "manifest JSON/schema validation and SHA-256",
+    "targeted harness tests for harness deltas",
+    "calibration tests for new lab profiles",
+    "diff checks",
+    "evidence ledger consistency",
+    "Graphify freshness",
+    "production Go suite/vet/Race/builds only if production source changes",
+    "exact checkpoint and feature-only publication"
+  ],
+  "not_in_scope": [
+    "production strategy, budget, candidate policy or transport-order change",
+    "new traversal algorithm",
+    "main merge",
+    "NAT.8.3/NAT.8.4/Data Plane implementation",
+    "public endpoint probes",
+    "physical Windows runtime"
+  ],
+  "planned_scenario_count": 45,
+  "planned_weighting": "None; present per-level/per-scenario results and report solvable, no-route, unsupported and setup-failure populations separately."
+}
