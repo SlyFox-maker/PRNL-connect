@@ -1,8 +1,11 @@
 # NAT.8.1 — NAT Inspector & Connectivity Observability
 
-**Status:** IMPLEMENTED / VALIDATION IN PROGRESS (feature branch; not merged)  
-**Base:** `2fd155b194b8494c97d0e5d982d2f303c90eca3c`  
-**Implementation checkpoint:** `97fe91ae564b5b3e171380ade08d8f281f32bf82`  
+**Status:** IMPLEMENTED / VALIDATION IN PROGRESS (feature branch; not merged)
+
+**Base:** `2fd155b194b8494c97d0e5d982d2f303c90eca3c`
+
+**Implementation checkpoint:** `97fe91ae564b5b3e171380ade08d8f281f32bf82`
+
 **Branch:** `feature/nat-8-1-nat-inspector`
 
 ## Scope and invariants
