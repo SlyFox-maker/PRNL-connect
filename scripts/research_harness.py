@@ -954,6 +954,74 @@ def v4_coordinator_grant_observation(h: ResearchHarness, initiator: str,
     }
 
 
+def v7_coordinator_grant_observation(h: ResearchHarness, initiator: str,
+                                     responder: str, session_id: str) -> dict[str, Any]:
+    """Observe grant events correlated to the one active v7 session.
+
+    Recent event streams are bounded and may include unrelated activity. Match
+    the local session ID in memory, but never include it or event payloads in
+    the structured result.
+    """
+    try:
+        initiator_response = h.cli(initiator, ["events", "200"], timeout=8)
+        responder_response = h.cli(responder, ["events", "200"], timeout=8)
+    except HarnessError:
+        return {"observation": "UNAVAILABLE", "result": "UNAVAILABLE",
+                "session_correlated": True, "event_payloads_retained": False}
+
+    def matching_kinds(response: Any) -> set[str]:
+        values = field(response, "data", []) or []
+        matched: set[str] = set()
+        for item in values:
+            if not isinstance(item, dict):
+                continue
+            session = field(item, "interactive_session", {}) or {}
+            if field(session, "id", "") == session_id:
+                kind = str(field(item, "kind", ""))
+                if kind in {
+                    "interactive-v4-coordinator-grant-authorized",
+                    "interactive-v4-coordinator-attempt-failed",
+                    "interactive-v4-coordinator-grant-received",
+                    "interactive-v4-coordinator-wait-failed",
+                }:
+                    matched.add(kind)
+        return matched
+
+    try:
+        inviter_events = matching_kinds(initiator_response)
+        responder_events = matching_kinds(responder_response)
+    except (TypeError, ValueError):
+        return {"observation": "UNAVAILABLE", "result": "UNAVAILABLE",
+                "session_correlated": True, "event_payloads_retained": False}
+    authorized = "interactive-v4-coordinator-grant-authorized" in inviter_events
+    authorization_failed = "interactive-v4-coordinator-attempt-failed" in inviter_events
+    received = "interactive-v4-coordinator-grant-received" in responder_events
+    wait_failed = "interactive-v4-coordinator-wait-failed" in responder_events
+    if authorized and received:
+        result = "AUTHORIZED_AND_RECEIVED"
+    elif authorized:
+        result = "AUTHORIZED_RECEIPT_NOT_OBSERVED"
+    elif received:
+        result = "GRANT_RECEIVED_AUTHORIZATION_NOT_OBSERVED"
+    elif authorization_failed:
+        result = "AUTHORIZATION_ATTEMPT_FAILED"
+    elif wait_failed:
+        result = "RESPONDER_WAIT_FAILED"
+    else:
+        result = "NO_GRANT_EVENT_OBSERVED"
+    return {
+        "observation": "CAPTURED",
+        "result": result,
+        "initiator_authorized": authorized,
+        "initiator_authorization_failed": authorization_failed,
+        "responder_grant_received": received,
+        "responder_wait_failed": wait_failed,
+        "session_correlated": True,
+        "event_payloads_retained": False,
+        "event_kinds_only": True,
+    }
+
+
 def wait_control_capability(h: ResearchHarness, profile: str, remote: str, capability: str,
                             timeout: float = 15.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
@@ -3537,7 +3605,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 raise HarnessError(str(exc), exc.code, diagnostic, exc.operation) from exc
             if relay_fixture and protocol == "v7":
                 diagnostic = dict(exc.diagnostic or {})
-                diagnostic["coordinator_grant_events"] = "UNKNOWN_V7_EVENT_ATTRIBUTION_USE_NAT_INSPECTOR"
+                diagnostic["coordinator_grant_events"] = v7_coordinator_grant_observation(
+                    h, initiator, responder, session_id)
                 raise HarnessError(str(exc), exc.code, diagnostic, exc.operation) from exc
             raise
         if relay_fixture and relay_reservations_required:
@@ -3675,7 +3744,16 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 change_generation=warm_generation_change, cycles=warm_recovery_cycles)
         coordinator_grant_flow = "NOT_APPLICABLE"
         if relay_fixture and protocol == "v7":
-            coordinator_grant_flow = "UNKNOWN_V7_EVENT_ATTRIBUTION"
+            grant_observation = v7_coordinator_grant_observation(h, initiator, responder, session_id)
+            coordinator_grant_flow = str(grant_observation.get("result", "UNKNOWN"))
+            grant_status = "PASS" if coordinator_grant_flow == "AUTHORIZED_AND_RECEIVED" else (
+                "NOT_OBSERVED" if coordinator_grant_flow == "NO_GRANT_EVENT_OBSERVED" else "INCONCLUSIVE")
+            h.emit(f"{scenario}.{stage}.coordinator-grant", grant_status, started,
+                   result=coordinator_grant_flow,
+                   initiator_authorized=bool(grant_observation.get("initiator_authorized", False)),
+                   responder_grant_received=bool(grant_observation.get("responder_grant_received", False)),
+                   session_correlated=bool(grant_observation.get("session_correlated", False)),
+                   event_payloads_retained=False)
         elif relay_fixture:
             inviter_events, responder_events = event_kinds(h, initiator), event_kinds(h, responder)
             grant_authorized = "interactive-v4-coordinator-grant-authorized" in inviter_events

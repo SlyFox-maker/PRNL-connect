@@ -696,18 +696,24 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     v4_fixture = bool(final and interactive_version in {"4", "5"})
     v6_fixture = bool(final and interactive_version == "6")
     v7_fixture = bool(final and interactive_version == "7")
-    v4_coordinator_links = any(
+    v7_coordinator_configured = v7_fixture and (
+        any(str(item.get("stage", "")).startswith("coordinator.v7.") for item in records)
+        or any(item.get("coordinator") == "opted-in-entry-present" for item in auth)
+    )
+    v7_coordinator_entry_observed = any(
+        item.get("coordinator") == "opted-in-entry-present" for item in auth)
+    coordinator_links = any(
         str(item.get("stage", "")).endswith(f".v{interactive_version}.coordinator-links") and item.get("status") == "PASS"
         for item in records
     )
-    v4_coordinator_entry = any(
+    coordinator_entry = any(
         str(item.get("stage", "")).endswith(f".v{interactive_version}.invite")
         and isinstance(item.get("coordinator_count"), int)
         and item.get("coordinator_count", 0) > 0
         for item in records
     )
-    v4_grant_record = next((item for item in reversed(records)
-                            if str(item.get("stage", "")).endswith(f".v{interactive_version}.coordinator-grant")), None)
+    grant_record = next((item for item in reversed(records)
+                         if str(item.get("stage", "")).endswith(f".v{interactive_version}.coordinator-grant")), None)
     failed_grant_observations = [
         value.get("coordinator_grant_events")
         for failure in failures
@@ -721,12 +727,21 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     )
     grant_event_unavailable = any(item.get("observation") == "UNAVAILABLE"
                                   for item in failed_grant_observations)
-    if v4_grant_record:
-        v4_grant_flow = str(v4_grant_record.get("status", "UNOBSERVED"))
+    if grant_record:
+        v4_grant_flow = str(grant_record.get("result", grant_record.get("status", "UNOBSERVED")))
     elif grant_event_observation:
         v4_grant_flow = str(grant_event_observation.get("result", "UNOBSERVED"))
     elif grant_event_unavailable:
         v4_grant_flow = "UNAVAILABLE"
+    elif v7_fixture and v7_coordinator_configured:
+        v7_observations = [str(item.get("coordinator_grant_flow", "")) for item in auth
+                           if item.get("coordinator_grant_flow")]
+        v7_observations.extend(
+            str(value.get("result", "")) for failure in failures
+            for value in [failure.get("failure_facts")]
+            if isinstance(value, dict) and isinstance(value.get("coordinator_grant_events"), dict)
+        )
+        v4_grant_flow = v7_observations[-1] if v7_observations else "UNKNOWN"
     elif v4_fixture and final_status == "PASS":
         v4_grant_flow = "NOT_RUN"
     elif v4_fixture:
@@ -773,15 +788,20 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "failure_codes": error_codes,
         "failure_categories": failure_categories,
         "failure_facts": failure_facts,
-        "coordinator_enabled_scenario": ("NOT_APPLICABLE" if v6_fixture or v7_fixture else
-            "PASS" if v4_coordinator_links and v4_coordinator_entry else
+        "coordinator_enabled_scenario": ("NOT_APPLICABLE" if v6_fixture else
+            "NOT_APPLICABLE" if v7_fixture and not v7_coordinator_configured else
+            "PASS" if v7_fixture and coordinator_links and v7_coordinator_entry_observed else
+            "NOT_RUN_OR_INCOMPLETE" if v7_fixture else
+            "PASS" if coordinator_links and coordinator_entry else
             "NOT_RUN_OR_INCOMPLETE" if v4_fixture else
             "PASS" if final_status == "PASS" and any(
                 item.get("stage", "").endswith(".coordinator") and item.get("status") == "PASS"
                 for item in records
             ) else "NOT_RUN_OR_INCOMPLETE"
         ),
-        "coordinator_grant_flow": "NOT_APPLICABLE" if v6_fixture or v7_fixture else v4_grant_flow,
+        "coordinator_grant_flow": ("NOT_APPLICABLE" if v6_fixture else
+                                    "NOT_APPLICABLE" if v7_fixture and not v7_coordinator_configured else
+                                    v4_grant_flow),
         "relay_enabled_scenario": "PASS" if final_status == "PASS" and relay_preserved else "NOT_RUN_OR_INCOMPLETE",
         "relay_preserved_after_connect": relay_preserved if auth else None,
         "dcutr_outcomes": dcutr_results,

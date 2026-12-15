@@ -50,6 +50,7 @@ from scripts.research_harness import (
     v6_prediction_failure_diagnostic,
     validate_lab_operation,
     v4_coordinator_grant_observation,
+    v7_coordinator_grant_observation,
     token_candidate_summary,
     candidate_summary_for_protocol,
     token_candidate_port_evidence,
@@ -63,6 +64,44 @@ from scripts import research_harness
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_v7_coordinator_grant_observation_correlates_session_without_exporting_id(self):
+        session_id = "session-secret-test-value"
+        responses = [
+            {"data": [
+                {"kind": "interactive-v4-coordinator-grant-authorized",
+                 "interactive_session": {"id": "unrelated-session"}},
+                {"kind": "interactive-v4-coordinator-grant-authorized",
+                 "interactive_session": {"id": session_id}},
+            ]},
+            {"data": [{"kind": "interactive-v4-coordinator-grant-received",
+                        "interactive_session": {"id": session_id}}]},
+        ]
+        fake = SimpleNamespace(cli=mock.Mock(side_effect=responses))
+        result = v7_coordinator_grant_observation(fake, "initiator", "responder", session_id)
+        self.assertEqual(result["result"], "AUTHORIZED_AND_RECEIVED")
+        self.assertTrue(result["session_correlated"])
+        self.assertFalse(result["event_payloads_retained"])
+        self.assertNotIn(session_id, json.dumps(result))
+
+    def test_v7_coordinator_grant_observation_preserves_unavailable_and_no_event(self):
+        unavailable = SimpleNamespace(cli=mock.Mock(side_effect=HarnessError("unavailable", "daemon_unavailable")))
+        result = v7_coordinator_grant_observation(unavailable, "initiator", "responder", "session-id")
+        self.assertEqual(result["result"], "UNAVAILABLE")
+        self.assertTrue(result["session_correlated"])
+
+        empty = SimpleNamespace(cli=mock.Mock(return_value={"data": []}))
+        result = v7_coordinator_grant_observation(empty, "initiator", "responder", "session-id")
+        self.assertEqual(result["result"], "NO_GRANT_EVENT_OBSERVED")
+
+        correlated = SimpleNamespace(cli=mock.Mock(side_effect=[
+            {"data": [{"kind": "interactive-v4-coordinator-grant-authorized",
+                        "interactive_session": {"id": "other-session"}}]},
+            {"data": [{"kind": "interactive-v4-coordinator-grant-received",
+                        "interactive_session": {"id": "session-id"}}]},
+        ]))
+        result = v7_coordinator_grant_observation(correlated, "initiator", "responder", "session-id")
+        self.assertEqual(result["result"], "GRANT_RECEIVED_AUTHORIZATION_NOT_OBSERVED")
+
     def test_independent_observer_fixture_supports_native_v3_baseline_only_when_captured(self):
         common = {
             "topology": "nat-nat", "mapping_profile": "transparent-udp-reference",
@@ -1918,6 +1957,28 @@ class ExperimentModelTests(unittest.TestCase):
         result = lab_cli._summarize(records)
         self.assertEqual(result["interactive_v7_scenarios"], 1)
         self.assertEqual(result["coordinator_grant_flow"], "NOT_APPLICABLE")
+
+    def test_v7_summary_preserves_configured_coordinator_and_unknown_or_observed_grant(self):
+        records = [
+            {"stage": "coordinator.v7.readiness", "status": "PASS"},
+            {"stage": "scenario.v7.coordinator-links", "status": "PASS"},
+            {"stage": "scenario.v7.authentication", "status": "PASS", "proof_complete": True,
+             "coordinator": "opted-in-entry-present", "coordinator_grant_flow": "NO_GRANT_EVENT_OBSERVED",
+             "path_a": {"connection_type": "direct", "transport": "quic"},
+             "path_b": {"connection_type": "direct", "transport": "quic"},
+             "control_synced_both_directions": True, "ping_both_directions": True},
+            {"stage": "scenario.v7.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "cleanup.v7", "status": "PASS"},
+            {"stage": "local-v7", "status": "PASS", "config_root_removed_after_run": True},
+        ]
+        result = _summarize(records)
+        self.assertEqual(result["coordinator_enabled_scenario"], "PASS")
+        self.assertEqual(result["coordinator_grant_flow"], "NO_GRANT_EVENT_OBSERVED")
+
+        records[2]["coordinator_grant_flow"] = "UNKNOWN"
+        records[2]["coordinator"] = "opted-in-entry-present"
+        result = _summarize(records)
+        self.assertEqual(result["coordinator_grant_flow"], "UNKNOWN")
 
     def test_lab_v6_harness_uses_bounded_predictive_arguments_and_barrier(self):
         process = mock.Mock()
