@@ -40,7 +40,7 @@ Evaluate the standard current Invite v7 Core against immutable Freeze R1, Freeze
 
 ## Next action
 
-Commit and publish the harness/result correction, then continue preregistered current-v7 L0 cold controls with the same verified standard binary, fresh profiles and bounded recording: A→B seed 820001 and B→A seeds 820000/820001. Before each heavy block recheck the adaptive guard; do not start Core connectivity runs if disk/RAM/pressure guards reject them. Record each setup failure distinctly from network outcomes and check IPC/process readiness around every significant CLI operation.
+Commit and publish the harness/result correction, resume preregistered current-v7 L0 cold controls after the adaptive resource guard allows them. A→B seed 820001 was blocked before namespace/Core startup by sustained full memory pressure (avg10 9.31); it is recorded as SETUP_FAILURE, not a network result, and consumed no connectivity attempt. Next retry that same planned row only after pressure falls below the guard threshold, then run B→A seeds 820000/820001. Before each heavy block recheck the adaptive guard; do not start Core connectivity runs if disk/RAM/pressure guards reject them. Record each setup failure distinctly from network outcomes and check IPC/process readiness around every significant CLI operation.
 
 ## Task-owned processes / blockers
 
