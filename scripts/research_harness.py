@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import traceback
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,8 @@ SSH_CONTROL_DEADLINE_SECONDS = 45
 # The profile-local API permits 120 requests in a rolling minute. Keep v3
 # polling well below that limit even when no peer connection is progressing.
 V3_IPC_POLL_INTERVAL_SECONDS = 2.0
+V7_IPC_POLL_INTERVAL_SECONDS = 4.0
+MAX_V7_MESSAGE_BYTES = 64 * 1024
 
 
 def field(value: Any, name: str, default: Any = None) -> Any:
@@ -59,6 +62,22 @@ def field(value: Any, name: str, default: Any = None) -> Any:
             if str(key).casefold() == folded:
                 return item
     return default
+
+
+def bounded_deadline_remaining_seconds(value: Any, *, now: datetime | None = None) -> int | None:
+    """Reduce an IPC UTC deadline to a bounded integer without retaining it."""
+    if not isinstance(value, str) or not value or len(value) > 64:
+        return None
+    try:
+        deadline = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if deadline.tzinfo is None:
+        return None
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        return None
+    return max(-5400, min(5400, int((deadline - current).total_seconds())))
 
 
 def classify_error(code: str, message: str) -> str:
@@ -76,6 +95,8 @@ def classify_error(code: str, message: str) -> str:
         ("invalid-signature", ("signature", "public key does not match", "signature verification")),
         ("expired-invitation", ("expired", "deadline expired", "outside the signed invite interaction deadline")),
         ("candidate-freshness", ("candidate set is stale", "candidate freshness", "fresh endpoint", "remain fresh")),
+        ("candidate-unavailable", ("no eligible public candidate", "no eligible candidate",
+                                    "public candidate is unavailable")),
         ("session-mismatch", ("session id", "session transcript", "transcript", "no live local v2 invite matches", "not bound to this exact invite")),
         ("unexpected-message-type", ("message type does not match", "unexpected message type")),
         ("network-mismatch", ("network id", "different network")),
@@ -1478,14 +1499,37 @@ class ResearchHarness:
         with self.results.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, ensure_ascii=True, sort_keys=True) + "\n")
 
-    def cli(self, profile: str, args: list[str], timeout: float = 30.0, allow_error: bool = False) -> dict[str, Any]:
+    def cli(self, profile: str, args: list[str], timeout: float = 30.0, allow_error: bool = False,
+            *, token_input: str | None = None) -> dict[str, Any]:
         operation = safe_cli_operation(args)
         validate_lab_operation(self.core_mode, self.executable.name, args, self.lab_namespace_map.get(profile))
+        if token_input is not None:
+            if args != ["connect", "--input", "-"]:
+                raise HarnessError("stdin token input is limited to the ordinary connect command",
+                                   "cli_token_input_invalid")
+            try:
+                encoded_token = token_input.encode("ascii")
+            except UnicodeEncodeError as exc:
+                raise HarnessError("connect token input is not ASCII", "cli_token_input_invalid") from exc
+            if not encoded_token or len(encoded_token) > MAX_V7_MESSAGE_BYTES or any(
+                    byte in b" \t\r\n" for byte in encoded_token):
+                raise HarnessError("connect token input framing is outside the v7 bound",
+                                   "cli_token_input_invalid")
         command = [str(self.executable), *args, "--profile", profile, "--json", "--timeout", f"{timeout:g}s"]
+        run_options: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "timeout": timeout + 3,
+            "check": False,
+        }
+        if token_input is None:
+            run_options["stdin"] = subprocess.DEVNULL
+        else:
+            # Keep signed messages out of argv, logs and task evidence. The
+            # production CLI remains the only protocol parser/validator.
+            run_options["input"] = encoded_token
         try:
-            completed = subprocess.run(command, env=self.env, stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       timeout=timeout + 3, check=False)
+            completed = subprocess.run(command, env=self.env, **run_options)
         except subprocess.TimeoutExpired as exc:
             raise HarnessError("Automation CLI process exceeded its local deadline", "cli_timeout",
                                operation=operation) from exc
@@ -2147,10 +2191,96 @@ def expected_v3_outcome_count(*, three_core_relay: bool, requested_direction: st
     return 1 if three_core_relay or requested_direction else 2
 
 
+def _core_rss_kib(h: ResearchHarness, profile: str) -> int | None:
+    """Return only the bounded resident-size scalar for a live harness-owned Core."""
+    process = h.processes.get(profile)
+    if process is None or process.poll() is not None:
+        return None
+    try:
+        for line in Path(f"/proc/{process.pid}/status").read_text(encoding="ascii").splitlines():
+            if line.startswith("VmRSS:"):
+                value = line.split()[1]
+                return max(0, min(2**31 - 1, int(value)))
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def run_v7_long_session_hold(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
+                             hold_seconds: int, *, interval_seconds: int = 60) -> dict[str, Any]:
+    """Keep an authenticated two-Core v7 path live and sample it at a bounded cadence."""
+    if not 1 <= hold_seconds <= 1500 or interval_seconds != 60:
+        raise HarnessError("long-session hold is outside the registered 25-minute bound",
+                           "long_session_bound_invalid")
+    started = time.monotonic()
+    deadline = started + hold_seconds
+    checkpoints: list[dict[str, Any]] = []
+    while time.monotonic() < deadline:
+        time.sleep(min(interval_seconds, max(0.0, deadline - time.monotonic())))
+        process_a, process_b = h.processes.get(a), h.processes.get(b)
+        if (process_a is None or process_a.poll() is not None
+                or process_b is None or process_b.poll() is not None):
+            raise HarnessError("Core exited during the bounded v7 long session", "long_session_core_exit")
+        status_a = field(h.cli(a, ["status"], timeout=4), "data", {})
+        status_b = field(h.cli(b, ["status"], timeout=4), "data", {})
+        if (not is_connected(status_a, bid) or not is_connected(status_b, aid)
+                or not field(status_a, "controlready", False)
+                or not field(status_b, "controlready", False)):
+            raise HarnessError("authenticated Core path or Control readiness was lost during long session",
+                               "long_session_path_lost")
+        paths_a, paths_b = active_paths(status_a, bid), active_paths(status_b, aid)
+        path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"), None)
+        path_b = next((path for path in paths_b if path["connection_type"].casefold() == "direct"), None)
+        if path_a is None or path_b is None:
+            raise HarnessError("long session no longer has authenticated Direct paths on both peers",
+                               "long_session_path_changed")
+        ping_a = h.cli(a, ["ping", bid], timeout=12)
+        ping_b = h.cli(b, ["ping", aid], timeout=12)
+        checkpoint = {
+            "elapsed_seconds": max(0, min(1500, round(time.monotonic() - started))),
+            "direct_path_both_peers": True,
+            "transport_a": str(path_a.get("transport", "unknown"))[:16].lower(),
+            "transport_b": str(path_b.get("transport", "unknown"))[:16].lower(),
+            "ping_both_directions": True,
+            "ping_rtt_ms": [
+                field(field(ping_a, "data", {}), "rtt_ms", None),
+                field(field(ping_b, "data", {}), "rtt_ms", None),
+            ],
+            "core_rss_kib": {"a": _core_rss_kib(h, a), "b": _core_rss_kib(h, b)},
+        }
+        checkpoints.append(checkpoint)
+        h.emit("long-session.checkpoint", "PASS", started,
+               checkpoint=len(checkpoints), **checkpoint)
+    chat_a = run_chat_check(h, a, b, aid, bid, "long-session-chat-ab")
+    chat_b = run_chat_check(h, b, a, bid, aid, "long-session-chat-ba")
+    elapsed = max(0, round(time.monotonic() - started))
+    result = {"status": "PASS", "requested_hold_seconds": hold_seconds,
+              "actual_hold_seconds": min(1500, elapsed), "checkpoint_count": len(checkpoints),
+              "all_checkpoints_direct_and_authenticated": True,
+              "all_checkpoint_pings_passed": True,
+              "bidirectional_chat_acknowledged": bool(chat_a.get("delivery_ack")
+                                                        and chat_b.get("delivery_ack")),
+              "final_core_rss_kib": checkpoints[-1]["core_rss_kib"] if checkpoints else {},
+              "checkpoints": checkpoints}
+    if not result["bidirectional_chat_acknowledged"]:
+        result["status"] = "INCONCLUSIVE"
+        h.emit("long-session.result", result["status"], started,
+               reason_code="long_session_chat_unconfirmed",
+               **{key: value for key, value in result.items() if key != "status"})
+        raise HarnessError("long session ended without bidirectional acknowledged Chat",
+                           "long_session_chat_unconfirmed")
+    h.emit("long-session.result", result["status"], started,
+           **{key: value for key, value in result.items() if key != "status"})
+    return result
+
+
 def run_warm_state_recovery(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                             session: dict[str, Any], timeout: float = 45.0, *,
-                            change_generation: bool = False) -> dict[str, Any]:
+                            change_generation: bool = False, cycles: int = 1) -> dict[str, Any]:
     """Disconnect a live pair under task-namespace UDP loss and observe Core Recovery."""
+    if not 1 <= cycles <= 3:
+        raise HarnessError("warm Recovery cycle count is outside the registered bound",
+                           "warm_recovery_cycle_bound_invalid")
     started = time.monotonic()
     sa = field(h.cli(a, ["status"], timeout=4), "data", {})
     sb = field(h.cli(b, ["status"], timeout=4), "data", {})
@@ -2208,8 +2338,12 @@ def run_warm_state_recovery(h: ResearchHarness, a: str, b: str, aid: str, bid: s
     prior_stale_count = sum(1 for item in peer_evidence if field(item, "fresh", True) is False)
     policy_a = h.lab_namespace_action(a, "block-udp")
     policy_b = h.lab_namespace_action(b, "block-udp")
+    prior_path_a = active_path(sa, bid)
+    prior_path_b = active_path(sb, aid)
     h.emit("warm-recovery.pre-trigger", "PASS", started,
            udp_policy_a=policy_a["status"], udp_policy_b=policy_b["status"],
+           authenticated_direct_path_a=prior_path_a,
+           authenticated_direct_path_b=prior_path_b,
            tcp_policy="allowed_by_fixture_policy", generation_fixture=generation_fixture["status"],
            network_generation_change_requested=change_generation,
            network_generation_a_before=network_before_a, network_generation_a_after=generation_after_a,
@@ -2220,69 +2354,108 @@ def run_warm_state_recovery(h: ResearchHarness, a: str, b: str, aid: str, bid: s
            evidence_summary_a_after_generation=after_generation_evidence,
            socket_recreation="NOT_REQUESTED")
 
-    recovery_started = time.monotonic()
-    h.cli(a, ["disconnect", bid], timeout=10)
-    deadline = time.monotonic() + timeout
-    recovered_a: dict[str, Any] = {}
-    recovered_b: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        recovered_a = field(h.cli(a, ["status"], timeout=4), "data", {})
-        recovered_b = field(h.cli(b, ["status"], timeout=4), "data", {})
-        process_a = h.processes.get(a)
-        process_b = h.processes.get(b)
-        if (process_a is None or process_a.poll() is not None
-                or process_b is None or process_b.poll() is not None):
-            raise HarnessError("Core exited during warm Recovery", "warm_recovery_core_exit")
-        if is_connected(recovered_a, bid) and is_connected(recovered_b, aid):
-            break
-        time.sleep(0.25)
-    recovery_ms = max(0, round((time.monotonic() - recovery_started) * 1000))
-    if not is_connected(recovered_a, bid) or not is_connected(recovered_b, aid):
-        raise HarnessError("warm Recovery did not restore both authenticated Core paths before deadline",
-                           "warm_recovery_timeout")
-    paths_a, paths_b = active_paths(recovered_a, bid), active_paths(recovered_b, aid)
-    path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"
-                   and path["transport"].casefold() == "tcp"), None)
-    path_b = next((path for path in paths_b if path["connection_type"].casefold() == "direct"
-                   and path["transport"].casefold() == "tcp"), None)
-    if path_a is None or path_b is None:
-        raise HarnessError("warm Recovery did not expose authenticated Direct TCP on both Cores under UDP block",
-                           "warm_recovery_unexpected_path",
-                           {"paths_a": paths_a, "paths_b": paths_b})
-    dialer = infer_connection_dialer(path_a, path_b)
-    h.cli(a, ["ping", bid], timeout=12)
-    h.cli(b, ["ping", aid], timeout=12)
-    udp_drops_a = h.lab_namespace_action(a, "udp-drop-counters")
-    udp_drops_b = h.lab_namespace_action(b, "udp-drop-counters")
-    control_ready = bool(field(recovered_a, "controlready", False) and field(recovered_b, "controlready", False))
-    chat = run_chat_check(h, a, b, aid, bid, "warm-recovery-chat")
-    after_a = field(h.cli(a, ["nat-profile"], timeout=8), "data", {}) or {}
-    after_b = field(h.cli(b, ["nat-profile"], timeout=8), "data", {}) or {}
-    recovered_evidence = (has_authenticated_direct(after_a, bid) and has_authenticated_direct(after_b, aid))
-    proof_complete = field(session, "proof_state", "") == "completed"
-    status = "PASS" if control_ready and recovered_evidence and proof_complete else "INCONCLUSIVE"
-    h.emit("warm-recovery.result", status, started,
+    raw_proof_state = field(session, "proof_state", "")
+    # `session status` exposes the node's raw proof lifecycle value, whereas
+    # `interactiveV4Result` maps the same terminal local states to its compact
+    # CLI vocabulary. Do not require impossible confirmation that the remote
+    # peer received the final response write.
+    proof_complete = interactive_proof_locally_complete(raw_proof_state)
+    proof_state = (raw_proof_state if raw_proof_state in {
+        "completed", "response verified locally", "response sent · peer receipt unknown",
+        "request created", "request sent · awaiting signed response", "response prepared for write",
+        "response write failed", "failed",
+    } else "unknown")
+    cycle_results: list[dict[str, Any]] = []
+    for cycle in range(1, cycles + 1):
+        recovery_started = time.monotonic()
+        h.cli(a, ["disconnect", bid], timeout=10)
+        deadline = time.monotonic() + timeout
+        recovered_a: dict[str, Any] = {}
+        recovered_b: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            recovered_a = field(h.cli(a, ["status"], timeout=4), "data", {})
+            recovered_b = field(h.cli(b, ["status"], timeout=4), "data", {})
+            process_a = h.processes.get(a)
+            process_b = h.processes.get(b)
+            if (process_a is None or process_a.poll() is not None
+                    or process_b is None or process_b.poll() is not None):
+                raise HarnessError("Core exited during warm Recovery", "warm_recovery_core_exit")
+            if is_connected(recovered_a, bid) and is_connected(recovered_b, aid):
+                break
+            time.sleep(0.25)
+        recovery_ms = max(0, round((time.monotonic() - recovery_started) * 1000))
+        if not is_connected(recovered_a, bid) or not is_connected(recovered_b, aid):
+            raise HarnessError("warm Recovery did not restore both authenticated Core paths before deadline",
+                               "warm_recovery_timeout")
+        paths_a, paths_b = active_paths(recovered_a, bid), active_paths(recovered_b, aid)
+        path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"
+                       and path["transport"].casefold() == "tcp"), None)
+        path_b = next((path for path in paths_b if path["connection_type"].casefold() == "direct"
+                       and path["transport"].casefold() == "tcp"), None)
+        if path_a is None or path_b is None:
+            raise HarnessError("warm Recovery did not expose authenticated Direct TCP on both Cores under UDP block",
+                               "warm_recovery_unexpected_path",
+                               {"paths_a": paths_a, "paths_b": paths_b})
+        dialer = infer_connection_dialer(path_a, path_b)
+        ping_a = h.cli(a, ["ping", bid], timeout=12)
+        ping_b = h.cli(b, ["ping", aid], timeout=12)
+        udp_drops_a = h.lab_namespace_action(a, "udp-drop-counters")
+        udp_drops_b = h.lab_namespace_action(b, "udp-drop-counters")
+        control_ready = bool(field(recovered_a, "controlready", False)
+                             and field(recovered_b, "controlready", False))
+        chat_a = run_chat_check(h, a, b, aid, bid, f"warm-recovery-cycle-{cycle}-chat-ab")
+        chat_b = run_chat_check(h, b, a, bid, aid, f"warm-recovery-cycle-{cycle}-chat-ba")
+        after_a = field(h.cli(a, ["nat-profile"], timeout=8), "data", {}) or {}
+        after_b = field(h.cli(b, ["nat-profile"], timeout=8), "data", {}) or {}
+        recovered_evidence = (has_authenticated_direct(after_a, bid)
+                              and has_authenticated_direct(after_b, aid))
+        cycle_status = ("PASS" if control_ready and recovered_evidence and proof_complete
+                        and chat_a["delivery_ack"] and chat_b["delivery_ack"] else "INCONCLUSIVE")
+        cycle_result = {
+            "cycle": cycle,
+            "status": cycle_status,
+            "transport": "tcp",
+            "connection_type": "direct",
+            "actual_transport_dialer": dialer,
+            "recovery_elapsed_ms": recovery_ms,
+            "authenticated_direct_tcp_paths_both_cores": True,
+            "recovered_authenticated_direct_evidence": recovered_evidence,
+            "control_ready_both_directions": control_ready,
+            "ping_both_directions": True,
+            "chat_acknowledged_both_directions": bool(chat_a["delivery_ack"] and chat_b["delivery_ack"]),
+            "task_namespace_udp_drop_packets_a": udp_drops_a["udp_drop_packets"],
+            "task_namespace_udp_drop_packets_b": udp_drops_b["udp_drop_packets"],
+        }
+        cycle_results.append(cycle_result)
+        h.emit("warm-recovery.cycle", cycle_status, started,
+               **{key: value for key, value in cycle_result.items() if key != "status"})
+        if cycle_status != "PASS":
+            raise HarnessError("warm Recovery postconditions were incomplete", "warm_recovery_inconclusive")
+
+    h.emit("warm-recovery.result", "PASS", started,
            initial_authenticated_direct=True, previous_session_proof_completed=proof_complete,
+           previous_session_proof_state=proof_state,
            udp_block_verified=True, recovery_direct=True, recovery_transport="tcp",
-           actual_transport_dialer=dialer, network_generation_changed=generation_after_a > network_before_a,
-           authenticated_direct_tcp_paths_both_cores=True,
-           additional_active_paths={"a": len(paths_a) - 1, "b": len(paths_b) - 1},
+           cycle_count=len(cycle_results), cycles=cycle_results,
+           network_generation_changed=generation_after_a > network_before_a,
            prior_authenticated_direct_evidence_stale=prior_stale_count > 0,
-           recovered_authenticated_direct_evidence=recovered_evidence,
-           task_namespace_udp_drop_packets_a=udp_drops_a["udp_drop_packets"],
-           task_namespace_udp_drop_packets_b=udp_drops_b["udp_drop_packets"],
-           control_ready_both_directions=control_ready, ping_both_directions=True,
-           chat_acknowledged=chat["delivery_ack"], recovery_elapsed_ms=recovery_ms,
            relayed_fallback="NOT_EXERCISED_IN_TWO_CORE_FIXTURE")
-    if status != "PASS":
-        raise HarnessError("warm Recovery postconditions were incomplete", "warm_recovery_inconclusive")
-    return {"status": status, "transport": "tcp", "connection_type": "direct",
-            "actual_transport_dialer": dialer, "recovery_elapsed_ms": recovery_ms,
+    last = cycle_results[-1]
+    return {"status": "PASS", "transport": "tcp", "connection_type": "direct",
+            "actual_transport_dialer": last["actual_transport_dialer"],
+            "recovery_elapsed_ms": last["recovery_elapsed_ms"],
+            "cycle_count": len(cycle_results), "cycles": cycle_results,
             "network_generation_changed": generation_after_a > network_before_a,
             "stale_prior_path_evidence_count": prior_stale_count,
-            "udp_drop_packets_a": udp_drops_a["udp_drop_packets"],
-            "udp_drop_packets_b": udp_drops_b["udp_drop_packets"],
-            "session_proof_preserved": proof_complete}
+            "udp_drop_packets_a": last["task_namespace_udp_drop_packets_a"],
+            "udp_drop_packets_b": last["task_namespace_udp_drop_packets_b"],
+            "session_proof_preserved": proof_complete,
+            "session_proof_state": proof_state}
+
+
+def interactive_proof_locally_complete(value: Any) -> bool:
+    """Match raw session.status proof values accepted by the CLI's summary."""
+    return value in {"completed", "response verified locally", "response sent · peer receipt unknown"}
 
 
 def run_v3_pair(h: ResearchHarness, scenario: str, timeout: float = 45.0, *,
@@ -2722,7 +2895,13 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
                 and is_connected(sa, bid) and is_connected(sb, aid)
                 and has_control_record(sa, bid) and has_control_record(sb, aid)):
             return sa, sb, session
-        time.sleep(V3_IPC_POLL_INTERVAL_SECONDS)
+        # v7 status polling reads both participant snapshots plus session
+        # status from the initiator profile. Keep this under localapi's
+        # per-profile 120-request rolling-minute bound, leaving headroom for
+        # setup and application checks without changing Core policy.
+        poll_interval = (V7_IPC_POLL_INTERVAL_SECONDS if protocol_version >= 7
+                         else V3_IPC_POLL_INTERVAL_SECONDS)
+        time.sleep(poll_interval)
     last_error = str(field(session, "last_error", ""))
     diagnostic = {
         "session_state": str(field(session, "state", "unknown"))[:40],
@@ -2743,6 +2922,100 @@ def wait_v4_connectivity(h: ResearchHarness, a: str, b: str, aid: str, bid: str,
     }
     raise HarnessError(f"authenticated v{protocol_version} target connection, Control, and proof did not complete within the bound",
                        f"v{protocol_version}_connectivity_timeout", diagnostic)
+
+
+def _v7_session_transfer_facts(response: dict[str, Any], session_id: str) -> dict[str, Any]:
+    data = field(response, "data", {})
+    session = field(data, "session", {})
+    if not isinstance(session, dict) or field(session, "id", "") != session_id:
+        raise HarnessError("v7 signed-message transfer changed its bound session",
+                           "v7_transfer_session_mismatch")
+    sequence = field(session, "candidate_sequence", 0)
+    if isinstance(sequence, bool) or not isinstance(sequence, int) or not 0 <= sequence <= 4:
+        sequence = None
+    proof = field(data, "proof_state", field(session, "proof_state", "unknown"))
+    if proof not in {"pending", "response_prepared", "response_sent_peer_receipt_unknown",
+                     "completed", "failed", "not_completed"}:
+        proof = "unknown"
+    state = field(session, "state", "unknown")
+    if not isinstance(state, str):
+        state = "unknown"
+    return {
+        "candidate_sequence": sequence,
+        "candidate_fresh_remaining_seconds": bounded_deadline_remaining_seconds(
+            field(session, "candidate_fresh_until")),
+        "session_state": state[:80],
+        "checks_running": bool(field(session, "checks_running", False)),
+        "attempts": max(0, min(32, int(field(session, "attempts", 0) or 0))),
+        "transport_authenticated": bool(field(session, "transport", "")),
+        "proof_state": proof,
+        "local_authorization_state": str(field(session, "local_authorization_state", "unknown"))[:48],
+    }
+
+
+def _v7_response_token(response: dict[str, Any]) -> str | None:
+    token = field(field(response, "data", {}), "token")
+    if token is None or token == "":
+        return None
+    if not isinstance(token, str):
+        raise HarnessError("v7 follow-up token was not text", "v7_transfer_token_invalid")
+    try:
+        encoded = token.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise HarnessError("v7 follow-up token was not ASCII", "v7_transfer_token_invalid") from exc
+    if not encoded or len(encoded) > MAX_V7_MESSAGE_BYTES or any(byte in b" \t\r\n" for byte in encoded):
+        raise HarnessError("v7 follow-up token framing was outside its bound", "v7_transfer_token_invalid")
+    return token
+
+
+def exchange_delayed_v7_refresh(h: ResearchHarness, initiator: str, responder: str,
+                                initial_response: dict[str, Any], session_id: str,
+                                scenario: str, started: float) -> dict[str, Any]:
+    """Pass the signed v7 candidate revision through ordinary CLI stdin.
+
+    A delayed Accept causes the inviter to create a fresh signed revision.
+    Processing that revision starts the shared bounded Genesis planner on the
+    responder; the current production lifecycle does not return a readiness
+    token from this operation. The harness does not parse or validate the
+    revision: production ``connect --input -`` performs its signature,
+    transcript, identity, freshness and replay checks.
+    """
+    token = _v7_response_token(initial_response)
+    if token is None:
+        current = _v7_session_transfer_facts(initial_response, session_id)
+        if current["proof_state"] in {"completed", "response_sent_peer_receipt_unknown"} or current["transport_authenticated"]:
+            return {"status": "NOT_REQUIRED", "out_of_band_followup_transfers": 0,
+                    "messages": [], "token_values_retained": False,
+                    "production_parser_and_signature_checks": True}
+        raise HarnessError("delayed v7 Accept did not produce the expected fresh candidate revision",
+                           "v7_transfer_token_missing", {"message_kind": "candidate_revision", **current})
+
+    message_size = len(token.encode("ascii"))
+    response = h.cli(responder, ["connect", "--input", "-"], timeout=30,
+                     token_input=token)
+    current = _v7_session_transfer_facts(response, session_id)
+    if not response.get("ok"):
+        raise HarnessError("production CLI rejected the delayed v7 candidate revision",
+                           str(field(response, "code", "v7_revision_rejected")), current)
+    if current["candidate_sequence"] is None or current["candidate_sequence"] < 1:
+        raise HarnessError("production CLI did not install the signed v7 candidate revision",
+                           "v7_revision_not_installed", current)
+    h.emit(f"{scenario}.v7-out-of-band-candidate_revision", "PASS", started,
+           message_bytes=message_size, candidate_sequence=current["candidate_sequence"],
+           sender_role="initiator", receiver_role="responder", token_value_redacted=True,
+           protocol_validation_by_production_cli=True, planner_started_or_session_advanced=True,
+           checks_running=current["checks_running"], attempts=current["attempts"],
+           transport_authenticated=current["transport_authenticated"],
+           parent_lifetime_seconds=5400)
+    unexpected = _v7_response_token(response)
+    if unexpected is not None:
+        raise HarnessError("candidate revision processing returned an unregistered follow-up token",
+                           "v7_transfer_sequence_invalid")
+    return {"status": "PASS", "out_of_band_followup_transfers": 1,
+            "messages": [{"message_kind": "candidate_revision", "sender_role": "initiator",
+                          "receiver_role": "responder", "message_bytes": message_size, **current}],
+            "token_values_retained": False, "production_parser_and_signature_checks": True,
+            "readiness_message_required_by_current_lifecycle": False}
 
 
 def _v4_relay_reservations_required(coordinator_fixture: bool, direct_control: bool) -> bool:
@@ -2920,7 +3193,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 bootstrap_address: str = "", coordinator_direct_control: bool = False,
                 wss_relay: bool = False, protocol: str = "v4",
                 fixed_quic_listener_ports: bool = False,
-                warm_recovery: bool = False, warm_generation_change: bool = False,
+                warm_recovery: bool = False, warm_recovery_cycles: int = 1,
+                warm_generation_change: bool = False, session_hold_seconds: int = 0,
                 warm_fast_path: bool = False, warm_fast_path_delay_ms: int = 0,
                 invite_accept_delay_ms: int = 0,
                 invite_accept_delay_seconds: int = 0,
@@ -2968,9 +3242,18 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
     if warm_generation_change and not warm_recovery:
         raise HarnessError("network-generation Recovery requires warm Recovery",
                            "warm_generation_fixture_invalid")
+    if not 1 <= warm_recovery_cycles <= 3 or (warm_recovery_cycles > 1 and not warm_recovery):
+        raise HarnessError("warm Recovery cycle count is outside the registered bound",
+                           "warm_recovery_cycle_bound_invalid")
+    if not 0 <= session_hold_seconds <= 1500 or (session_hold_seconds and (
+            protocol != "v7" or relay_fixture or wss_relay or coordinator_remove_before_recovery
+            or invite_accept_delay_ms or invite_accept_delay_seconds or warm_recovery
+            or warm_generation_change or warm_fast_path or pcp_gateway_mode != "disabled")):
+        raise HarnessError("bounded long-session hold requires an independent default-transport v7 pair",
+                           "unsupported_long_session_scenario")
     if warm_recovery and (protocol != "v7" or relay_fixture or wss_relay
                           or coordinator_remove_before_recovery or invite_accept_delay_seconds
-                          or warm_fast_path):
+                          or warm_fast_path or session_hold_seconds):
         raise HarnessError("v7 warm Recovery requires an independent two-Core current-default run",
                            "unsupported_v7_lab_scenario")
     if warm_fast_path and (protocol != "v7" or relay_fixture or wss_relay or coordinator_direct_control
@@ -3136,6 +3419,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                prediction_provenance=("signed-predicted-unverified"
                                       if invite_candidates.get("prediction_candidate_count", 0)
                                       else "none"),
+               initial_candidate_fresh_remaining_seconds=bounded_deadline_remaining_seconds(
+                   field(invite_session, "candidate_fresh_until")),
+               initial_parent_invite_remaining_seconds=bounded_deadline_remaining_seconds(
+                   field(invite_session, "expires_at")),
                coordinator_count=invite_candidates["coordinator_count"],
                recipient_preselected=False, invite_values_and_peer_ids_redacted=True)
 
@@ -3183,11 +3470,17 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                prediction_provenance=("signed-predicted-unverified"
                                       if accept_candidates.get("prediction_candidate_count", 0)
                                       else "none"),
+               accept_candidate_fresh_remaining_seconds=bounded_deadline_remaining_seconds(
+                   field(responder_session, "candidate_fresh_until")),
                accept_values_and_peer_ids_redacted=True)
 
         connectivity_started = time.monotonic()
         connected = h.cli(initiator, ["connect", accept_uri, "--confirm-peer", responder_id],
                           timeout=_active_connect_cli_timeout(timeout))
+        v7_delayed_exchange: dict[str, Any] = {"status": "NOT_APPLICABLE"}
+        if protocol == "v7" and invite_accept_delay_seconds:
+            v7_delayed_exchange = exchange_delayed_v7_refresh(
+                h, initiator, responder, connected, session_id, scenario, started)
         barrier_dir = h.lab_v5_check_barrier_dir if protocol in {"v5", "v6"} else None
         if barrier_dir is not None:
             barrier_started = time.monotonic()
@@ -3221,8 +3514,14 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         if field(initial, "id", "") != session_id:
             raise HarnessError(f"{stage} connect did not remain bound to the local Invite", f"{stage}_session_mismatch")
         try:
+            remaining_timeout = timeout
+            if protocol == "v7":
+                remaining_timeout = max(0.0, timeout - (time.monotonic() - connectivity_started))
+                if remaining_timeout <= 0:
+                    raise HarnessError("candidate refresh/readiness consumed the active connectivity window",
+                                       "v7_connectivity_window_expired")
             sa, sb, session = wait_v4_connectivity(h, a, b, aid, bid, initiator, session_id,
-                                                   responder_id, timeout, protocol_version)
+                                                   responder_id, remaining_timeout, protocol_version)
         except HarnessError as exc:
             if relay_fixture and protocol != "v7":
                 diagnostic = dict(exc.diagnostic or {})
@@ -3359,11 +3658,14 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         ping_b = h.cli(b, ["ping", aid], timeout=15)
         chat_a = run_chat_check(h, a, b, aid, bid, f"{scenario}-{stage}-chat-ab")
         chat_b = run_chat_check(h, b, a, bid, aid, f"{scenario}-{stage}-chat-ba")
+        long_session_result: dict[str, Any] | None = None
+        if session_hold_seconds:
+            long_session_result = run_v7_long_session_hold(h, a, b, aid, bid, session_hold_seconds)
         warm_recovery_result: dict[str, Any] | None = None
         if warm_recovery:
             warm_recovery_result = run_warm_state_recovery(
                 h, a, b, aid, bid, session, timeout=timeout,
-                change_generation=warm_generation_change)
+                change_generation=warm_generation_change, cycles=warm_recovery_cycles)
         coordinator_grant_flow = "NOT_APPLICABLE"
         if relay_fixture and protocol == "v7":
             coordinator_grant_flow = "UNKNOWN_V7_EVENT_ATTRIBUTION"
@@ -3402,6 +3704,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                chat_both_directions=True, connectivity_duration_ms=elapsed,
                invite_candidate_count=invite_candidates["candidate_count"],
                invite_exchange_count=2,
+               v7_delayed_refresh_exchange=v7_delayed_exchange,
                relay="available-on-local-coordinator" if relay_fixture else "disabled",
                coordinator="opted-in-entry-present" if relay_fixture else "none",
                coordinator_grant_flow=coordinator_grant_flow,
@@ -3413,6 +3716,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    "responder": interactive_session_diagnostics(responder_proof_session),
                },
                warm_recovery=warm_recovery_result,
+               long_session=long_session_result,
                prediction_models_emitted={
                    "invite": bounded_prediction_models(invite_candidates),
                    "accept": bounded_prediction_models(accept_candidates),
@@ -3451,6 +3755,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 "coordinator_removed_after_direct": coordinator_removed,
                 "warm_reconnect_without_coordinator_ms": warm_recovery_ms,
                 "warm_recovery": warm_recovery_result,
+                "long_session": long_session_result,
+                "v7_delayed_refresh_exchange": v7_delayed_exchange,
                 "warm_fast_path": warm_fast_path_result,
                 "wss_relay_underlay": wss_relay,
                 "relay_preserved_after_connect": relay_preserved if relay_fixture else None}
@@ -3495,7 +3801,9 @@ def local_v4_suite(args: argparse.Namespace) -> int:
         raise HarnessError("coordinator-free warm Recovery requires the non-Relay direct-control fixture",
                            "coordinator_fixture_invalid")
     warm_recovery = bool(getattr(args, "warm_recovery", False))
+    warm_recovery_cycles = int(getattr(args, "warm_recovery_cycles", 1) or 1)
     warm_generation_change = bool(getattr(args, "warm_generation_change", False))
+    session_hold_seconds = int(getattr(args, "session_hold_seconds", 0) or 0)
     warm_fast_path = bool(getattr(args, "warm_fast_path", False))
     warm_fast_path_delay_ms = int(getattr(args, "warm_fast_path_delay_ms", 0) or 0)
     if not 0 <= warm_fast_path_delay_ms <= 5000 or (warm_fast_path_delay_ms and not warm_fast_path):
@@ -3504,9 +3812,20 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     if warm_generation_change and not warm_recovery:
         raise HarnessError("network-generation Recovery requires warm Recovery",
                            "warm_generation_fixture_invalid")
+    if not 1 <= warm_recovery_cycles <= 3 or (warm_recovery_cycles > 1 and not warm_recovery):
+        raise HarnessError("warm Recovery cycle count is outside the registered bound",
+                           "warm_recovery_cycle_bound_invalid")
+    if not 0 <= session_hold_seconds <= 1500 or (session_hold_seconds and (
+            protocol != "v7" or args.core_mode != "lab" or not args.direction
+            or args.three_core_relay or args.wss_relay or warm_recovery or warm_generation_change
+            or warm_fast_path or getattr(args, "invite_accept_delay_seconds", 0)
+            or not getattr(args, "nat_inspector_record", False))):
+        raise HarnessError("bounded long session requires one recorded independent default v7 lab direction",
+                           "unsupported_long_session_scenario")
     if warm_recovery and (protocol != "v7" or args.three_core_relay or args.wss_relay
                           or getattr(args, "coordinator_remove_before_recovery", False)
-                          or getattr(args, "invite_accept_delay_seconds", 0) or warm_fast_path):
+                          or getattr(args, "invite_accept_delay_seconds", 0) or warm_fast_path
+                          or session_hold_seconds):
         raise HarnessError("v7 warm Recovery requires an independent two-Core current-default run",
                            "unsupported_v7_lab_scenario")
     if warm_fast_path and (protocol != "v7" or not getattr(args, "direction", "")
@@ -3631,7 +3950,9 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             fixed_quic_listener_ports=getattr(
                                                 args, "lab_fixed_quic_listener_ports", False),
                                             warm_recovery=warm_recovery,
+                                            warm_recovery_cycles=warm_recovery_cycles,
                                             warm_generation_change=warm_generation_change,
+                                            session_hold_seconds=session_hold_seconds,
                                             warm_fast_path=warm_fast_path,
                                             warm_fast_path_delay_ms=warm_fast_path_delay_ms,
                                             invite_accept_delay_ms=getattr(args, "invite_accept_delay_ms", 0),
@@ -5954,6 +6275,10 @@ def main() -> int:
                           help="after target authentication, stop the coordinator and verify warm Direct reconnect")
     local_v4.add_argument("--warm-recovery", action="store_true",
                           help="after default v7 Direct, block task-namespace UDP and verify bounded TCP Recovery")
+    local_v4.add_argument("--warm-recovery-cycles", type=int, default=1,
+                          help="repeat controlled disconnect/Recovery up to three times in the same session")
+    local_v4.add_argument("--session-hold-seconds", type=int, default=0,
+                          help="hold one authenticated default-v7 path for at most 1500 seconds")
     local_v4.add_argument("--warm-fast-path", action="store_true",
                           help="after v7 Direct Genesis, start a second session over the authenticated channel")
     local_v4.add_argument("--warm-fast-path-delay-ms", type=int, default=0,

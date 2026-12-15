@@ -51,13 +51,29 @@ HARNESS_INTERRUPT_GRACE_SECONDS = 45
 def _harness_supervisor_timeout(connect_timeout: int, direction: str = "",
                                 invite_accept_delay_seconds: int = 0,
                                 warm_recovery: bool = False,
+                                warm_recovery_cycles: int = 1,
                                 warm_fast_path: bool = False,
-                                warm_fast_path_delay_ms: int = 0) -> int:
+                                warm_fast_path_delay_ms: int = 0,
+                                session_hold_seconds: int = 0) -> int:
     """Bound the outer process for every requested direction plus lab setup/cleanup."""
     runs = 1 if direction else 2
-    windows = connect_timeout * (2 if warm_recovery or warm_fast_path else 1)
-    return (runs * (windows + invite_accept_delay_seconds)
+    windows = connect_timeout * (1 + warm_recovery_cycles if warm_recovery else
+                                 2 if warm_fast_path else 1)
+    return (runs * (windows + invite_accept_delay_seconds + session_hold_seconds)
             + (warm_fast_path_delay_ms + 999) // 1000 + HARNESS_SETUP_AND_TEARDOWN_SECONDS)
+
+
+def _warm_recovery_event_status(records: list[dict[str, Any]], expected_cycles: int) -> bool:
+    """Accept standard-Core IPC evidence when its binary has no lab-only dial trace."""
+    cycles = [item for item in records if item.get("stage") == "warm-recovery.cycle"]
+    summaries = [item for item in records if item.get("stage") == "warm-recovery.result"]
+    if len(cycles) != expected_cycles or len(summaries) != 1:
+        return False
+    summary = summaries[0]
+    return (summary.get("status") == "PASS"
+            and summary.get("cycle_count") == expected_cycles
+            and all(item.get("status") == "PASS" for item in cycles)
+            and [item.get("cycle") for item in cycles] == list(range(1, expected_cycles + 1)))
 
 
 def _print(value: dict[str, Any]) -> None:
@@ -827,6 +843,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  direction: str = "", invite_pinning: str = "pinned",
                  core_start_order: str = "a-first",
                  fixed_quic_listener_side: str = "", warm_recovery: bool = False,
+                 warm_recovery_cycles: int = 1, session_hold_seconds: int = 0,
                  warm_generation_change: bool = False, warm_fast_path: bool = False,
                  warm_fast_path_delay_ms: int = 0,
                  invite_protocol: str = "v3", tcp_only: bool = False,
@@ -853,6 +870,18 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                            or pcp_gateway_mode != "disabled"):
         raise LabError("v7 warm Fast Path requires one two-Core default-transport run after Direct Genesis",
                        "unsupported_v7_lab_scenario")
+    if (not 1 <= warm_recovery_cycles <= 3
+            or (warm_recovery_cycles > 1 and (not warm_recovery or invite_protocol != "v7"))):
+        raise LabError("warm Recovery cycle count must be 1..3 and requires current-v7 warm Recovery",
+                       "warm_recovery_cycle_bound_invalid")
+    if not 0 <= session_hold_seconds <= 1500 or (session_hold_seconds and (
+            invite_protocol != "v7" or direction not in {"a-to-b", "b-to-a"}
+            or coordinator_relay or coordinator_direct_control or coordinator_remove_before_recovery
+            or wss_relay or tcp_only or warm_recovery or warm_generation_change or warm_fast_path
+            or invite_accept_delay_ms or invite_accept_delay_seconds
+            or pcp_gateway_mode != "disabled" or not nat_inspector_record)):
+        raise LabError("long-session hold requires one recorded independent default-v7 direction",
+                       "unsupported_long_session_scenario")
     if not 0 <= warm_fast_path_delay_ms <= 5000 or (warm_fast_path_delay_ms and not warm_fast_path):
         raise LabError("warm Fast Path diagnostic delay must be 1..5000 ms and requires warm Fast Path",
                        "warm_fast_path_delay_invalid")
@@ -948,6 +977,10 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.append("--lab-fixed-quic-listener-ports")
     if warm_recovery:
         command.append("--warm-recovery")
+    if warm_recovery_cycles != 1:
+        command.extend(["--warm-recovery-cycles", str(warm_recovery_cycles)])
+    if session_hold_seconds:
+        command.extend(["--session-hold-seconds", str(session_hold_seconds)])
     if warm_generation_change:
         command.append("--warm-generation-change")
     if warm_fast_path:
@@ -991,7 +1024,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     try:
         _, stderr = process.communicate(timeout=_harness_supervisor_timeout(
             connect_timeout, direction, invite_accept_delay_seconds, warm_recovery,
-            warm_fast_path, warm_fast_path_delay_ms))
+            warm_recovery_cycles, warm_fast_path, warm_fast_path_delay_ms,
+            session_hold_seconds))
     except KeyboardInterrupt:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
@@ -1520,8 +1554,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                           "core_start_order": args.core_start_order})
         if args.warm_recovery:
             experiment_conditions["warm_recovery"] = True
+            experiment_conditions["warm_recovery_cycles"] = args.warm_recovery_cycles
         if args.warm_generation_change:
             experiment_conditions["warm_generation_change"] = True
+        if args.session_hold_seconds:
+            experiment_conditions["session_hold_seconds"] = args.session_hold_seconds
         if args.v5_check_start_barrier:
             experiment_conditions["v5_check_start_barrier"] = True
         if args.invite_accept_delay_ms:
@@ -1691,7 +1728,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   fixed_quic_listener_side=fixed_quic_listener_side,
                                                   fixed_quic_listener_ports=fixed_listener_ports,
                                                   warm_recovery=args.warm_recovery,
+                                                  warm_recovery_cycles=args.warm_recovery_cycles,
                                                   warm_generation_change=args.warm_generation_change,
+                                                  session_hold_seconds=args.session_hold_seconds,
                                                   warm_fast_path=args.warm_fast_path,
                                                   warm_fast_path_delay_ms=args.warm_fast_path_delay_ms,
                                                   tcp_only=args.tcp_only,
@@ -1719,11 +1758,15 @@ def _isolated_run(args: argparse.Namespace) -> int:
             candidate_evidence = _consume_candidate_correlation_sidecar(harness_work_dir)
             summary = _summarize(records)
             dial_trace = _summarize_dial_traces(harness_work_dir)
-            if args.warm_recovery and dial_trace.get("warm_state_recovery_evidence", {}).get("status") != "PASS":
-                summary["status"] = "INCONCLUSIVE"
-                summary["warm_recovery_trace_validation"] = "INCONCLUSIVE"
-            elif args.warm_recovery:
-                summary["warm_recovery_trace_validation"] = "PASS"
+            if args.warm_recovery:
+                trace_status = dial_trace.get("warm_state_recovery_evidence", {}).get("status")
+                structured_pass = _warm_recovery_event_status(records, args.warm_recovery_cycles)
+                summary["warm_recovery_trace_validation"] = (
+                    "PASS" if trace_status == "PASS" else "NOT_AVAILABLE_STANDARD_BINARY")
+                summary["warm_recovery_structured_events_validation"] = (
+                    "PASS" if structured_pass else "INCONCLUSIVE")
+                if not structured_pass:
+                    summary["status"] = "INCONCLUSIVE"
             if harness_exit == 124 and summary["status"] not in {"PASS", "FAIL"}:
                 summary["status"] = "TIMEOUT"
             return_code = harness_exit
@@ -2693,6 +2736,10 @@ def main() -> int:
                      help="start order for direction-specific Core experiments")
     run.add_argument("--warm-recovery", action="store_true",
                      help="retain two live Cores after v3, block task-namespace UDP, and observe Recovery")
+    run.add_argument("--warm-recovery-cycles", type=int, default=1,
+                     help="repeat controlled disconnect/Recovery up to three times in one v7 session")
+    run.add_argument("--session-hold-seconds", type=int, default=0,
+                     help="hold an authenticated default-v7 session for at most 1500 seconds")
     run.add_argument("--warm-generation-change", action="store_true",
                      help="also change the network generation before the UDP block and Recovery")
     run.add_argument("--warm-fast-path", action="store_true",
@@ -2958,6 +3005,20 @@ def main() -> int:
     if args.command == "run" and args.warm_recovery and (
             args.coordinator_relay or not args.direction or args.topology == "no-route"):
         parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")
+    if args.command == "run" and (not 1 <= args.warm_recovery_cycles <= 3
+                                   or (args.warm_recovery_cycles > 1
+                                       and (not args.warm_recovery or args.invite_protocol != "v7"))):
+        parser.error("--warm-recovery-cycles must be 1..3 and requires current-v7 --warm-recovery")
+    if args.command == "run" and (not 0 <= args.session_hold_seconds <= 1500
+                                   or (args.session_hold_seconds and (
+                                       args.invite_protocol != "v7" or args.topology != "public-public"
+                                       or args.direction != "a-to-b" or args.coordinator_relay
+                                       or args.wss_relay or args.tcp_only or args.warm_recovery
+                                       or args.warm_generation_change or args.warm_fast_path
+                                       or args.invite_accept_delay_seconds or args.invite_accept_delay_ms
+                                       or args.pcp_gateway_mode != "disabled"
+                                       or not args.nat_inspector_record))):
+        parser.error("--session-hold-seconds requires one recorded public/public default-v7 A-to-B run")
     if args.command == "run" and args.warm_generation_change and not args.warm_recovery:
         parser.error("--warm-generation-change requires --warm-recovery")
     if args.command == "run" and args.warm_fast_path and (

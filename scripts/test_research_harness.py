@@ -21,6 +21,142 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_v7_connectivity_polling_respects_local_ipc_rate_budget(self):
+        fake_harness = SimpleNamespace(cli=mock.Mock(return_value={"data": {}}))
+        clock = mock.patch.object(harness.time, "monotonic", side_effect=(0.0, 0.0, 0.1))
+        session = mock.patch.object(harness, "v4_session", return_value={"state": "connecting"})
+        sleeper = mock.patch.object(harness.time, "sleep")
+        with clock, session, sleeper as sleep:
+            with self.assertRaises(harness.HarnessError):
+                harness.wait_v4_connectivity(fake_harness, "a", "b", "aid", "bid", "a", "sid",
+                                              "expected", timeout=0.05, protocol_version=7)
+        sleep.assert_called_once_with(4.0)
+
+    def test_candidate_deadline_is_reduced_to_bounded_seconds_without_retaining_timestamp(self):
+        now = harness.datetime(2026, 12, 15, 12, 0, tzinfo=harness.timezone.utc)
+        cases = (
+            ("2026-12-15T12:00:30Z", 30),
+            ("2026-12-15T11:59:30+00:00", -30),
+            ("2026-12-15T14:00:00Z", 5400),
+            ("2026-12-15T09:00:00Z", -5400),
+            ("2026-12-15T12:00:00", None),
+            ("not-a-timestamp", None),
+            ("x" * 65, None),
+            (None, None),
+        )
+        for value, expected in cases:
+            with self.subTest(value=value):
+                self.assertEqual(
+                    harness.bounded_deadline_remaining_seconds(value, now=now), expected)
+        self.assertNotIn("2026-12-15", repr([
+            harness.bounded_deadline_remaining_seconds(value, now=now)
+            for value, _ in cases
+        ]))
+
+    def test_session_status_raw_local_proof_states_match_cli_completion(self):
+        for proof_state in ("completed", "response verified locally",
+                            "response sent · peer receipt unknown"):
+            with self.subTest(proof_state=proof_state):
+                self.assertTrue(harness.interactive_proof_locally_complete(proof_state))
+        for proof_state in ("pending", "request sent · awaiting signed response",
+                            "response prepared for write", "response write failed", "unknown", None):
+            with self.subTest(proof_state=proof_state):
+                self.assertFalse(harness.interactive_proof_locally_complete(proof_state))
+
+    def test_invite_creation_without_eligible_public_candidate_is_not_a_network_failure(self):
+        self.assertEqual(
+            harness.classify_error(
+                "invite_v7_create_failed",
+                "no eligible public candidate: no fresh public observation is available"),
+            "candidate-unavailable")
+
+    def test_local_cli_connect_token_uses_bounded_stdin_not_argv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            instance = harness.ResearchHarness(root / "pornaul", root / "config", root / "results.jsonl")
+            completed = SimpleNamespace(returncode=0, stdout=b'{"ok":true,"data":{}}', stderr=b"")
+            token = "prnlconnect://session/v7/candidate-revision/opaque"
+            with mock.patch.object(harness.subprocess, "run", return_value=completed) as run:
+                instance.cli("profile", ["connect", "--input", "-"], token_input=token)
+            command = run.call_args.args[0]
+            kwargs = run.call_args.kwargs
+            self.assertNotIn(token, command)
+            self.assertEqual(kwargs["input"], token.encode("ascii"))
+            self.assertNotIn("stdin", kwargs)
+
+    def test_local_cli_rejects_unbounded_or_wrong_command_token_stdin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            instance = harness.ResearchHarness(root / "pornaul", root / "config", root / "results.jsonl")
+            for args, token in ((["status"], "token"),
+                                (["connect", "--input", "-"], "bad\ntoken"),
+                                (["connect", "--input", "-"], "x" * (harness.MAX_V7_MESSAGE_BYTES + 1))):
+                with self.subTest(args=args, token_length=len(token)):
+                    with self.assertRaises(harness.HarnessError) as raised:
+                        instance.cli("profile", args, token_input=token)
+                    self.assertEqual(raised.exception.code, "cli_token_input_invalid")
+
+    def test_delayed_v7_refresh_transfers_signed_revision_through_production_connect(self):
+        def response(token=None, *, state="waiting for candidate revision", sequence=1,
+                     transport="", proof="pending", checks_running=False, attempts=0):
+            data = {"session": {"id": "session-1", "state": state,
+                                "candidate_sequence": sequence, "transport": transport,
+                                "checks_running": checks_running, "attempts": attempts}}
+            if token is not None:
+                data["token"] = token
+            data["proof_state"] = proof
+            return {"ok": True, "data": data}
+
+        class FakeHarness:
+            def __init__(self):
+                self.responses = [response(state="bounded connectivity checks", checks_running=True)]
+                self.calls = []
+                self.events = []
+
+            def cli(self, profile, args, timeout=30, allow_error=False, *, token_input=None):
+                self.calls.append((profile, args, timeout, token_input))
+                return self.responses.pop(0)
+
+            def emit(self, *args, **kwargs):
+                self.events.append((args, kwargs))
+
+        fake = FakeHarness()
+        result = harness.exchange_delayed_v7_refresh(
+            fake, "initiator-profile", "responder-profile", response("signed-revision"),
+            "session-1", "L5-DELAYED", 0.0)
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["out_of_band_followup_transfers"], 1)
+        self.assertEqual([call[0] for call in fake.calls], [
+            "responder-profile",
+        ])
+        self.assertTrue(all(call[1] == ["connect", "--input", "-"] for call in fake.calls))
+        self.assertEqual([call[3] for call in fake.calls], ["signed-revision"])
+        encoded_events = json.dumps(fake.events)
+        self.assertNotIn("signed-revision", encoded_events)
+        self.assertTrue(result["production_parser_and_signature_checks"])
+        self.assertFalse(result["readiness_message_required_by_current_lifecycle"])
+
+    def test_delayed_v7_revision_must_be_installed_by_production_core(self):
+        def response(token=None, *, sequence=0):
+            data = {"session": {"id": "session-1", "state": "bounded connectivity checks",
+                                "candidate_sequence": sequence}}
+            if token is not None:
+                data["token"] = token
+            return {"ok": True, "data": data}
+
+        class FakeHarness:
+            def cli(self, *args, **kwargs):
+                return response(sequence=0)
+
+            def emit(self, *args, **kwargs):
+                self.fail("uninstalled candidate revision must not be recorded as a pass")
+
+        with self.assertRaises(harness.HarnessError) as raised:
+            harness.exchange_delayed_v7_refresh(
+                FakeHarness(), "initiator", "responder", response("signed-revision"),
+                "session-1", "L5-DELAYED", 0.0)
+        self.assertEqual(raised.exception.code, "v7_revision_not_installed")
+
     def test_one_sided_pcp_gateway_readiness_does_not_require_public_peer_gateway(self):
         self.assertEqual(harness._pcp_gateway_participant_sides("supported", "a"), frozenset({"a"}))
         self.assertEqual(harness._pcp_gateway_participant_sides("unsupported", "b"), frozenset({"b"}))

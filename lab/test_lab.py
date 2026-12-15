@@ -132,6 +132,19 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertTrue(args.warm_recovery)
         self.assertTrue(args.warm_generation_change)
 
+    def test_local_v7_runner_accepts_repeated_recovery_and_long_session_controls(self):
+        argv = ["research_harness", "local-v4", "--invite-protocol", "v7",
+                "--binary", "/task/pornaul", "--results", "/task/result.jsonl",
+                "--core-mode", "lab", "--core-launcher", "/task/launcher",
+                "--direction", "a-to-b", "--warm-recovery", "--warm-recovery-cycles", "3",
+                "--session-hold-seconds", "1500"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(research_harness, "local_v4_suite", return_value=0) as runner:
+            self.assertEqual(research_harness.main(), 0)
+        args = runner.call_args.args[0]
+        self.assertEqual(args.warm_recovery_cycles, 3)
+        self.assertEqual(args.session_hold_seconds, 1500)
+
     def test_local_v7_runner_accepts_warm_fast_path_control(self):
         argv = ["research_harness", "local-v4", "--invite-protocol", "v7",
                 "--binary", "/task/pornaul", "--results", "/task/result.jsonl",
@@ -618,6 +631,14 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertTrue(all(item["authenticated_direct_reconnections_after_disconnect"]
                             for item in evidence["cores"]))
         self.assertEqual(evidence["cores"][0]["recovery_connect_requests_after_disconnect"], 1)
+
+    def test_standard_core_warm_recovery_accepts_complete_bounded_ipc_cycle_events(self):
+        records = [{"stage": "warm-recovery.cycle", "status": "PASS", "cycle": cycle}
+                   for cycle in (1, 2, 3)]
+        records.append({"stage": "warm-recovery.result", "status": "PASS", "cycle_count": 3})
+        self.assertTrue(lab_cli._warm_recovery_event_status(records, 3))
+        self.assertFalse(lab_cli._warm_recovery_event_status(records[:-1], 3))
+        self.assertFalse(lab_cli._warm_recovery_event_status(records, 2))
 
     def test_packet_capture_summary_is_bounded_and_redacts_addresses(self):
         ethernet = (b"\x00" * 12) + b"\x08\x00"
@@ -1566,6 +1587,38 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("--warm-generation-change", command)
         self.assertEqual(process.communicate.call_args.kwargs["timeout"], 300)
 
+    def test_v7_three_cycle_recovery_is_bounded_and_forwarded(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/result.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120,
+                direction="a-to-b", invite_protocol="v7", warm_recovery=True,
+                warm_recovery_cycles=3)
+        command = popen.call_args.args[0]
+        self.assertIn("--warm-recovery", command)
+        self.assertEqual(command[command.index("--warm-recovery-cycles") + 1], "3")
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 540)
+
+    def test_v7_long_session_hold_is_bounded_and_includes_recording(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/result.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120,
+                direction="a-to-b", invite_protocol="v7", session_hold_seconds=1500,
+                nat_inspector_record=True)
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("--session-hold-seconds") + 1], "1500")
+        self.assertIn("--nat-inspector-record", command)
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 1680)
+
     def test_v7_warm_fast_path_harness_has_two_active_windows(self):
         self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b", warm_fast_path=True), 300)
         self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b", warm_fast_path=True,
@@ -1635,6 +1688,38 @@ class ExperimentModelTests(unittest.TestCase):
              mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
             self.assertEqual(lab_cli.main(), 0)
         self.assertTrue(runner.called)
+
+    def test_lab_cli_allows_bounded_current_v7_three_cycle_recovery(self):
+        argv = ["lab.cli", "run", "--topology", "public-public", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--warm-recovery", "--warm-recovery-cycles", "3",
+                "--direction", "a-to-b"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"), \
+             mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+            self.assertEqual(lab_cli.main(), 0)
+        self.assertTrue(runner.called)
+
+    def test_lab_cli_allows_bounded_recorded_v7_long_session(self):
+        argv = ["lab.cli", "run", "--topology", "public-public", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--direction", "a-to-b",
+                "--session-hold-seconds", "1500", "--nat-inspector-record"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"), \
+             mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+            self.assertEqual(lab_cli.main(), 0)
+        self.assertTrue(runner.called)
+
+    def test_lab_cli_rejects_over_limit_v7_long_session(self):
+        argv = ["lab.cli", "run", "--topology", "public-public", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--direction", "a-to-b",
+                "--session-hold-seconds", "1501", "--nat-inspector-record"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"):
+            with self.assertRaises(SystemExit):
+                lab_cli.main()
 
     def test_lab_cli_allows_current_v7_two_core_warm_fast_path(self):
         argv = ["lab.cli", "run", "--topology", "public-public", "--binary", "/task/pornaul",
