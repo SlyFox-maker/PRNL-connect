@@ -4,7 +4,7 @@
 
 ## Active task
 
-NAT.8.2 Connectivity Grand Challenge closure on branch `feature/nat-8-2-grand-challenge`, worktree `/home/sly/PRNL Connect-nat82`. Base main is `78219d53f6b05fd6c482f8f3955433d2a0c355fe`; current feature HEAD at resume was `179ca64b2ec0633d29734d372eaeea1595d8ae7a`. User authorized ordinary pushes only to this feature branch. No merge, release, NAT.8.3, or Freeze R3.
+NAT.8.2 Connectivity Grand Challenge closure on branch `feature/nat-8-2-grand-challenge`, worktree `/home/sly/PRNL Connect-nat82`. Base main is `78219d53f6b05fd6c482f8f3955433d2a0c355fe`; closure work resumed from feature source `179ca64b2ec0633d29734d372eaeea1595d8ae7a`. The main closure checkpoint `8fbbe7933cfd1c8a1fde4800f8b47e859df61f62` is pushed to the authorized feature branch. No merge, release, NAT.8.3, or Freeze R3.
 
 ## Immutable scope and invariants
 
@@ -26,7 +26,7 @@ NAT.8.2 Connectivity Grand Challenge closure on branch `feature/nat-8-2-grand-ch
 
 - No task-owned process matched task run paths at the last `/proc` scan. Last resource sample: task temp free 7,394,885,632 bytes; MemAvailable 1,630,269,440; SwapFree 6,264,283,136; memory PSI avg10 0; OOM counter 0; max parallel Cores 3.
 - Final non-packet Python harness suite: `python3 -B -m unittest lab.test_lab lab.test_asymmetric_search lab.test_pcp_gateway_fixture lab.test_predictive_nat_models scripts.test_research_harness` — **256 passed, 1 existing skip**. JSON/JSONL parsing, unique stage snapshots, manifest SHA, production Go source comparison, and `git diff --check` passed. No Go suite/WAN/build/Race rerun because production Go sources and network behavior were unchanged.
-- Graphify build ran after the coherent documentation update: 420 inputs, 6,963 nodes, 303 aggregate communities; freshness reported CURRENT. Reconfirm after this HANDOFF edit. Then review final diff/refs, create one coherent checkpoint, and ordinary-push only the authorized feature branch. Do not rerun L2–L9 or WAN.
+- Graphify's first closure build covered 420 files and reported CURRENT. After publishing the report, the report became a tracked Graphify input; final freshness correctly reported STALE for that one file. Rebuild after this HANDOFF update, verify CURRENT, then commit/push this documentation-only freshness correction to the same authorized feature branch. Main remains at `78219d53f6b05fd6c482f8f3955433d2a0c355fe`. Do not rerun L2–L9, WAN, Go suite, builds, or Race.
 
 ## Outcome
 
