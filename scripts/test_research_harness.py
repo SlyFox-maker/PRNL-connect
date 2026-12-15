@@ -111,6 +111,9 @@ class HarnessHelpersTest(unittest.TestCase):
         summary = harness.candidate_summary_for_protocol(Path("/does/not/exist"), "v7")
         self.assertIsNone(summary["candidate_count"])
         self.assertIsNone(summary["candidate_sources"])
+        self.assertIsNone(harness.bounded_prediction_models(summary))
+        self.assertEqual(harness.bounded_prediction_models({"prediction_models": ["n_plus_1"]}),
+                         ["n_plus_1"])
 
     def test_research_harness_file_entrypoint_imports_lab_models(self):
         completed = subprocess.run(["python3", "-B", str(MODULE_PATH), "local-v3", "--help"],

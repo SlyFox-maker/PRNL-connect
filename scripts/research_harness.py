@@ -686,6 +686,12 @@ def candidate_summary_for_protocol(path: Path, protocol: str) -> dict[str, Any]:
     return token_candidate_summary(path)
 
 
+def bounded_prediction_models(summary: dict[str, Any]) -> list[str] | None:
+    """Keep unavailable compact-v7 model metadata unknown in generic result records."""
+    models = summary.get("prediction_models")
+    return models[:4] if isinstance(models, list) else None
+
+
 def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
     """Return bounded, non-authoritative UDP port metadata for isolated packet correlation only."""
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
@@ -2998,8 +3004,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    "responder": interactive_session_diagnostics(responder_proof_session),
                },
                prediction_models_emitted={
-                   "invite": invite_candidates.get("prediction_models", [])[:4],
-                   "accept": accept_candidates.get("prediction_models", [])[:4],
+                   "invite": bounded_prediction_models(invite_candidates),
+                   "accept": bounded_prediction_models(accept_candidates),
                },
                prediction_candidate_counts={
                    "invite": invite_candidates.get("prediction_candidate_count", 0),
