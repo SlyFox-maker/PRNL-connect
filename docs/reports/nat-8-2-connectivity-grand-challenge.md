@@ -1,7 +1,7 @@
 # NAT.8.2 — Connectivity Grand Challenge
 
 **Status:** MEASURED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS
-**Branch:** `feature/nat-8-2-grand-challenge`
+**Accepted feature evidence checkpoint:** `75d5ba3149c5ab708996f976c90c3aef66d4c33c` (`feature/nat-8-2-grand-challenge`)
 **Manifest checkpoint:** `ab3a7e6463a1b25fe2a33ef8554146774bf89882`
 **Immutable manifest SHA-256:** `990d64b5b41e45f874aa6428772c87137149c96ab1e3821c7c6e5dc7f8e490a3`
 **Standard laboratory Core source:** `da1150b471b1ade21f27bfd286e372e7a7404d57`
@@ -59,6 +59,6 @@ Final harness validation is recorded in the evidence ledger. No production Go so
 
 ## Disposition and follow-up
 
-NAT.8.2 is **MEASURED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS**. The independent-observer L2 Direct control is reproducible across its six preregistered runs; peer-only L2 without an observer did not generate candidates. L3/L4/L8 show bounded failures on approximate or destination-dependent profiles, not universal NAT conclusions. L6/L7 identify a pre-target Invite v7 coordinator freshness boundary; this is an integration boundary, not proof that target connectivity failed. The confirmed Relay-retention evidence from prior stages remains separate and is not substituted for a NAT.8.2 target Relay result.
+NAT.8.2 is accepted as **MEASURED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS**. Its accepted evidence checkpoint is `75d5ba3149c5ab708996f976c90c3aef66d4c33c`; this report preserves the experiment cohort and does not turn the later merge into new test evidence. The independent-observer L2 Direct control is reproducible across its six preregistered runs; peer-only L2 without an observer did not generate candidates. L3/L4/L8 show bounded failures on approximate or destination-dependent profiles, not universal NAT conclusions. L6/L7 identify a pre-target Invite v7 coordinator freshness boundary; this is an integration boundary, not proof that target connectivity failed. The confirmed Relay-retention evidence from prior stages remains separate and is not substituted for a NAT.8.2 target Relay result.
 
-Carry the following evidence-led questions into the already-planned NAT.8.3 scope: resolve v7 current coordinator-candidate creation/freshness before adding coordinator or Relay target-path claims; retain unsupported shared-CGNAT and IPv6 fixtures as limits; assess the same-peer immediate proof rate-limit candidate separately; and improve session-correlated strategy attribution only where the NAT.8.1 recorder exposes evidence. Do not tune budgets, weights, strategy order, or manifest composition from this heterogeneous matrix. NAT.8.3, merge, and release are not started or authorized by this report.
+Carry the required work for the existing NAT.8.3 stage in [`docs/roadmap.md`](../roadmap.md#nat83-required-scope-existing-stage-not-started). These are evidence-led questions, not confirmed defects. Do not tune budgets, weights, strategy order, or manifest composition from this heterogeneous matrix. NAT.8.3 and release are not started; this stage's integration was separately authorized and does not authorize the next stage.

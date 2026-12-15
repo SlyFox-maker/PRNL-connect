@@ -59,6 +59,10 @@ With a running Core, use `nat test` for a read-only quick snapshot. Invoke `nat 
 
 Detailed events are opt-in and in-memory: `nat record start` and `nat record stop`. `nat export <new-path>` writes a bounded sanitized ZIP only after a privacy notice and will not overwrite an existing file. Review the exported archive before sharing it. Offline analysis is `pornaul nat analyze <bundle.zip>`; it makes no network requests. Identifiers are randomized per recording, while lower-level candidate-policy and causal predictor attribution can remain unknown when libp2p does not expose the needed event. See the [NAT.8.1 report](docs/reports/nat-8-1-nat-inspector.md) for schema, bounds, evidence scope and limitations.
 
+### Connectivity Grand Challenge
+
+NAT.8.2 measured the standard Invite v7 Core across a frozen 45-row L0–L9 laboratory matrix and authorized Arch↔Ubuntu NAT-to-public controls. The independent-IX L2 cohort passed authenticated Direct QUIC; peer-only L2 controls did not reach candidate generation. Results remain profile-specific: no aggregate traversal percentage or individual predictor causality is claimed, and WAN results are not private-to-private evidence. See the [NAT.8.2 report](docs/reports/nat-8-2-connectivity-grand-challenge.md), [frozen manifest](docs/reports/nat-8-2-grand-challenge-manifest.json), and [sanitized result ledger](docs/reports/nat-8-2-grand-challenge-results.jsonl). NAT.8.3 remains a separately authorized, not-started stage; its required scope is in the [roadmap](docs/roadmap.md#nat83-required-scope-existing-stage-not-started).
+
 No extra system package is required to build or run the core. Linux clipboard integration is optional: install `wl-clipboard` for Wayland (`wl-copy`, `wl-paste`) or `xclip`/`xsel` for X11. Windows uses the native clipboard.
 
 ## Install from a clean clone

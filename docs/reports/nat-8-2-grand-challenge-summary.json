@@ -3,6 +3,12 @@
   "stage": "NAT.8.2",
   "status": "MEASURED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS",
   "branch": "feature/nat-8-2-grand-challenge",
+  "accepted_feature_checkpoint": "75d5ba3149c5ab708996f976c90c3aef66d4c33c",
+  "integration": {
+    "status": "FAST_FORWARD_MERGE_AUTHORIZED",
+    "expected_main_baseline": "78219d53f6b05fd6c482f8f3955433d2a0c355fe",
+    "next_stage": "NAT.8.3 NOT AUTHORIZED"
+  },
   "manifest": {
     "checkpoint": "ab3a7e6463a1b25fe2a33ef8554146774bf89882",
     "sha256": "990d64b5b41e45f874aa6428772c87137149c96ab1e3821c7c6e5dc7f8e490a3",
@@ -143,5 +149,5 @@
     "closure_state": "removed; standard 5 GiB floor restored"
   },
   "aggregate_success_rate": "NOT_CALCULATED: heterogeneous levels, topology, and outcome definitions must remain separate",
-  "merge_or_next_stage": "NOT AUTHORIZED"
+  "merge_or_next_stage": "NAT.8.2 integration authorized; NAT.8.3 not authorized"
 }
