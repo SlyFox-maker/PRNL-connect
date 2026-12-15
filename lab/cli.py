@@ -115,9 +115,12 @@ def _needs_local_stun_observer(topology: str) -> bool:
     return topology not in {"public-public", "no-route"}
 
 
-def _pcp_gateway_endpoints(network: NamespaceLab) -> list[str]:
-    """Return only participants whose task-owned topology includes a NAT gateway."""
-    return [endpoint for endpoint in ("peer-a", "peer-b") if endpoint in network.nat_routers]
+def _pcp_gateway_endpoints(network: NamespaceLab, side: str = "both") -> list[str]:
+    """Return only selected participants whose task-owned topology includes a NAT gateway."""
+    selected = {"a": ("peer-a",), "b": ("peer-b",), "both": ("peer-a", "peer-b")}.get(side)
+    if selected is None:
+        raise LabError("PCP gateway side is outside the lab allowlist", "pcp_fixture_side_invalid")
+    return [endpoint for endpoint in selected if endpoint in network.nat_routers]
 
 
 def _parse_predictive_observer_drop_ports(raw: str) -> tuple[int, ...]:
@@ -837,6 +840,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  invite_accept_delay_seconds: int = 0,
                  pcp_gateway_mode: str = "disabled",
                  pcp_gateway_side: str = "both",
+                 pcp_gateway_layer: str = "edge",
                  nat_inspector_record: bool = False,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5", "v6", "v7"}:
@@ -920,6 +924,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     if pcp_gateway_mode != "disabled":
         command.extend(["--pcp-gateway-mode", pcp_gateway_mode])
         command.extend(["--pcp-gateway-side", pcp_gateway_side])
+        command.extend(["--pcp-gateway-layer", pcp_gateway_layer])
     if nat_inspector_record:
         command.append("--nat-inspector-record")
     if work_dir is not None:
@@ -1525,6 +1530,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["invite_accept_delay_seconds"] = args.invite_accept_delay_seconds
         if args.pcp_gateway_mode != "disabled":
             experiment_conditions["pcp_gateway_mode"] = args.pcp_gateway_mode
+            experiment_conditions["pcp_gateway_side"] = args.pcp_gateway_side
+            experiment_conditions["pcp_gateway_layer"] = args.pcp_gateway_layer
         if args.stun_observer_placement != "peer-ip":
             experiment_conditions["stun_observer_placement"] = args.stun_observer_placement
         if args.mapping_lifetime_ms != 120000:
@@ -1554,14 +1561,16 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 args.topology,
                 start_stun_observers=args.stun_observer_placement == "peer-ip")
             if args.pcp_gateway_mode != "disabled":
-                pcp_gateway_endpoints = _pcp_gateway_endpoints(network)
+                pcp_gateway_endpoints = _pcp_gateway_endpoints(network, args.pcp_gateway_side)
                 for endpoint in pcp_gateway_endpoints:
                     network.start_pcp_gateway(endpoint, run_root,
-                                               unsupported=args.pcp_gateway_mode == "unsupported")
+                                               unsupported=args.pcp_gateway_mode == "unsupported",
+                                               layer=args.pcp_gateway_layer)
                 topology_result["pcp_gateway_fixture"] = {
                     "status": "VERIFIED", "mode": args.pcp_gateway_mode,
                     "gateway_count": len(pcp_gateway_endpoints),
                     "gateway_sides": [endpoint[-1:].upper() for endpoint in pcp_gateway_endpoints],
+                    "gateway_layer": args.pcp_gateway_layer,
                     "maximum_lease_seconds": 120,
                     "isolated_namespaces_only": True,
                 }
@@ -1691,8 +1700,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   invite_accept_delay_seconds=args.invite_accept_delay_seconds,
                                                   pcp_gateway_mode=args.pcp_gateway_mode,
                                                   pcp_gateway_side=(
-                                                      "both" if set(network.nat_routers) == {"peer-a", "peer-b"}
-                                                      else next((endpoint[-1] for endpoint in network.nat_routers), "both")),
+                                                      args.pcp_gateway_side if args.pcp_gateway_side != "both"
+                                                      else "both" if set(network.nat_routers) == {"peer-a", "peer-b"}
+                                                      else next((endpoint[-1] for endpoint in network.nat_routers),
+                                                                "both")),
+                                                  pcp_gateway_layer=args.pcp_gateway_layer,
                                                   nat_inspector_record=args.nat_inspector_record,
                                                   require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
                                                                           and not args.fixed_listener_ports),
@@ -2660,6 +2672,10 @@ def main() -> int:
     run.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
                      default="disabled",
                      help="test-only isolated PCP gateway fixture; supported mode enables Core port mapping")
+    run.add_argument("--pcp-gateway-side", choices=("a", "b", "both"), default="both",
+                     help="participant side(s) receiving the task-owned PCP gateway")
+    run.add_argument("--pcp-gateway-layer", choices=("edge", "inner"), default="edge",
+                     help="PCP mapping layer; inner is restricted to a two-layer task NAT and reports its private upstream mapping")
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
                      help="run a three-Core NAT-NAT Relay case or public-public direct coordinator control")
@@ -2847,7 +2863,9 @@ def main() -> int:
                 or args.coordinator_relay or args.wss_relay):
             parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5/v6/v7 with the transparent reference")
         if args.stun_observer_placement == "none" and (
-                args.topology not in {"nat-nat", "nat-public", "public-nat"}
+                args.topology not in {"nat-nat", "nat-public", "public-nat",
+                                      "nat-nat-single-double", "nat-nat-double-single",
+                                      "nat-nat-double-double"}
                 or args.invite_protocol not in {"v5", "v7"}
                 or args.mapping_profile not in {"transparent-udp-reference", "kernel-napt-approx"}
                 or not args.capture_packets
@@ -2869,12 +2887,26 @@ def main() -> int:
                                      or args.coordinator_relay or args.wss_relay or not args.capture_packets):
             parser.error("peer QUIC filtering requires captured two-Core direct-only transparent NAT-NAT mode")
         if args.pcp_gateway_mode != "disabled" and (
-                args.topology not in {"nat-nat", "nat-public", "public-nat"}
+                args.topology not in {"nat-nat", "nat-public", "public-nat",
+                                      "nat-nat-single-double", "nat-nat-double-single",
+                                      "nat-nat-double-double"}
                 or args.invite_protocol not in {"v5", "v7"}
                 or args.mapping_profile != "kernel-napt-approx" or args.stun_observer_placement != "none"
                 or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
                 or args.fixed_listener_ports or args.fixed_listener_ports_after_observation):
-            parser.error("PCP gateway fixture requires cold two-Core kernel-NAPT Invite v5/v7, no STUN/Relay, dynamic listeners, and packet capture")
+            parser.error("PCP gateway fixture requires cold two-Core kernel-NAPT Invite v5/v7, a supported single/nested NAT topology, no STUN/Relay, dynamic listeners, and packet capture")
+        if args.pcp_gateway_mode != "disabled":
+            topology = TOPOLOGIES[args.topology]
+            layers_by_side = {"a": topology.nat_layers_a, "b": topology.nat_layers_b}
+            selected_sides = (tuple(side for side, layers in layers_by_side.items() if layers > 0)
+                              if args.pcp_gateway_side == "both" else (args.pcp_gateway_side,))
+            if any(layers_by_side[side] == 0 for side in selected_sides):
+                parser.error("PCP gateway side must identify a participant behind a task-owned NAT")
+            required_layers = 2 if args.pcp_gateway_layer == "inner" else 1
+            if any(layers_by_side[side] != required_layers for side in selected_sides):
+                parser.error("selected PCP gateway layer must match each selected participant's validated NAT depth")
+        elif args.pcp_gateway_side != "both" or args.pcp_gateway_layer != "edge":
+            parser.error("PCP gateway side/layer controls require --pcp-gateway-mode")
     if args.command == "run" and args.mapping_profile == "stable-port-preserving" and (
             args.topology != "nat-nat" or args.invite_protocol not in {"v4", "v5"}
             or not args.capture_packets or args.coordinator_relay or args.wss_relay

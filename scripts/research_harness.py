@@ -2925,7 +2925,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 invite_accept_delay_ms: int = 0,
                 invite_accept_delay_seconds: int = 0,
                 pcp_gateway_mode: str = "disabled",
-                pcp_gateway_side: str = "both") -> dict[str, Any]:
+                pcp_gateway_side: str = "both",
+                pcp_gateway_layer: str = "edge") -> dict[str, Any]:
     """Run the bounded v4-v7 CLI flow or the isolated predictive v6 wrapper."""
     if protocol not in {"v4", "v5", "v6", "v7"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -2949,6 +2950,9 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
     if pcp_gateway_side not in {"a", "b", "both"} or (
             pcp_gateway_side != "both" and pcp_gateway_mode == "disabled"):
         raise HarnessError("PCP gateway side is outside the laboratory allowlist", "pcp_fixture_side_invalid")
+    if pcp_gateway_layer not in {"edge", "inner"} or (
+            pcp_gateway_layer != "edge" and pcp_gateway_mode == "disabled"):
+        raise HarnessError("PCP gateway layer is outside the laboratory allowlist", "pcp_fixture_layer_invalid")
     if core_start_order not in {"a-first", "b-first"}:
         raise HarnessError("Core startup order is outside the laboratory allowlist", "invalid_start_order")
     if bool(coordinator_peer) != bool(bootstrap_address):
@@ -3020,6 +3024,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                     if side in pcp_sides else {"status": "NOT_APPLICABLE"})
             h.emit(f"{scenario}.{stage}.pcp-gateway", "PASS", started,
                    mode=pcp_gateway_mode, gateway_side=pcp_gateway_side,
+                   gateway_layer=pcp_gateway_layer,
                    participants=pcp_readiness,
                    endpoints_and_peer_ids_redacted=True)
         external_a = h.expected_external_stun_mode(a)
@@ -3632,7 +3637,8 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             invite_accept_delay_ms=getattr(args, "invite_accept_delay_ms", 0),
                                             invite_accept_delay_seconds=accept_delay_seconds,
                                             pcp_gateway_mode=getattr(args, "pcp_gateway_mode", "disabled"),
-                                            pcp_gateway_side=getattr(args, "pcp_gateway_side", "both")))
+                                            pcp_gateway_side=getattr(args, "pcp_gateway_side", "both"),
+                                            pcp_gateway_layer=getattr(args, "pcp_gateway_layer", "edge")))
             except HarnessError as exc:
                 failed = True
                 status = ("TIMEOUT" if "timeout" in exc.code else
@@ -5929,6 +5935,8 @@ def main() -> int:
                           help="enable port mapping against an isolated test-only PCP gateway")
     local_v4.add_argument("--pcp-gateway-side", choices=("a", "b", "both"), default="both",
                           help="restrict the isolated PCP gateway to the participant behind a lab NAT")
+    local_v4.add_argument("--pcp-gateway-layer", choices=("edge", "inner"), default="edge",
+                          help="select the task-owned PCP mapping layer; inner is limited to two-layer NAT")
     local_v4.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                           help="run one cold Invite initiator direction; default runs both independently")
     local_v4.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first")

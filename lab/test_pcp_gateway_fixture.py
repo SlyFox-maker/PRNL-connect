@@ -2,7 +2,8 @@ import ipaddress
 import unittest
 
 from lab.pcp_gateway_fixture import (IX, LAN, MAX_LEASE_SECONDS, bounded_lifetime,
-                                    response_header, v4mapped)
+                                    external_mapping_scope, response_header, v4mapped)
+from lab.linux_backend import LabError, pcp_gateway_router_index
 
 
 class PCPGatewayFixtureTests(unittest.TestCase):
@@ -26,6 +27,19 @@ class PCPGatewayFixtureTests(unittest.TestCase):
     def test_granted_lifetime_is_bounded(self):
         self.assertEqual(bounded_lifetime(MAX_LEASE_SECONDS * 3), MAX_LEASE_SECONDS)
         self.assertEqual(bounded_lifetime(30), 30)
+
+    def test_inner_pcp_mapping_is_classified_as_private_upstream(self):
+        self.assertEqual(external_mapping_scope("10.64.14.2"), "PRIVATE_UPSTREAM")
+        self.assertEqual(external_mapping_scope("8.8.8.22"), "PUBLIC_EDGE")
+        with self.assertRaises(ValueError):
+            external_mapping_scope("192.0.2.1")
+
+    def test_pcp_gateway_selects_only_supported_depth(self):
+        self.assertEqual(pcp_gateway_router_index("inner", 2), 0)
+        self.assertEqual(pcp_gateway_router_index("edge", 1), 0)
+        for layer, count in (("inner", 1), ("edge", 2), ("other", 2)):
+            with self.assertRaises(LabError):
+                pcp_gateway_router_index(layer, count)
 
 
 if __name__ == "__main__":

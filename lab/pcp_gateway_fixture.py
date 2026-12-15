@@ -46,6 +46,15 @@ def bounded_lifetime(requested: int) -> int:
     return min(requested, MAX_LEASE_SECONDS)
 
 
+def external_mapping_scope(value: str) -> str:
+    address = ipaddress.IPv4Address(value)
+    if address in IX:
+        return "PUBLIC_EDGE"
+    if address in LAN:
+        return "PRIVATE_UPSTREAM"
+    raise ValueError("PCP external mapping is outside the isolated IX and nested-lab ranges")
+
+
 @dataclass
 class Lease:
     nonce: bytes
@@ -59,14 +68,18 @@ class Lease:
 
 class Gateway:
     def __init__(self, bind_ip: str, internal_ip: str, external_ip: str,
-                 status_file: Path, *, unsupported: bool = False) -> None:
+                 status_file: Path, *, unsupported: bool = False,
+                 gateway_layer: str = "edge") -> None:
         self.bind_ip = ipaddress.IPv4Address(bind_ip)
         self.internal_ip = ipaddress.IPv4Address(internal_ip)
         self.external_ip = ipaddress.IPv4Address(external_ip)
-        if self.bind_ip not in LAN or self.internal_ip not in LAN or self.external_ip not in IX:
+        if (self.bind_ip not in LAN or self.internal_ip not in LAN
+                or gateway_layer not in {"edge", "inner"}):
             raise ValueError("PCP fixture addresses are outside the task IX")
         self.status_file = status_file
         self.unsupported = unsupported
+        self.gateway_layer = gateway_layer
+        self.external_mapping_scope = external_mapping_scope(str(self.external_ip))
         self.status = "RUNNING"
         self.leases: dict[tuple[int, int], Lease] = {}
         self.counters = {"announce_requests": 0, "map_requests": 0, "delete_requests": 0,
@@ -144,6 +157,8 @@ class Gateway:
 
     def write_status(self) -> None:
         value = {"status": self.status, "supported": not self.unsupported,
+                 "gateway_layer": self.gateway_layer,
+                 "external_mapping_scope": self.external_mapping_scope,
                  "configured_max_lease_seconds": MAX_LEASE_SECONDS,
                  "active_leases": len(self.leases), **self.counters}
         temp = self.status_file.with_suffix(".partial")
@@ -261,6 +276,7 @@ def main() -> int:
     parser.add_argument("--bind-ip", required=True)
     parser.add_argument("--internal-ip", required=True)
     parser.add_argument("--external-ip", required=True)
+    parser.add_argument("--gateway-layer", choices=("edge", "inner"), default="edge")
     parser.add_argument("--status-file", required=True)
     parser.add_argument("--unsupported", action="store_true")
     args = parser.parse_args()
@@ -269,7 +285,7 @@ def main() -> int:
         if not path.is_absolute() or not path.parent.is_dir() or path.parent.stat().st_uid != os.geteuid():
             raise ValueError("status path is not task-owned")
         gateway = Gateway(args.bind_ip, args.internal_ip, args.external_ip, path,
-                          unsupported=args.unsupported)
+                          unsupported=args.unsupported, gateway_layer=args.gateway_layer)
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, lambda _signum, _frame: setattr(gateway, "running", False))
         gateway.run()

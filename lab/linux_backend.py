@@ -31,6 +31,16 @@ MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 STUN_OBSERVER_PORT = 3478
 
 
+def pcp_gateway_router_index(layer: str, router_count: int) -> int:
+    """Select only the endpoint-facing inner gateway or a single-layer edge."""
+    if layer == "inner" and router_count == 2:
+        return 0
+    if layer == "edge" and router_count == 1:
+        return 0
+    raise LabError("PCP fixture layer does not match the participant NAT depth",
+                   "pcp_fixture_topology_unsupported")
+
+
 class LabError(RuntimeError):
     def __init__(self, message: str, code: str = "lab_error") -> None:
         super().__init__(message)
@@ -573,6 +583,7 @@ class NamespaceLab:
         self.endpoint_ips: dict[str, str] = {}
         self.endpoint_public_ips: dict[str, str] = {}
         self.nat_routers: dict[str, list[str]] = {}
+        self.nat_router_wan_ips: dict[str, list[str]] = {}
         self.host_ifaces: set[str] = {"lo"}
         self.root_netns_inode = os.stat("/proc/self/ns/net").st_ino
         self._run(["ip", "link", "set", "lo", "up"])
@@ -663,6 +674,7 @@ class NamespaceLab:
         device = self.add_namespace(endpoint)
         routers = [f"r{side_index}{index}" for index in range(layers)]
         self.nat_routers[endpoint] = routers
+        router_wan_ips: list[str] = []
         for router in routers:
             self.add_namespace(router)
         first_net = 10 + self.seed % 100 + side_index
@@ -707,6 +719,8 @@ class NamespaceLab:
                 self._ns(outer, ["ip", "link", "set", "lan0", "up"])
                 self._ns(router, ["ip", "route", "add", "default", "via", f"10.64.{net}.1"])
                 previous_router_wan_ip = f"10.64.{net}.2"
+                wan_addr = f"{previous_router_wan_ip}/24"
+            router_wan_ips.append(wan_addr.partition("/")[0])
             self._ns(router, ["sysctl", "-q", "-w", "net.ipv4.ip_forward=1"])
             prerouting = ""
             mapped_forward = ""
@@ -742,6 +756,7 @@ table inet prnl_lab_filter {
             self._ns(router, ["nft", "-f", "-"], input_text=rules)
             if index == layers - 1 and start_stun_observer:
                 self._start_local_stun_observer(router, self.endpoint_public_ips[endpoint], 3478)
+        self.nat_router_wan_ips[endpoint] = router_wan_ips
         return device
 
     def _start_local_stun_observer(self, namespace: str, bind_ip: str, port: int = 3478,
@@ -932,17 +947,24 @@ table inet prnl_lab_filter {
             self.workers.pop(worker_name, None)
             raise
 
-    def start_pcp_gateway(self, endpoint: str, directory: Path, *, unsupported: bool = False) -> Path:
-        """Start a lease-bounded PCPv2 fixture inside one isolated NAT router namespace."""
+    def start_pcp_gateway(self, endpoint: str, directory: Path, *, unsupported: bool = False,
+                          layer: str = "edge") -> Path:
+        """Start a bounded PCPv2 fixture at the endpoint's selected isolated NAT layer."""
         routers = self.nat_routers.get(endpoint, [])
-        if endpoint not in {"peer-a", "peer-b"} or len(routers) != 1:
-            raise LabError("PCP fixture requires a single task-owned NAT router per participant",
+        if endpoint not in {"peer-a", "peer-b"} or layer not in {"edge", "inner"}:
+            raise LabError("PCP fixture endpoint or layer is outside the lab allowlist",
                            "pcp_fixture_topology_unsupported")
+        gateway_index = pcp_gateway_router_index(layer, len(routers))
         if (not directory.is_dir() or directory.is_symlink() or directory.stat().st_uid != os.geteuid()
                 or directory.stat().st_mode & 0o077):
             raise LabError("PCP fixture output directory is not task-owned and private",
                            "pcp_fixture_path_invalid")
-        worker_name = f"pcp-gateway:{endpoint}"
+        router_wan_ips = self.nat_router_wan_ips.get(endpoint, [])
+        if len(router_wan_ips) != len(routers):
+            raise LabError("PCP router interface evidence is incomplete", "pcp_fixture_topology_unsupported")
+        gateway_router = routers[gateway_index]
+        external_ip = router_wan_ips[gateway_index]
+        worker_name = f"pcp-gateway:{endpoint}:{layer}"
         status_path = directory / f"pcp-gateway-{endpoint}.json"
         if worker_name in self.workers or status_path.exists() or status_path.is_symlink():
             raise LabError("PCP fixture worker or status path already exists", "pcp_fixture_worker_conflict")
@@ -950,10 +972,10 @@ table inet prnl_lab_filter {
         subnet, _, _ = internal_ip.rpartition(".")
         bind_ip = f"{subnet}.1"
         script = Path(__file__).with_name("pcp_gateway_fixture.py")
-        command = ["nsenter", f"--net=/proc/{self.holders[routers[0]].pid}/ns/net", "--",
+        command = ["nsenter", f"--net=/proc/{self.holders[gateway_router].pid}/ns/net", "--",
                    sys.executable, "-B", str(script), "--bind-ip", bind_ip,
-                   "--internal-ip", internal_ip, "--external-ip", self.endpoint_public_ips[endpoint],
-                   "--status-file", str(status_path)]
+                   "--internal-ip", internal_ip, "--external-ip", external_ip,
+                   "--gateway-layer", layer, "--status-file", str(status_path)]
         if unsupported:
             command.append("--unsupported")
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -995,7 +1017,8 @@ table inet prnl_lab_filter {
 
     def pcp_gateway_status(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
-        allowed = {"status", "supported", "active_leases", "announce_requests", "map_requests",
+        allowed = {"status", "supported", "gateway_layer", "external_mapping_scope",
+                   "active_leases", "announce_requests", "map_requests",
                    "delete_requests", "mapping_created", "mapping_removed", "mapping_expired",
                    "rejected_requests", "cleanup_on_exit", "running",
                    "configured_max_lease_seconds", "max_granted_lifetime_seconds"}

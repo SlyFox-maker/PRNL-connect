@@ -504,10 +504,19 @@ class ExperimentModelTests(unittest.TestCase):
             lab_cli._harness_run(Path("pornaul"), Path("results.jsonl"), "a" * 40,
                                  "run-id", Path("namespace-map.json"), 30,
                                  invite_protocol="v7", pcp_gateway_mode="supported",
-                                 pcp_gateway_side="b")
+                                 pcp_gateway_side="b", pcp_gateway_layer="inner")
         command = popen.call_args.args[0]
         self.assertIn("--pcp-gateway-side", command)
         self.assertEqual(command[command.index("--pcp-gateway-side") + 1], "b")
+        self.assertIn("--pcp-gateway-layer", command)
+        self.assertEqual(command[command.index("--pcp-gateway-layer") + 1], "inner")
+
+    def test_pcp_gateway_endpoint_selection_is_task_nat_scoped(self):
+        network = NamespaceLab.__new__(NamespaceLab)
+        network.nat_routers = {"peer-b": ["r20", "r21"]}
+        self.assertEqual(lab_cli._pcp_gateway_endpoints(network, "b"), ["peer-b"])
+        self.assertEqual(lab_cli._pcp_gateway_endpoints(network, "a"), [])
+        self.assertEqual(lab_cli._pcp_gateway_endpoints(network, "both"), ["peer-b"])
 
     def test_public_coordinator_uses_distinct_isolated_ix_interface(self):
         lab = NamespaceLab.__new__(NamespaceLab)
