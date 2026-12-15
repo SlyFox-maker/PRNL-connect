@@ -63,6 +63,22 @@ from scripts import research_harness
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_independent_observer_fixture_supports_native_v3_baseline_only_when_captured(self):
+        common = {
+            "topology": "nat-nat", "mapping_profile": "transparent-udp-reference",
+            "capture_packets": True, "coordinator_relay": False, "wss_relay": False,
+        }
+        self.assertTrue(lab_cli._valid_independent_stun_observer_fixture(
+            **common, invite_protocol="v3"))
+        self.assertTrue(lab_cli._valid_independent_stun_observer_fixture(
+            **common, invite_protocol="v7"))
+        self.assertFalse(lab_cli._valid_independent_stun_observer_fixture(
+            **{**common, "capture_packets": False}, invite_protocol="v3"))
+        self.assertFalse(lab_cli._valid_independent_stun_observer_fixture(
+            **common, invite_protocol="v4"))
+        self.assertFalse(lab_cli._valid_independent_stun_observer_fixture(
+            **{**common, "wss_relay": True}, invite_protocol="v3"))
+
     def test_production_active_window_timeout_is_preserved_end_to_end(self):
         self.assertEqual(_active_connect_cli_timeout(120), 135)
         self.assertEqual(lab_cli._harness_supervisor_timeout(120), 300)
@@ -416,39 +432,13 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertEqual(reason, "sustained full memory pressure")
 
-    def test_nat82_task_disk_override_is_scoped_and_reserves_artifact_headroom(self):
-        gib = 1024**3
-        mib = 1024**2
-        resources = {
-            "task_temp_free_bytes": 4 * gib,
-            "memory_available_bytes": 2 * gib,
-            "swap_free_bytes": 4 * gib,
-            "memory_pressure": {"some_avg10": 0.2, "full_avg10": 0.1},
-        }
-        standard_allowed, _ = lab_cli.resource_budget_allowed(resources)
-        task_allowed, task_reason = lab_cli.resource_budget_allowed(
-            resources, minimum_free_bytes=3 * gib, expected_artifact_bytes=64 * mib)
-        self.assertFalse(standard_allowed)
-        self.assertTrue(task_allowed)
-        self.assertIsNone(task_reason)
-
-        resources["task_temp_free_bytes"] = 3 * gib + 64 * mib - 1
-        reserved_allowed, reserved_reason = lab_cli.resource_budget_allowed(
-            resources, minimum_free_bytes=3 * gib, expected_artifact_bytes=64 * mib)
-        self.assertFalse(reserved_allowed)
-        self.assertEqual(reserved_reason,
-                         "task temporary storage is below its configured floor plus artifact reserve")
-
-    def test_nat82_disk_policy_warns_at_four_gib_without_changing_standard_default(self):
-        gib = 1024**3
-        policy = lab_cli._run_resource_policy("nat82-3gib")
-        standard = lab_cli._run_resource_policy("standard")
-        self.assertEqual(policy["minimum_free_bytes"], 3 * gib)
-        self.assertEqual(policy["warning_below_bytes"], 4 * gib)
-        self.assertEqual(policy["expected_artifact_reserve_bytes"], 64 * 1024**2)
-        self.assertTrue(lab_cli._resource_policy_warning(policy, 4 * gib))
-        self.assertFalse(lab_cli._resource_policy_warning(policy, 4 * gib + 1))
-        self.assertFalse(lab_cli._resource_policy_warning(standard, 3 * gib))
+    def test_run_resource_policy_restores_standard_five_gib_floor(self):
+        policy = lab_cli._run_resource_policy()
+        self.assertEqual(policy["name"], "standard")
+        self.assertEqual(policy["minimum_free_bytes"], 5 * 1024**3)
+        self.assertEqual(policy["minimum_free_bytes"], lab_cli.MIN_FREE_BYTES)
+        self.assertEqual(policy["warning_below_bytes"], None)
+        self.assertEqual(policy["expected_artifact_reserve_bytes"], 0)
 
     def test_public_topology_skips_local_stun_observer(self):
         self.assertFalse(lab_cli._needs_local_stun_observer("public-public"))
@@ -2585,6 +2575,25 @@ class ExperimentModelTests(unittest.TestCase):
         coordinator = value["v4-relay-coordinator"]
         self.assertEqual(coordinator["listen_ip"], "8.8.8.10")
         self.assertNotIn("observer_ip", coordinator)
+
+    def test_three_core_v7_namespace_map_gives_coordinator_freshness_observer(self):
+        lab = NamespaceLab.__new__(NamespaceLab)
+        lab.holders = {name: SimpleNamespace(pid=index + 30)
+                       for index, name in enumerate(("peer-a", "peer-b", "coordinator"))}
+        lab.endpoint_ips = {"peer-a": "10.64.1.2", "peer-b": "10.64.2.2",
+                            "coordinator": "8.8.8.10"}
+        lab.endpoint_public_ips = {"peer-a": "8.8.8.21", "peer-b": "8.8.8.22",
+                                   "coordinator": "8.8.8.10"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "core-namespaces.json"
+            lab_cli._write_profile_seed_map(
+                lab, Path(directory), coordinator_relay=True, invite_protocol="v7")
+            value = json.loads(path.read_text(encoding="ascii"))
+        coordinator = value["v7-relay-coordinator"]
+        self.assertEqual(coordinator["listen_ip"], "8.8.8.10")
+        self.assertEqual(coordinator["observer_ip"], "8.8.8.21")
+        self.assertEqual(coordinator["expected_mapped_ip"], "8.8.8.10")
+        self.assertEqual(value["v7-relay-a-to-b-a"]["observer_ip"], "8.8.8.22")
 
     def test_summary_reports_control_ping_and_chat_proof_separately(self):
         records = [

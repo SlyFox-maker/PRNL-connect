@@ -1812,6 +1812,13 @@ def has_control_record(snapshot: dict[str, Any], remote: str) -> bool:
     return any(field(item, "peer_id", "") == remote for item in (field(snapshot, "PeerRecords", []) or []))
 
 
+def coordinator_external_stun_mode(protocol: str, observer_configured: bool) -> str:
+    """Use the current default Auto policy for v7; retain legacy lab behavior."""
+    if not observer_configured:
+        return "disabled"
+    return "auto" if protocol == "v7" else "manual"
+
+
 def verify_startup_config(snapshot: dict[str, Any], external_mode: str,
                           port_mapping_mode: str = "disabled", relay_mode: str = "disabled",
                           hole_punch_enabled: bool = False,
@@ -3918,7 +3925,8 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             if not coordinator_peer:
                 raise HarnessError(f"temporary {stage} coordinator did not expose its local Peer ID",
                                    "coordinator_identity_missing")
-            external_mode = "manual" if h.lab_observer(coordinator) is not None else "disabled"
+            external_mode = coordinator_external_stun_mode(
+                protocol, h.lab_observer(coordinator) is not None)
             verify_startup_config(coordinator_snapshot, external_mode, relay_mode="enabled",
                                   hole_punch_enabled=False,
                                   required_transports=("wss",) if wss_relay else ("tcp", "quic"))

@@ -1,0 +1,147 @@
+{
+  "schema": "prnl-nat-8-2-grand-challenge-summary-v1",
+  "stage": "NAT.8.2",
+  "status": "MEASURED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS",
+  "branch": "feature/nat-8-2-grand-challenge",
+  "manifest": {
+    "checkpoint": "ab3a7e6463a1b25fe2a33ef8554146774bf89882",
+    "sha256": "990d64b5b41e45f874aa6428772c87137149c96ab1e3821c7c6e5dc7f8e490a3",
+    "scenario_rows": 45,
+    "mutated": false
+  },
+  "standard_core_sources": {
+    "laboratory": "da1150b471b1ade21f27bfd286e372e7a7404d57",
+    "laboratory_binary_sha256": "18fca131e2e184a826ffbc01495a076215076b0c23b153682304d7fcbbda882a",
+    "wan": "179ca64b2ec0633d29734d372eaeea1595d8ae7a",
+    "wan_builds": "native, standard tags, vcs.modified=false"
+  },
+  "matrix": [
+    {
+      "level": "L0",
+      "status": "MIXED",
+      "outcomes": {
+        "cold_public_public": "4/4 authenticated Direct QUIC PASS",
+        "immediate_warm_fast_path": "2 proof failures",
+        "delayed_accept_300s": "2/2 authenticated Direct QUIC PASS"
+      },
+      "limitations": ["Predictor candidates were not emitted in cold public controls; causal strategy is UNKNOWN", "Candidate revision freshness provenance is incomplete", "Separate 1100ms exploratory cooldown result is excluded"]
+    },
+    {
+      "level": "L1",
+      "status": "PASS_WITH_MODEL_LIMITATIONS",
+      "outcomes": {
+        "default_v7_nat_public_and_public_nat": "8/8 authenticated Direct QUIC PASS",
+        "pcp_supported_and_unsupported_controls": "8/8 Direct PASS"
+      },
+      "limitations": ["Linux kernel NAPT is approximate", "Packet capture is incomplete", "Selected candidate to PCP lease causality is UNKNOWN"]
+    },
+    {
+      "level": "L2",
+      "status": "INDEPENDENT_IX_PASS / NO_OBSERVER_TIMEOUT",
+      "outcomes": {
+        "primary_independent_ix": "6/6 authenticated Direct QUIC PASS across EIM/EIM EIF, ADF, APDF and both orientations",
+        "no_stun_controls": "6 TIMEOUT before candidate generation or dial"
+      },
+      "limitations": ["Per-interface capture is inconclusive", "Candidate/model causality is UNKNOWN", "Six peer-IP exploratory runs are excluded from the primary cohort"]
+    },
+    {
+      "level": "L3",
+      "status": "TIMEOUT",
+      "outcomes": {"heterogeneous_nat": "12/12 valid Core TIMEOUT across six combinations and both directions", "attempts_per_run": 3, "candidates_per_run": 2},
+      "limitations": ["Destination-dependent mapping mismatch is consistent with evidence but not established as the sole cause", "No production defect confirmed"]
+    },
+    {
+      "level": "L4",
+      "status": "TIMEOUT / CGNAT_UNSUPPORTED",
+      "outcomes": {"nested_nat": "6/6 TIMEOUT", "inner_pcp": "4/4 TIMEOUT", "shared_cgnat": "UNSUPPORTED"},
+      "limitations": ["Linux nested NAPT is not physical CGNAT", "Inner PCP runs had no candidate or peer attempt, so empty WAN capture is not a connectivity failure"]
+    },
+    {
+      "level": "L5",
+      "status": "MIXED / INCONCLUSIVE",
+      "outcomes": {
+        "low_impairment_controls": "4 Direct PASS",
+        "high_loss": "2 INCONCLUSIVE at STUN setup",
+        "short_mapping": "immediate A-to-B PASS; after 2 seconds both directions TIMEOUT, including signed-revision retries",
+        "delayed_revision": "4/4 PASS after 300 seconds",
+        "network_generation_recovery": "authenticated pre-trigger; Recovery application Ping unstable/INCONCLUSIVE in both directions"
+      },
+      "limitations": ["High-loss setup failures are not target network outcomes", "No production regression inferred from generation-change Recovery results"]
+    },
+    {
+      "level": "L6",
+      "status": "MIXED / UNSUPPORTED",
+      "outcomes": {
+        "quic_fixed_bit_block": "2 TIMEOUT",
+        "peer_udp_unavailable": "2 INCONCLUSIVE before target Invite/Accept dial",
+        "ipv4_controls": "4/4 authenticated Direct QUIC PASS",
+        "ipv6_only": "UNSUPPORTED",
+        "wss_underlay": "authenticated in both orientations; target v7 Invite construction INCONCLUSIVE"
+      },
+      "limitations": ["UDP-only fixture cannot establish TCP fallback", "WSS underlay success is not WSS Relay or target application success", "No calibrated IPv6-only backend"]
+    },
+    {
+      "level": "L7",
+      "status": "INCONCLUSIVE / NOT_RUN",
+      "outcomes": {
+        "coordinator_direct_a_to_b": "authenticated participant-to-coordinator links; Invite construction failed before target Invite/Accept",
+        "corrected_observer_retry": "same pre-Invite freshness boundary",
+        "other_coordinator_relay_and_failover_rows": "NOT RUN after shared pre-Invite gate"
+      },
+      "limitations": ["No target dial occurred", "No target Relay/DCUtR outcome can be inferred", "Failover across additional temporary peers is not demonstrated"]
+    },
+    {
+      "level": "L8",
+      "status": "TIMEOUT / EXPECTED_NO_ROUTE / NOT_RUN",
+      "outcomes": {
+        "adm_apdm": "2/2 TIMEOUT, both directions; mapping match 0/13 on each peer per direction",
+        "no_route": "2 expected NO_ROUTE outcomes",
+        "nested_loss_coordinator": "NOT RUN under immutable Core-count constraint and pre-Invite boundary"
+      },
+      "limitations": ["Causality beyond peer-specific mapping and lifetime remains UNKNOWN"]
+    },
+    {
+      "level": "L9",
+      "status": "PASS_WITH_KNOWN_LIMITATIONS",
+      "outcomes": {
+        "repeated_cold": "20/20 authenticated Direct QUIC direction runs PASS across five seeds in each of Public/Public and EIM/APDF NAT/NAT cohorts",
+        "long_session": "25/25 checkpoints PASS over 25 minutes",
+        "public_recovery": "3/3 cycles PASS in both directions",
+        "nat_recovery": "cold authenticated Direct reached pre-trigger; Recovery TIMEOUT in both directions",
+        "diagnostics_overhead": "24/24 authenticated Direct PASS",
+        "recorder_on_minus_off_latency_ms": {
+          "public_public": [-13, 14, 1, 9, -27, 1],
+          "nat_nat": [0, -2, -1, 0, 5, 6]
+        },
+        "recorder_latency_medians_ms": {
+          "public_public_off_on": [130, 127.5],
+          "nat_nat_off_on": [133, 134],
+          "paired_delta_median": {"public_public": 1, "nat_nat": 0}
+        }
+      },
+      "not_run": ["four-Core concurrent-unrelated row: unchanged guard caps parallel Core processes at three"],
+      "limitations": ["Six-pair recorder timing sample does not establish equivalence or improvement", "Long-session export/drop totals UNKNOWN"]
+    }
+  ],
+  "historical_baselines": {
+    "native_v3_cold_public_public": {
+      "freeze_r1": "4/4 PASS",
+      "freeze_r2": "4/4 PASS",
+      "nat_2": "4/4 PASS"
+    },
+    "nat_public_and_nat_nat": "NOT_COMPARABLE: old binaries lack the isolated external STUN provider restriction required by this manifest; setup failures did not start a target network attempt"
+  },
+  "wan": {
+    "scope": "current v7, Arch and Ubuntu Pornaul, NAT-to-public control",
+    "arch_to_ubuntu": "authenticated Direct QUIC PASS; proof, Control, bidirectional Ping/Chat, controlled disconnect and Recovery PASS",
+    "ubuntu_to_arch": "authenticated Direct QUIC PASS; proof, Control, bidirectional Ping/Chat PASS; Recovery NOT RUN",
+    "invite_exchange": "three OOB values each: Invite, Accept, candidate revision",
+    "limits": ["Not private-to-private evidence", "No TCP/WSS/WebRTC/ICE nomination/predictor activation/Relay path observed", "Reverse-orientation initial candidates had not expired at Accept"]
+  },
+  "temporary_resource_override": {
+    "authorized_policy": "3 GiB stop floor, warning at 4 GiB, 64 MiB artifact reserve; RAM/swap/PSI/OOM guards retained",
+    "closure_state": "removed; standard 5 GiB floor restored"
+  },
+  "aggregate_success_rate": "NOT_CALCULATED: heterogeneous levels, topology, and outcome definitions must remain separate",
+  "merge_or_next_stage": "NOT AUTHORIZED"
+}

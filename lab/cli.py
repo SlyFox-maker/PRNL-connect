@@ -39,11 +39,6 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "scripts" / "research_harness.py"
 LAUNCHER = Path(__file__).with_name("core_launcher.py")
 MAX_RESULT_BYTES = 8 * 1024 * 1024
-GIB = 1024**3
-MIB = 1024**2
-NAT82_DISK_FLOOR_BYTES = 3 * GIB
-NAT82_DISK_WARNING_BYTES = 4 * GIB
-NAT82_ARTIFACT_RESERVE_BYTES = 64 * MIB
 HARNESS_SETUP_AND_TEARDOWN_SECONDS = 60
 HARNESS_INTERRUPT_GRACE_SECONDS = 45
 
@@ -112,23 +107,23 @@ def _resources_allowed(*, minimum_free_bytes: int = MIN_FREE_BYTES,
     return allowed, reason, resources
 
 
-def _run_resource_policy(profile: str) -> dict[str, int | str | None]:
-    if profile == "nat82-3gib":
-        return {"name": profile, "minimum_free_bytes": NAT82_DISK_FLOOR_BYTES,
-                "warning_below_bytes": NAT82_DISK_WARNING_BYTES,
-                "expected_artifact_reserve_bytes": NAT82_ARTIFACT_RESERVE_BYTES}
+def _run_resource_policy() -> dict[str, int | str | None]:
     return {"name": "standard", "minimum_free_bytes": MIN_FREE_BYTES,
             "warning_below_bytes": None, "expected_artifact_reserve_bytes": 0}
-
-
-def _resource_policy_warning(policy: dict[str, int | str | None], free_bytes: int) -> bool:
-    warning_below = policy.get("warning_below_bytes")
-    return isinstance(warning_below, int) and free_bytes <= warning_below
 
 
 def _needs_local_stun_observer(topology: str) -> bool:
     """Use the isolated observer only when a topology includes a NAT mapping."""
     return topology not in {"public-public", "no-route"}
+
+
+def _valid_independent_stun_observer_fixture(*, topology: str, invite_protocol: str,
+                                            mapping_profile: str, capture_packets: bool,
+                                            coordinator_relay: bool, wss_relay: bool) -> bool:
+    """Allow the native-v3 historical baseline on the same isolated IX observer fixture."""
+    return (topology == "nat-nat" and invite_protocol in {"v3", "v5", "v6", "v7"}
+            and mapping_profile == "transparent-udp-reference" and capture_packets
+            and not coordinator_relay and not wss_relay)
 
 
 def _pcp_gateway_endpoints(network: NamespaceLab, side: str = "both") -> list[str]:
@@ -531,7 +526,13 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
         else:
             profiles = [(f"{prefix}-relay-a", "peer-a"), (f"{prefix}-relay-b", "peer-b"),
                         (f"{prefix}-relay-coordinator", "coordinator")]
-        lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints={"peer-a", "peer-b"},
+        stun_endpoints = {"peer-a", "peer-b"}
+        if invite_protocol == "v7":
+            # V7 signs only currently fresh coordinator candidates. Give the
+            # temporary public peer the same task-local observer path so its
+            # ordinary Auto policy can produce real freshness evidence.
+            stun_endpoints.add("coordinator")
+        lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints=stun_endpoints,
                           stable_mapping_control=stable_mapping_control, observer_ip=observer_ip,
                           observer_ports=observer_ports)
     else:
@@ -1449,7 +1450,7 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
 def _isolated_run(args: argparse.Namespace) -> int:
     invite_pinning = args.invite_pinning or "pinned"
     transparent_profiles = {"stable-eim-apdf-reference", "transparent-udp-reference"}
-    disk_policy = _run_resource_policy(getattr(args, "task_resource_profile", "standard"))
+    disk_policy = _run_resource_policy()
     if args.invite_protocol in {"v4", "v5", "v6", "v7"} and TOPOLOGIES[args.topology].static_port_forward_side:
         _print({"status": UNSUPPORTED,
                 "reason": "Interactive Invite v4 static-forward fixture is not implemented",
@@ -1461,14 +1462,9 @@ def _isolated_run(args: argparse.Namespace) -> int:
     resources_ok, resource_reason, resources = _resources_allowed(
         minimum_free_bytes=int(disk_policy["minimum_free_bytes"]),
         expected_artifact_bytes=int(disk_policy["expected_artifact_reserve_bytes"]))
-    disk_warning = _resource_policy_warning(disk_policy, resources.get("task_temp_free_bytes", 0))
-    if disk_warning:
-        print("WARNING: NAT.8.2 temporary-disk headroom is below 4 GiB; "
-              "the 64 MiB bounded-artifact reserve and 3 GiB stop floor remain enforced.",
-              file=sys.stderr, flush=True)
     if not resources_ok:
         _print({"status": UNSUPPORTED, "reason": resource_reason, "resources": resources,
-                "resource_policy": {**disk_policy, "warning": bool(disk_warning)},
+                "resource_policy": disk_policy,
                 "experiment_started": False,
                 "external_network_access": False, "host_network_namespace_modified": False})
         return 0
@@ -1878,12 +1874,6 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if not args.keep_artifacts:
                 shutil.rmtree(run_root)
         resources_after = resource_summary()
-        disk_warning_after = _resource_policy_warning(
-            disk_policy, resources_after.get("task_temp_free_bytes", 0))
-        if disk_warning_after and not disk_warning:
-            print("WARNING: NAT.8.2 temporary-disk headroom fell below 4 GiB after this run; "
-                  "no further run may start below the 3 GiB floor plus artifact reserve.",
-                  file=sys.stderr, flush=True)
         if not cleanup_pass:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
@@ -2670,8 +2660,6 @@ def main() -> int:
                      help="label whether --commit identifies the exact source or only the dirty worktree base")
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--results", required=True)
-    run.add_argument("--task-resource-profile", choices=("standard", "nat82-3gib"), default="standard",
-                     help="explicit local NAT.8.2-only disk override; default policy remains 5 GiB")
     run.add_argument("--connect-timeout", type=int, default=20)
     run.add_argument("--invite-protocol", choices=("v3", "v4", "v5", "v6", "v7"), default="v3",
                      help="use an existing Invite protocol; v7 uses the standard current production `invite` flow")
@@ -2904,11 +2892,11 @@ def main() -> int:
                     args.invite_protocol != "v7" or args.invite_accept_delay_ms
                     or args.coordinator_relay or args.wss_relay))):
             parser.error("invite-accept-delay-seconds must be 0..5280 and is available only for isolated no-coordinator Invite v7")
-        if args.stun_observer_placement == "independent-ip" and (
-                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v6", "v7"}
-                or args.mapping_profile != "transparent-udp-reference" or not args.capture_packets
-                or args.coordinator_relay or args.wss_relay):
-            parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5/v6/v7 with the transparent reference")
+        if args.stun_observer_placement == "independent-ip" and not _valid_independent_stun_observer_fixture(
+                topology=args.topology, invite_protocol=args.invite_protocol,
+                mapping_profile=args.mapping_profile, capture_packets=args.capture_packets,
+                coordinator_relay=args.coordinator_relay, wss_relay=args.wss_relay):
+            parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v3/v5/v6/v7 with the transparent reference")
         if args.stun_observer_placement == "none" and (
                 args.topology not in {"nat-nat", "nat-public", "public-nat",
                                       "nat-nat-single-double", "nat-nat-double-single",

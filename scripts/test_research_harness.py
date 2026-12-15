@@ -1198,6 +1198,11 @@ class HarnessHelpersTest(unittest.TestCase):
         with self.assertRaises(harness.HarnessError):
             harness.verify_startup_config(snapshot, "auto", "enabled")
 
+    def test_v7_coordinator_uses_standard_auto_stun_policy(self):
+        self.assertEqual(harness.coordinator_external_stun_mode("v7", True), "auto")
+        self.assertEqual(harness.coordinator_external_stun_mode("v4", True), "manual")
+        self.assertEqual(harness.coordinator_external_stun_mode("v7", False), "disabled")
+
     def test_directional_v3_run_expects_one_outcome_and_legacy_suite_expects_two(self):
         self.assertEqual(harness.expected_v3_outcome_count(
             three_core_relay=False, requested_direction="a-to-b"), 1)
