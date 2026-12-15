@@ -236,28 +236,67 @@ func (n *Node) interactiveV7ConnectivityProfile(sessionID, transcriptDigest stri
 }
 
 func (n *Node) interactiveV7CoordinatorSnapshotAt(sessionID string, profileIssued time.Time) []invite.InteractiveCoordinatorEntryV4 {
-	entries := n.interactiveV4CoordinatorEntries(sessionID)
+	if n == nil || profileIssued.IsZero() {
+		return nil
+	}
+	type candidateDeadline struct {
+		coordinatorDeadline time.Duration
+		candidateDeadline   time.Duration
+	}
+	n.interactiveMu.Lock()
+	session := n.interactiveSessions[sessionID]
+	if session == nil || session.v4 == nil || session.v4.invite == nil {
+		n.interactiveMu.Unlock()
+		return nil
+	}
+	elapsed := n.monotonicElapsed()
+	entries := make([]invite.InteractiveCoordinatorEntryV4, len(session.v4.invite.Coordinators))
+	deadlines := make([]map[string]candidateDeadline, len(entries))
+	for index, original := range session.v4.invite.Coordinators {
+		entries[index] = original
+		entries[index].Candidates = append([]invite.InteractiveCandidateV3(nil), original.Candidates...)
+		deadlines[index] = make(map[string]candidateDeadline, len(original.Candidates))
+		coordinatorDeadline := session.v4.coordinatorDeadlines[original.Coordinator]
+		for _, candidate := range original.Candidates {
+			key := interactiveV4CandidateDeadlineKey(original.Coordinator, candidate.ObservationID)
+			deadlines[index][candidate.ObservationID] = candidateDeadline{
+				coordinatorDeadline: coordinatorDeadline,
+				candidateDeadline:   session.candidateExpiryElapsed[key],
+			}
+		}
+	}
+	n.interactiveMu.Unlock()
+
+	// The v4 coordinator entries are already covered by the signed v4 core.
+	// Preserve their exact membership and signed fields in the v7 envelope;
+	// only the separately v7-signed freshness overlay may expire. Filtering an
+	// expired entry here would mutate the v4 transcript and make the nested
+	// signature unverifiable.
 	for index := range entries {
 		entry := &entries[index]
-		if entry.FreshnessV7 == nil {
-			for candidateIndex := range entry.Candidates {
-				entry.Candidates[candidateIndex].FreshnessTTLMillis = 0
+		var signedRemaining map[string]uint32
+		if entry.FreshnessV7 != nil {
+			remaining, err := invite.InteractiveCoordinatorFreshnessRemainingV7(*entry.FreshnessV7, *entry, profileIssued)
+			if err == nil {
+				signedRemaining = remaining
 			}
-			continue
-		}
-		remaining, err := invite.InteractiveCoordinatorFreshnessRemainingV7(*entry.FreshnessV7, *entry, profileIssued)
-		if err != nil {
-			for candidateIndex := range entry.Candidates {
-				entry.Candidates[candidateIndex].FreshnessTTLMillis = 0
-			}
-			continue
 		}
 		for candidateIndex := range entry.Candidates {
 			candidate := &entry.Candidates[candidateIndex]
-			signedRemaining := remaining[candidate.ObservationID]
-			if candidate.FreshnessTTLMillis > signedRemaining {
-				candidate.FreshnessTTLMillis = signedRemaining
+			deadline := deadlines[index][candidate.ObservationID]
+			if entry.FreshnessV7 == nil || deadline.coordinatorDeadline <= elapsed || deadline.candidateDeadline <= elapsed {
+				candidate.FreshnessTTLMillis = 0
+				continue
 			}
+			monotonicRemaining := uint64((deadline.candidateDeadline - elapsed) / time.Millisecond)
+			ttl := uint64(candidate.FreshnessTTLMillis)
+			if monotonicRemaining < ttl {
+				ttl = monotonicRemaining
+			}
+			if attested := uint64(signedRemaining[candidate.ObservationID]); attested < ttl {
+				ttl = attested
+			}
+			candidate.FreshnessTTLMillis = uint32(ttl)
 		}
 	}
 	return entries

@@ -180,6 +180,132 @@ func installV4CoordinatorFixtureService(t *testing.T, n *Node) {
 	n.coordinationV2 = service
 }
 
+func installV7WSSCoordinatorFixtureService(t *testing.T, n *Node) {
+	t.Helper()
+	if n.coordinationV2 != nil {
+		if err := n.coordinationV2.Close(); err != nil {
+			t.Fatalf("close default coordination v2 service: %v", err)
+		}
+	}
+	generation := n.currentNetworkGeneration(n.wallNow())
+	if generation == 0 {
+		t.Fatal("loopback network monitor has no generation")
+	}
+	id := n.host.ID()
+	address := fmt.Sprintf("/ip4/9.9.9.9/tcp/443/tls/sni/%s/ws/p2p/%s", wssPeerSNI(id), id)
+	candidate := invite.InteractiveCandidateV3{
+		ObservationID: "1112131415161718191a1b1c1d1e1f20", Multiaddr: address,
+		Transport: "wss", Family: "ipv4", Source: "listener", Claim: "observed-unverified",
+		NetworkGeneration:  generation,
+		FreshnessTTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond),
+	}
+	service, err := coordination.NewV2Service(n.ctx, n.host, n.host.Peerstore().PrivKey(n.host.ID()), coordination.V2ServiceOptions{
+		CoordinatorOptIn:  true,
+		NetworkGeneration: func() uint64 { return generation },
+		LocalCandidates: func(context.Context) (uint64, []invite.InteractiveCandidateV3, error) {
+			return generation, []invite.InteractiveCandidateV3{candidate}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("install opted-in WSS coordination v2 fixture: %v", err)
+	}
+	n.coordinationV2 = service
+}
+
+func TestInteractiveV7WSSCoordinatorFreshnessPreservesInviteSignature(t *testing.T) {
+	f := newV4CoordinatorFixture(t, 30*time.Second)
+	installV7WSSCoordinatorFixtureService(t, f.c1)
+
+	uri, _, err := f.a.CreateInteractiveInviteV7(f.ctx)
+	if err != nil {
+		t.Fatalf("create v7 Invite with a fresh signed WSS coordinator candidate: %v", err)
+	}
+	value, err := invite.ParseInteractiveInviteV7URI(uri)
+	if err != nil {
+		t.Fatalf("parse v7 Invite with WSS coordinator candidate: %v", err)
+	}
+	if err := invite.VerifyInteractiveInviteV7(value); err != nil {
+		t.Fatalf("verify v7 Invite with WSS coordinator candidate: %v", err)
+	}
+	foundWSS := false
+	for _, coordinator := range value.Core.Coordinators {
+		if coordinator.Coordinator != f.idC1.String() {
+			continue
+		}
+		for _, candidate := range coordinator.Candidates {
+			if candidate.Transport == "wss" && candidate.FreshnessTTLMillis > 0 && coordinator.FreshnessV7 != nil {
+				foundWSS = true
+			}
+		}
+	}
+	if !foundWSS {
+		t.Fatal("v7 Invite did not retain the coordinator-signed fresh WSS candidate")
+	}
+}
+
+func TestInteractiveV7CoordinatorSnapshotKeepsExpiredSignedEntries(t *testing.T) {
+	f := newV4CoordinatorFixture(t, 30*time.Second)
+	installV7WSSCoordinatorFixtureService(t, f.c1)
+	uri, session, err := f.a.createInteractiveInviteV4(f.ctx, true)
+	if err != nil {
+		t.Fatalf("create signed v4 core with v7 coordinator freshness: %v", err)
+	}
+	core, err := invite.ParseInteractiveInviteV4URI(uri)
+	if err != nil || invite.VerifyInteractiveInviteV4(core) != nil {
+		t.Fatalf("initial signed v4 coordinator core is invalid: %v", err)
+	}
+	if len(core.Coordinators) != 2 {
+		t.Fatalf("v4 core has %d coordinator entries, want 2", len(core.Coordinators))
+	}
+	var expiring invite.InteractiveCoordinatorEntryV4
+	for _, coordinator := range core.Coordinators {
+		if coordinator.Coordinator == f.idC1.String() {
+			expiring = coordinator
+			break
+		}
+	}
+	if expiring.Coordinator == "" || len(expiring.Candidates) != 1 || expiring.Candidates[0].Transport != "wss" {
+		t.Fatalf("fixture did not produce the intended signed WSS coordinator entry: %+v", expiring)
+	}
+
+	// Model a short-lived coordinator candidate expiring between v4 core
+	// signing and construction of the enclosing v7 snapshot.
+	f.a.interactiveMu.Lock()
+	stored := f.a.interactiveSessions[session.ID]
+	if stored == nil || stored.v4 == nil || stored.v4.invite == nil {
+		f.a.interactiveMu.Unlock()
+		t.Fatal("signed v4 invite session was not retained")
+	}
+	for _, candidate := range expiring.Candidates {
+		stored.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(expiring.Coordinator, candidate.ObservationID)] = f.a.monotonicElapsed() - time.Millisecond
+	}
+	f.a.interactiveMu.Unlock()
+
+	snapshot := f.a.interactiveV7CoordinatorSnapshotAt(session.ID, f.a.wallNow())
+	if len(snapshot) != len(core.Coordinators) {
+		t.Fatalf("v7 freshness overlay changed signed v4 coordinator count: got %d want %d", len(snapshot), len(core.Coordinators))
+	}
+	core.Coordinators = snapshot
+	if err := invite.VerifyInteractiveInviteV4(core); err != nil {
+		t.Fatalf("freshness overlay invalidated the already signed v4 core: %v", err)
+	}
+	for _, entry := range snapshot {
+		if entry.Coordinator != expiring.Coordinator {
+			continue
+		}
+		for _, candidate := range entry.Candidates {
+			if candidate.FreshnessTTLMillis != 0 {
+				t.Fatalf("expired coordinator candidate retained %d ms freshness", candidate.FreshnessTTLMillis)
+			}
+		}
+		if entry.Candidates[0].Transport != "wss" {
+			t.Fatalf("expired coordinator candidate changed transport: %+v", entry.Candidates[0])
+		}
+		return
+	}
+	t.Fatal("expired WSS coordinator entry was removed from the signed v4 core")
+}
+
 func (f *v4CoordinatorFixture) createV7Invite(t *testing.T) (string, invite.InteractiveSession, []peer.ID) {
 	t.Helper()
 	uri, session, err := f.a.CreateInteractiveInviteV7(f.ctx)
