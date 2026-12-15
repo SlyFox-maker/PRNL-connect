@@ -136,7 +136,7 @@ func TestInteractiveV7CapabilityPortfolioSemanticRoundTrip(t *testing.T) {
 	key, _, idA, _, coreInvite, _ := v5TestPair(t)
 	coreInvite.State = v7TestFreshState(coreInvite.State)
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	coordinators := v7SizeCoordinators(t, idA, coreInvite.SessionID, 1, 1)
+	coordinators := v7SizeCoordinators(t, idA, coreInvite.SessionID, 1, 1, now)
 	coreInvite, err := NewInteractiveInviteV4(key, coreInvite.SessionID, coreInvite.InitiatorChallenge, coreInvite.State, coordinators)
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +193,50 @@ func TestInteractiveV7CapabilityPortfolioSemanticRoundTrip(t *testing.T) {
 	sort.Strings(invalid.Profile.AvailableCapabilities)
 	if err := VerifyInteractiveInviteV7(invalid); err == nil {
 		t.Fatal("a predictor was marked available without a signed candidate from that model")
+	}
+}
+
+func TestInteractiveV7CoordinatorFreshnessIsCoordinatorSignedAndAgesConservatively(t *testing.T) {
+	_, _, idA, _, coreInvite, _ := v5TestPair(t)
+	issued := time.Now().UTC().Truncate(time.Millisecond)
+	entries := v7SizeCoordinators(t, idA, coreInvite.SessionID, 1, 1, issued)
+	entry := entries[0]
+	if entry.FreshnessV7 == nil {
+		t.Fatal("fixture did not include coordinator-signed freshness")
+	}
+	profileIssued := issued.Add(time.Second)
+	remaining, err := InteractiveCoordinatorFreshnessRemainingV7(*entry.FreshnessV7, entry, profileIssued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := remaining[entry.Candidates[0].ObservationID]; got == 0 || got > uint32(14*time.Second/time.Millisecond) {
+		t.Fatalf("coordinator TTL was not reduced at profile issue: %d ms", got)
+	}
+	entry.Candidates[0].FreshnessTTLMillis = remaining[entry.Candidates[0].ObservationID]
+	atNow, err := InteractiveCoordinatorFreshnessAtV7(*entry.FreshnessV7, entry, profileIssued, issued.Add(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := atNow[entry.Candidates[0].ObservationID]; got == 0 || got > uint32(12*time.Second/time.Millisecond) {
+		t.Fatalf("coordinator and snapshot age did not both bound current TTL: %d ms", got)
+	}
+	profile := v7TestProfile(entry.SessionID, "", profileIssued)
+	profile.AvailableCapabilities = []string{"coordination-v2", "peer-assisted-coordination", "wss-coordinator-underlay"}
+	if err := validateV7CoordinatorCapabilities(&profile, []InteractiveCoordinatorEntryV4{entry}, profileIssued); err != nil {
+		t.Fatalf("valid coordinator-signed candidate set was rejected: %v", err)
+	}
+
+	withoutAttestation := entry
+	withoutAttestation.FreshnessV7 = nil
+	if err := validateV7CoordinatorCapabilities(&profile, []InteractiveCoordinatorEntryV4{withoutAttestation}, profileIssued); err == nil {
+		t.Fatal("v7 available coordinator capability accepted positive unsigned freshness")
+	}
+
+	tampered := *entry.FreshnessV7
+	tampered.Signature = append([]byte(nil), tampered.Signature...)
+	tampered.Signature[0] ^= 0x80
+	if err := VerifyInteractiveCoordinatorFreshnessV7(tampered, entry, mustPeerID(t, entry.Coordinator), idA, entry.SessionID); err == nil {
+		t.Fatal("tampered coordinator freshness signature was accepted")
 	}
 }
 
@@ -608,7 +652,7 @@ func v7SizeWebRTCProfile(t *testing.T, owner peer.ID, now time.Time, count int) 
 	return values
 }
 
-func v7SizeCoordinators(t *testing.T, inviter peer.ID, sessionID string, count, candidates int) []InteractiveCoordinatorEntryV4 {
+func v7SizeCoordinators(t *testing.T, inviter peer.ID, sessionID string, count, candidates int, issued time.Time) []InteractiveCoordinatorEntryV4 {
 	t.Helper()
 	entries := make([]InteractiveCoordinatorEntryV4, 0, count)
 	for index := 0; index < count; index++ {
@@ -632,6 +676,11 @@ func v7SizeCoordinators(t *testing.T, inviter peer.ID, sessionID string, count, 
 		if err != nil {
 			t.Fatal(err)
 		}
+		freshness, err := NewInteractiveCoordinatorFreshnessV7(key, entry, issued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.FreshnessV7 = &freshness
 		entries = append(entries, entry)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Coordinator < entries[j].Coordinator })
@@ -716,7 +765,8 @@ func TestInteractiveV7MatchedV61SizeMatrix(t *testing.T) {
 			}
 			stateA = v7TestFreshState(stateA)
 			stateB = v7TestFreshState(stateB)
-			coordinators := v7SizeCoordinators(t, idA, originalInvite.SessionID, fixture.coordinatorCount, fixture.coordCandidates)
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			coordinators := v7SizeCoordinators(t, idA, originalInvite.SessionID, fixture.coordinatorCount, fixture.coordCandidates, now)
 			coreInvite, err := NewInteractiveInviteV4(keyA, originalInvite.SessionID, originalInvite.InitiatorChallenge, stateA, coordinators)
 			if err != nil {
 				t.Fatal(err)
@@ -725,7 +775,6 @@ func TestInteractiveV7MatchedV61SizeMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			now := time.Now().UTC().Truncate(time.Millisecond)
 			iceA, iceB := v7SizeICE(t, stateA, "controlling", fixture.iceCount), v7SizeICE(t, stateB, "controlled", fixture.iceCount)
 			predA, predB := v7SizePredictions(t, iceA, fixture.predictionCount, now, 1), v7SizePredictions(t, iceB, fixture.predictionCount, now, 2)
 			caps := []string{"direct-genesis"}

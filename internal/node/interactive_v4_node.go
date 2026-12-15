@@ -19,6 +19,7 @@ import (
 
 const (
 	interactiveV4ProofsPerSession        = 4
+	interactiveV4ProofPeerBurst          = interactiveSessionsPerPeer
 	interactiveV4MaxCoordinatorAttempts  = 3
 	interactiveV4MaxStrategyObservations = 8
 )
@@ -27,6 +28,10 @@ const (
 // up to three currently connected, explicitly opted-in peers for signed
 // coordinator entries. No recipient identity is needed or disclosed here.
 func (n *Node) CreateInteractiveInviteV4(ctx context.Context) (string, invite.InteractiveSession, error) {
+	return n.createInteractiveInviteV4(ctx, false)
+}
+
+func (n *Node) createInteractiveInviteV4(ctx context.Context, includeV7Freshness bool) (string, invite.InteractiveSession, error) {
 	if n == nil || n.ctx == nil || n.ctx.Err() != nil || n.coordinationV2 == nil {
 		return "", invite.InteractiveSession{}, errors.New("Interactive Invite v4 is unavailable")
 	}
@@ -41,7 +46,7 @@ func (n *Node) CreateInteractiveInviteV4(ctx context.Context) (string, invite.In
 	if err != nil {
 		return "", invite.InteractiveSession{}, err
 	}
-	entries := n.requestV4CoordinatorEntries(ctx, sessionID, challenge)
+	entries := n.requestV4CoordinatorEntries(ctx, sessionID, challenge, includeV7Freshness)
 	key := n.host.Peerstore().PrivKey(n.host.ID())
 	value, err := invite.NewInteractiveInviteV4(key, sessionID, challenge, state, entries)
 	if err != nil {
@@ -53,7 +58,11 @@ func (n *Node) CreateInteractiveInviteV4(ctx context.Context) (string, invite.In
 	}
 	now := n.wallNow()
 	view := invite.InteractiveSession{ID: sessionID, ProtocolVersion: invite.InteractiveSessionV4Schema, Direction: "initiator", State: "awaiting v4 Accept", CandidateCount: len(state.Candidates), IssuedAt: now, ExpiresAt: now.Add(invite.InteractiveSessionV4MaxLifetime), UpdatedAt: now}
-	entry := &interactiveSessionEntry{view: view, v4: &interactiveV4Session{invite: &value, proofRequests: make(map[string]interactiveV4ProofReplay), grantWake: make(chan struct{}, 1), coordinatorDeadlines: make(map[string]time.Duration)}}
+	var v5 *interactiveV5Session
+	if includeV7Freshness {
+		v5 = &interactiveV5Session{inviteV6Protocol: invite.InteractiveSessionV7ProtocolID}
+	}
+	entry := &interactiveSessionEntry{view: view, v4: &interactiveV4Session{invite: &value, proofRequests: make(map[string]interactiveV4ProofReplay), grantWake: make(chan struct{}, 1), coordinatorDeadlines: make(map[string]time.Duration)}, v5: v5}
 	n.interactiveMu.Lock()
 	n.pruneInteractiveLocked(now)
 	if n.interactiveClosing || n.ctx.Err() != nil {
@@ -71,6 +80,14 @@ func (n *Node) CreateInteractiveInviteV4(ctx context.Context) (string, invite.In
 	n.initializeInteractiveV4EntryLocked(entry, state, localDeadlines, nil)
 	for _, coordinatorEntry := range value.Coordinators {
 		entry.v4.coordinatorDeadlines[coordinatorEntry.Coordinator] = n.monotonicElapsed() + time.Duration(coordinatorEntry.TTLMillis)*time.Millisecond
+		if includeV7Freshness {
+			for _, candidate := range coordinatorEntry.Candidates {
+				if candidate.FreshnessTTLMillis > 0 {
+					entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(coordinatorEntry.Coordinator, candidate.ObservationID)] =
+						n.monotonicElapsed() + time.Duration(candidate.FreshnessTTLMillis)*time.Millisecond
+				}
+			}
+		}
 	}
 	n.interactiveSessions[sessionID] = entry
 	n.interactiveStarted[sessionID] = entry.localExpiryElapsed
@@ -83,7 +100,7 @@ func (n *Node) CreateInteractiveInviteV4(ctx context.Context) (string, invite.In
 	return uri, view, nil
 }
 
-func (n *Node) requestV4CoordinatorEntries(ctx context.Context, sessionID, challenge string) []invite.InteractiveCoordinatorEntryV4 {
+func (n *Node) requestV4CoordinatorEntries(ctx context.Context, sessionID, challenge string, includeV7Freshness bool) []invite.InteractiveCoordinatorEntryV4 {
 	if n.coordinationV2 == nil || ctx.Err() != nil {
 		return nil
 	}
@@ -101,7 +118,15 @@ func (n *Node) requestV4CoordinatorEntries(ctx context.Context, sessionID, chall
 		}
 		attempts++
 		attemptCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-		entry, err := n.coordinationV2.RequestEntry(attemptCtx, id, sessionID, challenge)
+		var entry invite.InteractiveCoordinatorEntryV4
+		var err error
+		if includeV7Freshness {
+			var freshness *invite.InteractiveCoordinatorFreshnessV7
+			entry, freshness, err = n.coordinationV2.RequestEntryV7(attemptCtx, id, sessionID, challenge)
+			entry.FreshnessV7 = freshness
+		} else {
+			entry, err = n.coordinationV2.RequestEntry(attemptCtx, id, sessionID, challenge)
+		}
 		cancel()
 		if err == nil {
 			entries = append(entries, entry)
@@ -549,7 +574,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 			}
 			attemptCtx, attemptCancel := context.WithTimeout(ctx, operationTimeout)
 			attemptCtx, stopOnTarget := n.contextUntilInteractivePeerConnection(attemptCtx, target)
-			_ = n.connectV4Coordinator(attemptCtx, coordinator, coordinatorEntry.Candidates)
+			_ = n.connectV4Coordinator(attemptCtx, coordinator, n.interactiveV4CoordinatorCandidates(sessionID, coordinatorEntry))
 			if attemptCtx.Err() == nil && !n.Connected(target) {
 				inviteValue, acceptValue := n.interactiveV4Invite(sessionID), n.interactiveV4Accept(sessionID)
 				if inviteValue == nil || acceptValue == nil {
@@ -762,7 +787,7 @@ func (n *Node) runInteractiveV4CoordinatorWaits(ctx context.Context, sessionID s
 	if err != nil || target == n.host.ID() {
 		return
 	}
-	for _, entry := range inviteValue.Coordinators {
+	for _, entry := range n.interactiveV4CoordinatorEntries(sessionID) {
 		if ctx.Err() != nil || n.Connected(target) || n.interactiveV4CoordinatorAttempts(sessionID) >= interactiveV4MaxCoordinatorAttempts {
 			return
 		}
@@ -1133,6 +1158,11 @@ func (n *Node) acceptInteractiveV4Proof(request invite.InteractiveSessionProofRe
 		if cached.requestDigest != requestDigest {
 			return invite.InteractiveSessionProofResponseV4{}, errors.New("v4 proof nonce was replayed with different signed bytes")
 		}
+		runtime := n.interactiveV3RuntimeLocked()
+		elapsed := n.monotonicElapsed()
+		if err := n.consumeInteractiveV4ProofRateLocked(runtime, remote, elapsed); err != nil {
+			return invite.InteractiveSessionProofResponseV4{}, err
+		}
 		entry.v4.proofResponseWritesPending++
 		if !entry.v4.proofResponseSent {
 			entry.v4.proofState = "response prepared for write"
@@ -1145,17 +1175,8 @@ func (n *Node) acceptInteractiveV4Proof(request invite.InteractiveSessionProofRe
 	}
 	runtime := n.interactiveV3RuntimeLocked()
 	elapsed := n.monotonicElapsed()
-	for id, seenAt := range runtime.proofLast {
-		if elapsed-seenAt > time.Minute {
-			delete(runtime.proofLast, id)
-		}
-	}
-	last, exists := runtime.proofLast[remote]
-	if exists && elapsed-last < interactiveV3ProofPeerInterval {
-		return invite.InteractiveSessionProofResponseV4{}, errors.New("proof request rate limit reached")
-	}
-	if !exists && len(runtime.proofLast) >= interactiveV3ProofPeers {
-		return invite.InteractiveSessionProofResponseV4{}, errors.New("global proof request peer limit reached")
+	if err := n.checkInteractiveV4ProofRateLocked(runtime, remote, elapsed); err != nil {
+		return invite.InteractiveSessionProofResponseV4{}, err
 	}
 	if err := invite.VerifyInteractiveSessionProofRequestV4(request, *entry.v4.invite, *entry.v4.accept, remote); err != nil {
 		return invite.InteractiveSessionProofResponseV4{}, err
@@ -1164,14 +1185,75 @@ func (n *Node) acceptInteractiveV4Proof(request invite.InteractiveSessionProofRe
 	if err != nil {
 		return invite.InteractiveSessionProofResponseV4{}, err
 	}
+	// The peer-wide limiter permits a bounded burst matching the existing
+	// per-peer active-session limit, then refills at the prior one-proof-per-
+	// second rate. This preserves anti-abuse pressure without rejecting the
+	// immediate warm Fast Path for a second separately consented session.
+	if err := n.consumeInteractiveV4ProofRateLocked(runtime, remote, elapsed); err != nil {
+		return invite.InteractiveSessionProofResponseV4{}, err
+	}
 	entry.v4.proofRequests[request.Nonce] = interactiveV4ProofReplay{requestDigest: requestDigest, response: response}
 	entry.v4.proofResponseWritesPending++
-	runtime.proofLast[remote] = elapsed
 	entry.v4.proofState = "request verified · response prepared for write"
 	entry.view.ProofState = entry.v4.proofState
 	entry.view.Transport = interactiveConnectedTransport(n, remote.String())
 	entry.view.UpdatedAt = n.wallNow()
 	return response, nil
+}
+
+// consumeInteractiveV4ProofRateLocked applies a bounded per-peer token bucket.
+// The caller holds interactiveMu. Four burst tokens match the existing
+// per-peer session admission limit; subsequent valid proof responses refill at
+// one token per existing peer interval. Cached identical retries are bounded
+// by the same bucket, while v3 retains its original limiter unchanged.
+func (n *Node) consumeInteractiveV4ProofRateLocked(runtime *interactiveV3Runtime, remote peer.ID, elapsed time.Duration) error {
+	return n.interactiveV4ProofRateLocked(runtime, remote, elapsed, true)
+}
+
+func (n *Node) checkInteractiveV4ProofRateLocked(runtime *interactiveV3Runtime, remote peer.ID, elapsed time.Duration) error {
+	return n.interactiveV4ProofRateLocked(runtime, remote, elapsed, false)
+}
+
+func (n *Node) interactiveV4ProofRateLocked(runtime *interactiveV3Runtime, remote peer.ID, elapsed time.Duration, consume bool) error {
+	if runtime == nil || remote == "" {
+		return errors.New("proof rate limiter is unavailable")
+	}
+	if runtime.proofV4Rate == nil {
+		runtime.proofV4Rate = make(map[peer.ID]interactiveV4ProofRate)
+	}
+	for id, state := range runtime.proofV4Rate {
+		if elapsed-state.lastSeen > time.Minute {
+			delete(runtime.proofV4Rate, id)
+		}
+	}
+	state, exists := runtime.proofV4Rate[remote]
+	if !exists {
+		if len(runtime.proofV4Rate) >= interactiveV3ProofPeers {
+			return errors.New("global proof request peer limit reached")
+		}
+		state = interactiveV4ProofRate{tokens: interactiveV4ProofPeerBurst, lastRefill: elapsed}
+	} else if elapsed > state.lastRefill {
+		refills := uint64((elapsed - state.lastRefill) / interactiveV3ProofPeerInterval)
+		if refills > 0 {
+			available := uint64(state.tokens) + refills
+			if available > uint64(interactiveV4ProofPeerBurst) {
+				available = uint64(interactiveV4ProofPeerBurst)
+			}
+			state.tokens = uint8(available)
+			state.lastRefill += time.Duration(refills) * interactiveV3ProofPeerInterval
+		}
+	}
+	if state.tokens == 0 {
+		return errors.New("proof request rate limit reached")
+	}
+	if consume {
+		state.tokens--
+		state.lastSeen = elapsed
+	}
+	if exists || consume {
+		runtime.proofV4Rate[remote] = state
+	}
+	return nil
 }
 
 func (n *Node) completeInteractiveV4ProofResponseWrite(sessionID, nonce string, raw []byte, writeErr error) {
@@ -1337,11 +1419,77 @@ func (n *Node) interactiveV4Accept(sessionID string) *invite.InteractiveAcceptV4
 }
 
 func (n *Node) interactiveV4CoordinatorEntries(sessionID string) []invite.InteractiveCoordinatorEntryV4 {
-	value := n.interactiveV4Invite(sessionID)
-	if value == nil {
+	if n == nil {
 		return nil
 	}
-	return append([]invite.InteractiveCoordinatorEntryV4(nil), value.Coordinators...)
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil {
+		return nil
+	}
+	isV7 := entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID
+	elapsed := n.monotonicElapsed()
+	result := make([]invite.InteractiveCoordinatorEntryV4, 0, len(entry.v4.invite.Coordinators))
+	for _, original := range entry.v4.invite.Coordinators {
+		if entry.v4.coordinatorDeadlines[original.Coordinator] <= elapsed {
+			continue
+		}
+		copyEntry := original
+		copyEntry.Candidates = append([]invite.InteractiveCandidateV3(nil), original.Candidates...)
+		freshCandidates := 0
+		requiresFreshness := isV7 || original.FreshnessV7 != nil
+		for index := range copyEntry.Candidates {
+			if !requiresFreshness {
+				freshCandidates++
+				continue
+			}
+			key := interactiveV4CandidateDeadlineKey(original.Coordinator, copyEntry.Candidates[index].ObservationID)
+			remaining := entry.candidateExpiryElapsed[key] - elapsed
+			if remaining <= 0 {
+				copyEntry.Candidates[index].FreshnessTTLMillis = 0
+				continue
+			}
+			millis := uint64(remaining / time.Millisecond)
+			if millis == 0 {
+				copyEntry.Candidates[index].FreshnessTTLMillis = 0
+				continue
+			}
+			if millis > uint64(copyEntry.Candidates[index].FreshnessTTLMillis) {
+				millis = uint64(copyEntry.Candidates[index].FreshnessTTLMillis)
+			}
+			copyEntry.Candidates[index].FreshnessTTLMillis = uint32(millis)
+			freshCandidates++
+		}
+		if requiresFreshness && (original.FreshnessV7 == nil || freshCandidates == 0) {
+			continue
+		}
+		result = append(result, copyEntry)
+	}
+	return result
+}
+
+func (n *Node) interactiveV4CoordinatorCandidates(sessionID string, entry invite.InteractiveCoordinatorEntryV4) []invite.InteractiveCandidateV3 {
+	candidates := append([]invite.InteractiveCandidateV3(nil), entry.Candidates...)
+	n.interactiveMu.Lock()
+	session := n.interactiveSessions[sessionID]
+	isV7 := session != nil && session.v5 != nil && session.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID
+	elapsed := n.monotonicElapsed()
+	if isV7 {
+		filtered := candidates[:0]
+		for _, candidate := range candidates {
+			if session.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(entry.Coordinator, candidate.ObservationID)] > elapsed && candidate.FreshnessTTLMillis > 0 {
+				filtered = append(filtered, candidate)
+			}
+		}
+		candidates = filtered
+	}
+	n.interactiveMu.Unlock()
+	return candidates
+}
+
+func (n *Node) interactiveV7CoordinatorSnapshot(sessionID string) []invite.InteractiveCoordinatorEntryV4 {
+	return n.interactiveV4CoordinatorEntries(sessionID)
 }
 
 func (n *Node) v4CoordinatorCurrent(sessionID, coordinator string) bool {

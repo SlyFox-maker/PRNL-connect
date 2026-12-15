@@ -27,7 +27,7 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 	if err := n.prepareInteractiveV6PredictiveEvidence(ctx); err != nil && ctx.Err() != nil {
 		return "", invite.InteractiveSession{}, err
 	}
-	coreURI, view, err := n.CreateInteractiveInviteV4(ctx)
+	coreURI, view, err := n.createInteractiveInviteV4(ctx, true)
 	if err != nil {
 		return "", view, err
 	}
@@ -58,6 +58,8 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite snapshot issue time unavailable")
 		return "", view, err
 	}
+	core.Coordinators = n.interactiveV7CoordinatorSnapshotAt(view.ID, issued)
+	interactiveV7AdjustCoordinatorCapabilities(&profile, core.Coordinators)
 	startedElapsed := n.monotonicElapsed()
 	value, err := invite.NewInteractiveInviteV7(n.host.Peerstore().PrivKey(n.host.ID()), core, issued, localICE, predictions, profile)
 	if err != nil {
@@ -175,15 +177,27 @@ func (n *Node) interactiveV7ConnectivityProfile(sessionID, transcriptDigest stri
 		}
 	}
 	for _, coordinator := range n.interactiveV4CoordinatorEntries(sessionID) {
-		if !n.v4CoordinatorCurrent(sessionID, coordinator.Coordinator) {
+		if coordinator.FreshnessV7 == nil {
 			continue
 		}
-		if len(coordinator.Candidates) != 0 {
+		coordinatorFreshness, freshnessErr := invite.InteractiveCoordinatorFreshnessRemainingV7(
+			*coordinator.FreshnessV7, coordinator, time.UnixMilli(profile.IssuedAtUnixMillis))
+		if freshnessErr != nil {
+			continue
+		}
+		freshCandidate := false
+		for _, candidate := range coordinator.Candidates {
+			if candidate.FreshnessTTLMillis > 0 && coordinatorFreshness[candidate.ObservationID] > 0 {
+				freshCandidate = true
+				break
+			}
+		}
+		if freshCandidate {
 			available["coordination-v2"] = struct{}{}
 			available["peer-assisted-coordination"] = struct{}{}
 		}
 		for _, candidate := range coordinator.Candidates {
-			if candidate.Transport == "wss" && candidate.FreshnessTTLMillis > 0 {
+			if candidate.Transport == "wss" && candidate.FreshnessTTLMillis > 0 && coordinatorFreshness[candidate.ObservationID] > 0 {
 				available["wss-coordinator-underlay"] = struct{}{}
 				break
 			}
@@ -219,6 +233,121 @@ func (n *Node) interactiveV7ConnectivityProfile(sessionID, transcriptDigest stri
 	sort.Strings(profile.Capabilities)
 	sort.Strings(profile.AvailableCapabilities)
 	return profile
+}
+
+func (n *Node) interactiveV7CoordinatorSnapshotAt(sessionID string, profileIssued time.Time) []invite.InteractiveCoordinatorEntryV4 {
+	entries := n.interactiveV4CoordinatorEntries(sessionID)
+	for index := range entries {
+		entry := &entries[index]
+		if entry.FreshnessV7 == nil {
+			for candidateIndex := range entry.Candidates {
+				entry.Candidates[candidateIndex].FreshnessTTLMillis = 0
+			}
+			continue
+		}
+		remaining, err := invite.InteractiveCoordinatorFreshnessRemainingV7(*entry.FreshnessV7, *entry, profileIssued)
+		if err != nil {
+			for candidateIndex := range entry.Candidates {
+				entry.Candidates[candidateIndex].FreshnessTTLMillis = 0
+			}
+			continue
+		}
+		for candidateIndex := range entry.Candidates {
+			candidate := &entry.Candidates[candidateIndex]
+			signedRemaining := remaining[candidate.ObservationID]
+			if candidate.FreshnessTTLMillis > signedRemaining {
+				candidate.FreshnessTTLMillis = signedRemaining
+			}
+		}
+	}
+	return entries
+}
+
+func interactiveV7AdjustCoordinatorCapabilities(profile *invite.ConnectivityProfileV61,
+	coordinators []invite.InteractiveCoordinatorEntryV4) {
+	if profile == nil {
+		return
+	}
+	hasCoordinator, hasWSS := false, false
+	for _, coordinator := range coordinators {
+		for _, candidate := range coordinator.Candidates {
+			if coordinator.FreshnessV7 != nil && candidate.FreshnessTTLMillis > 0 {
+				hasCoordinator = true
+				if candidate.Transport == "wss" {
+					hasWSS = true
+				}
+			}
+		}
+	}
+	filtered := profile.AvailableCapabilities[:0]
+	for _, capability := range profile.AvailableCapabilities {
+		switch capability {
+		case "coordination-v2", "peer-assisted-coordination":
+			if !hasCoordinator {
+				continue
+			}
+		case "wss-coordinator-underlay":
+			if !hasWSS {
+				continue
+			}
+		}
+		filtered = append(filtered, capability)
+	}
+	profile.AvailableCapabilities = filtered
+}
+
+// installInteractiveV7CoordinatorSnapshot restores additive v7 data omitted
+// by the legacy v4 JSON view and anchors its remaining lifetime to this
+// process's monotonic clock. The signed coordinator payload remains intact.
+func (n *Node) installInteractiveV7CoordinatorSnapshot(sessionID string,
+	coordinators []invite.InteractiveCoordinatorEntryV4, profileIssued time.Time) error {
+	if n == nil || profileIssued.IsZero() {
+		return errors.New("v7 coordinator profile issue time is unavailable")
+	}
+	now, elapsed := n.wallNow(), n.monotonicElapsed()
+	installed := make([]invite.InteractiveCoordinatorEntryV4, len(coordinators))
+	deadlines := make(map[string]time.Duration)
+	for index, original := range coordinators {
+		installed[index] = original
+		installed[index].Candidates = append([]invite.InteractiveCandidateV3(nil), original.Candidates...)
+		if original.FreshnessV7 == nil {
+			for candidateIndex := range installed[index].Candidates {
+				installed[index].Candidates[candidateIndex].FreshnessTTLMillis = 0
+			}
+			continue
+		}
+		remaining, err := invite.InteractiveCoordinatorFreshnessAtV7(*original.FreshnessV7, original, profileIssued, now)
+		if err != nil {
+			return err
+		}
+		for candidateIndex := range installed[index].Candidates {
+			candidate := &installed[index].Candidates[candidateIndex]
+			ttl := remaining[candidate.ObservationID]
+			candidate.FreshnessTTLMillis = ttl
+			if ttl > 0 {
+				deadlines[interactiveV4CandidateDeadlineKey(original.Coordinator, candidate.ObservationID)] =
+					elapsed + time.Duration(ttl)*time.Millisecond
+			}
+		}
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil {
+		return errors.New("v7 session disappeared while installing coordinator candidates")
+	}
+	if entry.candidateExpiryElapsed == nil {
+		entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	}
+	if entry.v5 == nil {
+		entry.v5 = &interactiveV5Session{}
+	}
+	entry.v5.inviteV6Protocol = invite.InteractiveSessionV7ProtocolID
+	for key, deadline := range deadlines {
+		entry.candidateExpiryElapsed[key] = deadline
+	}
+	entry.v4.invite.Coordinators = installed
+	return nil
 }
 
 func (n *Node) relayModeValue() string {
@@ -369,6 +498,11 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 	if err != nil {
 		return "", view, err
 	}
+	if err := n.installInteractiveV7CoordinatorSnapshot(view.ID, value.Core.Coordinators,
+		time.UnixMilli(value.Profile.IssuedAtUnixMillis)); err != nil {
+		n.expireInteractiveV5ICE(view.ID, "v7 coordinator candidate snapshot validation failed")
+		return "", n.interactiveSession(view.ID), err
+	}
 	coreAccept.State, err = n.interactiveV7StateWithCurrentFreshness(view.ID, coreAccept.State)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept candidate freshness unavailable")
@@ -393,6 +527,7 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept snapshot issue time unavailable")
 		return "", view, err
 	}
+	interactiveV7AdjustCoordinatorCapabilities(&profile, n.interactiveV7CoordinatorSnapshotAt(view.ID, issued))
 	accept, err := invite.NewInteractiveAcceptV7(n.host.Peerstore().PrivKey(n.host.ID()), raw, coreAccept, issued, localICE, predictions, profile)
 	if err != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept creation failed")
@@ -616,6 +751,7 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 		n.expireInteractiveV5ICE(sessionID, "v7 candidate revision snapshot issue time unavailable")
 		return "", n.interactiveSession(sessionID), err
 	}
+	interactiveV7AdjustCoordinatorCapabilities(&profile, n.interactiveV7CoordinatorSnapshotAt(sessionID, issued))
 	value, err := invite.NewInteractiveCandidateRevisionV7(n.host.Peerstore().PrivKey(n.host.ID()), inviteURI, acceptURI,
 		revision, state, localICE, predictions, profile, issued)
 	if err != nil {

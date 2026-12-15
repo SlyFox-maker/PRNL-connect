@@ -151,6 +151,80 @@ func TestCoordinationV2RejectsEntryRequestWithoutCoordinatorOptIn(t *testing.T) 
 	}
 }
 
+func TestCoordinationV2V7FreshnessSupplementPreservesLegacyEntryWire(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	hostA, hostC := newV2TestHost(t), newV2TestHost(t)
+	keyA, keyC := hostA.Peerstore().PrivKey(hostA.ID()), hostC.Peerstore().PrivKey(hostC.ID())
+	serviceC, err := NewV2Service(ctx, hostC, keyC, V2ServiceOptions{
+		CoordinatorOptIn:  true,
+		NetworkGeneration: func() uint64 { return 7 },
+		LocalCandidates: func(context.Context) (uint64, []invite.InteractiveCandidateV3, error) {
+			return 7, []invite.InteractiveCandidateV3{{
+				ObservationID: "101112131415161718191a1b1c1d1e1f",
+				Multiaddr:     "/ip4/9.9.9.9/udp/4403/quic-v1/p2p/" + hostC.ID().String(),
+				Transport:     "quic-v1", Family: "ipv4", Source: "listener", Claim: "observed-unverified",
+				NetworkGeneration: 7, SocketGeneration: 1, FreshnessTTLMillis: 9000,
+			}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serviceC.Close() })
+	serviceA, err := NewV2Service(ctx, hostA, keyA, V2ServiceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serviceA.Close() })
+	if err := hostA.Connect(ctx, peer.AddrInfo{ID: hostC.ID(), Addrs: hostC.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, freshness, err := serviceA.RequestEntryV7(ctx, hostC.ID(), sessionID, challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freshness == nil || entry.FreshnessV7 == nil || entry.Candidates[0].FreshnessTTLMillis == 0 || entry.Candidates[0].FreshnessTTLMillis > 9000 {
+		t.Fatalf("v7 signed freshness did not survive the coordination RPC: entry=%+v freshness=%+v", entry, freshness)
+	}
+	if err := invite.VerifyInteractiveCoordinatorFreshnessV7(*freshness, entry, hostC.ID(), hostA.ID(), sessionID); err != nil {
+		t.Fatalf("v7 freshness signature failed after RPC: %v", err)
+	}
+
+	inviteValue, err := invite.NewInteractiveInviteV4(keyA, sessionID, challenge, v2State(hostA.ID()), []invite.InteractiveCoordinatorEntryV4{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := invite.FormatInteractiveInviteV4URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRoundTrip, err := invite.ParseInteractiveInviteV4URI(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyRoundTrip.Coordinators[0].FreshnessV7 != nil || legacyRoundTrip.Coordinators[0].Candidates[0].FreshnessTTLMillis != 0 {
+		t.Fatal("v7-only freshness leaked into or changed the legacy v4 wire transcript")
+	}
+
+	legacySessionID, legacyChallenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyEntry, err := serviceA.RequestEntry(ctx, hostC.ID(), legacySessionID, legacyChallenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyEntry.FreshnessV7 != nil || legacyEntry.Candidates[0].FreshnessTTLMillis != 0 {
+		t.Fatal("legacy v4 coordination request unexpectedly acquired v7 freshness semantics")
+	}
+}
+
 func TestCoordinationV2PreconfirmationMessagesContainNoCandidateArtifacts(t *testing.T) {
 	await, err := json.Marshal(v2WireMessage{Type: "await", SessionID: strings.Repeat("1", 32), PermitID: strings.Repeat("2", 32)})
 	if err != nil {

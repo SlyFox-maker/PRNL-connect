@@ -810,7 +810,7 @@ func PredictionCapabilityV7(model string) (string, bool) {
 	}
 }
 
-func validateV7CoordinatorCapabilities(profile *ConnectivityProfileV61, coordinators []InteractiveCoordinatorEntryV4) error {
+func validateV7CoordinatorCapabilities(profile *ConnectivityProfileV61, coordinators []InteractiveCoordinatorEntryV4, coordinatorCandidateIssuedAt time.Time) error {
 	if profile == nil {
 		return errors.New("v7 coordinator capability profile is missing")
 	}
@@ -819,12 +819,35 @@ func validateV7CoordinatorCapabilities(profile *ConnectivityProfileV61, coordina
 		available[capability] = struct{}{}
 	}
 	hasCurrentEntry, hasWSSUnderlay := false, false
+	profileIssuedAt := time.UnixMilli(profile.IssuedAtUnixMillis)
 	for _, entry := range coordinators {
+		if entry.FreshnessV7 == nil {
+			for _, candidate := range entry.Candidates {
+				if candidate.FreshnessTTLMillis > 0 {
+					return errors.New("v7 coordinator candidate freshness has no coordinator signature")
+				}
+			}
+			continue
+		}
 		if entry.TTLMillis == 0 || len(entry.Candidates) == 0 {
 			continue
 		}
+		remainingAtCandidateIssue, err := InteractiveCoordinatorFreshnessRemainingV7(*entry.FreshnessV7, entry, coordinatorCandidateIssuedAt)
+		if err != nil {
+			return err
+		}
+		remainingAtProfileIssue, err := InteractiveCoordinatorFreshnessRemainingV7(*entry.FreshnessV7, entry, profileIssuedAt)
+		if err != nil {
+			return err
+		}
 		for _, candidate := range entry.Candidates {
-			if candidate.FreshnessTTLMillis == 0 {
+			if candidate.FreshnessTTLMillis > 0 {
+				remaining := remainingAtCandidateIssue[candidate.ObservationID]
+				if remaining == 0 || candidate.FreshnessTTLMillis > remaining {
+					return fmt.Errorf("v7 coordinator candidate TTL exceeds its coordinator-signed freshness (%d ms > %d ms)", candidate.FreshnessTTLMillis, remaining)
+				}
+			}
+			if remainingAtProfileIssue[candidate.ObservationID] == 0 {
 				continue
 			}
 			hasCurrentEntry = true

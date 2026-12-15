@@ -165,6 +165,7 @@ func installV4CoordinatorFixtureService(t *testing.T, n *Node) {
 		Multiaddr:     fmt.Sprintf("/ip4/9.9.9.9/udp/443/quic-v1/p2p/%s", n.PeerID()),
 		Transport:     "quic-v1", Family: "ipv4", Source: "listener", Claim: "observed-unverified",
 		NetworkGeneration: generation, SocketGeneration: 1,
+		FreshnessTTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond),
 	}
 	service, err := coordination.NewV2Service(n.ctx, n.host, n.host.Peerstore().PrivKey(n.host.ID()), coordination.V2ServiceOptions{
 		CoordinatorOptIn:  true,
@@ -177,6 +178,38 @@ func installV4CoordinatorFixtureService(t *testing.T, n *Node) {
 		t.Fatalf("install opted-in coordination v2 integration service: %v", err)
 	}
 	n.coordinationV2 = service
+}
+
+func (f *v4CoordinatorFixture) createV7Invite(t *testing.T) (string, invite.InteractiveSession, []peer.ID) {
+	t.Helper()
+	uri, session, err := f.a.CreateInteractiveInviteV7(f.ctx)
+	if err != nil {
+		t.Fatalf("create default v7 Invite through opted-in coordinators: %v", err)
+	}
+	value, err := invite.ParseInteractiveInviteV7URI(uri)
+	if err != nil {
+		t.Fatalf("parse v7 Invite: %v", err)
+	}
+	if !containsString(value.Profile.AvailableCapabilities, "coordination-v2") ||
+		!containsString(value.Profile.AvailableCapabilities, "peer-assisted-coordination") {
+		t.Fatalf("v7 Invite omitted the fresh signed coordinator availability: %v", value.Profile.AvailableCapabilities)
+	}
+	ids := make([]peer.ID, 0, len(value.Core.Coordinators))
+	for _, entry := range value.Core.Coordinators {
+		if entry.FreshnessV7 == nil || len(entry.Candidates) == 0 || entry.Candidates[0].FreshnessTTLMillis == 0 {
+			t.Fatalf("v7 coordinator entry omitted signed current candidate freshness: %+v", entry)
+		}
+		id, err := peer.Decode(entry.Coordinator)
+		if err != nil {
+			t.Fatalf("decode signed v7 coordinator ID: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("v7 coordinator count=%d, want two distinct signed entries", len(ids))
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+	return uri, session, ids
 }
 
 func (f *v4CoordinatorFixture) createInvite(t *testing.T) (string, invite.InteractiveSession, []peer.ID) {
@@ -343,4 +376,55 @@ func TestInteractiveV4AllCoordinatorsUnavailableTerminatesOnDeadline(t *testing.
 			t.Fatal("all-unavailable control incorrectly completed session proof")
 		}
 	}
+}
+
+func TestInteractiveV7CoordinatorFreshnessAndFailoverCoreIntegration(t *testing.T) {
+	f := newV4CoordinatorFixture(t, 35*time.Second)
+	uri, inviterSession, coordinators := f.createV7Invite(t)
+	f.makeFirstCoordinatorUnavailable(coordinators)
+	f.replaceResponderGrantHandler(t, coordinators[1])
+	acceptURI, responderSession, err := f.b.ProcessInteractiveInviteV7(f.ctx, uri, f.idA)
+	if err != nil {
+		t.Fatalf("accept v7 Invite with coordinator snapshot: %v", err)
+	}
+	accept, err := invite.ParseInteractiveAcceptV7URI(acceptURI, uri)
+	if err != nil {
+		t.Fatalf("verify v7 Accept: %v", err)
+	}
+	if !containsString(accept.Profile.AvailableCapabilities, "coordination-v2") {
+		t.Fatalf("v7 Accept did not preserve symmetric coordinator capability: %v", accept.Profile.AvailableCapabilities)
+	}
+	if _, _, err := f.a.ProcessInteractiveInviteV7(f.ctx, acceptURI, f.idB); err != nil {
+		t.Fatalf("process v7 Accept: %v", err)
+	}
+	if err := waitFor(20*time.Second, func() bool {
+		return f.a.interactiveSession(inviterSession.ID).State == "session authenticated" &&
+			f.b.interactiveSession(responderSession.ID).State != "" && f.a.Connected(f.idB) && f.b.Connected(f.idA)
+	}); err != nil {
+		t.Fatalf("fresh v7 coordinator failover did not complete target proof: A=%+v B=%+v deniedA=%d deniedB=%d: %v",
+			f.a.interactiveSession(inviterSession.ID), f.b.interactiveSession(responderSession.ID), f.gateA.denied.Load(), f.gateB.denied.Load(), err)
+	}
+	if f.a.connectionType(f.idB) != "Direct" || f.b.connectionType(f.idA) != "Direct" {
+		t.Fatalf("coordinator path incorrectly replaced authenticated target Direct: A=%s B=%s", f.a.connectionType(f.idB), f.b.connectionType(f.idA))
+	}
+	if f.gateA.denied.Load() == 0 || f.gateB.denied.Load() == 0 {
+		t.Fatalf("fixture did not fail the first coordinator/direct paths: denied A=%d B=%d", f.gateA.denied.Load(), f.gateB.denied.Load())
+	}
+	for _, pair := range []struct {
+		local, remote *Node
+		expected      peer.ID
+	}{{f.a, f.b, f.idB}, {f.b, f.a, f.idA}} {
+		if _, err := pair.local.Ping(f.ctx, pair.expected); err != nil {
+			t.Fatalf("post-proof target Ping: %v", err)
+		}
+	}
+}
+
+func containsString(values []string, value string) bool {
+	for _, current := range values {
+		if current == value {
+			return true
+		}
+	}
+	return false
 }

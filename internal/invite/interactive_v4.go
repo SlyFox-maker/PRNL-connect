@@ -57,6 +57,9 @@ type InteractiveCoordinatorEntryV4 struct {
 	Candidates        []InteractiveCandidateV3 `json:"candidates"`
 	PublicKey         []byte                   `json:"public_key"`
 	Signature         []byte                   `json:"signature"`
+	// FreshnessV7 is a separately signed, additive v7 extension. It is excluded
+	// from the v4 JSON transcript and has no effect on legacy v4 semantics.
+	FreshnessV7 *InteractiveCoordinatorFreshnessV7 `json:"-"`
 }
 
 type interactiveCoordinatorEntryV4Payload struct {

@@ -31,17 +31,18 @@ const (
 )
 
 type v2WireMessage struct {
-	Type          string                                `json:"type"`
-	SessionID     string                                `json:"session_id,omitempty"`
-	Challenge     string                                `json:"challenge,omitempty"`
-	PermitID      string                                `json:"permit_id,omitempty"`
-	TTLMillis     uint32                                `json:"ttl_ms,omitempty"`
-	Entry         *invite.InteractiveCoordinatorEntryV4 `json:"entry,omitempty"`
-	Invite        *invite.InteractiveInviteV4           `json:"invite,omitempty"`
-	Accept        *invite.InteractiveAcceptV4           `json:"accept,omitempty"`
-	Authorization *ParticipantAuthorizationV2           `json:"authorization,omitempty"`
-	Grant         *GrantV2                              `json:"grant,omitempty"`
-	Reason        string                                `json:"reason,omitempty"`
+	Type               string                                    `json:"type"`
+	SessionID          string                                    `json:"session_id,omitempty"`
+	Challenge          string                                    `json:"challenge,omitempty"`
+	PermitID           string                                    `json:"permit_id,omitempty"`
+	TTLMillis          uint32                                    `json:"ttl_ms,omitempty"`
+	Entry              *invite.InteractiveCoordinatorEntryV4     `json:"entry,omitempty"`
+	CandidateFreshness *invite.InteractiveCoordinatorFreshnessV7 `json:"candidate_freshness_v7,omitempty"`
+	Invite             *invite.InteractiveInviteV4               `json:"invite,omitempty"`
+	Accept             *invite.InteractiveAcceptV4               `json:"accept,omitempty"`
+	Authorization      *ParticipantAuthorizationV2               `json:"authorization,omitempty"`
+	Grant              *GrantV2                                  `json:"grant,omitempty"`
+	Reason             string                                    `json:"reason,omitempty"`
 }
 
 type v2Waiter struct {
@@ -122,29 +123,56 @@ func (s *V2Service) CoordinatorOptIn() bool { return s != nil && s.grants.Enable
 // RequestEntry requests one signed entry from a coordinator already selected
 // by the caller from its authenticated Control peers.
 func (s *V2Service) RequestEntry(ctx context.Context, coordinator peer.ID, sessionID, challenge string) (invite.InteractiveCoordinatorEntryV4, error) {
+	entry, _, err := s.requestEntry(ctx, coordinator, sessionID, challenge)
+	return entry, err
+}
+
+// RequestEntryV7 returns the unchanged v4 entry plus its optional coordinator-
+// signed v7 freshness supplement. Older coordination peers remain usable for
+// v4; without the supplement their candidates stay unavailable in v7.
+func (s *V2Service) RequestEntryV7(ctx context.Context, coordinator peer.ID, sessionID, challenge string) (invite.InteractiveCoordinatorEntryV4, *invite.InteractiveCoordinatorFreshnessV7, error) {
+	entry, freshness, err := s.requestEntry(ctx, coordinator, sessionID, challenge)
+	if err != nil || freshness == nil {
+		return entry, freshness, err
+	}
+	if err := invite.VerifyInteractiveCoordinatorFreshnessV7(*freshness, entry, coordinator, s.host.ID(), sessionID); err != nil {
+		return invite.InteractiveCoordinatorEntryV4{}, nil, err
+	}
+	remaining, err := invite.InteractiveCoordinatorFreshnessRemainingV7(*freshness, entry, time.Now())
+	if err != nil {
+		return invite.InteractiveCoordinatorEntryV4{}, nil, err
+	}
+	for index := range entry.Candidates {
+		entry.Candidates[index].FreshnessTTLMillis = remaining[entry.Candidates[index].ObservationID]
+	}
+	entry.FreshnessV7 = freshness
+	return entry, freshness, nil
+}
+
+func (s *V2Service) requestEntry(ctx context.Context, coordinator peer.ID, sessionID, challenge string) (invite.InteractiveCoordinatorEntryV4, *invite.InteractiveCoordinatorFreshnessV7, error) {
 	if s == nil || s.ctx.Err() != nil || coordinator == "" || coordinator == s.host.ID() {
-		return invite.InteractiveCoordinatorEntryV4{}, errors.New("coordination v2 coordinator is unavailable")
+		return invite.InteractiveCoordinatorEntryV4{}, nil, errors.New("coordination v2 coordinator is unavailable")
 	}
 	if !isConnected(s.host.Network().Connectedness(coordinator)) {
 		if err := s.host.Connect(ctxOrV2(ctx, s.ctx), peer.AddrInfo{ID: coordinator}); err != nil {
-			return invite.InteractiveCoordinatorEntryV4{}, fmt.Errorf("connect to opted-in coordinator: %w", err)
+			return invite.InteractiveCoordinatorEntryV4{}, nil, fmt.Errorf("connect to opted-in coordinator: %w", err)
 		}
 	}
 	request := v2WireMessage{Type: "entry-request", SessionID: sessionID, Challenge: challenge, TTLMillis: uint32(V2PermitMaxLifetime / time.Millisecond)}
 	response, err := s.rpc(ctx, coordinator, request)
 	if err != nil {
-		return invite.InteractiveCoordinatorEntryV4{}, err
+		return invite.InteractiveCoordinatorEntryV4{}, nil, err
 	}
 	if response.Type != "entry" || response.Entry == nil {
-		return invite.InteractiveCoordinatorEntryV4{}, errors.New("coordination v2 coordinator returned no entry")
+		return invite.InteractiveCoordinatorEntryV4{}, nil, errors.New("coordination v2 coordinator returned no entry")
 	}
 	if err := invite.VerifyInteractiveCoordinatorEntryV4(*response.Entry, coordinator, s.host.ID(), sessionID); err != nil {
-		return invite.InteractiveCoordinatorEntryV4{}, err
+		return invite.InteractiveCoordinatorEntryV4{}, nil, err
 	}
 	if response.Entry.Challenge != challenge {
-		return invite.InteractiveCoordinatorEntryV4{}, errors.New("coordination v2 entry challenge mismatch")
+		return invite.InteractiveCoordinatorEntryV4{}, nil, errors.New("coordination v2 entry challenge mismatch")
 	}
-	return *response.Entry, nil
+	return *response.Entry, response.CandidateFreshness, nil
 }
 
 // Authorize sends a signed participant confirmation to one coordinator only
@@ -199,7 +227,20 @@ func (s *V2Service) AwaitGrant(ctx context.Context, entry invite.InteractiveCoor
 	if err := invite.VerifyInteractiveCoordinatorEntryV4(entry, coordinator, mustDecodePeerV2(inviteValue.Initiator), inviteValue.SessionID); err != nil {
 		return false, err
 	}
-	if err := s.opts.ConnectCoordinator(ctxOrV2(ctx, s.ctx), coordinator, entry.Candidates); err != nil {
+	candidates := entry.Candidates
+	if entry.FreshnessV7 != nil {
+		filtered := make([]invite.InteractiveCandidateV3, 0, len(candidates))
+		for _, candidate := range candidates {
+			if candidate.FreshnessTTLMillis > 0 {
+				filtered = append(filtered, candidate)
+			}
+		}
+		if len(filtered) == 0 {
+			return false, errors.New("v7 coordinator candidates have expired")
+		}
+		candidates = filtered
+	}
+	if err := s.opts.ConnectCoordinator(ctxOrV2(ctx, s.ctx), coordinator, candidates); err != nil {
 		return false, fmt.Errorf("reach invited coordinator: %w", err)
 	}
 	response, err := s.rpc(ctx, coordinator, v2WireMessage{Type: "await", SessionID: inviteValue.SessionID, PermitID: entry.PermitID})
@@ -304,6 +345,7 @@ func (s *V2Service) handleEntryRequest(remote peer.ID, m v2WireMessage) v2WireMe
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, v2MessageTimeout)
 	defer cancel()
+	candidateCollectionStarted := time.Now()
 	generation, candidates, err := s.opts.LocalCandidates(ctx)
 	if err != nil {
 		return v2ErrorV2(m.SessionID, err)
@@ -312,7 +354,21 @@ func (s *V2Service) handleEntryRequest(remote peer.ID, m v2WireMessage) v2WireMe
 	if err != nil {
 		return v2ErrorV2(m.SessionID, err)
 	}
-	return v2WireMessage{Type: "entry", SessionID: m.SessionID, Entry: &entry}
+	issued := time.Now()
+	elapsedMillis := uint64((issued.Sub(candidateCollectionStarted) + time.Millisecond - 1) / time.Millisecond)
+	for index := range entry.Candidates {
+		ttl := uint64(entry.Candidates[index].FreshnessTTLMillis)
+		if ttl <= elapsedMillis {
+			entry.Candidates[index].FreshnessTTLMillis = 0
+		} else {
+			entry.Candidates[index].FreshnessTTLMillis = uint32(ttl - elapsedMillis)
+		}
+	}
+	freshness, freshnessErr := invite.NewInteractiveCoordinatorFreshnessV7(s.key, entry, issued)
+	if freshnessErr != nil {
+		return v2ErrorV2(m.SessionID, freshnessErr)
+	}
+	return v2WireMessage{Type: "entry", SessionID: m.SessionID, Entry: &entry, CandidateFreshness: &freshness}
 }
 
 func (s *V2Service) handleAuthorizationEnvelope(remote peer.ID, m v2WireMessage) v2WireMessage {

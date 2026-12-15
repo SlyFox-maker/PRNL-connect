@@ -146,18 +146,31 @@ type v7CandidateState struct {
 }
 
 type v7Coordinator struct {
-	Protocol          string        `cbor:"0,keyasint"`
-	SessionID         []byte        `cbor:"1,keyasint"`
-	Inviter           []byte        `cbor:"2,keyasint"`
-	Coordinator       []byte        `cbor:"3,keyasint"`
-	PermitID          []byte        `cbor:"4,keyasint"`
-	Challenge         []byte        `cbor:"5,keyasint"`
-	TTLMillis         uint32        `cbor:"6,keyasint"`
-	NetworkGeneration uint64        `cbor:"7,keyasint"`
-	Capabilities      []string      `cbor:"8,keyasint"`
-	Candidates        []v7Candidate `cbor:"9,keyasint"`
-	PublicKey         []byte        `cbor:"10,keyasint"`
-	Signature         []byte        `cbor:"11,keyasint"`
+	Protocol          string                  `cbor:"0,keyasint"`
+	SessionID         []byte                  `cbor:"1,keyasint"`
+	Inviter           []byte                  `cbor:"2,keyasint"`
+	Coordinator       []byte                  `cbor:"3,keyasint"`
+	PermitID          []byte                  `cbor:"4,keyasint"`
+	Challenge         []byte                  `cbor:"5,keyasint"`
+	TTLMillis         uint32                  `cbor:"6,keyasint"`
+	NetworkGeneration uint64                  `cbor:"7,keyasint"`
+	Capabilities      []string                `cbor:"8,keyasint"`
+	Candidates        []v7Candidate           `cbor:"9,keyasint"`
+	PublicKey         []byte                  `cbor:"10,keyasint"`
+	Signature         []byte                  `cbor:"11,keyasint"`
+	Freshness         *v7CoordinatorFreshness `cbor:"12,keyasint,omitempty"`
+}
+
+type v7CoordinatorFreshness struct {
+	IssuedAtUnixMillis int64                             `cbor:"0,keyasint"`
+	Candidates         []v7CoordinatorCandidateFreshness `cbor:"1,keyasint"`
+	PublicKey          []byte                            `cbor:"2,keyasint"`
+	Signature          []byte                            `cbor:"3,keyasint"`
+}
+
+type v7CoordinatorCandidateFreshness struct {
+	ObservationID []byte `cbor:"0,keyasint"`
+	TTLMillis     uint32 `cbor:"1,keyasint"`
 }
 
 type v7InviteCore struct {
@@ -326,7 +339,7 @@ func VerifyInteractiveInviteV7(v InteractiveInviteV7) error {
 	if err := validateV7ProfileExtension("invite-v6.1", v.Core.Initiator, v.Core.SessionID, profile.TranscriptSHA256, v.ICE, v.Predictions, profile); err != nil {
 		return err
 	}
-	if err := validateV7CoordinatorCapabilities(profile, v.Core.Coordinators); err != nil {
+	if err := validateV7CoordinatorCapabilities(profile, v.Core.Coordinators, time.UnixMilli(profile.IssuedAtUnixMillis)); err != nil {
 		return err
 	}
 	if err := validateV7CandidateFreshness(v.Core.State, profile.TTLMillis); err != nil {
@@ -482,7 +495,7 @@ func VerifyInteractiveAcceptV7(v InteractiveAcceptV7, inviteURI string) error {
 	if err := validateV7ProfileExtension("accept-v6.1", v.Core.Responder, v.Core.SessionID, profile.TranscriptSHA256, v.ICE, v.Predictions, profile); err != nil {
 		return err
 	}
-	if err := validateV7CoordinatorCapabilities(profile, inv.Core.Coordinators); err != nil {
+	if err := validateV7CoordinatorCapabilities(profile, inv.Core.Coordinators, time.UnixMilli(inv.Profile.IssuedAtUnixMillis)); err != nil {
 		return err
 	}
 	if err := validateV7CandidateFreshness(v.Core.State, profile.TTLMillis); err != nil {
@@ -951,7 +964,11 @@ func v7EncodeCoordinator(c InteractiveCoordinatorEntryV4) (v7Coordinator, error)
 	if e != nil {
 		return v7Coordinator{}, e
 	}
-	return v7Coordinator{Protocol: c.Protocol, SessionID: sid, Inviter: []byte(inv), Coordinator: []byte(coord), PermitID: permit, Challenge: challenge, TTLMillis: c.TTLMillis, NetworkGeneration: c.NetworkGeneration, Capabilities: append([]string{}, c.Capabilities...), Candidates: encoded.Candidates, PublicKey: bytes.Clone(c.PublicKey), Signature: bytes.Clone(c.Signature)}, nil
+	freshness, e := v7EncodeCoordinatorFreshness(c.FreshnessV7)
+	if e != nil {
+		return v7Coordinator{}, e
+	}
+	return v7Coordinator{Protocol: c.Protocol, SessionID: sid, Inviter: []byte(inv), Coordinator: []byte(coord), PermitID: permit, Challenge: challenge, TTLMillis: c.TTLMillis, NetworkGeneration: c.NetworkGeneration, Capabilities: append([]string{}, c.Capabilities...), Candidates: encoded.Candidates, PublicKey: bytes.Clone(c.PublicKey), Signature: bytes.Clone(c.Signature), Freshness: freshness}, nil
 }
 
 func v7DecodeCoordinator(w v7Coordinator) (InteractiveCoordinatorEntryV4, error) {
@@ -970,7 +987,54 @@ func v7DecodeCoordinator(w v7Coordinator) (InteractiveCoordinatorEntryV4, error)
 	if e != nil {
 		return InteractiveCoordinatorEntryV4{}, e
 	}
-	return InteractiveCoordinatorEntryV4{Protocol: w.Protocol, SessionID: hex.EncodeToString(w.SessionID), Inviter: inv.String(), Coordinator: coord.String(), PermitID: hex.EncodeToString(w.PermitID), Challenge: hex.EncodeToString(w.Challenge), TTLMillis: w.TTLMillis, NetworkGeneration: w.NetworkGeneration, Capabilities: append([]string{}, w.Capabilities...), Candidates: state.Candidates, PublicKey: bytes.Clone(w.PublicKey), Signature: bytes.Clone(w.Signature)}, nil
+	entry := InteractiveCoordinatorEntryV4{Protocol: w.Protocol, SessionID: hex.EncodeToString(w.SessionID), Inviter: inv.String(), Coordinator: coord.String(), PermitID: hex.EncodeToString(w.PermitID), Challenge: hex.EncodeToString(w.Challenge), TTLMillis: w.TTLMillis, NetworkGeneration: w.NetworkGeneration, Capabilities: append([]string{}, w.Capabilities...), Candidates: state.Candidates, PublicKey: bytes.Clone(w.PublicKey), Signature: bytes.Clone(w.Signature)}
+	entry.FreshnessV7, e = v7DecodeCoordinatorFreshness(w.Freshness, entry)
+	if e != nil {
+		return InteractiveCoordinatorEntryV4{}, e
+	}
+	return entry, nil
+}
+
+func v7EncodeCoordinatorFreshness(value *InteractiveCoordinatorFreshnessV7) (*v7CoordinatorFreshness, error) {
+	if value == nil {
+		return nil, nil
+	}
+	if len(value.Candidates) > InteractiveSessionV4MaxCoordCandidates {
+		return nil, errors.New("v7 coordinator freshness candidate count exceeds its bound")
+	}
+	candidates := make([]v7CoordinatorCandidateFreshness, len(value.Candidates))
+	for index, candidate := range value.Candidates {
+		observation, err := hex.DecodeString(candidate.ObservationID)
+		if err != nil || len(observation) != 16 {
+			return nil, errors.New("v7 coordinator freshness observation ID is invalid")
+		}
+		candidates[index] = v7CoordinatorCandidateFreshness{ObservationID: observation, TTLMillis: candidate.TTLMillis}
+	}
+	return &v7CoordinatorFreshness{IssuedAtUnixMillis: value.IssuedAtUnixMillis, Candidates: candidates,
+		PublicKey: bytes.Clone(value.PublicKey), Signature: bytes.Clone(value.Signature)}, nil
+}
+
+func v7DecodeCoordinatorFreshness(value *v7CoordinatorFreshness, entry InteractiveCoordinatorEntryV4) (*InteractiveCoordinatorFreshnessV7, error) {
+	if value == nil {
+		return nil, nil
+	}
+	if len(value.Candidates) > InteractiveSessionV4MaxCoordCandidates {
+		return nil, errors.New("v7 coordinator freshness candidate count exceeds its bound")
+	}
+	digest, err := interactiveCoordinatorEntryDigestV7(entry)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]InteractiveCoordinatorCandidateFreshnessV7, len(value.Candidates))
+	for index, candidate := range value.Candidates {
+		if len(candidate.ObservationID) != 16 {
+			return nil, errors.New("v7 coordinator freshness observation ID has invalid size")
+		}
+		candidates[index] = InteractiveCoordinatorCandidateFreshnessV7{ObservationID: hex.EncodeToString(candidate.ObservationID), TTLMillis: candidate.TTLMillis}
+	}
+	return &InteractiveCoordinatorFreshnessV7{SessionID: entry.SessionID, Inviter: entry.Inviter, Coordinator: entry.Coordinator,
+		EntryDigest: digest, IssuedAtUnixMillis: value.IssuedAtUnixMillis, NetworkGeneration: entry.NetworkGeneration,
+		Candidates: candidates, PublicKey: bytes.Clone(value.PublicKey), Signature: bytes.Clone(value.Signature)}, nil
 }
 
 func v7TransportCode(v string) (uint8, error) {

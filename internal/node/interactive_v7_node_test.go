@@ -625,6 +625,49 @@ func TestInteractiveV7FastPathFailureFallsBackToFreshRevisionWithinSameBudget(t 
 	}
 }
 
+func TestInteractiveV7ImmediateWarmFastPathConsecutiveSessions(t *testing.T) {
+	for _, direction := range []string{"a-to-b", "b-to-a"} {
+		t.Run(direction, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			keyA, idA := newInteractiveNodeKey(t)
+			keyB, idB := newInteractiveNodeKey(t)
+			a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
+			b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+			initiator, responder, initiatorID, responderID := a, b, idA, idB
+			if direction == "b-to-a" {
+				initiator, responder, initiatorID, responderID = b, a, idB, idA
+			}
+			for sessionIndex := 0; sessionIndex < 2; sessionIndex++ {
+				inviteURI, inviter, err := initiator.CreateInteractiveInviteV7(ctx)
+				if err != nil {
+					t.Fatalf("session %d: create default v7 Invite: %v", sessionIndex+1, err)
+				}
+				acceptURI, responderSession, err := responder.ProcessInteractiveInviteV7(ctx, inviteURI, initiatorID)
+				if err != nil {
+					t.Fatalf("session %d: accept v7 Invite: %v", sessionIndex+1, err)
+				}
+				if _, _, err := initiator.ProcessInteractiveInviteV7(ctx, acceptURI, responderID); err != nil {
+					t.Fatalf("session %d: process signed v7 Accept: %v", sessionIndex+1, err)
+				}
+				if err := waitFor(12*time.Second, func() bool {
+					state := initiator.interactiveSession(inviter.ID).State
+					return state == "session authenticated" || state == "proof failed"
+				}); err != nil {
+					t.Fatalf("session %d: v7 proof did not reach a terminal result: %+v: %v", sessionIndex+1, initiator.interactiveSession(inviter.ID), err)
+				}
+				if got := initiator.interactiveSession(inviter.ID); got.State != "session authenticated" {
+					t.Fatalf("session %d: immediate warm v7 proof failed: initiator=%+v responder=%+v events=%+v",
+						sessionIndex+1, got, responder.interactiveSession(responderSession.ID), drainNodeEvents(responder))
+				}
+				if !initiator.Connected(responderID) || !responder.Connected(initiatorID) {
+					t.Fatalf("session %d: authenticated v7 proof did not preserve the warm connection", sessionIndex+1)
+				}
+			}
+		})
+	}
+}
+
 func TestInteractiveV7AcceptAtRequestedDelaysKeepsSignedParentDeadline(t *testing.T) {
 	delays := []time.Duration{30 * time.Minute, 60 * time.Minute, 89*time.Minute + 59*time.Second}
 	for _, delay := range delays {

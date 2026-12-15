@@ -15,6 +15,63 @@ import (
 	"github.com/pornaul/pornaul/internal/invite"
 )
 
+func TestInteractiveV4ProofRateBucketAllowsBoundedBurstAndRefills(t *testing.T) {
+	node := &Node{}
+	runtime := &interactiveV3Runtime{}
+	remote := peer.ID("test-proof-peer")
+	if err := node.checkInteractiveV4ProofRateLocked(runtime, remote, 0); err != nil {
+		t.Fatalf("initial non-consuming rate check failed: %v", err)
+	}
+	if len(runtime.proofV4Rate) != 0 {
+		t.Fatal("non-consuming check allocated rate state")
+	}
+	for index := 0; index < interactiveV4ProofPeerBurst; index++ {
+		if err := node.consumeInteractiveV4ProofRateLocked(runtime, remote, 0); err != nil {
+			t.Fatalf("bounded burst token %d rejected: %v", index+1, err)
+		}
+	}
+	if err := node.consumeInteractiveV4ProofRateLocked(runtime, remote, 0); err == nil {
+		t.Fatal("proof burst exceeded the per-peer bound")
+	}
+	if err := node.consumeInteractiveV4ProofRateLocked(runtime, remote, interactiveV3ProofPeerInterval); err != nil {
+		t.Fatalf("one token did not refill at the existing interval: %v", err)
+	}
+	if got := runtime.proofV4Rate[remote].tokens; got != 0 {
+		t.Fatalf("unexpected token count after one refill/use: %d", got)
+	}
+}
+
+func TestInteractiveV4ProofRateBucketSerializesConcurrentValidSessions(t *testing.T) {
+	node := &Node{}
+	runtime := &interactiveV3Runtime{}
+	remote := peer.ID("concurrent-proof-peer")
+	errCh := make(chan error, interactiveV4ProofPeerBurst)
+	var workers sync.WaitGroup
+	for range interactiveV4ProofPeerBurst {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			node.interactiveMu.Lock()
+			err := node.consumeInteractiveV4ProofRateLocked(runtime, remote, 0)
+			node.interactiveMu.Unlock()
+			errCh <- err
+		}()
+	}
+	workers.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("one of the admitted concurrent sessions was rate-limited: %v", err)
+		}
+	}
+	if got := runtime.proofV4Rate[remote].tokens; got != 0 {
+		t.Fatalf("concurrent admission did not consume the entire bounded burst: %d tokens remain", got)
+	}
+	if err := node.consumeInteractiveV4ProofRateLocked(runtime, remote, 0); err == nil {
+		t.Fatal("concurrent burst allowed more sessions than the per-peer cap")
+	}
+}
+
 func TestSharedQUICAndPRNLSTUNDispatchConcurrentlyWithoutPacketTheft(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -181,6 +238,44 @@ func TestInteractiveV4UnpinnedConsentConnectAndProof(t *testing.T) {
 	}
 	if got := a.interactiveSession(inviterSession.ID); got.Attempts != attempts || got.State != "session authenticated" {
 		t.Fatalf("repeated connect restarted an authenticated v4 session: before=%d after=%+v", attempts, got)
+	}
+	proofRequest, err := invite.NewInteractiveSessionProofRequestV4(keyA, parsedInvite, parsedAccept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofFrame, err := invite.MarshalInteractiveSessionProofRequestV4(proofRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.interactiveMu.Lock()
+	initialRate, hadRate := b.interactiveV3RuntimeLocked().proofV4Rate[idA]
+	b.interactiveMu.Unlock()
+	badSignature := proofRequest
+	badSignature.Signature = append([]byte(nil), proofRequest.Signature...)
+	badSignature.Signature[0] ^= 0x80
+	if _, err := b.acceptInteractiveV4Proof(badSignature, proofFrame, idA); err == nil {
+		t.Fatal("proof with an invalid signature was accepted")
+	}
+	b.interactiveMu.Lock()
+	currentRate, hasRate := b.interactiveV3RuntimeLocked().proofV4Rate[idA]
+	if hasRate != hadRate || hadRate && currentRate.tokens != initialRate.tokens {
+		b.interactiveMu.Unlock()
+		t.Fatal("invalid proof consumed or allocated peer rate-limit state")
+	}
+	b.interactiveMu.Unlock()
+	firstResponse, err := b.acceptInteractiveV4Proof(proofRequest, proofFrame, idA)
+	if err != nil {
+		t.Fatalf("valid proof request was rejected after invalid signature: %v", err)
+	}
+	replayedResponse, err := b.acceptInteractiveV4Proof(proofRequest, proofFrame, idA)
+	if err != nil || string(firstResponse.Signature) != string(replayedResponse.Signature) {
+		t.Fatalf("identical proof retry was not idempotent: err=%v", err)
+	}
+	changedNoncePayload := proofRequest
+	changedNoncePayload.TranscriptHash = strings.Repeat("0", 64)
+	changedFrame := append(append([]byte(nil), proofFrame...), 0)
+	if _, err := b.acceptInteractiveV4Proof(changedNoncePayload, changedFrame, idA); err == nil || !strings.Contains(err.Error(), "nonce was replayed") {
+		t.Fatalf("same proof nonce with changed signed bytes was not rejected: %v", err)
 	}
 }
 

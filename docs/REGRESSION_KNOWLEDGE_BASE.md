@@ -124,6 +124,30 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** `9d7f1be46703322b9563c7574149f773e2dfe091`; [`nat-2-4-adaptive-network-transport-selection.md`](nat-2-4-adaptive-network-transport-selection.md).
 - **Experimental status:** targeted tests and Race checks PASS; real interface churn remains a separate field condition.
 
+### PRNL-REG-V7-COORD-FRESHNESS-001 — Coordination v2 lost v7 candidate freshness
+
+- **Symptoms:** a v7 Invite advertised coordination as available, but the signed candidate snapshot could not pass v7 freshness validation, preventing the target session from reaching coordinator assistance.
+- **Reproduction conditions:** request a signed coordination-v2 entry through the existing RPC; the unchanged v4 entry wire shape carries no per-candidate freshness, while v7 requires fresh provenance before advertising or using that candidate.
+- **Root cause:** the coordination response transported the v4-signed entry but discarded `FreshnessTTLMillis` (`json:"-"`); v7 then had no coordinator-signed statement binding fresh candidate lifetimes to the exact entry, session, Peer IDs and network generation.
+- **Affected components:** `internal/coordination/service_v2.go`, v7 coordinator snapshot/profile construction and compact Invite encoding/decoding.
+- **Fix:** add an optional coordinator-signed v7 freshness supplement over the exact v4 entry digest and candidate observation IDs. Keep the v4 entry/wire semantics unchanged; v7 capability advertisement, encoding, receipt, and dialing now require positive bounded freshness and age it locally without renewal. Old coordinators remain usable by v4, but do not create a v7 coordinator capability without signed freshness.
+- **Invariant:** third-party candidates remain signed, generation-bound and expiring; no candidate is fabricated or made fresh by re-signing. Coordinator connectivity and target connectivity remain distinct. Lack of optional coordinator evidence must not authorize a dial.
+- **Regression tests:** `TestCoordinationV2V7FreshnessSupplementPreservesLegacyEntryWire`, `TestInteractiveV7CoordinatorFreshnessIsCoordinatorSignedAndAgesConservatively`, `TestInteractiveV7CoordinatorFreshnessAndFailoverCoreIntegration`.
+- **Related revisions/reports:** NAT.8.2 L6/L7 pre-Invite gate; NAT.8.3 P0 coordinator freshness correction.
+- **Experimental status:** targeted tests and Race test PASS. Matched standard-binary lab and WAN evidence is pending on a clean checkpoint; do not infer a NAT traversal result from the code tests.
+
+### PRNL-REG-WARM-V7-PROOF-RATE-001 — Peer-wide proof interval blocked immediate warm sessions
+
+- **Symptoms:** after one authenticated session, a second independently consented v7 Fast Path session to the same peer failed immediately in both directions; an otherwise matched run after 1100 ms passed.
+- **Reproduction conditions:** send valid signed proof for a fresh v7 session over an already authenticated connection inside the one-second peer-wide v3 proof interval.
+- **Root cause:** the legacy v3 one-proof-per-peer-per-second limiter was also applied to v4/v7 proof responses, although those sessions already have separate bounded session admission and transcript/replay checks.
+- **Affected components:** `internal/node/interactive_v4_node.go` proof response admission and warm Fast Path.
+- **Fix:** use a separate bounded v4/v7 per-peer token bucket, with a burst capped at the existing per-peer session limit and the previous interval as refill; preserve the v3 limiter unchanged. Only valid requests consume tokens; cached identical retries remain rate-limited.
+- **Invariant:** do not bypass transcript authorization, signature validation, replay protection, session limits, cancellation, or global peer bounds. A sent proof response does not establish remote receipt.
+- **Regression tests:** `TestInteractiveV4ProofRateBucketAllowsBoundedBurstAndRefills`, `TestInteractiveV4ProofRateBucketSerializesConcurrentValidSessions`, `TestInteractiveV4UnpinnedConsentConnectAndProof`, `TestInteractiveV7ImmediateWarmFastPathConsecutiveSessions`.
+- **Related revisions/reports:** NAT.8.2 rows `RUN-L0-PP-WARM-FASTPATH-A-820010` and `RUN-L0-PP-WARM-FASTPATH-B-820010`; matched delayed control `EXP-L0-PP-WARM-FASTPATH-COOLDOWN-A-820010-1100MS`.
+- **Experimental status:** focused tests and targeted Race test PASS. The original immediate standard-binary lab rows must be repeated on the clean corrected checkpoint before claiming the behavioral fix in the lab.
+
 ## Confirmed validation/setup incidents (not product connectivity defects)
 
 ### PRNL-OPS-STUN-001 — Startup generation invalidated an in-flight External STUN fallback

@@ -174,7 +174,14 @@ type interactiveV3Runtime struct {
 	observationKey    [32]byte
 	observationKeySet bool
 	proofLast         map[peer.ID]time.Duration
+	proofV4Rate       map[peer.ID]interactiveV4ProofRate
 	handlerSem        chan struct{}
+}
+
+type interactiveV4ProofRate struct {
+	tokens     uint8
+	lastRefill time.Duration
+	lastSeen   time.Duration
 }
 
 type interactiveV3ProofReplay struct {
