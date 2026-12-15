@@ -55,7 +55,7 @@ Mapping observations are grouped by IP family, transport, active socket identity
 
 ### NAT Inspector and connectivity recording
 
-With a running Core, use `nat test` for a read-only quick snapshot, `nat test full` for a bounded explicit discovery request, and `nat status` to check progress. Full mode may contact only the configured reviewed External STUN providers and obeys the profile's enabled/deny policy; it is cancellable with `nat cancel`. It does not scan peers or ports, and a listener, STUN mapping, or hairpin result does not prove external reachability.
+With a running Core, use `nat test` for a read-only quick snapshot. Invoke `nat test full` once to start a bounded explicit discovery request, then poll with `nat status`; invoking `nat test full` again after a run completes can start another run. Full mode may contact only the configured reviewed External STUN providers and obeys the profile's enabled/deny policy; it is cancellable with `nat cancel`. It does not scan peers or ports, and a listener, STUN mapping, or hairpin result does not prove external reachability.
 
 Detailed events are opt-in and in-memory: `nat record start` and `nat record stop`. `nat export <new-path>` writes a bounded sanitized ZIP only after a privacy notice and will not overwrite an existing file. Review the exported archive before sharing it. Offline analysis is `pornaul nat analyze <bundle.zip>`; it makes no network requests. Identifiers are randomized per recording, while lower-level candidate-policy and causal predictor attribution can remain unknown when libp2p does not expose the needed event. See the [NAT.8.1 report](docs/reports/nat-8-1-nat-inspector.md) for schema, bounds, evidence scope and limitations.
 

@@ -3,9 +3,9 @@
   "inventory": "docs/reports/research-to-production-inventory.md",
   "inventory_range": {
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
-    "through": "f8fb2aea1a38313b5aa0c20f771f5f69bc3419cc"
+    "through": "940caed2d0a3620faf807548973beff6241fd208"
   },
-  "purpose": "Compact navigation metadata for the canonical mechanism inventory and linked evidence ledger. Detailed stage reports remain authoritative; NAT.7.2 is a separate unmerged feature-branch extension.",
+  "purpose": "Compact navigation metadata for the canonical mechanism inventory and linked evidence ledger. NAT.8.1 feature-branch evidence is included; detailed stage reports remain authoritative.",
   "statuses": [
     "Production",
     "Lab-only",
@@ -722,21 +722,26 @@
       "id": "nat-inspector",
       "name": "NAT Inspector user diagnostics",
       "stage": "NAT.8.1",
-      "status": "Deferred",
-      "gate_status": "DEFERRED WITH VERIFIED BLOCKER",
+      "status": "Production",
+      "gate_status": "FEATURE BRANCH IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS; NOT MERGED",
       "components": [
-        "internal/node/nat_profile.go",
-        "planned diagnostic lifecycle"
+        "internal/natinspector",
+        "internal/node",
+        "internal/localapi",
+        "cmd/pornaul",
+        "internal/tui"
       ],
-      "evidence": "Integrated NAT.7 adds an active bounded own-mapping hairpin check after an exact fresh approved External STUN observation, with target/nonce/generation tests. This is not real NAT hairpin evidence and does not complete the NAT.8.1 Inspector lifecycle.",
+      "evidence": "Bounded local quick/full inspection, opt-in sanitized event recording, exclusive export and offline analyzer. Full Go suite, vet, targeted Race, Linux/Windows amd64 builds, representative standard-binary lab controls and limited authorized NAT-to-public WAN diagnostics passed.",
       "blockers": [
-        "No full production nat test/status/export/cancel lifecycle or packet-validated real hairpin result; filtering and nested-NAT properties remain UNKNOWN."
+        "Private-to-private WAN and reverse independent cold v7 orientation were not tested.",
+        "Filtering/general hairpin conclusions, lower-level candidate rejection, and some ICE/predictor causal attribution remain UNKNOWN; physical Windows runtime NOT RUN."
       ],
-      "next_gate": "NAT.8.1 owns the complete Inspector diagnostics; preserve the bounded NAT.7 check and never infer reachability from hairpin.",
+      "next_gate": "Preserve bounded/privacy-safe observation and UNKNOWN semantics. NAT.8.2 remains separately gated; no later stage is started by this checkpoint.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
-        "lab31-packet-calibration",
-        "lab5-self-hairpin-emulator"
+        "nat81-final-validation-gates-5ceb31a",
+        "nat81-isolated-lab-5ceb31a",
+        "nat81-authorized-wan-5ceb31a"
       ]
     },
     {

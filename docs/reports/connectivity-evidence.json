@@ -1,9 +1,9 @@
 {
   "schema": "prnl.connectivity-evidence.v1",
-  "title": "Connectivity Evidence Index — NAT.8.1 implementation and historical NAT/LAB evidence",
-  "purpose": "Privacy-safe source-linked evidence projection. NAT.8.1 implementation and validation are recorded separately; historical stage cohorts remain unchanged.",
-  "as_of_checkpoint": "NAT.8.1 feature implementation checkpoint 97fe91ae564b5b3e171380ade08d8f281f32bf82; validation in progress; not merged",
-  "record_count": 71,
+  "title": "Connectivity Evidence Index — NAT.8.1 final validation and historical NAT/LAB evidence",
+  "purpose": "Privacy-safe source-linked evidence projection. NAT.8.1 implementation, isolated laboratory, WAN and validation gates are separate records; historical stage cohorts remain unchanged.",
+  "as_of_checkpoint": "NAT.8.1 final validation on production source 97fe91ae564b5b3e171380ade08d8f281f32bf82; standard build tree 5ceb31a0600388b546a6fc37ed11707beb8cbd8e; lab-harness correction 940caed2d0a3620faf807548973beff6241fd208",
+  "record_count": 74,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
     "candidate_prediction_match": "Exact prediction versus independent target mapping; separate from delivery.",
@@ -4438,6 +4438,147 @@
         "nat-inspector-local-diagnostics",
         "connectivity-event-recorder"
       ]
+    },
+    {
+      "id": "nat81-final-validation-gates-5ceb31a",
+      "stage": "NAT.8.1",
+      "mechanism": "NAT Inspector final automated and platform validation",
+      "evidence_layer": "implementation_and_targeted_validation",
+      "implementation_status": "Production source 97fe91ae564b5b3e171380ade08d8f281f32bf82; final docs/test feature branch not merged",
+      "topology": "Local Linux development host; standard builds from clean tree 5ceb31a0600388b546a6fc37ed11707beb8cbd8e",
+      "invite_orientation": "Not applicable to package validation",
+      "transport": "Not applicable",
+      "seed": "NOT_APPLICABLE",
+      "model_parameters": "Bounded NAT Inspector; recorder off by default; 1024 events / 512 KiB / 30-minute retention; full diagnostic ≤30 seconds",
+      "candidate_provenance": "Allowlisted sanitized fields and recording-local pseudonyms",
+      "lifecycle": "Full Go, vet, targeted Race, Linux amd64 standard build and Windows amd64 cross-build",
+      "path": "NOT_APPLICABLE",
+      "outcomes": {
+        "focused_go_tests": "PASS",
+        "python_tests": "PASS; post-harness-fix scripts.test_research_harness: 71 tests, one existing skip; earlier broader lab/harness suite: 194 tests, one existing skip",
+        "full_go_suite": "PASS: GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 ./... -count=1; internal/node 334.619 s",
+        "targeted_race": "PASS for natinspector, node inspector lifecycle, cmd/pornaul and TUI tests",
+        "go_vet": "PASS: GOMAXPROCS=1 GOMEMLIMIT=600MiB go vet -p 1 ./...",
+        "linux_amd64_build": "PASS; Go go1.27.3-X:nodwarf5; vcs.modified=false; SHA-256 0a13460bfbcf95ea5633dee1a5dbdb1e258a7f7244723c8cb392c2eda09d3d02",
+        "windows_amd64_cross_build": "PASS; Go go1.27.3-X:nodwarf5; vcs.modified=false; SHA-256 509be5dd7c58cd5fa50faeb223c68dfbed4624fbf666b7c7f02969867e482dc5",
+        "physical_windows_runtime": "NOT_RUN"
+      },
+      "latency_ms": {
+        "status": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "NOT_APPLICABLE"
+      },
+      "resource_usage": {
+        "status": "One full-suite attempt was resource-aborted; sequential bounded rerun passed. No user processes were stopped."
+      },
+      "limitations": [
+        "No confirmed production regression was found.",
+        "Physical Windows runtime was not available.",
+        "Test-only start barrier and compact-v7 harness correction do not change production networking behavior."
+      ],
+      "source": {
+        "path": "docs/reports/nat-8-1-nat-inspector.md"
+      },
+      "mechanism_ids": [
+        "nat-inspector-local-diagnostics",
+        "connectivity-event-recorder"
+      ]
+    },
+    {
+      "id": "nat81-isolated-lab-5ceb31a",
+      "stage": "NAT.8.1",
+      "mechanism": "NAT Inspector representative isolated Core validation",
+      "evidence_layer": "isolated_laboratory",
+      "implementation_status": "Standard production binary built from source tree 5ceb31a0600388b546a6fc37ed11707beb8cbd8e; test-only v7 harness correction in 940caed2d0a3620faf807548973beff6241fd208",
+      "topology": "Rootless isolated namespace; packet capture/conntrack used for NAT paths. Linux NAT profiles are approximate models.",
+      "invite_orientation": "v7 Public↔Public and NAT↔Public in both orientations; separate v5 UDP-block Relay control one orientation; separate v3 warm Recovery control",
+      "transport": "v7 Direct QUIC; v5 authenticated Relay retained after Direct/DCUtR failure; v3 Recovery restored Direct TCP",
+      "seed": "v7 Public↔Public 20261214; v7 NAT↔Public 20261215; v5 Relay control 20261216; v3 Recovery control 20261217",
+      "model_parameters": "Fresh task-owned identities/profiles; v7 public and NAT lab scenarios; no full NAT matrix",
+      "candidate_provenance": "Standard Invite/Accept lifecycle; exact expected-peer authentication and proof checked",
+      "lifecycle": "Direct/application checks, one Relay-preservation control, one legacy Recovery control, cleanup",
+      "path": "Authenticated Direct QUIC for v7 positives; v5 Relay retained; v3 Recovery restored authenticated Direct TCP",
+      "outcomes": {
+        "v7_public_public_both_orientations": "PASS after runner correction: expected-peer authentication, proof, Direct QUIC, Control/Ping, bidirectional Chat, cleanup; no ICE/predictor model attribution",
+        "v7_nat_public_both_orientations": "PASS: authenticated cold Direct QUIC with packet capture and conntrack confirmation, Control/Ping/Chat and cleanup",
+        "v5_udp_unavailable_relay_control": "PASS for authenticated Relay preservation; Direct/DCUtR failed; not v7 evidence",
+        "v3_warm_recovery_control": "Structured scenario PASS; authenticated Direct TCP restored in 31 ms. Top-level runner summary INCONCLUSIVE because standard binary trace was unavailable; not v7 evidence.",
+        "v7_three_core_coordinator_relay_fixture": "UNSUPPORTED"
+      },
+      "latency_ms": {
+        "v3_recovery": 31,
+        "other": "NOT_MEASURED"
+      },
+      "attempts": {
+        "status": "Not used to derive a success rate; per-stage counts not retained in the stage summary"
+      },
+      "resource_usage": {
+        "status": "Isolated lab preflight passed; no host namespace modification"
+      },
+      "limitations": [
+        "Linux NAT emulation is not real router/CGNAT evidence.",
+        "The Relay control used Invite v5 and cannot be represented as v7.",
+        "Initial v7 public runner result was inconclusive due a compact metadata parsing bug and was not counted after the corrected rerun."
+      ],
+      "source": {
+        "path": "docs/reports/nat-8-1-nat-inspector.md"
+      },
+      "mechanism_ids": [
+        "nat-inspector-local-diagnostics",
+        "connectivity-event-recorder",
+        "genesis-recovery-planner",
+        "circuit-relay-v2"
+      ]
+    },
+    {
+      "id": "nat81-authorized-wan-5ceb31a",
+      "stage": "NAT.8.1",
+      "mechanism": "NAT Inspector sanitized WAN diagnostics, Invite v7 Fast Path/Fallback and Recovery",
+      "evidence_layer": "authorized_wan",
+      "implementation_status": "Standard Linux binaries natively built from clean production source tree 5ceb31a0600388b546a6fc37ed11707beb8cbd8e; Go versions/artifact hashes differ by host; both vcs.modified=false",
+      "topology": "Authorized Arch Linux ↔ Ubuntu Pornaul research pair; NAT-to-public/research endpoint, not private-to-private",
+      "invite_orientation": "Fresh Arch inviter→Ubuntu recipient default v7; separate warm Fast Path; independent reverse cold session NOT_RUN",
+      "transport": "Direct QUIC / TLS 1.3; no Relay in successful session",
+      "seed": "Fresh task-owned profiles; no comparable random seed",
+      "model_parameters": "Ordinary default v7; cold path used Interactive Fallback; warm session used Fast Path over an already authenticated contact route",
+      "candidate_provenance": "Exact peer confirmation; locally verified proof on initiator; responder reports response sent with remote receipt unknown",
+      "lifecycle": "Control, two-way Ping, bidirectional Chat with delivery acknowledgements, controlled disconnect, Recovery, sanitized export and offline analysis",
+      "path": "Direct QUIC",
+      "outcomes": {
+        "cold_interactive_fallback": "PASS: authentication, session proof at initiator, Control, bidirectional Ping/Chat; three manual OOB transfers (Invite/Accept/signed revision); responder proof receipt remains unknown",
+        "warm_fast_path": "PASS: one manual Invite transfer; Accept sent over the existing authenticated route after identity confirmation; reused existing Direct QUIC connection, not a fresh cold dial",
+        "recovery": "Observed direct connection restored after controlled disconnect; remote bundle recorded recovery-connected. Recovery was peer-level, not correlated to original Invite; local retries included failures.",
+        "diagnostic_bundles": "PASS offline analysis; local 353 events/3 sessions/0 dropped, remote 296 events/3 sessions/0 dropped",
+        "quick_nat_snapshot": "Complete local capability snapshot; mapping/filtering UNKNOWN from insufficient fresh observations",
+        "hairpin": "One bounded full-diagnostic observation recorded returned-to-own-socket; later stale snapshot UNKNOWN. Does not prove external reachability/general hairpin support.",
+        "generic_status_ipc": "One large generic Core status response exceeded bounded IPC response limit; NAT-specific status/session/connection/export/analyzer commands remained available"
+      },
+      "latency_ms": {
+        "status": "Not recorded for full Genesis/Recovery; no inference from event order"
+      },
+      "attempts": {
+        "status": "Sessions report bounded attempt state, but no model-specific causal outcome is claimed"
+      },
+      "resource_usage": {
+        "status": "Detached task-owned cores stopped with exit 0; IPC sockets removed; no panic/fatal logs; available OOM-kill counter unchanged"
+      },
+      "limitations": [
+        "No private-to-private WAN evidence.",
+        "Only one independent cold v7 orientation.",
+        "Prediction-model causal contribution and ICE nomination were not observed.",
+        "Physical Windows runtime NOT_RUN."
+      ],
+      "source": {
+        "path": "docs/reports/nat-8-1-nat-inspector.md"
+      },
+      "mechanism_ids": [
+        "nat-inspector-local-diagnostics",
+        "connectivity-event-recorder",
+        "unified-invite-v7",
+        "genesis-recovery-planner",
+        "recovery"
+      ]
     }
   ],
   "mechanism_coverage": [
@@ -4776,63 +4917,21 @@
     "state": "NAT.7 integrated in main at 34f338b; final gates PASS; WRTC WAN passed one orientation; hairpin UNKNOWN; authenticated Core predictor attribution NOT RUN due documented fixture boundary; no release"
   },
   "current_stage_evidence": {
-    "stage": "NAT.7.2",
-    "state": "IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS — integrated in main at 5be879953761d82b9f2b33cec9c3c05401872068",
-    "branch": "feature/nat-7-2-unified-compact-invite",
-    "base_checkpoint": "9c67bf5740b6e9dd44e2eeefc0ad38a0ec6cb7b2",
-    "tested_production_source": "1424b4d2d4eeaa1a4f3011e65b775335ffce2840",
-    "corrective_production_source": "884e24b67badc49ef099bd4103503dcca696d1ab",
-    "corrective_source_validation": "Targeted lifecycle/CLI/IPC/TUI tests and Node Race PASS; final targeted v3/v4 proof compatibility and v7 capability symmetry tests PASS.",
-    "corrective_source_wan": "NOT_RUN",
-    "tested_binary_sha256": "local_linux_amd64=72535f92ad75a02ef27835af6aa2fdaec1cd1760d5f4989de0778c40ae1e35b9; remote_ubuntu_amd64=f37395bbab977aff03a26a90a2ea9364247912c0d8f5bf6813ed6bc89cc582ac",
-    "manifest": "N/A; bounded two-orientation WAN validation",
-    "manifest_sha256": "N/A",
-    "outcomes": "docs/reports/nat-7-2-unified-compact-invite.md#wan-results",
-    "report": "docs/reports/nat-7-2-unified-compact-invite.md",
+    "stage": "NAT.8.1",
+    "state": "IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS; feature branch not merged",
+    "branch": "feature/nat-8-1-nat-inspector",
+    "base_checkpoint": "2fd155b194b8494c97d0e5d982d2f303c90eca3c",
+    "production_source": "97fe91ae564b5b3e171380ade08d8f281f32bf82",
+    "standard_binary_tree": "5ceb31a0600388b546a6fc37ed11707beb8cbd8e",
+    "latest_feature_checkpoint_before_docs_closure": "940caed2d0a3620faf807548973beff6241fd208",
+    "report": "docs/reports/nat-8-1-nat-inspector.md",
     "records": [
-      "nat72-n72c93-session-state-regression",
-      "nat72-wan-arch-to-ubuntu-v7",
-      "nat72-wan-ubuntu-to-arch-v7",
-      "nat72-v7-snapshot-issue-time-fix",
-      "nat72-wan-1424-v7-arch-to-ubuntu-fast-path",
-      "nat72-wan-1424-v61-arch-to-ubuntu",
-      "nat72-wan-1424-v61-ubuntu-to-arch",
-      "nat72-wan-1424-v7-delayed-expired-snapshot-ubuntu-to-arch"
+      "nat81-final-validation-gates-5ceb31a",
+      "nat81-isolated-lab-5ceb31a",
+      "nat81-authorized-wan-5ceb31a"
     ],
-    "findings": "WAN results are from source 1424b4d: default-v7 Fast Path Arch→Ubuntu completed authenticated Direct QUIC, Control, bidirectional Ping/Chat and Recovery; delayed reverse v7 established Direct QUIC/application checks after initial candidate expiry; the late-revision responder worker/state defect is confirmed and fixed at 884e24b. Explicit v6.1 controls connected both ways. Full suite/vet/build gates PASS at feature code/test revision e1b57694; no corrective-source WAN run.",
-    "limitations": "Arch/Ubuntu are NAT-to-public controls, not private-to-private evidence. No ICE nomination was recorded. Corrective-source WAN and physical Windows runtime are NOT RUN; no universal NAT or predictor efficacy claim. Historical 8f512e9 TIMEOUT cohort remains separate.",
-    "main_integration_checkpoint": "5be879953761d82b9f2b33cec9c3c05401872068",
-    "final_acceptance_validation": {
-      "code_test_revision": "e1b57694a188a940e3555decc8beac4d43e7f500",
-      "corrective_production_source": "884e24b67badc49ef099bd4103503dcca696d1ab",
-      "full_go_suite": {
-        "result": "PASS",
-        "command": "GOMAXPROCS=1 GOMEMLIMIT=1300MiB go test -p 1 ./... -count=1",
-        "internal_node_seconds": 333.63
-      },
-      "go_vet": {
-        "result": "PASS",
-        "command": "GOMAXPROCS=1 GOMEMLIMIT=1300MiB go vet -p 1 ./..."
-      },
-      "linux_amd64_build": {
-        "result": "PASS",
-        "go_version": "go1.27.3-X:nodwarf5",
-        "vcs_revision": "e1b57694a188a940e3555decc8beac4d43e7f500",
-        "vcs_modified": true,
-        "vcs_modified_reason": "Documentation/HANDOFF changes only; production Go sources unchanged after 884e24b",
-        "sha256": "e3ecf8c7c1fa444ea487eae5bea24fc6bd5a7fe94169ffcf51054d2c3beb0e93"
-      },
-      "windows_amd64_cross_build": {
-        "result": "PASS",
-        "go_version": "go1.27.3-X:nodwarf5",
-        "vcs_revision": "e1b57694a188a940e3555decc8beac4d43e7f500",
-        "vcs_modified": true,
-        "vcs_modified_reason": "Documentation/HANDOFF changes only; production Go sources unchanged after 884e24b",
-        "sha256": "f8862a75575388b786a6f4c3b1d9e3f63403cd8cf0033b78d63058b0990c2c2b",
-        "physical_windows_runtime": "NOT_RUN"
-      },
-      "corrective_source_wan": "NOT_RUN"
-    }
+    "findings": "Representative standard-binary lab controls and limited authorized NAT-to-public WAN validation completed. WAN confirms v7 Direct QUIC, Interactive Fallback, warm Fast Path, application checks and observed Recovery. Exported local/remote bundles analyzed with zero dropped events. No private-to-private or predictor-causal claim.",
+    "limitations": "Reverse independent cold v7 WAN NOT_RUN; physical Windows runtime NOT_RUN; v7 third-Core Relay fixture unsupported; filtering/general hairpin, some candidate/ICE causality and recovery/session correlation remain UNKNOWN."
   },
   "feature_evidence_additional": [
     {
