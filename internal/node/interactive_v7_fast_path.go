@@ -142,6 +142,7 @@ func (n *Node) installInteractiveV7ReceivedSnapshot(sessionID, inviteDigest, acc
 		n.installInteractiveV7RemoteICEDeadline(sessionID, freshness.ICERemaining, true)
 	}
 	n.installInteractiveV7Predictions(sessionID, inviteDigest, acceptDigest, owner.String(), predictions, freshness.PredictionRemaining)
+	n.recordInteractiveV7Capabilities(sessionID, "remote", profile)
 	return freshness, nil
 }
 

@@ -93,28 +93,34 @@ type Options struct {
 
 // Event describes a connection or discovery event for the CLI or a future local API.
 type Event struct {
-	At                     time.Time
-	Kind                   string
-	PeerID                 peer.ID
-	NextHop                peer.ID
-	Connections            int
-	RTT                    time.Duration
-	Err                    error
-	Roles                  []string
-	Revision               uint64
-	Reachability           string
-	ReachabilitySource     string
-	IPv4Reachability       string
-	IPv6Reachability       string
-	NetworkState           string
-	NetworkGeneration      uint64
-	NetworkChangeReason    string
-	NetworkChangeConfirmed bool
-	Coordination           *coordination.Session
-	InteractiveSession     *invite.InteractiveSession
-	PortMapping            *portmapping.Event
-	ConnectionDetail       string
-	CandidateSources       []string
+	At                        time.Time
+	Kind                      string
+	PeerID                    peer.ID
+	NextHop                   peer.ID
+	Connections               int
+	RTT                       time.Duration
+	Err                       error
+	Roles                     []string
+	Revision                  uint64
+	Reachability              string
+	ReachabilitySource        string
+	IPv4Reachability          string
+	IPv6Reachability          string
+	NetworkState              string
+	NetworkGeneration         uint64
+	NetworkChangeReason       string
+	NetworkChangeConfirmed    bool
+	Coordination              *coordination.Session
+	InteractiveSession        *invite.InteractiveSession
+	PortMapping               *portmapping.Event
+	ConnectionDetail          string
+	CandidateSources          []string
+	inspectorSessionID        string
+	inspectorDirection        string
+	inspectorTransport        string
+	inspectorPath             string
+	inspectorDialMode         string
+	inspectorSocketGeneration uint64
 }
 
 // EventSummary is a bounded, credential-free diagnostic record for local
@@ -191,6 +197,8 @@ type InteractiveCandidateDiagnostic struct {
 	Sequence          uint64
 	NetworkGeneration uint64
 	SocketGeneration  uint64
+	Freshness         string
+	FreshnessSource   string
 }
 
 // Snapshot contains point-in-time node and peer state for diagnostics and frontends.
@@ -346,6 +354,7 @@ type Node struct {
 	clockObservationMu    sync.Mutex
 	clockObservationState map[peer.ID]clockObservationAttempt
 	labTrace              *labTrace
+	natInspector          *natInspectorRuntime
 }
 
 // Start creates a node without an explicitly configured bootstrap peer.
@@ -640,6 +649,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		clockObservationQueue: make(chan peer.ID, 32),
 		clockObservationState: make(map[peer.ID]clockObservationAttempt),
 		labTrace:              dialTrace,
+		natInspector:          newNATInspectorRuntime(),
 		networkReady:          make(chan struct{}),
 		dialSem:               make(chan struct{}, 2),
 		relayLimits:           limits,
@@ -1584,6 +1594,7 @@ func (n *Node) Close() error {
 	}
 	n.closeOnce.Do(func() {
 		n.cancel()
+		n.inspectorShutdown()
 		if n.chat != nil {
 			if err := n.chat.Close(); err != nil {
 				n.closeErr = errors.Join(n.closeErr, fmt.Errorf("close Chat Protocol: %w", err))
@@ -1767,7 +1778,14 @@ func (n *Node) connectionChanged(kind string, id peer.ID, connection network.Con
 			kind = "bootstrap-disconnected"
 		}
 	}
-	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount(), ConnectionDetail: connectionDetail})
+	socketGeneration := uint64(0)
+	if connection != nil {
+		_, socketGeneration, _ = n.connectionSocketEvidence(connection.LocalMultiaddr())
+	}
+	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount(), ConnectionDetail: connectionDetail,
+		NetworkGeneration:  n.currentNetworkGeneration(time.Now()),
+		inspectorDirection: localConnectionDirection(connection), inspectorTransport: diagnosticTransport(connectionTransport(connection)),
+		inspectorPath: localConnectionPath(connection), inspectorSocketGeneration: socketGeneration})
 	n.refreshSTUNPolicy()
 	n.wakeRecovery()
 	if kind == "connected" {
@@ -1782,6 +1800,7 @@ func (n *Node) emit(event Event) {
 	if event.At.IsZero() {
 		event.At = time.Now()
 	}
+	n.recordNATDiagnostic(event)
 	summary := EventSummary{At: event.At, Kind: event.Kind, ConnectionCount: event.Connections,
 		RTTMillis: event.RTT.Milliseconds(), ConnectionDetail: event.ConnectionDetail,
 		CandidateSources: append([]string(nil), event.CandidateSources...), NetworkGeneration: event.NetworkGeneration}

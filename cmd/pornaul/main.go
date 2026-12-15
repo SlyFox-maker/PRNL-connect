@@ -173,6 +173,8 @@ Options:
 
 Commands:
   status, peers, connections, diagnostics, nat-profile, events
+  nat test [full] | status | export <path> | cancel | record start|stop
+  nat analyze <bundle.zip>  validate and summarize a sanitized bundle offline
   connect <peer-id>, disconnect <peer-id>, ping <peer-id>
   wait peer-connected <peer-id>
   invite [create] [v7]|accept|confirm|connect|update

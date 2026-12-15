@@ -468,8 +468,8 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
                        "namespace_map_invalid")
     profile_prefix = f"{invite_protocol}-lab" if predictive_lab else invite_protocol
     if coordinator_relay:
-        prefix = profile_prefix if invite_protocol in {"v4", "v5", "v6"} else "v3"
-        if invite_protocol in {"v4", "v5", "v6"}:
+        prefix = profile_prefix if invite_protocol in {"v4", "v5", "v6", "v7"} else "v3"
+        if invite_protocol in {"v4", "v5", "v6", "v7"}:
             profiles = []
             for direction in ("a-to-b", "b-to-a"):
                 profiles.extend(((f"{prefix}-relay-{direction}-a", "peer-a"),
@@ -483,7 +483,7 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
                           observer_ports=observer_ports)
     else:
         profiles = []
-        if invite_protocol in {"v4", "v5", "v6"}:
+        if invite_protocol in {"v4", "v5", "v6", "v7"}:
             for direction in ("a-to-b", "b-to-a"):
                 profiles.extend(((f"{profile_prefix}-{direction}-a", "peer-a"),
                                  (f"{profile_prefix}-{direction}-b", "peer-b")))
@@ -517,7 +517,7 @@ def _read_harness_result(path: Path) -> list[dict[str, Any]]:
 
 def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     final = next((item for item in reversed(records)
-                  if item.get("stage") in {"local-v3", "local-v4", "local-v5", "local-v6"}), None)
+                  if item.get("stage") in {"local-v3", "local-v4", "local-v5", "local-v6", "local-v7"}), None)
     auth = [item for item in records if str(item.get("stage", "")).endswith(".authentication")]
     chats = [item for item in records if str(item.get("stage", "")).endswith(".chat")]
     failures = [item for item in records
@@ -629,6 +629,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     interactive_version = str(final.get("stage", "").removeprefix("local-v")) if final else ""
     v4_fixture = bool(final and interactive_version in {"4", "5"})
     v6_fixture = bool(final and interactive_version == "6")
+    v7_fixture = bool(final and interactive_version == "7")
     v4_coordinator_links = any(
         str(item.get("stage", "")).endswith(f".v{interactive_version}.coordinator-links") and item.get("status") == "PASS"
         for item in records
@@ -706,7 +707,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "failure_codes": error_codes,
         "failure_categories": failure_categories,
         "failure_facts": failure_facts,
-        "coordinator_enabled_scenario": ("NOT_APPLICABLE" if v6_fixture else
+        "coordinator_enabled_scenario": ("NOT_APPLICABLE" if v6_fixture or v7_fixture else
             "PASS" if v4_coordinator_links and v4_coordinator_entry else
             "NOT_RUN_OR_INCOMPLETE" if v4_fixture else
             "PASS" if final_status == "PASS" and any(
@@ -714,7 +715,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
                 for item in records
             ) else "NOT_RUN_OR_INCOMPLETE"
         ),
-        "coordinator_grant_flow": "NOT_APPLICABLE" if v6_fixture else v4_grant_flow,
+        "coordinator_grant_flow": "NOT_APPLICABLE" if v6_fixture or v7_fixture else v4_grant_flow,
         "relay_enabled_scenario": "PASS" if final_status == "PASS" and relay_preserved else "NOT_RUN_OR_INCOMPLETE",
         "relay_preserved_after_connect": relay_preserved if auth else None,
         "dcutr_outcomes": dcutr_results,
@@ -726,7 +727,7 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         "relay_fallback_after_dcutr_failure": relay_fallback_after_dcutr_failure,
         "peer_assisted_candidates_in_invite": peer_assisted_candidates,
     }
-    result[f"interactive_v{interactive_version}_scenarios" if final and interactive_version in {"4", "5", "6"}
+    result[f"interactive_v{interactive_version}_scenarios" if final and interactive_version in {"4", "5", "6", "7"}
            else "interactive_v3_scenarios"] = len(auth)
     return result
 
@@ -795,7 +796,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  invite_accept_delay_ms: int = 0,
                  pcp_gateway_mode: str = "disabled",
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
-    if invite_protocol not in {"v3", "v4", "v5", "v6"}:
+    if invite_protocol not in {"v3", "v4", "v5", "v6", "v7"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
     predictive_v6 = invite_protocol == "v6" and predictive_method != "none"
     if predictive_v6:
@@ -816,9 +817,13 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
     if coordinator_entry_transport not in {"tcp", "quic"}:
         raise LabError("coordinator entry transport is outside the lab allowlist",
                        "coordinator_entry_transport_invalid")
-    if invite_protocol in {"v4", "v5", "v6"} and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
-        raise LabError("the v4/v5/v6 lab runners support cold runs only; this fixture is not implemented",
+    if invite_protocol in {"v4", "v5", "v6", "v7"} and (warm_recovery or warm_generation_change or fixed_quic_listener_side):
+        raise LabError("the v4/v5/v6/v7 lab runners support cold runs only; this fixture is not implemented",
                        "unsupported_v4_lab_scenario")
+    if invite_protocol == "v7" and (coordinator_relay or coordinator_direct_control or
+                                     coordinator_remove_before_recovery or wss_relay):
+        raise LabError("the existing coordinator/Relay fixture is not wired to Invite v7",
+                       "v7_coordinator_fixture_unsupported")
     if coordinator_remove_before_recovery and (
             invite_protocol not in {"v4", "v5"} or not coordinator_relay
             or not coordinator_direct_control or wss_relay):
@@ -828,7 +833,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                                       or wss_relay or tcp_only):
         raise LabError("fixed QUIC listener control is limited to two-Core cold v4/v5 runs",
                        "unsupported_v4_lab_scenario")
-    harness_protocol = "v4" if invite_protocol in {"v5", "v6"} else invite_protocol
+    harness_protocol = "v4" if invite_protocol in {"v5", "v6", "v7"} else invite_protocol
     command = [
         sys.executable, "-B", str(HARNESS), f"local-{harness_protocol}",
         "--binary", str(binary), "--results", str(results),
@@ -1329,7 +1334,7 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
 def _isolated_run(args: argparse.Namespace) -> int:
     invite_pinning = args.invite_pinning or "pinned"
     transparent_profiles = {"stable-eim-apdf-reference", "transparent-udp-reference"}
-    if args.invite_protocol in {"v4", "v5", "v6"} and TOPOLOGIES[args.topology].static_port_forward_side:
+    if args.invite_protocol in {"v4", "v5", "v6", "v7"} and TOPOLOGIES[args.topology].static_port_forward_side:
         _print({"status": UNSUPPORTED,
                 "reason": "Interactive Invite v4 static-forward fixture is not implemented",
                 "port_forward": "NOT_RUN", "external_network_access": False,
@@ -1394,7 +1399,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["peer_direct_tcp_udp_blocked"] = True
         if args.tcp_only:
             experiment_conditions["transport_mode"] = "tcp-only"
-        if args.invite_protocol in {"v4", "v5", "v6"}:
+        if args.invite_protocol in {"v4", "v5", "v6", "v7"}:
             experiment_conditions["invite_protocol"] = f"{args.invite_protocol}-unpinned"
         if args.invite_protocol == "v6":
             experiment_conditions["predictive_method"] = args.predictive_method
@@ -1418,7 +1423,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             experiment_conditions["mapping_profile"] = mapping_label
         if args.direction:
             experiment_conditions.update({"direction": args.direction,
-                                          "invite_pinning": "unpinned-only" if args.invite_protocol in {"v4", "v5", "v6"}
+                                          "invite_pinning": "unpinned-only" if args.invite_protocol in {"v4", "v5", "v6", "v7"}
                                           else invite_pinning,
                                           "core_start_order": args.core_start_order})
         if args.warm_recovery:
@@ -1750,11 +1755,11 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "source_state": source_state,
             "binary_sha256_prefix": hashlib.sha256(binary.read_bytes()).hexdigest()[:16],
             "topology_result": topology_result,
-            "direction": args.direction or ("BOTH_A_TO_B_AND_B_TO_A" if args.invite_protocol in {"v4", "v5", "v6"}
+            "direction": args.direction or ("BOTH_A_TO_B_AND_B_TO_A" if args.invite_protocol in {"v4", "v5", "v6", "v7"}
                                              else "LEGACY_PAIRED_SUITE"),
-            "invite_protocol": f"Interactive {args.invite_protocol} (unpinned)" if args.invite_protocol in {"v4", "v5", "v6"}
+            "invite_protocol": f"Interactive {args.invite_protocol} (unpinned)" if args.invite_protocol in {"v4", "v5", "v6", "v7"}
             else "Interactive v3",
-            "invite_pinning": "UNPINNED_ONLY" if args.invite_protocol in {"v4", "v5", "v6"} else
+            "invite_pinning": "UNPINNED_ONLY" if args.invite_protocol in {"v4", "v5", "v6", "v7"} else
             invite_pinning if args.direction else "LEGACY_PINNED_AND_UNPINNED",
             "core_start_order": args.core_start_order,
             "core_connectivity_status": core_status,
@@ -2498,8 +2503,8 @@ def main() -> int:
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--results", required=True)
     run.add_argument("--connect-timeout", type=int, default=20)
-    run.add_argument("--invite-protocol", choices=("v3", "v4", "v5", "v6"), default="v3",
-                     help="use Interactive Invite v3-v5 or the isolated lab-only predictive v6 wrapper")
+    run.add_argument("--invite-protocol", choices=("v3", "v4", "v5", "v6", "v7"), default="v3",
+                     help="use an existing Invite protocol; v7 uses the standard current production `invite` flow")
     run.add_argument("--mapping-profile", choices=("kernel-napt-approx", "stable-port-preserving",
                                                    "stable-eim-apdf-reference", "transparent-udp-reference"),
                      default="kernel-napt-approx",
@@ -2791,11 +2796,11 @@ def main() -> int:
         parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")
     if args.command == "run" and args.warm_generation_change and not args.warm_recovery:
         parser.error("--warm-generation-change requires --warm-recovery")
-    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6"} and (
+    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6", "v7"} and (
             args.warm_recovery or args.warm_generation_change):
-        parser.error("the initial Invite v4/v5/v6 runner supports two-Core cold scenarios only")
-    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6"} and args.invite_pinning is not None:
-        parser.error("--invite-pinning applies to v3; Invite v4/v5/v6 is unpinned")
+        parser.error("the Invite v4/v5/v6/v7 runner supports two-Core cold scenarios only")
+    if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6", "v7"} and args.invite_pinning is not None:
+        parser.error("--invite-pinning applies to v3; Invite v4/v5/v6/v7 is unpinned")
     if args.command == "run" and args.invite_protocol == "v6" and args.predictive_method != "none":
         selected = ("a", "b") if args.predictive_side == "both" else (args.predictive_side,)
         if (args.topology != "nat-nat" or args.mapping_profile != "transparent-udp-reference"

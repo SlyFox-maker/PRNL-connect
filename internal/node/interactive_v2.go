@@ -30,6 +30,40 @@ func (n *Node) InteractiveCandidateSnapshot(now time.Time) []InteractiveCandidat
 		if !entry.view.ExpiresAt.IsZero() && n.sessionExpiredLocked(entry, now) {
 			continue
 		}
+		if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID && entry.v4 != nil {
+			elapsed := n.monotonicElapsed()
+			for owner, state := range entry.v4.candidateOverrides {
+				side := "remote"
+				if owner == n.host.ID().String() {
+					side = "local"
+				}
+				sequence := entry.v5.v7RemoteRevision
+				if side == "local" {
+					sequence = entry.v5.v7LocalRevision
+				}
+				for _, candidate := range state.Candidates {
+					deadline := entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(owner, candidate.ObservationID)]
+					freshness, freshnessSource := "unknown", "unknown"
+					expiresAt := time.Time{}
+					if deadline > 0 {
+						freshnessSource = "local-monotonic-deadline"
+						remaining := deadline - elapsed
+						if remaining > 0 {
+							freshness = "fresh"
+							expiresAt = now.Add(remaining)
+						} else {
+							freshness = "expired"
+						}
+					}
+					result = append(result, InteractiveCandidateDiagnostic{SessionID: id, Direction: entry.view.Direction,
+						Side: side, PeerID: owner, Address: candidate.Multiaddr, Transport: candidate.Transport,
+						Family: candidate.Family, Source: candidate.Source, Claim: candidate.Claim,
+						ExpiresAt: expiresAt, Sequence: sequence, NetworkGeneration: candidate.NetworkGeneration,
+						SocketGeneration: candidate.SocketGeneration, Freshness: freshness, FreshnessSource: freshnessSource})
+				}
+			}
+			continue
+		}
 		var local, remote *invite.InteractiveCandidateState
 		var localSequence, remoteSequence uint64
 		if entry.inviteV2 != nil {
@@ -67,11 +101,29 @@ func (n *Node) InteractiveCandidateSnapshot(now time.Time) []InteractiveCandidat
 				return
 			}
 			for _, candidate := range state.Candidates {
+				freshness, freshnessSource := "unknown", "unknown"
+				deadlineKey := interactiveCandidateDeadlineKey(state.PeerID, candidate)
+				if deadline, ok := entry.candidateExpiryElapsed[deadlineKey]; ok {
+					freshnessSource = "local-monotonic-deadline"
+					if n.monotonicElapsed() < deadline {
+						freshness = "fresh"
+					} else {
+						freshness = "expired"
+					}
+				} else if candidate.ExpiresAt > 0 {
+					freshnessSource = "signed-wall-expiry"
+					if now.Before(time.UnixMilli(candidate.ExpiresAt)) {
+						freshness = "fresh"
+					} else {
+						freshness = "expired"
+					}
+				}
 				result = append(result, InteractiveCandidateDiagnostic{SessionID: id, Direction: entry.view.Direction,
 					Side: side, PeerID: state.PeerID, Address: candidate.Multiaddr, Transport: candidate.Transport,
 					Family: candidate.Family, Source: candidate.Source, Claim: candidate.Claim,
 					ObservedAt: time.UnixMilli(candidate.ObservedAt), ExpiresAt: time.UnixMilli(candidate.ExpiresAt),
-					Sequence: sequence, NetworkGeneration: candidate.NetworkEpoch, SocketGeneration: candidate.SocketGeneration})
+					Sequence: sequence, NetworkGeneration: candidate.NetworkEpoch, SocketGeneration: candidate.SocketGeneration,
+					Freshness: freshness, FreshnessSource: freshnessSource})
 			}
 		}
 		appendState("local", localSequence, local)

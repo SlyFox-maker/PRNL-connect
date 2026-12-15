@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/localapi"
+	"github.com/pornaul/pornaul/internal/natinspector"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -44,7 +46,7 @@ type automationOptions struct {
 
 func isAutomationCommand(value string) bool {
 	switch value {
-	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "nat-profile", "events", "stun", "chat":
+	case "daemon", "status", "peers", "connections", "connect", "disconnect", "ping", "invite", "session", "wait", "diagnostics", "nat-profile", "events", "stun", "chat", "nat":
 		return true
 	default:
 		return false
@@ -646,6 +648,53 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			return ok(map[string]any{"token": token, "session": session})
 		case "diagnostics":
 			return ok(buildDiagnosticExport(core))
+		case "nat.test":
+			full := len(args) == 1 && strings.EqualFold(args[0], "full")
+			if len(args) > 1 || len(args) == 1 && !full {
+				return failure("usage", errors.New("usage: nat test [full]"))
+			}
+			status, err := core.NATInspectorTest(ctx, full)
+			if err != nil {
+				return failure("nat_test_failed", err)
+			}
+			return ok(status)
+		case "nat.status":
+			if len(args) != 0 {
+				return failure("usage", errors.New("usage: nat status"))
+			}
+			return ok(core.NATInspectorStatus())
+		case "nat.cancel":
+			if len(args) != 0 {
+				return failure("usage", errors.New("usage: nat cancel"))
+			}
+			if !core.CancelNATInspector() {
+				return failure("nat_not_running", errors.New("no full NAT diagnostic is running"))
+			}
+			return ok(map[string]string{"state": "cancel_requested"})
+		case "nat.record":
+			if len(args) != 1 {
+				return failure("usage", errors.New("usage: nat record start|stop"))
+			}
+			switch strings.ToLower(args[0]) {
+			case "start":
+				if err := core.StartNATDiagnosticRecording(); err != nil {
+					return failure("recording_failed", err)
+				}
+				return ok(core.NATDiagnosticRecordingStatus())
+			case "stop":
+				return ok(core.StopNATDiagnosticRecording())
+			default:
+				return failure("usage", errors.New("usage: nat record start|stop"))
+			}
+		case "nat.export":
+			if len(args) != 1 {
+				return failure("usage", errors.New("usage: nat export <new-file-path>"))
+			}
+			if err := core.ExportNATDiagnostics(args[0], currentBuildRevision()); err != nil {
+				return failure("nat_export_failed", err)
+			}
+			return ok(map[string]any{"exported": true, "path": args[0], "event_count": len(core.NATDiagnosticEvents()),
+				"privacy_notice": "Sanitized local NAT facts and opt-in pseudonymized events only; no private keys, Invite URLs, credentials, raw Peer IDs, or full IP endpoints."})
 		case "nat-profile":
 			if len(args) != 0 {
 				return failure("usage", errors.New("nat-profile does not accept arguments"))
@@ -1009,6 +1058,77 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 		return &automationExitError{code: 2, err: errors.New("a command is required")}
 	}
 	command, commandArgs := args[0], args[1:]
+	if command == "nat" && len(commandArgs) > 0 && strings.EqualFold(commandArgs[0], "analyze") {
+		if len(commandArgs) != 2 || options.input != "" || options.output != "" || options.messageSet {
+			return &automationExitError{code: 2, err: errors.New("usage: pornaul nat analyze <bundle.zip> [--json]")}
+		}
+		analysis, analyzeErr := analyzeNATBundleFile(commandArgs[1])
+		if analyzeErr != nil {
+			return &automationExitError{code: 4, err: analyzeErr}
+		}
+		if options.json {
+			encoded, marshalErr := json.MarshalIndent(analysis, "", "  ")
+			if marshalErr != nil {
+				return &automationExitError{code: 4, err: marshalErr}
+			}
+			fmt.Fprintln(os.Stdout, string(encoded))
+		} else {
+			fmt.Fprintf(os.Stdout, "NAT bundle schema %d · %d events · %d sessions · %d dropped\n", analysis.SchemaVersion, analysis.EventCount, analysis.SessionCount, analysis.DroppedEvents)
+			for _, session := range analysis.Sessions {
+				fmt.Fprintf(os.Stdout, "%s · %d events · %s → %s\n", session.Session, session.EventCount, session.FirstBoundary, session.LastBoundary)
+				if session.LastConfirmedBoundary != "" {
+					fmt.Fprintln(os.Stdout, "  Last confirmed boundary:", session.LastConfirmedBoundary)
+				}
+				if session.LastProofState != "" || session.LastAuthorizationState != "" {
+					fmt.Fprintf(os.Stdout, "  Local authorization/proof: %s / %s\n", diagnosticValueOrUnknown(session.LastAuthorizationState), diagnosticValueOrUnknown(session.LastProofState))
+				}
+				if len(session.Directions) > 0 || len(session.DialInitiators) > 0 || len(session.Paths) > 0 {
+					fmt.Fprintf(os.Stdout, "  Observed direction/initiator/path: %s / %s / %s\n",
+						strings.Join(session.Directions, ","), strings.Join(session.DialInitiators, ","), strings.Join(session.Paths, ","))
+				}
+			}
+			for _, strategy := range analysis.Strategies {
+				fmt.Fprintf(os.Stdout, "Strategy %s · %d scheduled · %d started · %d finished · %d skipped", strategy.Name, strategy.Scheduled, strategy.Started, strategy.Finished, strategy.Skipped)
+				for _, outcome := range []string{"connected", "completed", "failed", "canceled"} {
+					if count := strategy.Outcomes[outcome]; count > 0 {
+						fmt.Fprintf(os.Stdout, " · %s=%d", outcome, count)
+					}
+				}
+				fmt.Fprintln(os.Stdout)
+			}
+			for _, capability := range analysis.Capabilities {
+				fmt.Fprintf(os.Stdout, "Capability %s · local supported=%t enabled=%t availability=%s eligibility=%s · remote advertised/enabled/available snapshots=%d/%d/%d · scheduled/started/attempts/ICE nominations/authenticated paths=%d/%d/%d/%d/%d\n",
+					capability.Name, capability.Supported, capability.Enabled, capability.Availability, capability.Eligibility,
+					capability.RemoteAdvertised, capability.RemoteEnabledSnapshots, capability.RemoteAvailableSnapshots,
+					capability.Scheduled, capability.Started, capability.Attempts, capability.ICENominations, capability.AuthenticatedPaths)
+			}
+			if len(analysis.Capabilities) > 0 {
+				fmt.Fprintln(os.Stdout, "Capability snapshot counts include signed revisions; absent events are not inferred as unsupported or ineligible.")
+			}
+			for _, predictor := range analysis.Predictors {
+				fmt.Fprintf(os.Stdout, "Predictor %s · %d model evaluations · %d serialized candidates", predictor.Model, predictor.Evaluated, predictor.Generated)
+				for _, outcome := range []string{"candidate-selected", "candidate-deduplicated", "candidate-budgeted-out", "candidate-rejected", "no-hypothesis", "not-evaluated"} {
+					if count := predictor.Outcomes[outcome]; count > 0 {
+						fmt.Fprintf(os.Stdout, " · %s=%d", outcome, count)
+					}
+				}
+				fmt.Fprintln(os.Stdout, " · generated candidates remain unverified hypotheses, not connectivity or causal-success evidence")
+			}
+			for _, candidate := range analysis.PredictionCandidates {
+				fmt.Fprintf(os.Stdout, "Prediction %s[%d] · evaluated sources=%s · serialized model=%s\n", candidate.Session, candidate.Index,
+					strings.Join(candidate.EvaluatedModels, ","), strings.Join(candidate.SerializedModels, ","))
+			}
+			for _, reason := range []string{"capability-disabled", "missing-candidate", "insufficient-evidence", "transport-unavailable", "expired-observation", "socket-generation-mismatch", "network-generation-mismatch", "candidate-policy-rejected", "missing-coordination-grant", "relay-unavailable", "attempt-budget-exhausted", "deadline-expired", "superseded-by-authenticated-success", "canceled"} {
+				if count := analysis.Reasons[reason]; count > 0 {
+					fmt.Fprintf(os.Stdout, "Reason %s · %d\n", reason, count)
+				}
+			}
+			for _, gap := range analysis.Gaps {
+				fmt.Fprintln(os.Stdout, "Diagnostic gap:", gap)
+			}
+		}
+		return nil
+	}
 	if command == "daemon" {
 		if len(commandArgs) != 1 || (commandArgs[0] != "stop" && commandArgs[0] != "status") {
 			return &automationExitError{code: 2, err: errors.New("usage: pornaul daemon stop|status [--profile name]")}
@@ -1037,6 +1157,9 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 		}
 	}
 	request := localapi.Request{Command: requestCommand, Args: positional, TimeoutMS: int(options.timeout / time.Millisecond)}
+	if requestCommand == "nat.export" {
+		fmt.Fprintln(os.Stderr, "Privacy notice: the ZIP contains sanitized local NAT facts and opt-in pseudonymized event data; it excludes private keys, Invite URLs, credentials, raw Peer IDs and full IP endpoints. Review the destination before sharing.")
+	}
 	if options.messageSet && requestCommand != "chat.send" {
 		return &automationExitError{code: 2, err: errors.New("--message is only valid for chat send")}
 	}
@@ -1249,6 +1372,38 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	if mapped, mappedArgs, handled, err := mapLabPredictiveAutomationCommand(command, args); handled {
 		return mapped, mappedArgs, err
 	}
+	if command == "nat" {
+		if len(args) == 0 {
+			return "", nil, errors.New("usage: nat test [full]|status|export <path>|cancel|record start|stop|analyze <bundle.zip>")
+		}
+		verb, rest := strings.ToLower(args[0]), args[1:]
+		switch verb {
+		case "test":
+			if len(rest) > 1 || len(rest) == 1 && !strings.EqualFold(rest[0], "full") {
+				return "", nil, errors.New("usage: nat test [full]")
+			}
+			return "nat.test", rest, nil
+		case "status", "cancel":
+			if len(rest) != 0 {
+				return "", nil, fmt.Errorf("usage: nat %s", verb)
+			}
+			return "nat." + verb, nil, nil
+		case "export":
+			if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" {
+				return "", nil, errors.New("usage: nat export <new-file-path>")
+			}
+			return "nat.export", rest, nil
+		case "record":
+			if len(rest) != 1 || !strings.EqualFold(rest[0], "start") && !strings.EqualFold(rest[0], "stop") {
+				return "", nil, errors.New("usage: nat record start|stop")
+			}
+			return "nat.record", []string{strings.ToLower(rest[0])}, nil
+		case "analyze":
+			return "nat.analyze", rest, nil
+		default:
+			return "", nil, fmt.Errorf("unknown nat command %q", verb)
+		}
+	}
 	if command == "invite" {
 		if len(args) == 0 {
 			return "invite.v7.create", nil, nil
@@ -1426,6 +1581,43 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	default:
 		return "", nil, fmt.Errorf("unknown automation command %q", command)
 	}
+}
+
+func analyzeNATBundleFile(path string) (natinspector.Analysis, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return natinspector.Analysis{}, errors.New("cannot open diagnostic bundle")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() <= 0 || info.Size() > natinspector.MaxBundleBytes {
+		return natinspector.Analysis{}, errors.New("diagnostic bundle is empty or exceeds the size limit")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, natinspector.MaxBundleBytes+1))
+	if err != nil || len(data) > natinspector.MaxBundleBytes {
+		return natinspector.Analysis{}, errors.New("cannot read bounded diagnostic bundle")
+	}
+	return natinspector.AnalyzeBundle(data)
+}
+
+func diagnosticValueOrUnknown(value string) string {
+	if value == "" {
+		return "unknown"
+	}
+	return value
+}
+
+func currentBuildRevision() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" && setting.Value != "" {
+			return setting.Value
+		}
+	}
+	return "unknown"
 }
 
 func automationCommandConsumesToken(command string) bool {

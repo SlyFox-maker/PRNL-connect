@@ -107,6 +107,11 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertEqual(summary["core_session_diagnostics"][0]["strategy_observations"][0]["name"],
                          "interactive-ice")
 
+    def test_compact_v7_candidate_summary_is_unknown_without_wire_parser(self):
+        summary = harness.candidate_summary_for_protocol(Path("/does/not/exist"), "v7")
+        self.assertIsNone(summary["candidate_count"])
+        self.assertIsNone(summary["candidate_sources"])
+
     def test_research_harness_file_entrypoint_imports_lab_models(self):
         completed = subprocess.run(["python3", "-B", str(MODULE_PATH), "local-v3", "--help"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

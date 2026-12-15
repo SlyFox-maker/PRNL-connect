@@ -613,7 +613,8 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		n.expireInteractiveV5ICE(sessionID, "ICE offer expired")
 		return errors.New("ICE candidate evidence expired")
 	}
-	if _, err := n.incrementInteractiveV4DialAttempt(sessionID); err != nil {
+	attempt, err := n.incrementInteractiveV4DialAttempt(sessionID)
+	if err != nil {
 		return err
 	}
 	n.setInteractiveV5ICEStatus(sessionID, "checking", nil)
@@ -628,6 +629,7 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		Candidates: remote.Candidates, Role: interactiveV5Role(remote.Role)})
 	if err != nil {
 		n.setInteractiveV5ICEStatus(sessionID, "failed · v4 fallback", err)
+		n.recordInteractiveICEBoundary(sessionID, "ice-connectivity-finished", "failed", err)
 		return fmt.Errorf("ICE connectivity checks failed: %w", err)
 	}
 	n.interactiveMu.Lock()
@@ -658,6 +660,7 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		entry.view.UpdatedAt = n.wallNow()
 	}
 	n.interactiveMu.Unlock()
+	n.recordInteractiveICEBoundary(sessionID, "ice-nomination", "nominated", nil)
 	if n.currentNetworkGeneration(n.wallNow()) != generation || n.stun.NetworkGeneration() != generation {
 		n.expireInteractiveV5ICE(sessionID, "network generation changed after nomination")
 		return errors.New("network generation changed after ICE nomination")
@@ -682,7 +685,9 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 	}
 	dialCtx := network.WithForceDirectDial(checkCtx, "pornaul ICE nominated QUIC Genesis")
 	dialCtx = network.WithSimultaneousConnect(dialCtx, n.host.ID().String() < target.String(), "pornaul ICE nominated QUIC Genesis")
+	dialStarted := time.Now()
 	if err := n.connectInteractiveDirectHost(dialCtx, peer.AddrInfo{ID: target, Addrs: []ma.Multiaddr{address}}, "interactive-v5-ice"); err != nil {
+		n.recordInteractiveDialAttempt(sessionID, attempt, "direct", "simultaneous", "quic-v1", "failed", time.Since(dialStarted), err)
 		return fmt.Errorf("QUIC dial to nominated ICE endpoint failed: %w", err)
 	}
 	matched := n.interactiveV5QUICPathMatches(target, remoteCandidate, socketID, socketGeneration)
@@ -696,6 +701,12 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		entry.view.UpdatedAt = n.wallNow()
 	}
 	n.interactiveMu.Unlock()
+	if matched {
+		n.recordInteractiveDialAttempt(sessionID, attempt, "direct", "simultaneous", "quic-v1", "connected", time.Since(dialStarted), nil)
+	} else {
+		n.recordInteractiveDialAttempt(sessionID, attempt, "direct", "simultaneous", "quic-v1", "completed", time.Since(dialStarted),
+			errors.New("nominated endpoint and shared socket did not match the established QUIC path"))
+	}
 	if !matched {
 		return errors.New("QUIC connection did not match the nominated endpoint and shared socket")
 	}

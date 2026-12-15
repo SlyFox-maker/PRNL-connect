@@ -632,16 +632,29 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 func (n *Node) beginInteractiveStrategyObservation(sessionID string, strategy connectivityStrategy) (int, time.Time) {
 	started := time.Now()
 	n.interactiveMu.Lock()
-	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || len(entry.connectivityStrategies) >= interactiveV4MaxStrategyObservations {
+		n.interactiveMu.Unlock()
 		return -1, started
 	}
 	entry.connectivityStrategies = append(entry.connectivityStrategies, connectivityStrategyObservation{
 		name: strategy, outcome: "running",
 	})
 	entry.view.UpdatedAt = n.wallNow()
-	return len(entry.connectivityStrategies) - 1, started
+	index := len(entry.connectivityStrategies) - 1
+	planIndex := index
+	if entry.v4 != nil {
+		for candidateIndex, candidate := range entry.v4.connectivityPlan {
+			if candidate == strategy {
+				planIndex = candidateIndex
+				break
+			}
+		}
+	}
+	entry.connectivityStrategies[index].planIndex = planIndex
+	n.interactiveMu.Unlock()
+	n.recordInteractiveStrategyBoundary(sessionID, strategy, planIndex, "started", 0, nil)
+	return index, started
 }
 
 func (n *Node) finishInteractiveStrategyObservation(sessionID string, index int, started time.Time, err error, cancelled, connected bool) {
@@ -662,32 +675,55 @@ func (n *Node) finishInteractiveStrategyObservation(sessionID string, index int,
 		elapsed = 0
 	}
 	n.interactiveMu.Lock()
-	defer n.interactiveMu.Unlock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || index >= len(entry.connectivityStrategies) {
+		n.interactiveMu.Unlock()
 		return
 	}
 	entry.connectivityStrategies[index].outcome = outcome
 	entry.connectivityStrategies[index].elapsed = time.Duration(elapsed) * time.Millisecond
 	entry.view.UpdatedAt = n.wallNow()
+	strategy := entry.connectivityStrategies[index].name
+	planIndex := entry.connectivityStrategies[index].planIndex
+	n.interactiveMu.Unlock()
+	n.recordInteractiveStrategyBoundary(sessionID, strategy, planIndex, outcome, time.Duration(elapsed)*time.Millisecond, err)
 }
 
 func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteInvite bool) []connectivityStrategy {
 	state := n.interactiveV4RemoteState(sessionID, remoteInvite)
 	var direct, relay bool
+	var directCandidates, relayCandidates int
 	if state != nil {
 		directAddresses, relayAddresses := interactiveV3Addresses(*state, target)
-		direct, relay = len(directAddresses) > 0, len(relayAddresses) > 0
+		directCandidates, relayCandidates = len(directAddresses), len(relayAddresses)
+		direct, relay = directCandidates > 0, relayCandidates > 0
 	}
-	return planInteractiveGenesis(interactivePlanFacts{
-		ICEReady:           n.interactiveV5ICEPlanReady(sessionID) && n.interactiveV6RemoteSupportsICE(sessionID),
+	localICEReady := n.interactiveV5ICEPlanReady(sessionID)
+	remoteICESupported := n.interactiveV6RemoteSupportsICE(sessionID)
+	iceReady := localICEReady && remoteICESupported
+	iceSkipReason := "insufficient-evidence"
+	if !remoteICESupported {
+		iceSkipReason = "capability-disabled"
+	}
+	webRTCCandidates := len(n.interactiveV6WebRTCCandidates(sessionID, target))
+	coordinator := len(n.interactiveV4CoordinatorEntries(sessionID)) > 0
+	facts := interactivePlanFacts{
+		ICEReady:           iceReady,
 		DirectCandidates:   direct,
 		DirectBeforeICE:    n.interactiveV7ShortLivedDirectCandidates(sessionID),
-		WebRTCCandidates:   len(n.interactiveV6WebRTCCandidates(sessionID, target)) > 0,
-		Coordinator:        len(n.interactiveV4CoordinatorEntries(sessionID)) > 0,
+		WebRTCCandidates:   webRTCCandidates > 0,
+		Coordinator:        coordinator,
 		RelayCandidates:    relay,
 		PreviousDirectPath: n.hasFreshAuthenticatedDirectPath(target),
-	})
+	}
+	plan := planInteractiveGenesis(facts)
+	n.interactiveMu.Lock()
+	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil {
+		entry.v4.connectivityPlan = append([]connectivityStrategy(nil), plan...)
+	}
+	n.interactiveMu.Unlock()
+	n.recordInteractiveGenesisPlan(sessionID, plan, directCandidates, relayCandidates, webRTCCandidates, iceSkipReason)
+	return plan
 }
 
 func (n *Node) interactiveV7ShortLivedDirectCandidates(sessionID string) bool {
@@ -774,11 +810,38 @@ func (n *Node) dialInteractiveV4State(ctx context.Context, sessionID string, tar
 	if err != nil {
 		return err
 	}
-	n.emitInteractive("interactive-v4-connectivity-attempt", n.interactiveSession(sessionID), nil)
-	dialCtx, cancel := context.WithTimeout(ctx, interactiveDialTimeout)
-	defer cancel()
+	view := n.interactiveSession(sessionID)
+	var id peer.ID
+	if view.PeerID != "" {
+		id, _ = peer.Decode(view.PeerID)
+	}
+	path := "direct"
+	if relayOnly {
+		path = "relay"
+	}
+	dialMode := "ordinary"
 	simultaneous := !relayOnly && attempt%2 == 0
-	return n.dialInteractiveAddressesMode(dialCtx, target, addresses, !relayOnly, simultaneous)
+	if simultaneous {
+		dialMode = "simultaneous"
+	}
+	n.emit(Event{Kind: "interactive-v4-connectivity-attempt", PeerID: id, Connections: n.ConnectionCount(),
+		InteractiveSession: &view, inspectorSessionID: sessionID, NetworkGeneration: n.currentNetworkGeneration(time.Now()),
+		inspectorDirection: "outbound", inspectorDialMode: dialMode, inspectorPath: path, inspectorTransport: "unknown",
+		inspectorSocketGeneration: n.interactiveSocketGenerationForSession(sessionID)})
+	started := time.Now()
+	dialCtx, cancel := context.WithTimeout(ctx, interactiveDialTimeout)
+	err = n.dialInteractiveAddressesMode(dialCtx, target, addresses, !relayOnly, simultaneous)
+	cancel()
+	outcome := "completed"
+	if err != nil {
+		outcome = "failed"
+	}
+	transport := "unknown"
+	if len(addresses) == 1 {
+		transport = diagnosticTransport(transportFor(addresses[0]))
+	}
+	n.recordInteractiveDialAttempt(sessionID, attempt, path, dialMode, transport, outcome, time.Since(started), err)
+	return err
 }
 
 func (n *Node) waitInteractiveV4Responder(ctx context.Context, sessionID string, target peer.ID) {

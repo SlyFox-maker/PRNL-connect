@@ -657,7 +657,8 @@ func (n *Node) dialInteractiveV6WebRTCState(ctx context.Context, sessionID strin
 		index := entry.v4.webRTCCandidateOffset
 		n.interactiveMu.Unlock()
 
-		if _, err := n.incrementInteractiveV4DialAttempt(sessionID); err != nil {
+		attempt, err := n.incrementInteractiveV4DialAttempt(sessionID)
+		if err != nil {
 			return err
 		}
 		n.interactiveMu.Lock()
@@ -669,24 +670,39 @@ func (n *Node) dialInteractiveV6WebRTCState(ctx context.Context, sessionID strin
 		entry.v4.webRTCCandidateOffset++
 		n.interactiveMu.Unlock()
 
-		n.emitInteractive("interactive-v6-webrtc-direct-attempt", n.interactiveSession(sessionID), nil)
+		view := n.interactiveSession(sessionID)
+		n.emit(Event{Kind: "interactive-v6-webrtc-direct-attempt", PeerID: target, Connections: n.ConnectionCount(),
+			InteractiveSession: &view, inspectorSessionID: sessionID, NetworkGeneration: n.currentNetworkGeneration(time.Now()),
+			inspectorDirection: "outbound", inspectorDialMode: "ordinary", inspectorPath: "direct",
+			inspectorTransport: "webrtc-direct", inspectorSocketGeneration: n.interactiveSocketGenerationForSession(sessionID)})
+		started := time.Now()
 		dialCtx, cancel := context.WithTimeout(ctx, interactiveDialTimeout)
 		dialCtx = network.WithForceDirectDial(dialCtx, "session-bound WebRTC Direct candidate")
 		select {
 		case n.dialSem <- struct{}{}:
 		case <-dialCtx.Done():
 			cancel()
+			n.recordInteractiveDialAttempt(sessionID, attempt, "direct", "ordinary", "webrtc-direct", "failed",
+				time.Since(started), dialCtx.Err())
 			return dialCtx.Err()
 		}
-		err := n.host.Connect(dialCtx, peer.AddrInfo{ID: target, Addrs: []ma.Multiaddr{addresses[index]}})
+		err = n.host.Connect(dialCtx, peer.AddrInfo{ID: target, Addrs: []ma.Multiaddr{addresses[index]}})
 		<-n.dialSem
 		cancel()
 		if n.hasInteractiveTransport(target, "libp2p-webrtc-direct") {
+			n.recordInteractiveDialAttempt(sessionID, attempt, "direct", "ordinary", "webrtc-direct", "connected", time.Since(started), nil)
 			return nil // Host transport completed DTLS and its built-in Noise Peer ID authentication.
 		}
 		if n.Connected(target) {
+			n.recordInteractiveDialAttempt(sessionID, attempt, "direct", "ordinary", "webrtc-direct", "superseded",
+				time.Since(started), errors.New("superseded by authenticated success"))
 			return nil // A concurrent authenticated Core path won; keep that connection and stop dialing.
 		}
+		outcome := "completed"
+		if err != nil {
+			outcome = "failed"
+		}
+		n.recordInteractiveDialAttempt(sessionID, attempt, "direct", "ordinary", "webrtc-direct", outcome, time.Since(started), err)
 		if err != nil {
 			lastErr = errors.New("bounded WebRTC Direct candidate attempt failed")
 			n.emitInteractive("interactive-v6-webrtc-direct-attempt-failed", n.interactiveSession(sessionID), lastErr)
@@ -924,8 +940,18 @@ func (n *Node) interactiveV6PredictionsWithPortfolio(sessionID string, budget in
 	if budget <= 0 {
 		return nil
 	}
-	return interactivePredictionsV61FromPortfolio(samples, socketID, uint16(localUDP.Port), socketGeneration,
-		networkGeneration, related, now, sessionID, budget, portfolio)
+	var predictions []invite.PredictedCandidateV6
+	var evaluations []natprediction.ModelEvaluation
+	if n.natInspector != nil && n.natInspector.recorder.Status(now).Enabled {
+		predictions, evaluations = interactivePredictionsV61FromPortfolioTrace(samples, socketID, uint16(localUDP.Port), socketGeneration,
+			networkGeneration, related, now, sessionID, budget, portfolio)
+		n.recordInteractivePredictorEvaluations(sessionID, evaluations, networkGeneration, socketGeneration)
+	} else {
+		predictions = interactivePredictionsV61FromPortfolio(samples, socketID, uint16(localUDP.Port), socketGeneration,
+			networkGeneration, related, now, sessionID, budget, portfolio)
+	}
+	n.recordInteractivePredictiveCandidates(sessionID, predictions, networkGeneration, socketGeneration)
+	return predictions
 }
 
 func interactiveV6RelatedSocket(candidates []string, localPort int) *ice.CandidateRelatedAddress {
@@ -963,19 +989,27 @@ func interactivePredictionsV61(samples []natMappingSample, socketID string, loca
 
 func interactivePredictionsV61FromPortfolio(samples []natMappingSample, socketID string, localPort uint16, socketGeneration, networkGeneration uint64,
 	related *ice.CandidateRelatedAddress, now time.Time, sessionID string, budget int, portfolio natprediction.Portfolio) []invite.PredictedCandidateV6 {
+	predictions, _ := interactivePredictionsV61FromPortfolioTrace(samples, socketID, localPort, socketGeneration, networkGeneration,
+		related, now, sessionID, budget, portfolio)
+	return predictions
+}
+
+func interactivePredictionsV61FromPortfolioTrace(samples []natMappingSample, socketID string, localPort uint16, socketGeneration, networkGeneration uint64,
+	related *ice.CandidateRelatedAddress, now time.Time, sessionID string, budget int, portfolio natprediction.Portfolio) ([]invite.PredictedCandidateV6, []natprediction.ModelEvaluation) {
 	if related == nil || localPort == 0 || related.Port != int(localPort) || len(sessionID) < 8 || now.IsZero() {
-		return nil
+		return nil, nil
 	}
 	if budget <= 0 || budget > invite.InteractiveV6MaxPredictions {
-		return nil
+		return nil, nil
 	}
 	current := interactiveV6MappingObservations(samples, socketID, localPort, socketGeneration, networkGeneration, now)
 	relatedIP, err := netip.ParseAddr(related.Address)
 	if err != nil || related.Port < 1 || related.Port > 65535 {
-		return nil
+		return nil, nil
 	}
-	hypotheses := portfolio.SelectCandidates(current, now, budget)
+	hypotheses, evaluations := portfolio.SelectCandidatesWithTrace(current, now, budget)
 	result := make([]invite.PredictedCandidateV6, 0, len(hypotheses))
+	serializedIndices := make(map[int]int, len(hypotheses))
 	for index, hypothesis := range hypotheses {
 		address, port := hypothesis.Endpoint.Addr(), int(hypothesis.Endpoint.Port())
 		if hypothesis.Model == "" || !hypothesis.Endpoint.IsValid() || address.Is4() != relatedIP.Is4() || address.Is6() != relatedIP.Is6() {
@@ -997,12 +1031,27 @@ func interactivePredictionsV61FromPortfolio(samples []natMappingSample, socketID
 		if err != nil || candidate == nil {
 			continue
 		}
+		serializedIndices[index] = len(result)
 		result = append(result, invite.PredictedCandidateV6{Provenance: "predicted-unverified", Model: hypothesis.Model,
 			Candidate: candidate.Marshal(), BasisSHA256: hypothesis.BasisSHA256, IssuedAtUnixMillis: now.UnixMilli(),
 			OwnerNetworkGeneration: networkGeneration, OwnerSocketGeneration: socketGeneration,
 			TTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond)})
 	}
-	return result
+	for index := range evaluations {
+		evaluation := &evaluations[index]
+		if evaluation.Outcome == "candidate-selected" || evaluation.Outcome == "candidate-deduplicated" {
+			if serialized, ok := serializedIndices[evaluation.CandidateIndex]; ok {
+				evaluation.CandidateIndex = serialized
+			} else {
+				evaluation.Outcome = "candidate-rejected"
+				evaluation.ReasonCode = "unknown"
+				evaluation.CandidateIndex = -1
+			}
+		} else {
+			evaluation.CandidateIndex = -1
+		}
+	}
+	return result, evaluations
 }
 
 func interactiveV6MappingObservations(samples []natMappingSample, socketID string, localPort uint16,

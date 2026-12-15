@@ -24,6 +24,7 @@ import (
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/natinspector"
 	"github.com/pornaul/pornaul/internal/networkclock"
 	"github.com/pornaul/pornaul/internal/node"
 	"github.com/pornaul/pornaul/internal/portmapping"
@@ -1598,6 +1599,82 @@ func TestInteractiveInviteV3TUIUsesCoreOperationsAndRedactsTokens(t *testing.T) 
 		if len(m.output) == 0 {
 			t.Fatalf("help %s returned no guidance", topic)
 		}
+	}
+}
+
+type natInspectorFakeCore struct {
+	*fakeCore
+	status       node.NATInspectorStatus
+	fullCalls    int
+	quickCalls   int
+	cancelled    bool
+	recording    bool
+	exportedPath string
+}
+
+func (f *natInspectorFakeCore) NATInspectorTest(_ context.Context, full bool) (node.NATInspectorStatus, error) {
+	if full {
+		f.fullCalls++
+	} else {
+		f.quickCalls++
+	}
+	return f.status, nil
+}
+func (f *natInspectorFakeCore) NATInspectorStatus() node.NATInspectorStatus { return f.status }
+func (f *natInspectorFakeCore) CancelNATInspector() bool                    { f.cancelled = true; return true }
+func (f *natInspectorFakeCore) StartNATDiagnosticRecording() error          { f.recording = true; return nil }
+func (f *natInspectorFakeCore) StopNATDiagnosticRecording() natinspector.RecorderStatus {
+	f.recording = false
+	return natinspector.RecorderStatus{EventCount: 3, ByteCount: 512, DroppedEvents: 1}
+}
+func (f *natInspectorFakeCore) ExportNATDiagnostics(path, _ string) error {
+	f.exportedPath = path
+	return nil
+}
+
+func TestNATInspectorTUICommandsExposeBoundedStatusAndPrivacyNotice(t *testing.T) {
+	localID := testPeerID(t)
+	core := &natInspectorFakeCore{fakeCore: testCore(localID), status: node.NATInspectorStatus{
+		State: "complete", Report: node.NATInspectorReport{Mode: "quick", State: "complete", NetworkGeneration: 9, Confidence: "low",
+			ListenerCounts: map[string]int{"tcp": 1, "quic": 1},
+			CandidateState: node.NATInspectorCandidateState{FreshLocal: 2, FreshRemote: 1},
+			Hairpin:        node.NATDiscoveryFact{Status: "unknown", Value: "unknown"},
+			NestedNAT:      node.NATDiscoveryFact{Status: "unknown", Value: "unknown"},
+			Capabilities: []node.NATInspectorCapability{{Name: "tcp", Supported: true, Enabled: true, Available: true, Availability: "available"},
+				{Name: "predictor-evm", Supported: true, Enabled: true, Available: false, Availability: "unknown"}},
+			Limitations: []string{"filtering remains UNKNOWN"}},
+	}}
+	m := newModel(context.Background(), core, "0.5.17.5.3")
+	issue := func(line string) {
+		t.Helper()
+		m.commandMode = true
+		m.input.Set(line)
+		if cmd := m.submit(); cmd != nil {
+			t.Fatalf("NAT command %q unexpectedly started a second UI worker", line)
+		}
+	}
+	issue("nat status")
+	statusOutput := strings.Join(m.output, "\n")
+	for _, expected := range []string{"generation 9", "TCP/QUIC/WSS 1/1/0", "Available now: tcp", "Unknown / insufficient current evidence: predictor-evm", "filtering remains UNKNOWN", "peer dials: not run"} {
+		if !strings.Contains(statusOutput, expected) {
+			t.Fatalf("NAT status omitted %q: %s", expected, statusOutput)
+		}
+	}
+	issue("nat test full")
+	if core.fullCalls != 1 || core.quickCalls != 0 || !strings.Contains(strings.Join(m.output, "\n"), "nat status") {
+		t.Fatalf("full diagnostics command was not dispatched with progress guidance: full=%d quick=%d output=%v", core.fullCalls, core.quickCalls, m.output)
+	}
+	issue("nat record start")
+	issue("nat record stop")
+	if !strings.Contains(strings.Join(m.output, "\n"), "3 events") || core.recording {
+		t.Fatalf("TUI recording lifecycle did not surface bounded results: recording=%t output=%v", core.recording, m.output)
+	}
+	issue("nat cancel")
+	issue("nat export '/tmp/task owned/nat.zip'")
+	output := strings.Join(m.output, "\n")
+	if !core.cancelled || core.exportedPath != "/tmp/task owned/nat.zip" ||
+		!strings.Contains(output, "Privacy notice") || !strings.Contains(output, "cancel") {
+		t.Fatalf("TUI cancel/export/privacy flow is incomplete: canceled=%t path=%q output=%v", core.cancelled, core.exportedPath, m.output)
 	}
 }
 

@@ -51,6 +51,7 @@ from scripts.research_harness import (
     validate_lab_operation,
     v4_coordinator_grant_observation,
     token_candidate_summary,
+    candidate_summary_for_protocol,
     token_candidate_port_evidence,
     write_candidate_correlation_sidecar,
     verify_startup_config,
@@ -1387,6 +1388,46 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("local-v4", command)
         self.assertEqual(command[command.index("--invite-protocol") + 1], "v5")
         self.assertNotIn("--invite-pinning", command)
+
+    def test_v7_harness_uses_default_invite_without_legacy_candidate_sidecar(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with tempfile.TemporaryDirectory() as directory:
+            work_dir = Path(directory) / "harness"
+            work_dir.mkdir(mode=0o700)
+            with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+                 mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+                lab_cli._harness_run(
+                    Path("/task/bin/pornaul"), Path("/task/result.jsonl"), "a" * 40,
+                    "0123456789abcdef0123", Path("/task/map.json"), 30, work_dir,
+                    direction="a-to-b", invite_protocol="v7")
+        command = popen.call_args.args[0]
+        environment = popen.call_args.kwargs["env"]
+        self.assertIn("local-v4", command)
+        self.assertEqual(command[command.index("--invite-protocol") + 1], "v7")
+        self.assertNotIn("--invite-pinning", command)
+        self.assertNotIn("--three-core-relay", command)
+        self.assertNotIn("PRNL_LAB_CANDIDATE_EVIDENCE_PATH", environment)
+
+    def test_v7_candidate_summary_does_not_parse_compact_signed_invite(self):
+        # The v7 production Core remains the sole semantic and signature parser.
+        summary = candidate_summary_for_protocol(Path("/does/not/exist"), "v7")
+        self.assertIsNone(summary["candidate_count"])
+        self.assertIsNone(summary["candidate_sources"])
+
+    def test_v7_summary_is_reported_as_current_protocol_without_coordination_claim(self):
+        records = [
+            {"stage": "a-to-b.v7.authentication", "status": "PASS", "proof_complete": True,
+             "connectivity_duration_ms": 17, "control_synced_both_directions": True,
+             "ping_both_directions": True, "path_a": {"connection_type": "Direct", "transport": "QUIC"}},
+            {"stage": "a-to-b.v7.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "cleanup.v7-a-to-b", "status": "PASS"},
+            {"stage": "local-v7", "status": "PASS", "config_root_removed_after_run": True},
+        ]
+        result = lab_cli._summarize(records)
+        self.assertEqual(result["interactive_v7_scenarios"], 1)
+        self.assertEqual(result["coordinator_grant_flow"], "NOT_APPLICABLE")
 
     def test_lab_v6_harness_uses_bounded_predictive_arguments_and_barrier(self):
         process = mock.Mock()

@@ -17,6 +17,7 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/iceconnectivity"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/natinspector"
 )
 
 const (
@@ -59,9 +60,10 @@ type interactiveSessionEntry struct {
 }
 
 type connectivityStrategyObservation struct {
-	name    connectivityStrategy
-	outcome string
-	elapsed time.Duration
+	name      connectivityStrategy
+	planIndex int
+	outcome   string
+	elapsed   time.Duration
 }
 
 // interactiveV5Session owns only short-lived, volatile ICE material layered
@@ -84,6 +86,7 @@ type interactiveV5Session struct {
 	v7FastPathAcceptAttempted      bool
 	v7LocalRevision                uint64
 	v7RemoteRevision               uint64
+	v7FallbackStarted              bool
 	v7Phase                        string
 	acceptDigest                   string
 	acceptURI                      string
@@ -157,6 +160,7 @@ type interactiveV4Session struct {
 	coordinatorDeadlines       map[string]time.Duration
 	webRTCCandidateOffset      int
 	candidateOverrides         map[string]invite.InteractiveCandidateStateV3
+	connectivityPlan           []connectivityStrategy
 }
 
 type interactiveV4ProofReplay struct {
@@ -1071,12 +1075,38 @@ func interactiveConnectedTransport(n *Node, peerID string) string {
 }
 
 func (n *Node) emitInteractive(kind string, view invite.InteractiveSession, err error) {
+	if n != nil && view.ID != "" {
+		// The transition snapshot may omit fields derived from the local proof
+		// state. Enrich those fields from the authoritative local session while
+		// retaining the event's original transition state.
+		if current := n.interactiveSession(view.ID); current.ID != "" {
+			view.ProtocolVersion = current.ProtocolVersion
+			view.AuthorizationState = current.AuthorizationState
+			view.ProofState = current.ProofState
+		}
+	}
 	var id peer.ID
 	if view.PeerID != "" {
 		id, _ = peer.Decode(view.PeerID)
 	}
 	copyView := view
-	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount(), InteractiveSession: &copyView, Err: err})
+	n.emit(Event{Kind: kind, PeerID: id, Connections: n.ConnectionCount(), InteractiveSession: &copyView, Err: err,
+		inspectorSessionID: view.ID, NetworkGeneration: n.currentNetworkGeneration(time.Now()),
+		inspectorSocketGeneration: n.interactiveSocketGenerationForSession(view.ID)})
+	if id != "" && n.host != nil && n.natInspector != nil && n.natInspector.recorder.Status(time.Now()).Enabled {
+		for _, connection := range n.host.Network().ConnsToPeer(id) {
+			direction := localConnectionDirection(connection)
+			n.natInspector.recorder.Record(natinspector.Observation{SessionID: view.ID, PeerID: id.String(),
+				Component: "transport", Type: "connection-path-observed", InviteRole: diagnosticInviteRole(view.Direction),
+				ConnectivityPhase: n.interactiveDiagnosticPhase(view),
+				Actor:             "local", Direction: direction, DialInitiator: "unknown", Path: localConnectionPath(connection),
+				Transport: diagnosticTransport(connectionTransport(connection)), Outcome: "observed",
+				ProofState: diagnosticState(view.ProofState), Authorization: diagnosticState(view.AuthorizationState),
+				NetworkGeneration: n.currentNetworkGeneration(time.Now()), SocketGeneration: connectionSocketGeneration(n, connection),
+				Attempts: max(0, view.Attempts), Candidates: max(0, view.CandidateCount),
+				Confidence: "libp2p-peer-authenticated"}, time.Now())
+		}
+	}
 }
 
 func sameInteractiveInvite(a, b invite.InteractiveInvite) bool {

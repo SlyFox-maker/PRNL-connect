@@ -21,6 +21,7 @@ import (
 	"github.com/pornaul/pornaul/internal/config"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/natinspector"
 	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/node"
 )
@@ -157,6 +158,15 @@ type externalSTUNController interface {
 	RequestExternalSTUN(context.Context) error
 }
 
+type natInspectorController interface {
+	NATInspectorTest(context.Context, bool) (node.NATInspectorStatus, error)
+	NATInspectorStatus() node.NATInspectorStatus
+	CancelNATInspector() bool
+	StartNATDiagnosticRecording() error
+	StopNATDiagnosticRecording() natinspector.RecorderStatus
+	ExportNATDiagnostics(string, string) error
+}
+
 type networkEventMsg struct{ event node.Event }
 type tickMsg struct{}
 type pingResultMsg struct {
@@ -252,9 +262,16 @@ func commandHelp(topic string) []string {
 	switch topic {
 	case "":
 		return []string{
-			"Commands: status · peers · connections · ping · connect · invite · session · network · help",
-			"Focused help: help invite · help connect · help session",
+			"Commands: status · peers · connections · ping · connect · invite · session · network · nat · help",
+			"Focused help: help invite · help connect · help session · help nat",
 			"Peer numbers stay stable for this process. Use `:` to enter a command.",
+		}
+	case "nat":
+		return []string{
+			"nat test uses current observations only; `nat test full` explicitly runs bounded discovery through the configured reviewed External STUN policy.",
+			"nat status shows confidence and unknown limits; mapping does not classify filtering, and hairpin does not prove external reachability.",
+			"Use `nat record start|stop` for opt-in sanitized in-memory events, `nat export <new-path>` to export after reviewing the privacy notice, or `nat cancel` to stop full discovery.",
+			"Offline bundle analysis is available in Automation CLI: `pornaul nat analyze <bundle.zip>`. No network access is used.",
 		}
 	case "invite":
 		return []string{
@@ -297,6 +314,90 @@ func commandHelp(topic string) []string {
 		}
 	default:
 		return []string{errorStyle.Render("Usage: help [invite|connect|session]")}
+	}
+}
+
+func diagnosticNATFact(transports []node.NATTransportDiscovery, property string) string {
+	if len(transports) == 0 {
+		return "UNKNOWN (insufficient fresh observations)"
+	}
+	values := make([]string, 0, len(transports))
+	for _, transport := range transports {
+		fact := transport.Mapping
+		if property == "filtering" {
+			fact = transport.Filtering
+		}
+		value := fact.Value
+		if fact.Status == "unknown" || value == "" {
+			value = "UNKNOWN"
+		}
+		values = append(values, transport.Transport+"="+value)
+	}
+	return strings.Join(values, ", ")
+}
+
+func diagnosticNATFactValue(fact node.NATDiscoveryFact) string {
+	if fact.Status == "unknown" || fact.Value == "" {
+		return "UNKNOWN"
+	}
+	return fact.Value + " (" + fact.Confidence + ")"
+}
+
+func addNATInspectorSummary(m *model, status node.NATInspectorStatus) {
+	report := status.Report
+	m.addOutput(fmt.Sprintf("NAT Inspector · %s · %s · generation %d · confidence %s · recording %t (%d events, %d dropped)",
+		report.Mode, status.State, report.NetworkGeneration, report.Confidence, status.Recording.Enabled,
+		status.Recording.EventCount, status.Recording.DroppedEvents))
+	m.addOutput(fmt.Sprintf("IPv4 %s · AutoNAT %s · mapping/filtering %s / %s",
+		diagnosticNATFactValue(report.IPv4.LocalAddressAvailability), diagnosticNATFactValue(report.IPv4.AutoNAT),
+		diagnosticNATFact(report.IPv4.Transports, "mapping"), diagnosticNATFact(report.IPv4.Transports, "filtering")))
+	m.addOutput(fmt.Sprintf("IPv6 %s · AutoNAT %s · mapping/filtering %s / %s",
+		diagnosticNATFactValue(report.IPv6.LocalAddressAvailability), diagnosticNATFactValue(report.IPv6.AutoNAT),
+		diagnosticNATFact(report.IPv6.Transports, "mapping"), diagnosticNATFact(report.IPv6.Transports, "filtering")))
+	m.addOutput(fmt.Sprintf("Listeners TCP/QUIC/WSS %d/%d/%d · candidates local/remote %d/%d · expired %d · generation mismatches %d",
+		report.ListenerCounts["tcp"], report.ListenerCounts["quic"], report.ListenerCounts["wss"], report.CandidateState.FreshLocal,
+		report.CandidateState.FreshRemote, report.CandidateState.Expired,
+		report.CandidateState.NetworkGenerationMismatch+report.CandidateState.SocketGenerationMismatch))
+	m.addOutput(fmt.Sprintf("Port mapping %s (%s, %d active) · STUN internal %s/%d fresh · external %s/%d fresh",
+		report.PortMapping.Mode, report.PortMapping.GatewayStatus, report.PortMapping.ActiveMappings,
+		report.STUN.InternalState, report.STUN.InternalFreshCount, report.STUN.ExternalState, report.STUN.ExternalFreshCount))
+	m.addOutput(fmt.Sprintf("Hairpin %s · nested NAT %s · peer dials: not run by NAT Inspector",
+		diagnosticNATFactValue(report.Hairpin), diagnosticNATFactValue(report.NestedNAT)))
+	var available, unknown, unavailable, disabled []string
+	for _, capability := range report.Capabilities {
+		availability := capability.Availability
+		if availability == "" { // Preserve display for older Core snapshots.
+			if capability.Available {
+				availability = "available"
+			} else if capability.Enabled {
+				availability = "unknown"
+			} else {
+				availability = "disabled"
+			}
+		}
+		switch availability {
+		case "available":
+			available = append(available, capability.Name)
+		case "unknown":
+			unknown = append(unknown, capability.Name)
+		case "unavailable":
+			unavailable = append(unavailable, capability.Name)
+		case "disabled":
+			disabled = append(disabled, capability.Name)
+		default:
+			unknown = append(unknown, capability.Name)
+		}
+	}
+	m.addOutput("Available now: " + strings.Join(available, ", "))
+	m.addOutput("Unknown / insufficient current evidence: " + strings.Join(unknown, ", "))
+	if len(unavailable) > 0 {
+		m.addOutput("Unavailable in this Core: " + strings.Join(unavailable, ", "))
+	}
+	if len(disabled) > 0 {
+		m.addOutput("Disabled: " + strings.Join(disabled, ", "))
+	}
+	for _, limitation := range report.Limitations {
+		m.addOutput("Limit: " + limitation)
 	}
 }
 
@@ -1820,6 +1921,93 @@ func (m *model) submit() tea.Cmd {
 		for _, helpLine := range commandHelp(topic) {
 			m.addOutput(helpLine)
 		}
+	case "nat":
+		controller, ok := m.core.(natInspectorController)
+		if !ok {
+			m.addOutput(errorStyle.Render("The active Core does not expose NAT Inspector controls."))
+			return nil
+		}
+		if len(args) == 1 && strings.EqualFold(args[0], "status") {
+			status := controller.NATInspectorStatus()
+			addNATInspectorSummary(m, status)
+			return nil
+		}
+		if len(args) == 1 && strings.EqualFold(args[0], "test") || len(args) == 2 && strings.EqualFold(args[0], "test") && strings.EqualFold(args[1], "full") {
+			full := len(args) == 2
+			if full {
+				m.addOutput("Full NAT diagnostics may send bounded requests through the configured reviewed External STUN policy; no arbitrary scanning is used.")
+			}
+			status, err := controller.NATInspectorTest(m.ctx, full)
+			if err != nil {
+				m.addOutput(errorStyle.Render("NAT test failed: " + err.Error()))
+				return nil
+			}
+			addNATInspectorSummary(m, status)
+			if full {
+				m.addOutput("Use `nat status` to follow progress or `nat cancel` to stop the bounded check.")
+			}
+			return nil
+		}
+		if len(args) == 1 && strings.EqualFold(args[0], "cancel") {
+			if controller.CancelNATInspector() {
+				m.addOutput("NAT diagnostic cancellation requested.")
+			} else {
+				m.addOutput("No full NAT diagnostic is running.")
+			}
+			return nil
+		}
+		if len(args) == 2 && strings.EqualFold(args[0], "record") {
+			switch strings.ToLower(args[1]) {
+			case "start":
+				if err := controller.StartNATDiagnosticRecording(); err != nil {
+					m.addOutput(errorStyle.Render("Could not start local NAT recording: " + err.Error()))
+				} else {
+					m.addOutput("Local sanitized NAT event recording started. It remains in memory until explicitly stopped and exported.")
+				}
+			case "stop":
+				status := controller.StopNATDiagnosticRecording()
+				m.addOutput(fmt.Sprintf("NAT event recording stopped · %d events · %d bytes · %d dropped", status.EventCount, status.ByteCount, status.DroppedEvents))
+			default:
+				m.addOutput(errorStyle.Render("Usage: nat record start|stop"))
+			}
+			return nil
+		}
+		if len(args) >= 1 && strings.EqualFold(args[0], "export") {
+			raw := strings.TrimSpace(line)
+			if index := strings.IndexAny(raw, " \t"); index >= 0 {
+				raw = strings.TrimLeft(raw[index+1:], " \t")
+			} else {
+				raw = ""
+			}
+			if index := strings.IndexAny(raw, " \t"); index >= 0 {
+				raw = strings.TrimLeft(raw[index+1:], " \t")
+			} else {
+				raw = ""
+			}
+			path := strings.TrimSpace(raw)
+			if len(path) >= 2 && (path[0] == '"' || path[0] == '\'') {
+				if path[0] == '\'' && path[len(path)-1] == '\'' {
+					path = path[1 : len(path)-1]
+				} else if decoded, err := strconv.Unquote(path); err == nil {
+					path = decoded
+				} else {
+					m.addOutput(errorStyle.Render("NAT export path quoting is invalid."))
+					return nil
+				}
+			}
+			if path == "" {
+				m.addOutput(errorStyle.Render("Usage: nat export <new-file-path>"))
+				return nil
+			}
+			m.addOutput("Privacy notice: export contains sanitized local NAT facts and opt-in pseudonymized events; no keys, Invite values, credentials, raw Peer IDs or full IP endpoints.")
+			if err := controller.ExportNATDiagnostics(path, "unknown"); err != nil {
+				m.addOutput(errorStyle.Render("NAT export failed: " + err.Error()))
+			} else {
+				m.addOutput("Sanitized NAT diagnostic bundle exported to the requested path.")
+			}
+			return nil
+		}
+		m.addOutput(errorStyle.Render("Usage: nat test [full] | nat status | nat export <path> | nat cancel | nat record start|stop"))
 	case "status":
 		if len(args) != 0 {
 			m.addOutput(errorStyle.Render("Usage: status"))

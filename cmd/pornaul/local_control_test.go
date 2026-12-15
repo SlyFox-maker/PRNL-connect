@@ -19,6 +19,7 @@ import (
 	"github.com/pornaul/pornaul/internal/identity"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/localapi"
+	"github.com/pornaul/pornaul/internal/natinspector"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -91,6 +92,14 @@ func TestInteractiveInviteV3AutomationCommandContract(t *testing.T) {
 		{[]string{"invite", "update", "v3", "approve", "session"}, "invite.v3.update-approve", []string{"session"}},
 		{[]string{"session", "status", "v3"}, "session.v3.status", nil},
 		{[]string{"session", "cancel", "v3", "session"}, "session.v3.cancel", []string{"session"}},
+		{[]string{"nat", "test"}, "nat.test", nil},
+		{[]string{"nat", "test", "full"}, "nat.test", []string{"full"}},
+		{[]string{"nat", "status"}, "nat.status", nil},
+		{[]string{"nat", "cancel"}, "nat.cancel", nil},
+		{[]string{"nat", "record", "start"}, "nat.record", []string{"start"}},
+		{[]string{"nat", "record", "stop"}, "nat.record", []string{"stop"}},
+		{[]string{"nat", "export", "bundle.zip"}, "nat.export", []string{"bundle.zip"}},
+		{[]string{"nat", "analyze", "bundle.zip"}, "nat.analyze", []string{"bundle.zip"}},
 		{[]string{"invite", "v4"}, "invite.v4.create", nil},
 		{[]string{"invite", "create", "v4"}, "invite.v4.create", nil},
 		{[]string{"invite", "v5"}, "invite.v5.create", nil},
@@ -1286,6 +1295,66 @@ func TestNATProfileIsAvailableThroughLocalControlAndDiagnostics(t *testing.T) {
 	}
 }
 
+func TestNATInspectorAutomationIPCCommandsAndExplicitExport(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	key, _ := cliNodeKey(t)
+	core, err := node.StartWithOptions(ctx, key, node.Options{ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		RelayMode: "disabled", STUNMode: "disabled", ExternalSTUN: node.ExternalSTUNPolicy{Mode: "disabled"},
+		PortMappingMode: "disabled", DisableHolePunching: true, Version: version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	handler := automationHandler(core, nil)
+	quick := handler(ctx, localapi.Request{Command: "nat.test"})
+	if !quick.OK {
+		t.Fatalf("quick NAT diagnostic IPC request failed: %+v", quick)
+	}
+	quickStatus, ok := quick.Data.(node.NATInspectorStatus)
+	if !ok || quickStatus.Report.Mode != "quick" || quickStatus.State != "complete" {
+		t.Fatalf("quick NAT IPC returned unexpected state: %#v", quick.Data)
+	}
+	started := handler(ctx, localapi.Request{Command: "nat.record", Args: []string{"start"}})
+	if !started.OK {
+		t.Fatalf("NAT recording did not start over IPC: %+v", started)
+	}
+	stopped := handler(ctx, localapi.Request{Command: "nat.record", Args: []string{"stop"}})
+	if !stopped.OK {
+		t.Fatalf("NAT recording did not stop over IPC: %+v", stopped)
+	}
+	stopStatus, ok := stopped.Data.(natinspector.RecorderStatus)
+	if !ok || stopStatus.Enabled || stopStatus.EventCount != 0 {
+		t.Fatalf("NAT recording IPC returned unexpected counters: %#v", stopped.Data)
+	}
+	path := filepath.Join(t.TempDir(), "nat-inspector.zip")
+	exported := handler(ctx, localapi.Request{Command: "nat.export", Args: []string{path}})
+	if !exported.OK {
+		t.Fatalf("NAT export did not use the existing profile IPC: %+v", exported)
+	}
+	metadata, ok := exported.Data.(map[string]any)
+	if !ok || metadata["privacy_notice"] == "" {
+		t.Fatalf("NAT export omitted its privacy notice: %#v", exported.Data)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("IPC export is not owner-only: info=%v err=%v", info, err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{core.PeerID(), "127.0.0.1"} {
+		if strings.Contains(string(contents), forbidden) {
+			t.Fatalf("IPC export leaked %q", forbidden)
+		}
+	}
+	status := handler(ctx, localapi.Request{Command: "nat.status"})
+	if !status.OK {
+		t.Fatalf("NAT status IPC request failed: %+v", status)
+	}
+}
+
 func TestConnectionsAutomationCommandShowsNegotiatedSecurityProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -1576,6 +1645,22 @@ func TestDaemonIPCStartsOneProfileAndStopsCleanlyWithoutPTY(t *testing.T) {
 	}
 	if values, ok := chatList.Data.([]any); !ok || len(values) != 0 {
 		t.Fatalf("new daemon should expose an empty in-memory chat list, got %#v", chatList.Data)
+	}
+	natQuick, err := localapi.Call(ctx, profileDir, localapi.Request{Command: "nat.test"})
+	if err != nil || !natQuick.OK {
+		t.Fatalf("nat.test did not traverse the running daemon's real local IPC endpoint: response=%+v err=%v", natQuick, err)
+	}
+	natRecordStart, err := localapi.Call(ctx, profileDir, localapi.Request{Command: "nat.record", Args: []string{"start"}})
+	if err != nil || !natRecordStart.OK {
+		t.Fatalf("nat.record start failed over the running daemon's local IPC endpoint: response=%+v err=%v", natRecordStart, err)
+	}
+	natRecordStop, err := localapi.Call(ctx, profileDir, localapi.Request{Command: "nat.record", Args: []string{"stop"}})
+	if err != nil || !natRecordStop.OK {
+		t.Fatalf("nat.record stop failed over the running daemon's local IPC endpoint: response=%+v err=%v", natRecordStop, err)
+	}
+	natStatus, err := localapi.Call(ctx, profileDir, localapi.Request{Command: "nat.status"})
+	if err != nil || !natStatus.OK {
+		t.Fatalf("nat.status failed over the running daemon's local IPC endpoint: response=%+v err=%v", natStatus, err)
 	}
 	if err := run([]string{"status", "--profile", "ipc-lifecycle", "--json"}); err != nil {
 		t.Fatalf("status automation command failed: %v", err)

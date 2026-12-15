@@ -69,6 +69,7 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite formatting failed")
 		return "", view, err
 	}
+	n.recordInteractiveV7Capabilities(view.ID, "local", value.Profile)
 	digest := invite.InteractiveV5Digest(uri)
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[view.ID]
@@ -402,6 +403,7 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept formatting failed")
 		return "", view, err
 	}
+	n.recordInteractiveV7Capabilities(view.ID, "local", accept.Profile)
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[view.ID]
 	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5 == nil || entry.v5.inviteDigest != inviteDigest {
@@ -625,6 +627,7 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 		n.expireInteractiveV5ICE(sessionID, "v7 candidate revision formatting failed")
 		return "", n.interactiveSession(sessionID), err
 	}
+	n.recordInteractiveV7Capabilities(sessionID, "local", value.Profile)
 	n.interactiveMu.Lock()
 	entry = n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.v7LocalRevision+1 != revision || n.sessionExpiredLocked(entry, n.wallNow()) || entry.v4.checksRunning {
@@ -636,6 +639,7 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	n.anchorInteractiveV4CandidatesLocked(entry, state, deadlines, false)
 	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
 	entry.v5.v7LocalRevision = revision
+	entry.v5.v7FallbackStarted = true
 	entry.v5.v7UpdateURI = uri
 	entry.v5.v7Phase = "revision sent"
 	entry.view.CandidateSequence = revision
@@ -652,7 +656,9 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 		n.endInteractiveV61Attempt(sessionID)
 		return "", n.interactiveSession(sessionID), err
 	}
-	return uri, n.interactiveSession(sessionID), nil
+	view := n.interactiveSession(sessionID)
+	n.emitInteractive("interactive-v7-candidate-revision-created", view, nil)
+	return uri, view, nil
 }
 
 func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (string, invite.InteractiveSession, error) {
@@ -778,6 +784,7 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
 	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, update.State, freshness.CandidateRemaining)
 	entry.v5.v7RemoteRevision = update.Revision
+	entry.v5.v7FallbackStarted = true
 	entry.v5.v7UpdateURI = raw
 	entry.v5.v7Phase = "revision received"
 	entry.view.CandidateSequence = update.Revision
@@ -802,7 +809,9 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 		n.endInteractiveV61Attempt(sessionID)
 		return "", n.interactiveSession(sessionID), err
 	}
-	return "", n.interactiveSession(sessionID), nil
+	view := n.interactiveSession(sessionID)
+	n.emitInteractive("interactive-v7-candidate-revision-received", view, nil)
+	return "", view, nil
 }
 
 func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (string, invite.InteractiveSession, error) {
@@ -894,6 +903,7 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 		n.anchorInteractiveV4CandidatesLocked(entry, ready.State, nil, true)
 		n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, ready.State, freshness.CandidateRemaining)
 		entry.v5.v7ReadyURI = raw
+		entry.v5.v7FallbackStarted = true
 		entry.v5.v7Phase = "readiness acknowledged"
 		n.interactiveMu.Unlock()
 		n.installInteractiveV7RemoteICEDeadline(sessionID, freshness.ICERemaining, ready.ICE.Available)
@@ -917,10 +927,13 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 		n.interactiveMu.Lock()
 		if current := n.interactiveSessions[sessionID]; current != nil && current.v5 != nil {
 			current.v5.v7ReadyAckURI = ackURI
+			current.v5.v7FallbackStarted = true
 			current.v5.v7Phase = "attempt started"
 		}
 		n.interactiveMu.Unlock()
-		return ackURI, n.interactiveSession(sessionID), nil
+		view := n.interactiveSession(sessionID)
+		n.emitInteractive("interactive-v7-readiness-ack-created", view, nil)
+		return ackURI, view, nil
 	}
 
 	ack, err := invite.ParseInteractiveReadinessAckV7URI(raw, inviteURI, acceptURI, updateURI, readyURI, n.host.ID())
@@ -959,10 +972,13 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 	n.interactiveMu.Lock()
 	if current := n.interactiveSessions[sessionID]; current != nil && current.v5 != nil {
 		current.v5.v7ReadyAckURI = raw
+		current.v5.v7FallbackStarted = true
 		current.v5.v7Phase = "attempt started"
 	}
 	n.interactiveMu.Unlock()
-	return "", n.interactiveSession(sessionID), nil
+	view := n.interactiveSession(sessionID)
+	n.emitInteractive("interactive-v7-readiness-ack-accepted", view, nil)
+	return "", view, nil
 }
 
 func (n *Node) setInteractiveV7ParentLifetime(sessionID string, issuedAt time.Time, deadlineElapsed time.Duration) error {

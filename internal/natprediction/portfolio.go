@@ -64,6 +64,17 @@ type Portfolio struct {
 	strategies []Strategy
 }
 
+// ModelEvaluation is a bounded diagnostic result for one portfolio evaluator.
+// It deliberately excludes the predicted endpoint. A model that returns no
+// hypothesis has an unknown reason unless the input count proves its minimum
+// observation requirement was not met.
+type ModelEvaluation struct {
+	Model          string
+	Outcome        string
+	ReasonCode     string
+	CandidateIndex int
+}
+
 // ProductionPortfolio registers all bounded production models. Registration
 // does not make a model applicable: each evaluator must independently reject
 // insufficient, stale, ambiguous, or unsupported evidence.
@@ -106,12 +117,36 @@ func (p Portfolio) Select(observations []MappingObservation, now time.Time) (Hyp
 // applies the caller's shared candidate budget. No model gets a private retry
 // or dial allowance.
 func (p Portfolio) SelectCandidates(observations []MappingObservation, now time.Time, budget int) []Hypothesis {
+	selected, _ := p.selectCandidates(observations, now, budget, false)
+	return selected
+}
+
+// SelectCandidatesWithTrace preserves SelectCandidates' selection semantics
+// while returning model-level outcomes for opt-in local diagnostics. Each
+// strategy is still evaluated exactly once, including randomized PSM.
+func (p Portfolio) SelectCandidatesWithTrace(observations []MappingObservation, now time.Time, budget int) ([]Hypothesis, []ModelEvaluation) {
+	return p.selectCandidates(observations, now, budget, true)
+}
+
+func (p Portfolio) selectCandidates(observations []MappingObservation, now time.Time, budget int, trace bool) ([]Hypothesis, []ModelEvaluation) {
 	if budget <= 0 || budget > MaxPortfolioCandidateBudget {
-		return nil
+		return nil, nil
 	}
 	values := normalize(observations, now)
+	var evaluations []ModelEvaluation
+	var sources map[netip.AddrPort][]string
+	if trace {
+		evaluations = make([]ModelEvaluation, 0, len(p.strategies))
+		sources = make(map[netip.AddrPort][]string, len(p.strategies))
+		for _, strategy := range p.strategies {
+			if strategy == nil {
+				continue
+			}
+			evaluations = append(evaluations, ModelEvaluation{Model: strategy.Name(), Outcome: "not-evaluated", ReasonCode: "insufficient-evidence", CandidateIndex: -1})
+		}
+	}
 	if len(values) == 0 {
-		return nil
+		return nil, evaluations
 	}
 	candidates := make([]Hypothesis, 0, len(p.strategies))
 	for _, strategy := range p.strategies {
@@ -119,8 +154,31 @@ func (p Portfolio) SelectCandidates(observations []MappingObservation, now time.
 			continue
 		}
 		hypothesis, ok := strategy.Evaluate(values, now)
-		if !ok || hypothesis.Model != strategy.Name() || !hypothesis.Endpoint.IsValid() || hypothesis.Endpoint.Port() == 0 {
+		resultIndex := -1
+		if trace {
+			resultIndex = evaluationIndex(evaluations, strategy.Name())
+		}
+		if !ok {
+			if resultIndex >= 0 {
+				evaluations[resultIndex].Outcome = "no-hypothesis"
+				evaluations[resultIndex].ReasonCode = insufficientReason(strategy.Name(), len(values))
+			}
 			continue
+		}
+		if hypothesis.Model != strategy.Name() || !hypothesis.Endpoint.IsValid() || hypothesis.Endpoint.Port() == 0 {
+			if resultIndex >= 0 {
+				evaluations[resultIndex].Outcome = "candidate-rejected"
+				evaluations[resultIndex].ReasonCode = "unknown"
+			}
+			continue
+		}
+		if resultIndex >= 0 {
+			evaluations[resultIndex].Outcome = "candidate-generated"
+			evaluations[resultIndex].ReasonCode = "unknown"
+		}
+		if trace {
+			key := netip.AddrPortFrom(hypothesis.Endpoint.Addr().Unmap(), hypothesis.Endpoint.Port())
+			sources[key] = append(sources[key], strategy.Name())
 		}
 		candidates = append(candidates, hypothesis)
 	}
@@ -134,10 +192,64 @@ func (p Portfolio) SelectCandidates(observations []MappingObservation, now time.
 		}
 		return candidates[i].Endpoint.String() < candidates[j].Endpoint.String()
 	})
+	if trace {
+		for index, candidate := range candidates {
+			key := netip.AddrPortFrom(candidate.Endpoint.Addr().Unmap(), candidate.Endpoint.Port())
+			for _, source := range sources[key] {
+				if resultIndex := evaluationIndex(evaluations, source); resultIndex >= 0 {
+					evaluations[resultIndex].CandidateIndex = index
+					switch {
+					case index >= budget:
+						evaluations[resultIndex].Outcome = "candidate-budgeted-out"
+						evaluations[resultIndex].ReasonCode = "attempt-budget-exhausted"
+					case source == candidate.Model:
+						evaluations[resultIndex].Outcome = "candidate-selected"
+						evaluations[resultIndex].ReasonCode = "unknown"
+					default:
+						evaluations[resultIndex].Outcome = "candidate-deduplicated"
+						evaluations[resultIndex].ReasonCode = "unknown"
+					}
+				}
+			}
+		}
+	}
 	if len(candidates) > budget {
 		candidates = candidates[:budget]
 	}
-	return candidates
+	return candidates, evaluations
+}
+
+func evaluationIndex(evaluations []ModelEvaluation, name string) int {
+	for index := range evaluations {
+		if evaluations[index].Model == name {
+			return index
+		}
+	}
+	return -1
+}
+
+func insufficientReason(model string, observations int) string {
+	minimum := 0
+	switch model {
+	case "n_plus_1":
+		minimum = MinNPlusOne
+	case "evm":
+		minimum = MinEVM
+	case "psm":
+		minimum = MinPSM
+	case "variable_increment":
+		minimum = MinVariableIncrement
+	case "adaptive_statistical":
+		minimum = MinAdaptiveStatistical
+	case "combined":
+		// The combined model needs two independent component hypotheses; the
+		// smallest possible pair is N+1 and Variable Increment.
+		minimum = MinVariableIncrement
+	}
+	if minimum > 0 && observations < minimum {
+		return "insufficient-evidence"
+	}
+	return "unknown"
 }
 
 func deduplicate(candidates []Hypothesis) []Hypothesis {

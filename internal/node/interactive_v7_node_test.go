@@ -208,6 +208,12 @@ func TestInteractiveV7FastPathUsesAuthenticatedBootstrapAndExplicitPeerReview(t 
 	keyB, idB := newInteractiveNodeKey(t)
 	a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
 	b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+	if err := a.StartNATDiagnosticRecording(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.StartNATDiagnosticRecording(); err != nil {
+		t.Fatal(err)
+	}
 
 	inviteURI, inviter, err := a.CreateInteractiveInviteV7(ctx)
 	if err != nil {
@@ -305,6 +311,52 @@ func TestInteractiveV7FastPathUsesAuthenticatedBootstrapAndExplicitPeerReview(t 
 	}
 	if view := a.interactiveSession(inviter.ID); view.Transport != "libp2p-tcp" || view.ICENominated || view.ICEQUICPathMatched {
 		t.Fatalf("v7 fallback was misreported as ICE/QUIC connectivity: %+v", view)
+	}
+	for _, pair := range []struct {
+		name                string
+		node                *Node
+		peerID              peer.ID
+		proofEvent          string
+		proofState          string
+		connectionDirection string
+		dialInitiator       string
+		authorizationState  string
+	}{
+		{name: "creator", node: a, peerID: idB, proofEvent: "interactive-v4-session-authenticated", proofState: "response-verified-locally",
+			connectionDirection: "inbound", dialInitiator: "unknown", authorizationState: "responder-peer-id-confirmed-locally"},
+		{name: "recipient", node: b, peerID: idA, proofEvent: "interactive-v4-proof-response-written", proofState: "response-sent-peer-receipt-unknown",
+			connectionDirection: "outbound", dialInitiator: "unknown", authorizationState: "invite-consent-confirmed-locally"},
+	} {
+		events := pair.node.NATDiagnosticEvents()
+		var pathObserved, authorizedPathObserved, proofBoundaryObserved, directionObserved bool
+		for _, event := range events {
+			if event.Peer == pair.peerID.String() || event.Session == inviter.ID || event.Session == responder.ID {
+				t.Fatalf("%s NAT diagnostics retained a raw identity/session: %+v", pair.name, event)
+			}
+			if event.Type == "connection-path-observed" && event.Attributes["direction"] != nil && event.Attributes["transport"] == "tcp" && event.Attributes["path"] == "direct" {
+				pathObserved = true
+				directionObserved = event.Attributes["direction"] == pair.connectionDirection && event.Attributes["dial_initiator"] == pair.dialInitiator
+				if event.Attributes["connectivity_phase"] != "fast-path" {
+					t.Fatalf("current v7 direct connection was misattributed to a different phase: %+v", event)
+				}
+				if event.Attributes["authorization"] == "unknown" {
+					t.Fatalf("local invite authorization state was omitted from the path record: %+v", event)
+				}
+				if event.Attributes["authorization"] == pair.authorizationState {
+					authorizedPathObserved = true
+				}
+			}
+			if event.Type == pair.proofEvent && event.Attributes["proof_state"] == pair.proofState {
+				proofBoundaryObserved = true
+			}
+		}
+		// This scenario starts with an already authenticated transport connection, so it must
+		// report its observed connection direction without inventing a session dial initiator
+		// or an attempt boundary. Explicit dial-attempt attribution is covered separately by
+		// TestNATInspectorRecordsPlannerBoundariesAndDirectVsRelayAttempts.
+		if !pathObserved || !authorizedPathObserved || !proofBoundaryObserved || !directionObserved {
+			t.Fatalf("%s opt-in recording missed actual path/direction/proof boundary: path=%t direction=%t proof=%t events=%+v", pair.name, pathObserved, directionObserved, proofBoundaryObserved, events)
+		}
 	}
 	b.interactiveMu.Lock()
 	entry = b.interactiveSessions[responder.ID]
@@ -487,6 +539,9 @@ func TestInteractiveV7FastPathFailureFallsBackToFreshRevisionWithinSameBudget(t 
 	// Block both dial directions so simultaneous Genesis cannot turn this
 	// fallback test into an accidental successful Fast Path control.
 	a, b := start(keyA, idB), start(keyB, idA)
+	if err := b.StartNATDiagnosticRecording(); err != nil {
+		t.Fatal(err)
+	}
 	if err := waitFor(10*time.Second, func() bool {
 		return a.currentNetworkGeneration(a.wallNow()) != 0 && b.currentNetworkGeneration(b.wallNow()) != 0
 	}); err != nil {
@@ -551,6 +606,22 @@ func TestInteractiveV7FastPathFailureFallsBackToFreshRevisionWithinSameBudget(t 
 	}
 	if inviter.State == "session authenticated" {
 		t.Fatal("blocked contact path unexpectedly completed the Fast Path")
+	}
+	var directStarted, directFinished, revisionObserved bool
+	for _, event := range b.NATDiagnosticEvents() {
+		if event.Type == "interactive-v4-connectivity-attempt" && event.Attributes["path"] == "direct" && event.Attributes["attempt_index"] == 1 {
+			directStarted = true
+		}
+		if event.Type == "dial-attempt-finished" && event.Attributes["path"] == "direct" && event.Outcome == "failed" {
+			directFinished = true
+		}
+		if event.Type == "interactive-v7-candidate-revision-received" && event.Attributes["candidate_sequence"] != nil && event.Attributes["connectivity_phase"] == "interactive-fallback" {
+			revisionObserved = true
+		}
+	}
+	if !directStarted || !directFinished || !revisionObserved {
+		t.Fatalf("opt-in diagnostics did not preserve the failed Fast Path and signed-revision boundary: started=%t finished=%t revision=%t events=%+v",
+			directStarted, directFinished, revisionObserved, b.NATDiagnosticEvents())
 	}
 }
 

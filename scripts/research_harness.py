@@ -671,6 +671,21 @@ def token_candidate_summary(path: Path) -> dict[str, Any]:
             "candidate_transports": counts["transport"], "candidate_families": counts["family"]}
 
 
+def empty_v7_candidate_summary() -> dict[str, Any]:
+    """Represent compact-v7 metadata as unavailable without re-parsing its signed wire format."""
+    return {"candidate_count": None, "coordinator_count": 0, "ice_candidate_count": None,
+            "prediction_candidate_count": None, "prediction_models": None,
+            "webrtc_direct_candidate_count": None, "candidate_sources": None,
+            "candidate_transports": None, "candidate_families": None}
+
+
+def candidate_summary_for_protocol(path: Path, protocol: str) -> dict[str, Any]:
+    """Keep compact-v7 candidate metadata unknown without parsing its signed wire format."""
+    if protocol == "v7":
+        return empty_v7_candidate_summary()
+    return token_candidate_summary(path)
+
+
 def token_candidate_port_evidence(path: Path) -> list[dict[str, Any]]:
     """Return bounded, non-authoritative UDP port metadata for isolated packet correlation only."""
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
@@ -2558,9 +2573,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 fixed_quic_listener_ports: bool = False,
                 invite_accept_delay_ms: int = 0,
                 pcp_gateway_mode: str = "disabled") -> dict[str, Any]:
-    """Run an unpinned v4/v5/production-v6 flow or the isolated predictive v6 wrapper."""
-    if protocol not in {"v4", "v5", "v6"}:
+    """Run the bounded v4-v7 CLI flow or the isolated predictive v6 wrapper."""
+    if protocol not in {"v4", "v5", "v6", "v7"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
+    relay_fixture = bool(coordinator_peer and bootstrap_address)
+    if protocol == "v7" and relay_fixture:
+        raise HarnessError("the current lab coordinator fixture is not wired to Invite v7", "v7_coordinator_fixture_unsupported")
     v6_lab_predictor = protocol == "v6" and getattr(h, "lab_predictive_method", "none") != "none"
     stage = "v6-lab" if v6_lab_predictor else protocol
     wire_protocol = "v6-lab" if v6_lab_predictor else protocol
@@ -2574,7 +2592,6 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         raise HarnessError("PCP fixture mode is outside the laboratory allowlist", "pcp_fixture_mode_invalid")
     if core_start_order not in {"a-first", "b-first"}:
         raise HarnessError("Core startup order is outside the laboratory allowlist", "invalid_start_order")
-    relay_fixture = bool(coordinator_peer and bootstrap_address)
     if bool(coordinator_peer) != bool(bootstrap_address):
         raise HarnessError("v4 coordinator fixture requires both an identity and entry address",
                            "coordinator_fixture_invalid")
@@ -2693,6 +2710,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                       if h.lab_predictive_side in {"both", creator_side} else "none")
             seed = h.lab_predictive_seed
             create_command = ["invite", "v6", method, str(seed), "--output", str(invite_path)]
+        elif protocol == "v7":
+            # Bare `invite` is the supported current user flow. Keep this
+            # runner on the standard production binary and do not parse v7's
+            # compact signed payload for candidate decisions.
+            method = "none"
+            create_command = ["invite", "--output", str(invite_path)]
         else:
             method = "none"
             create_command = ["invite", protocol, "--output", str(invite_path)]
@@ -2702,7 +2725,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                                str(field(created, "code", "invite_v6_create_failed")),
                                v6_prediction_failure_diagnostic(created))
         invite_meta = validate_token_file(invite_path, f"prnlconnect://session/{wire_protocol}/invite/")
-        invite_candidates = token_candidate_summary(invite_path)
+        invite_candidates = candidate_summary_for_protocol(invite_path, protocol)
         invite_session = field(field(created, "data", {}), "session", {}) or {}
         session_id = str(field(invite_session, "id", ""))
         if not session_id or field(invite_session, "peer_id", ""):
@@ -2739,15 +2762,16 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                                str(field(accepted, "code", "invite_v6_accept_failed")),
                                v6_prediction_failure_diagnostic(accepted))
         accept_meta = validate_token_file(accept_path, f"prnlconnect://session/{wire_protocol}/accept/")
-        accept_candidates = token_candidate_summary(accept_path)
+        accept_candidates = candidate_summary_for_protocol(accept_path, protocol)
         responder_session = field(field(accepted, "data", {}), "session", {}) or {}
         if (field(responder_session, "id", "") != session_id
                 or field(responder_session, "peer_id", "") != invite_creator_id):
             raise HarnessError(f"{stage} Accept did not preserve the confirmed identity and Invite session",
                                f"{stage}_accept_binding_invalid")
         accept_uri = accept_path.read_text(encoding="ascii").rstrip("\n")
-        write_candidate_correlation_sidecar(h.config_root.parent, direction,
-                                            invite_path, accept_path)
+        if protocol != "v7":
+            write_candidate_correlation_sidecar(h.config_root.parent, direction,
+                                                invite_path, accept_path)
         h.emit(f"{scenario}.{stage}.accept", "PASS", started, accept_bytes=accept_meta["bytes"],
                accept_sha256=accept_meta["sha256"], explicit_identity_confirmation=True,
                candidate_count=accept_candidates["candidate_count"],
@@ -3017,7 +3041,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
 def local_v4_suite(args: argparse.Namespace) -> int:
     protocol = getattr(args, "invite_protocol", "v4")
-    if protocol not in {"v4", "v5", "v6"}:
+    if protocol not in {"v4", "v5", "v6", "v7"}:
         raise HarnessError("local interactive suite is outside the allowlist", "invalid_invite_protocol")
     predictive_method = getattr(args, "predictive_method", "none")
     predictive_side = getattr(args, "predictive_side", "both")
@@ -3026,8 +3050,8 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             or predictive_side not in {"a", "b", "both"} or not 0 <= predictive_seed <= 2**63 - 1):
         raise HarnessError("laboratory predictive method, side, or seed is outside bounds",
                            "predictive_argument_invalid")
-    if protocol == "v6" and args.core_mode != "lab":
-        raise HarnessError("Invite v6 Core validation requires an isolated laboratory network",
+    if protocol in {"v6", "v7"} and args.core_mode != "lab":
+        raise HarnessError("Invite v6/v7 Core validation requires an isolated laboratory network",
                            "lab_mode_required")
     if protocol == "v6" and predictive_method != "none" and args.core_mode != "lab":
         raise HarnessError("test-only predictive inputs require the isolated Core build",
@@ -3039,6 +3063,9 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             not args.three_core_relay or not args.coordinator_direct_control or args.wss_relay):
         raise HarnessError("coordinator-free warm Recovery requires the non-Relay direct-control fixture",
                            "coordinator_fixture_invalid")
+    if protocol == "v7" and (args.three_core_relay or args.coordinator_direct_control or
+                              getattr(args, "wss_relay", False) or getattr(args, "coordinator_remove_before_recovery", False)):
+        raise HarnessError("the existing coordinator/Relay fixture is not wired to Invite v7", "v7_coordinator_fixture_unsupported")
     stage = protocol
     owned_root = not args.work_dir
     run_root = Path(args.work_dir).resolve() if args.work_dir else create_task_temp(f"prnl-{stage}-")
@@ -3074,6 +3101,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
            config_isolated=True, max_parallel_cores=3 if args.three_core_relay else 2,
            invite_protocol=("laboratory-v6-synthetic-predictor" if protocol == "v6" and predictive_method != "none"
                             else "v6-standard-core-observation-driven" if protocol == "v6"
+                            else "v7-current-default-user-flow" if protocol == "v7"
                             else f"{stage}-unpinned"),
            predictive_method=predictive_method if protocol == "v6" else "not-applicable",
            predictive_side=predictive_side if protocol == "v6" else "not-applicable",
@@ -5408,8 +5436,8 @@ def main() -> int:
     local_v3.add_argument("--run-id", help="caller-supplied sanitized run identifier for reproducible result grouping")
     local_v3.add_argument("--keep", action="store_true")
     local_v3.set_defaults(func=local_v3_suite)
-    local_v4 = subs.add_parser("local-v4", help="run bounded unpinned Interactive Invite v4/v5 CLI/IPC scenarios")
-    local_v4.add_argument("--invite-protocol", choices=("v4", "v5", "v6"), default="v4")
+    local_v4 = subs.add_parser("local-v4", help="run bounded unpinned current Invite v4-v7 CLI/IPC scenarios")
+    local_v4.add_argument("--invite-protocol", choices=("v4", "v5", "v6", "v7"), default="v4")
     local_v4.add_argument("--predictive-method", choices=("none", "n_plus_1", "evm", "psm"), default="none")
     local_v4.add_argument("--predictive-side", choices=("a", "b", "both"), default="both")
     local_v4.add_argument("--predictive-seed", type=int, default=0)
