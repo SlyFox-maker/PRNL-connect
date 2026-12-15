@@ -414,6 +414,18 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Related revisions/reports:** corrective production source `884e24b` on `feature/nat-7-2-unified-compact-invite`; [`reports/nat-7-2-unified-compact-invite.md#delayed-run-proof-and-worker-root-cause--corrective-source-884e24b`](reports/nat-7-2-unified-compact-invite.md#delayed-run-proof-and-worker-root-cause--corrective-source-884e24b); evidence record `nat72-n72c93-session-state-regression`.
 - **Experimental status:** targeted Node/CLI/TUI and signed Invite update tests PASS; targeted Race PASS. The original WAN event confirms that the remote initiator received and verified the response. WAN was not repeated after the correction, so corrective-source WAN confirmation is NOT RUN; this entry makes no new WAN PASS claim. The historical result is a NAT-to-public control, not private-to-private evidence.
 
+### PRNL-REG-NAT-INSPECTOR-SKIP-REASON-001 — planner diagnostics inferred missing candidates without evidence
+
+- **Symptoms:** the opt-in NAT Inspector reported `missing-candidate` when coordination was omitted from the plan and when Direct Retry was omitted despite Direct candidates being present.
+- **Reproduction conditions:** record a plan containing Direct and Relay with a positive Direct-candidate count and zero WebRTC candidates; inspect the stable skipped-stage events for ICE, WebRTC, Coordination, Direct Retry, and Relay.
+- **Root cause:** the diagnostic recorder initialized every skipped strategy to `missing-candidate`, then overwrote the reason only for strategies with directly observed inputs. Coordination and the Direct Retry positive-candidate case therefore retained an unsupported default.
+- **Affected components:** `internal/node/nat_inspector.go` planner-stage event recorder. Production planner decisions, budgets, and connectivity behavior were unchanged.
+- **Fix:** default omitted-stage reasons to `unknown`; emit `missing-candidate` only when the corresponding observed candidate count is zero, and preserve the observed Relay/ICE reasons.
+- **Invariant:** a skipped mechanism's reason must be derived from an explicit planner input or remain `unknown`; absence of a diagnostic event or candidate list is not proof that candidates were missing.
+- **Regression tests:** `TestNATInspectorRecordsPlannerOrderAndConservativeSkipReasons` and focused NAT Inspector package tests.
+- **Related revisions/reports:** NAT.8.1 implementation checkpoint `97fe91ae564b5b3e171380ade08d8f281f32bf82`; [`reports/nat-8-1-nat-inspector.md`](reports/nat-8-1-nat-inspector.md).
+- **Experimental status:** reproduced by the focused Go test and corrected; targeted test group PASS. This is a diagnostics attribution bug, not a confirmed connectivity regression. Full suite, isolated Core lab, and WAN gates remain pending.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

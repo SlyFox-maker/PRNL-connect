@@ -53,6 +53,12 @@ The profile is available from the profile-local Automation CLI and inside `diagn
 
 Mapping observations are grouped by IP family, transport, active socket identity, and network generation. Current classification uses only globally routable endpoints observed within the last ten minutes; older or prior-generation samples remain marked as history. Mapping labels are low-confidence evidence, not a protocol-level NAT certification. Filtering and asymmetric accessibility remain `unknown` because passive observations cannot distinguish failed inbound checks or filtering behavior. No probe is sent by `nat-profile`; the command is read-only. The profiler never changes candidate expiry, and a candidate's signed original TTL remains authoritative. A later observed endpoint change may recommend refreshing a candidate before use. See the [stage report](docs/nat-behavior-profiling-v0.5.13.6.md) for evidence limits and validation status.
 
+### NAT Inspector and connectivity recording
+
+With a running Core, use `nat test` for a read-only quick snapshot, `nat test full` for a bounded explicit discovery request, and `nat status` to check progress. Full mode may contact only the configured reviewed External STUN providers and obeys the profile's enabled/deny policy; it is cancellable with `nat cancel`. It does not scan peers or ports, and a listener, STUN mapping, or hairpin result does not prove external reachability.
+
+Detailed events are opt-in and in-memory: `nat record start` and `nat record stop`. `nat export <new-path>` writes a bounded sanitized ZIP only after a privacy notice and will not overwrite an existing file. Review the exported archive before sharing it. Offline analysis is `pornaul nat analyze <bundle.zip>`; it makes no network requests. Identifiers are randomized per recording, while lower-level candidate-policy and causal predictor attribution can remain unknown when libp2p does not expose the needed event. See the [NAT.8.1 report](docs/reports/nat-8-1-nat-inspector.md) for schema, bounds, evidence scope and limitations.
+
 No extra system package is required to build or run the core. Linux clipboard integration is optional: install `wl-clipboard` for Wayland (`wl-copy`, `wl-paste`) or `xclip`/`xsel` for X11. Windows uses the native clipboard.
 
 ## Install from a clean clone

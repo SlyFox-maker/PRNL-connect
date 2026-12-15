@@ -92,9 +92,13 @@ func TestICEChecksShareLibp2pQUICSocketWhileQUICAndPRNLSTUNContinue(t *testing.T
 	pingCtx, stopPings := context.WithCancel(ctx)
 	pingResults := make(chan error, 1)
 	pings := make(chan int, 1)
+	pingAttemptStarted := make(chan struct{})
 	go func() {
 		count := 0
 		for pingCtx.Err() == nil {
+			if count == 0 {
+				close(pingAttemptStarted)
+			}
 			if _, err := first.Ping(pingCtx, second.host.ID()); err != nil {
 				if pingCtx.Err() == nil {
 					pingResults <- err
@@ -107,6 +111,11 @@ func TestICEChecksShareLibp2pQUICSocketWhileQUICAndPRNLSTUNContinue(t *testing.T
 		}
 		pings <- count
 	}()
+	select {
+	case <-pingAttemptStarted:
+	case <-ctx.Done():
+		t.Fatal("libp2p Ping did not start before ICE checks")
+	}
 	probeResults := make(chan error, 2)
 	go func() {
 		_, _, err := first.stun.Probe(ctx, 0, secondUDP)
