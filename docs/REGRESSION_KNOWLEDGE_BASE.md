@@ -424,7 +424,7 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Invariant:** a skipped mechanism's reason must be derived from an explicit planner input or remain `unknown`; absence of a diagnostic event or candidate list is not proof that candidates were missing.
 - **Regression tests:** `TestNATInspectorRecordsPlannerOrderAndConservativeSkipReasons` and focused NAT Inspector package tests.
 - **Related revisions/reports:** NAT.8.1 implementation checkpoint `97fe91ae564b5b3e171380ade08d8f281f32bf82`; [`reports/nat-8-1-nat-inspector.md`](reports/nat-8-1-nat-inspector.md).
-- **Experimental status:** reproduced by the focused Go test and corrected; targeted test group PASS. This is a diagnostics attribution bug, not a confirmed connectivity regression. Full suite, isolated Core lab, and WAN gates remain pending.
+- **Experimental status:** reproduced by `TestNATInspectorRecordsPlannerOrderAndConservativeSkipReasons` and corrected; the targeted Go group and the full Go suite PASS. Stage validation also passed targeted Race, vet, Linux/Windows amd64 builds, representative standard-binary isolated Core controls, and bounded authorized Arch↔Ubuntu NAT-to-public diagnostics. This is a diagnostics attribution bug, not a connectivity-behavior regression. Physical Windows runtime and private-to-private WAN remain NOT RUN; see the [NAT.8.1 report](reports/nat-8-1-nat-inspector.md).
 
 ## Update procedure
 

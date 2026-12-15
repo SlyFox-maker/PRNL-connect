@@ -2,7 +2,7 @@
   "schema": "prnl.connectivity-evidence.v1",
   "title": "Connectivity Evidence Index — NAT.8.1 final validation and historical NAT/LAB evidence",
   "purpose": "Privacy-safe source-linked evidence projection. NAT.8.1 implementation, isolated laboratory, WAN and validation gates are separate records; historical stage cohorts remain unchanged.",
-  "as_of_checkpoint": "NAT.8.1 final validation on production source 97fe91ae564b5b3e171380ade08d8f281f32bf82; standard build tree 5ceb31a0600388b546a6fc37ed11707beb8cbd8e; lab-harness correction 940caed2d0a3620faf807548973beff6241fd208",
+  "as_of_checkpoint": "NAT.8.1 integrated in main from feature checkpoint 65cde3e382f6d92cba254bd43297c97e06ea2acf; validation production source 97fe91ae564b5b3e171380ade08d8f281f32bf82; standard binary tree 5ceb31a0600388b546a6fc37ed11707beb8cbd8e",
   "record_count": 74,
   "metric_dimensions": {
     "packet_delivery": "Delivery at the intended endpoint/socket; a rule counter alone is insufficient.",
@@ -4444,7 +4444,7 @@
       "stage": "NAT.8.1",
       "mechanism": "NAT Inspector final automated and platform validation",
       "evidence_layer": "implementation_and_targeted_validation",
-      "implementation_status": "Production source 97fe91ae564b5b3e171380ade08d8f281f32bf82; final docs/test feature branch not merged",
+      "implementation_status": "NAT.8.1 feature checkpoint 65cde3e382f6d92cba254bd43297c97e06ea2acf integrated into main; production source 97fe91ae564b5b3e171380ade08d8f281f32bf82",
       "topology": "Local Linux development host; standard builds from clean tree 5ceb31a0600388b546a6fc37ed11707beb8cbd8e",
       "invite_orientation": "Not applicable to package validation",
       "transport": "Not applicable",
@@ -4473,7 +4473,7 @@
         "status": "One full-suite attempt was resource-aborted; sequential bounded rerun passed. No user processes were stopped."
       },
       "limitations": [
-        "No confirmed production regression was found.",
+        "No connectivity-behavior regression was confirmed; the diagnostic skip-reason attribution defect was fixed and recorded as PRNL-REG-NAT-INSPECTOR-SKIP-REASON-001.",
         "Physical Windows runtime was not available.",
         "Test-only start barrier and compact-v7 harness correction do not change production networking behavior."
       ],
@@ -4918,8 +4918,8 @@
   },
   "current_stage_evidence": {
     "stage": "NAT.8.1",
-    "state": "IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS; feature branch not merged",
-    "branch": "feature/nat-8-1-nat-inspector",
+    "state": "IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS; integrated in main at 65cde3e382f6d92cba254bd43297c97e06ea2acf",
+    "branch": "main",
     "base_checkpoint": "2fd155b194b8494c97d0e5d982d2f303c90eca3c",
     "production_source": "97fe91ae564b5b3e171380ade08d8f281f32bf82",
     "standard_binary_tree": "5ceb31a0600388b546a6fc37ed11707beb8cbd8e",
@@ -4931,7 +4931,10 @@
       "nat81-authorized-wan-5ceb31a"
     ],
     "findings": "Representative standard-binary lab controls and limited authorized NAT-to-public WAN validation completed. WAN confirms v7 Direct QUIC, Interactive Fallback, warm Fast Path, application checks and observed Recovery. Exported local/remote bundles analyzed with zero dropped events. No private-to-private or predictor-causal claim.",
-    "limitations": "Reverse independent cold v7 WAN NOT_RUN; physical Windows runtime NOT_RUN; v7 third-Core Relay fixture unsupported; filtering/general hairpin, some candidate/ICE causality and recovery/session correlation remain UNKNOWN."
+    "limitations": "Reverse independent cold v7 WAN NOT_RUN; physical Windows runtime NOT_RUN; v7 third-Core Relay fixture unsupported; filtering/general hairpin, some candidate/ICE causality and recovery/session correlation remain UNKNOWN.",
+    "feature_branch": "feature/nat-8-1-nat-inspector",
+    "feature_checkpoint": "65cde3e382f6d92cba254bd43297c97e06ea2acf",
+    "main_integration_checkpoint": "65cde3e382f6d92cba254bd43297c97e06ea2acf"
   },
   "feature_evidence_additional": [
     {

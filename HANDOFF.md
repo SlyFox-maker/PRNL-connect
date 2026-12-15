@@ -1,10 +1,10 @@
 # HANDOFF
 
-**Updated:** 2026-12-14 (America/Mexico_City)
+**Updated:** 2026-12-15 (America/Mexico_City)
 
 ## Stage status
 
-NAT.8.1 — NAT Inspector & Connectivity Observability is complete as IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS on `feature/nat-8-1-nat-inspector`. This worktree is `/home/sly/PRNL Connect-nat81`; base checkpoint `2fd155b194b8494c97d0e5d982d2f303c90eca3c`.
+NAT.8.1 — NAT Inspector & Connectivity Observability is complete as IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS and integrated in `main` from feature checkpoint `65cde3e382f6d92cba254bd43297c97e06ea2acf`. The retained feature worktree is `/home/sly/PRNL Connect-nat81`; base checkpoint was `2fd155b194b8494c97d0e5d982d2f303c90eca3c`.
 
 ## Evidence checkpoints
 
@@ -17,6 +17,6 @@ NAT.8.1 — NAT Inspector & Connectivity Observability is complete as IMPLEMENTE
 
 ## Limits and invariants
 
-Mapping/filtering are UNKNOWN where fresh independent observations are insufficient. A one-path hairpin packet return does not prove reachability or general hairpin support. Some lower-level candidate rejection, ICE/model causality, and Recovery-to-Invite correlation remain UNKNOWN. A large generic Core status response hit the bounded IPC reply limit once; NAT-specific diagnostic operations remained usable. No confirmed production defect was found, so the Regression Knowledge Base was not changed. Test-only synchronization and harness parsing corrections do not change production connectivity behavior.
+Mapping/filtering are UNKNOWN where fresh independent observations are insufficient. A one-path hairpin packet return does not prove reachability or general hairpin support. Some lower-level candidate rejection, ICE/model causality, and Recovery-to-Invite correlation remain UNKNOWN. A large generic Core status response hit the bounded IPC reply limit once; NAT-specific diagnostic operations remained usable. The planner skip-reason attribution defect was fixed and recorded as `PRNL-REG-NAT-INSPECTOR-SKIP-REASON-001`; it changed diagnostic explanation only, not connectivity decisions or budgets. Test-only synchronization and harness parsing corrections do not change production connectivity behavior.
 
-All task-owned Core processes are stopped. The stage report and evidence ledger contain the detailed lab/WAN outcomes, process checks, artifact hashes, schema bounds and privacy limits. No merge, release, Freeze/Data Plane ref change, or NAT.8.2 work is included. Resume only for user-directed closure/integration; do not start a later stage autonomously.
+All task-owned Core processes are stopped. The stage report and evidence ledger contain the detailed lab/WAN outcomes, process checks, artifact hashes, schema bounds and privacy limits. No release, Freeze/Data Plane ref change, or NAT.8.2 implementation is included. The merge does not authorize a later stage; wait for separate user direction.

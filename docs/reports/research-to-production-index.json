@@ -3,9 +3,9 @@
   "inventory": "docs/reports/research-to-production-inventory.md",
   "inventory_range": {
     "from": "b6c7730f7c06d4c73c6e97ee68a5eadb47861016",
-    "through": "940caed2d0a3620faf807548973beff6241fd208"
+    "through": "65cde3e382f6d92cba254bd43297c97e06ea2acf"
   },
-  "purpose": "Compact navigation metadata for the canonical mechanism inventory and linked evidence ledger. NAT.8.1 feature-branch evidence is included; detailed stage reports remain authoritative.",
+  "purpose": "Compact navigation metadata for the canonical mechanism inventory and linked evidence ledger. NAT.8.1 is integrated in main; detailed stage reports remain authoritative.",
   "statuses": [
     "Production",
     "Lab-only",
@@ -723,7 +723,7 @@
       "name": "NAT Inspector user diagnostics",
       "stage": "NAT.8.1",
       "status": "Production",
-      "gate_status": "FEATURE BRANCH IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS; NOT MERGED",
+      "gate_status": "PRODUCTION INTEGRATED / VALIDATED WITH KNOWN LIMITATIONS",
       "components": [
         "internal/natinspector",
         "internal/node",
@@ -736,7 +736,7 @@
         "Private-to-private WAN and reverse independent cold v7 orientation were not tested.",
         "Filtering/general hairpin conclusions, lower-level candidate rejection, and some ICE/predictor causal attribution remain UNKNOWN; physical Windows runtime NOT RUN."
       ],
-      "next_gate": "Preserve bounded/privacy-safe observation and UNKNOWN semantics. NAT.8.2 remains separately gated; no later stage is started by this checkpoint.",
+      "next_gate": "Preserve bounded/privacy-safe observation and UNKNOWN semantics. NAT.8.2 remains separately gated and not started.",
       "source": "docs/reports/research-to-production-inventory.md#mechanism-inventory",
       "evidence_record_ids": [
         "nat81-final-validation-gates-5ceb31a",

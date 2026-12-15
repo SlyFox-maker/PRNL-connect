@@ -1,6 +1,6 @@
 # NAT.8.1 — NAT Inspector & Connectivity Observability
 
-**Status:** IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS (feature branch; not merged)
+**Status:** IMPLEMENTED / VALIDATED WITH KNOWN LIMITATIONS; integrated in `main` from feature checkpoint `65cde3e382f6d92cba254bd43297c97e06ea2acf`
 
 **Base:** `2fd155b194b8494c97d0e5d982d2f303c90eca3c`
 
@@ -94,7 +94,7 @@ Quick WAN NAT snapshots reported complete local capability state but mapping/fil
 
 ## Completion and remaining limits
 
-The NAT Inspector, bounded recorder/export/analyzer and normal CLI/TUI/IPC lifecycle are implemented and validated for the scoped cases. No confirmed production regression was found; therefore the Regression Knowledge Base was not changed. The shared-socket test barrier and compact-v7 harness correction are test-only fixes.
+The NAT Inspector, bounded recorder/export/analyzer and normal CLI/TUI/IPC lifecycle are implemented and validated for the scoped cases. The planner skip-reason attribution defect was fixed and recorded as `PRNL-REG-NAT-INSPECTOR-SKIP-REASON-001`; it affected diagnostic explanation only, not connectivity decisions or budgets. The shared-socket test barrier and compact-v7 harness correction are test-only fixes.
 
 Known limitations:
 
@@ -105,4 +105,4 @@ Known limitations:
 - A generic status response may exceed the bounded IPC limit for a sufficiently large snapshot; NAT-specific commands and sanitized bundles remained available in this run.
 - Duration for the overall stage was not measured. Repeated work was limited to the failed harness parse, one flaky shared-socket regression and their targeted corrections; no full NAT matrix was repeated.
 
-NAT.8.1 is complete as an implementation/diagnostics stage with the validation limits above. No merge, release, Freeze tag, Data Plane ref or NAT.8.2 work is included.
+NAT.8.1 is complete as an implementation/diagnostics stage with the validation limits above and was fast-forward integrated in `main` from feature checkpoint `65cde3e`. No release, Freeze tag, Data Plane ref or NAT.8.2 implementation is included.
