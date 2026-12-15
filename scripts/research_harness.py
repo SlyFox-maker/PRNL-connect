@@ -973,6 +973,13 @@ def wait_pcp_gateway_state(h: ResearchHarness, profile: str, *, supported: bool,
                        "pcp_gateway_state_timeout", last)
 
 
+def _pcp_gateway_participant_sides(mode: str, gateway_side: str) -> frozenset[str]:
+    if mode not in {"supported", "unsupported"} or gateway_side not in {"a", "b", "both"}:
+        raise HarnessError("PCP gateway mode or side is outside the laboratory allowlist",
+                           "pcp_fixture_side_invalid")
+    return frozenset({"a", "b"} if gateway_side == "both" else {gateway_side})
+
+
 class HarnessError(RuntimeError):
     def __init__(self, message: str, code: str = "harness_error", diagnostic: dict[str, Any] | None = None,
                  operation: str = "") -> None:
@@ -1179,6 +1186,10 @@ class ResearchHarness:
         observer = self.lab_observer(profile)
         if observer is None:
             return "disabled"
+        if profile.startswith("v7-"):
+            # Match the production v7 Auto fallback while the launcher confines
+            # requests to this profile's task-owned observer only.
+            return "auto"
         # The bounded multi-port fixture needs Auto mode for the production
         # predictive probe path. The launcher replaces the requested Manual
         # mode and injects only the task-local observers from the protected map.
@@ -1520,7 +1531,8 @@ class ResearchHarness:
             listen = ["/ip4/0.0.0.0/tcp/0"]
             if not self.tcp_only:
                 listen.append(f"/ip4/0.0.0.0/udp/{quic_port}/quic-v1")
-            external_mode = "manual" if self.lab_observer(profile) is not None else "disabled"
+            external_mode = ("auto" if profile.startswith("v7-") else "manual") \
+                if self.lab_observer(profile) is not None else "disabled"
             options = ["-port-mapping", "disabled", "-relay-mode", "disabled", "-stun-mode", "disabled",
                        "-external-stun-mode", external_mode]
             if wss_relay:
@@ -2742,6 +2754,166 @@ def _active_connect_cli_timeout(connect_timeout: float) -> float:
     return max(30.0, connect_timeout + 15.0)
 
 
+def wait_v7_fast_path_identity_review(h: ResearchHarness, profile: str, session_id: str,
+                                      responder_id: str, timeout: float = 5.0) -> dict[str, Any]:
+    """Wait for a signed v7 Accept staged through the already authenticated peer channel."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        process = h.processes.get(profile)
+        if process is None or process.poll() is not None:
+            raise HarnessError("Core exited while awaiting the authenticated v7 Fast Path Accept",
+                               "warm_fast_path_core_exit")
+        response = h.cli(profile, ["session", "status"], timeout=4)
+        sessions = field(response, "data", []) or []
+        for item in sessions if isinstance(sessions, list) else []:
+            if field(item, "id", "") != session_id:
+                continue
+            if (field(item, "protocol_version", 0) == 7
+                    and field(item, "state", "") == "awaiting responder identity confirmation"
+                    and field(item, "peer_id", "") == responder_id):
+                return item
+        time.sleep(0.1)
+    raise HarnessError("the signed v7 Fast Path Accept was not staged for explicit identity review",
+                       "warm_fast_path_stage_timeout", {"session_state": "not_staged_or_unobserved"})
+
+
+def warm_fast_path_failure_status(exc: HarnessError) -> str:
+    """Keep terminal Core failures distinct from timeouts and process/IPC setup failures."""
+    if exc.code in {"daemon_unavailable", "ipc_unavailable", "core_not_running", "core_process_exited"}:
+        return "SETUP_FAILURE"
+    if "timeout" in exc.code:
+        return "TIMEOUT"
+    diagnostic = exc.diagnostic if isinstance(exc.diagnostic, dict) else {}
+    if exc.code == "v7_session_failed" and diagnostic.get("session_state") == "proof failed":
+        return "FAIL"
+    return "INCONCLUSIVE"
+
+
+def verify_delayed_accept_core_health(h: ResearchHarness, profiles: tuple[str, str]) -> None:
+    """Make the long manual Invite delay a process/IPC setup gate, not a network wait."""
+    for profile in profiles:
+        process = h.processes.get(profile)
+        if process is None or process.poll() is not None:
+            raise HarnessError("Core exited during the controlled Invite delay",
+                               "delayed_accept_core_process_exited")
+        h.cli(profile, ["status"], timeout=5)
+
+
+def run_v7_warm_fast_path(h: ResearchHarness, scenario: str, direction: str, a: str, b: str,
+                          aid: str, bid: str, initiator: str, responder: str,
+                          invite_creator_id: str, responder_id: str, timeout: float,
+                          start_delay_ms: int = 0) -> dict[str, Any]:
+    """Start a second v7 session over an existing authenticated Direct connection."""
+    started = time.monotonic()
+    invite_path = h.config_root / f"warm-fast-path-{direction}-invite"
+    accept_path = h.config_root / f"warm-fast-path-{direction}-accept"
+    try:
+        before_a = field(h.cli(a, ["status"], timeout=5), "data", {})
+        before_b = field(h.cli(b, ["status"], timeout=5), "data", {})
+        before_paths_a = active_paths(before_a, bid)
+        before_paths_b = active_paths(before_b, aid)
+        if (not is_connected(before_a, bid) or not is_connected(before_b, aid)
+                or not any(path["connection_type"].casefold() == "direct" for path in before_paths_a)
+                or not any(path["connection_type"].casefold() == "direct" for path in before_paths_b)):
+            raise HarnessError("warm Fast Path requires the prior authenticated Direct connection on both peers",
+                               "warm_fast_path_direct_prerequisite_missing")
+        if start_delay_ms:
+            time.sleep(start_delay_ms / 1000)
+            after_a = field(h.cli(a, ["status"], timeout=5), "data", {})
+            after_b = field(h.cli(b, ["status"], timeout=5), "data", {})
+            paths_after_a = active_paths(after_a, bid)
+            paths_after_b = active_paths(after_b, aid)
+            if (not is_connected(after_a, bid) or not is_connected(after_b, aid)
+                    or not any(path["connection_type"].casefold() == "direct" for path in paths_after_a)
+                    or not any(path["connection_type"].casefold() == "direct" for path in paths_after_b)):
+                raise HarnessError("the prior authenticated Direct route did not survive the controlled warm-start interval",
+                                   "warm_fast_path_direct_expired_during_controlled_wait")
+            h.emit(f"{scenario}.v7.warm-fast-path.cooldown-control", "PASS", started,
+                   controlled_wait_ms=start_delay_ms, direct_route_reverified_both_peers=True,
+                   peer_ids_and_endpoint_data_redacted=True)
+
+        created = h.cli(initiator, ["invite", "--output", str(invite_path)], timeout=30)
+        invite_meta = validate_token_file(invite_path, "prnlconnect://session/v7/invite/")
+        invite_uri = invite_path.read_text(encoding="ascii").rstrip("\n")
+        session = field(field(created, "data", {}), "session", {}) or {}
+        session_id = str(field(session, "id", ""))
+        if not session_id or field(session, "peer_id", ""):
+            raise HarnessError("warm v7 Invite did not create an unpinned session", "warm_fast_path_invite_invalid")
+        h.emit(f"{scenario}.v7.warm-fast-path.invite", "PASS", started,
+               invite_bytes=invite_meta["bytes"], invite_sha256=invite_meta["sha256"],
+               prior_direct_present_both_peers=True, invite_transfer_count=1,
+               invite_values_and_peer_ids_redacted=True)
+
+        accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
+                                     "--output", str(accept_path)], timeout=30)
+        accept_meta = validate_token_file(accept_path, "prnlconnect://session/v7/accept/")
+        responder_session = field(field(accepted, "data", {}), "session", {}) or {}
+        if (field(responder_session, "id", "") != session_id
+                or field(responder_session, "peer_id", "") != invite_creator_id):
+            raise HarnessError("warm v7 Accept lost its reviewed session or expected peer binding",
+                               "warm_fast_path_accept_binding_invalid")
+        # The Accept file is retained only inside the task-owned run directory and is
+        # deliberately not used as an out-of-band input in this warm control.
+        staged = wait_v7_fast_path_identity_review(h, initiator, session_id, responder_id)
+        if field(staged, "direction", "") != "initiator":
+            raise HarnessError("staged Fast Path Accept is not attached to the active Invite initiator",
+                               "warm_fast_path_role_mismatch")
+        h.emit(f"{scenario}.v7.warm-fast-path.accept-staged", "PASS", started,
+               authenticated_channel_delivery=True, explicit_identity_confirmation_pending=True,
+               accept_token_not_transferred_out_of_band=True, accept_bytes=accept_meta["bytes"],
+               peer_identity_and_token_redacted=True)
+
+        confirmed = h.cli(initiator, ["connect", invite_uri, "--confirm-peer", responder_id],
+                          timeout=_active_connect_cli_timeout(timeout))
+        confirmed_session = field(field(confirmed, "data", {}), "session", {}) or {}
+        if field(confirmed_session, "id", "") != session_id:
+            raise HarnessError("Fast Path identity review changed the active Invite session",
+                               "warm_fast_path_session_binding_invalid")
+        sa, sb, final_session = wait_v4_connectivity(
+            h, a, b, aid, bid, initiator, session_id, responder_id, timeout, 7)
+        path_a = active_path(sa, bid)
+        path_b = active_path(sb, aid)
+        if any(path["connection_type"].casefold() != "direct" for path in (path_a, path_b)):
+            raise HarnessError("warm Fast Path did not retain an authenticated Direct target path",
+                               "warm_fast_path_path_not_direct")
+        ping_a = h.cli(a, ["ping", bid], timeout=15)
+        ping_b = h.cli(b, ["ping", aid], timeout=15)
+        chat_a = run_chat_check(h, a, b, aid, bid, "warm-fast-path-chat-ab")
+        chat_b = run_chat_check(h, b, a, bid, aid, "warm-fast-path-chat-ba")
+        elapsed = max(0, round((time.monotonic() - started) * 1000))
+        h.emit(f"{scenario}.v7.warm-fast-path.authentication", "PASS", started,
+               authenticated_expected_peer=True, transport_authenticated=True,
+               invite_session_proof="PASS", proof_complete=True,
+               connectivity_duration_ms=elapsed, prior_authenticated_connection_reused=True,
+               target_path_a=path_a, target_path_b=path_b,
+               control_synced_both_directions=True,
+               ping_both_directions=True,
+               elapsed_ms=elapsed, oob_invite_transfer_count=1,
+               oob_accept_transfer_count=0, identity_confirmation="EXPLICIT_PASS",
+               session_diagnostics=interactive_session_diagnostics(final_session),
+               peer_ids_and_invite_values_redacted=True)
+        h.emit(f"{scenario}.v7.warm-fast-path.chat", "PASS", started,
+               bidirectional=True, acknowledged=True,
+               payload_bytes_each_direction=[chat_a["payload_bytes"], chat_b["payload_bytes"]],
+               sha256_verified=True)
+        return {"status": "PASS", "session_proof": "PASS", "path_a": path_a, "path_b": path_b,
+                "elapsed_ms": elapsed, "oob_invite_transfer_count": 1,
+                "controlled_start_delay_ms": start_delay_ms,
+                "oob_accept_transfer_count": 0,
+                "direct_connection_preexisted": True, "accept_delivered_over_authenticated_channel": True}
+    except HarnessError as exc:
+        diagnostic = exc.diagnostic if isinstance(exc.diagnostic, dict) else {}
+        h.emit(f"{scenario}.v7.warm-fast-path.result", warm_fast_path_failure_status(exc),
+               started, reason_code=exc.code,
+               session_state=str(diagnostic.get("session_state", "unknown"))[:40],
+               failure_stage=str(diagnostic.get("failure_stage", "unknown"))[:40],
+               attempt_count=max(0, min(32, int(diagnostic.get("attempts", 0) or 0))),
+               candidate_count=max(0, min(32, int(diagnostic.get("candidate_count", 0) or 0))),
+               application_status="SKIPPED",
+               invitation_and_peer_data_redacted=True)
+        raise
+
+
 def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: float = 45.0, *,
                 core_start_order: str = "a-first", coordinator_peer: str = "",
                 coordinator_profile: str = "", coordinator_remove_before_recovery: bool = False,
@@ -2749,9 +2921,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 wss_relay: bool = False, protocol: str = "v4",
                 fixed_quic_listener_ports: bool = False,
                 warm_recovery: bool = False, warm_generation_change: bool = False,
+                warm_fast_path: bool = False, warm_fast_path_delay_ms: int = 0,
                 invite_accept_delay_ms: int = 0,
                 invite_accept_delay_seconds: int = 0,
-                pcp_gateway_mode: str = "disabled") -> dict[str, Any]:
+                pcp_gateway_mode: str = "disabled",
+                pcp_gateway_side: str = "both") -> dict[str, Any]:
     """Run the bounded v4-v7 CLI flow or the isolated predictive v6 wrapper."""
     if protocol not in {"v4", "v5", "v6", "v7"}:
         raise HarnessError("interactive protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -2772,6 +2946,9 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                            "invalid_invite_accept_delay")
     if pcp_gateway_mode not in {"disabled", "supported", "unsupported"}:
         raise HarnessError("PCP fixture mode is outside the laboratory allowlist", "pcp_fixture_mode_invalid")
+    if pcp_gateway_side not in {"a", "b", "both"} or (
+            pcp_gateway_side != "both" and pcp_gateway_mode == "disabled"):
+        raise HarnessError("PCP gateway side is outside the laboratory allowlist", "pcp_fixture_side_invalid")
     if core_start_order not in {"a-first", "b-first"}:
         raise HarnessError("Core startup order is outside the laboratory allowlist", "invalid_start_order")
     if bool(coordinator_peer) != bool(bootstrap_address):
@@ -2788,9 +2965,19 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         raise HarnessError("network-generation Recovery requires warm Recovery",
                            "warm_generation_fixture_invalid")
     if warm_recovery and (protocol != "v7" or relay_fixture or wss_relay
-                          or coordinator_remove_before_recovery or invite_accept_delay_seconds):
+                          or coordinator_remove_before_recovery or invite_accept_delay_seconds
+                          or warm_fast_path):
         raise HarnessError("v7 warm Recovery requires an independent two-Core current-default run",
                            "unsupported_v7_lab_scenario")
+    if warm_fast_path and (protocol != "v7" or relay_fixture or wss_relay or coordinator_direct_control
+                           or coordinator_remove_before_recovery or warm_recovery or warm_generation_change
+                           or invite_accept_delay_ms or invite_accept_delay_seconds
+                           or pcp_gateway_mode != "disabled"):
+        raise HarnessError("v7 warm Fast Path requires a two-Core default-transport run after Direct Genesis",
+                           "unsupported_v7_lab_scenario")
+    if not 0 <= warm_fast_path_delay_ms <= 5000 or (warm_fast_path_delay_ms and not warm_fast_path):
+        raise HarnessError("warm Fast Path diagnostic delay must be 1..5000 ms and requires warm Fast Path",
+                           "warm_fast_path_delay_invalid")
     relay_reservations_required = _v4_relay_reservations_required(
         relay_fixture, coordinator_direct_control)
     suffix = direction
@@ -2826,11 +3013,14 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                        **record_start)
         pcp_readiness: dict[str, dict[str, Any]] = {}
         if pcp_gateway_mode != "disabled":
+            pcp_sides = _pcp_gateway_participant_sides(pcp_gateway_mode, pcp_gateway_side)
             for side, profile in (("a", a), ("b", b)):
-                pcp_readiness[side] = wait_pcp_gateway_state(
+                pcp_readiness[side] = (wait_pcp_gateway_state(
                     h, profile, supported=pcp_gateway_mode == "supported")
+                    if side in pcp_sides else {"status": "NOT_APPLICABLE"})
             h.emit(f"{scenario}.{stage}.pcp-gateway", "PASS", started,
-                   mode=pcp_gateway_mode, participants=pcp_readiness,
+                   mode=pcp_gateway_mode, gateway_side=pcp_gateway_side,
+                   participants=pcp_readiness,
                    endpoints_and_peer_ids_redacted=True)
         external_a = h.expected_external_stun_mode(a)
         external_b = h.expected_external_stun_mode(b)
@@ -2950,9 +3140,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    delay_ms=invite_accept_delay_ms, invite_values_and_peer_ids_redacted=True)
         if invite_accept_delay_seconds:
             time.sleep(invite_accept_delay_seconds)
+            verify_delayed_accept_core_health(h, (a, b))
             h.emit(f"{scenario}.{stage}.invite-accept-delay", "PASS", started,
                    delay_seconds=invite_accept_delay_seconds,
                    parent_lifetime_seconds=5400, active_window_starts_after_accept=True,
+                   both_core_processes_alive=True, both_ipc_endpoints_ready=True,
                    invite_values_and_peer_ids_redacted=True)
 
         accepted = h.cli(responder, ["connect", invite_uri, "--confirm-peer", invite_creator_id,
@@ -3237,6 +3429,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         h.emit(f"{scenario}.{stage}.chat", "PASS", started, bidirectional=True, acknowledged=True,
                payload_bytes_each_direction=[chat_a["payload_bytes"], chat_b["payload_bytes"]],
                sha256_verified=True)
+        warm_fast_path_result = None
+        if warm_fast_path:
+            warm_fast_path_result = run_v7_warm_fast_path(
+                h, scenario, direction, a, b, aid, bid, initiator, responder,
+                invite_creator_id, responder_id, timeout, warm_fast_path_delay_ms)
         return {"status": "PASS", "direction": direction, "transport_a": path_a["transport"],
                 "transport_b": path_b["transport"], "actual_dialer": actual_dialer,
                 "proof_complete": True, "connectivity_duration_ms": elapsed,
@@ -3249,6 +3446,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 "coordinator_removed_after_direct": coordinator_removed,
                 "warm_reconnect_without_coordinator_ms": warm_recovery_ms,
                 "warm_recovery": warm_recovery_result,
+                "warm_fast_path": warm_fast_path_result,
                 "wss_relay_underlay": wss_relay,
                 "relay_preserved_after_connect": relay_preserved if relay_fixture else None}
     finally:
@@ -3293,13 +3491,27 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                            "coordinator_fixture_invalid")
     warm_recovery = bool(getattr(args, "warm_recovery", False))
     warm_generation_change = bool(getattr(args, "warm_generation_change", False))
+    warm_fast_path = bool(getattr(args, "warm_fast_path", False))
+    warm_fast_path_delay_ms = int(getattr(args, "warm_fast_path_delay_ms", 0) or 0)
+    if not 0 <= warm_fast_path_delay_ms <= 5000 or (warm_fast_path_delay_ms and not warm_fast_path):
+        raise HarnessError("warm Fast Path diagnostic delay must be 1..5000 ms and requires warm Fast Path",
+                           "warm_fast_path_delay_invalid")
     if warm_generation_change and not warm_recovery:
         raise HarnessError("network-generation Recovery requires warm Recovery",
                            "warm_generation_fixture_invalid")
     if warm_recovery and (protocol != "v7" or args.three_core_relay or args.wss_relay
                           or getattr(args, "coordinator_remove_before_recovery", False)
-                          or getattr(args, "invite_accept_delay_seconds", 0)):
+                          or getattr(args, "invite_accept_delay_seconds", 0) or warm_fast_path):
         raise HarnessError("v7 warm Recovery requires an independent two-Core current-default run",
+                           "unsupported_v7_lab_scenario")
+    if warm_fast_path and (protocol != "v7" or not getattr(args, "direction", "")
+                           or args.three_core_relay or args.wss_relay or args.coordinator_direct_control
+                           or getattr(args, "coordinator_remove_before_recovery", False)
+                           or warm_recovery or warm_generation_change
+                           or getattr(args, "invite_accept_delay_ms", 0)
+                           or getattr(args, "invite_accept_delay_seconds", 0)
+                           or getattr(args, "pcp_gateway_mode", "disabled") != "disabled"):
+        raise HarnessError("v7 warm Fast Path requires one isolated two-Core default-transport direction",
                            "unsupported_v7_lab_scenario")
     accept_delay_seconds = getattr(args, "invite_accept_delay_seconds", 0)
     if not 0 <= accept_delay_seconds <= 5280 or (
@@ -3415,9 +3627,12 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                                 args, "lab_fixed_quic_listener_ports", False),
                                             warm_recovery=warm_recovery,
                                             warm_generation_change=warm_generation_change,
+                                            warm_fast_path=warm_fast_path,
+                                            warm_fast_path_delay_ms=warm_fast_path_delay_ms,
                                             invite_accept_delay_ms=getattr(args, "invite_accept_delay_ms", 0),
                                             invite_accept_delay_seconds=accept_delay_seconds,
-                                            pcp_gateway_mode=getattr(args, "pcp_gateway_mode", "disabled")))
+                                            pcp_gateway_mode=getattr(args, "pcp_gateway_mode", "disabled"),
+                                            pcp_gateway_side=getattr(args, "pcp_gateway_side", "both")))
             except HarnessError as exc:
                 failed = True
                 status = ("TIMEOUT" if "timeout" in exc.code else
@@ -5712,6 +5927,8 @@ def main() -> int:
     local_v4.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
                           default="disabled",
                           help="enable port mapping against an isolated test-only PCP gateway")
+    local_v4.add_argument("--pcp-gateway-side", choices=("a", "b", "both"), default="both",
+                          help="restrict the isolated PCP gateway to the participant behind a lab NAT")
     local_v4.add_argument("--direction", choices=("a-to-b", "b-to-a"),
                           help="run one cold Invite initiator direction; default runs both independently")
     local_v4.add_argument("--core-start-order", choices=("a-first", "b-first"), default="a-first")
@@ -5729,6 +5946,10 @@ def main() -> int:
                           help="after target authentication, stop the coordinator and verify warm Direct reconnect")
     local_v4.add_argument("--warm-recovery", action="store_true",
                           help="after default v7 Direct, block task-namespace UDP and verify bounded TCP Recovery")
+    local_v4.add_argument("--warm-fast-path", action="store_true",
+                          help="after v7 Direct Genesis, start a second session over the authenticated channel")
+    local_v4.add_argument("--warm-fast-path-delay-ms", type=int, default=0,
+                          help="bounded diagnostic interval after Direct Genesis before the warm Fast Path session")
     local_v4.add_argument("--warm-generation-change", action="store_true",
                           help="combine v7 warm Recovery with a task-owned network generation change")
     local_v4.add_argument("--core-mode", choices=("local", "lab"), default="local")
@@ -5816,6 +6037,15 @@ def main() -> int:
             args.invite_protocol != "v7" or args.three_core_relay or args.wss_relay
             or args.coordinator_remove_before_recovery or args.invite_accept_delay_seconds):
         parser.error("warm-recovery is limited to an independent two-Core default Invite v7 run")
+    if args.mode == "local-v4" and args.warm_fast_path and (
+            args.invite_protocol != "v7" or not args.direction or args.three_core_relay or args.wss_relay
+            or args.coordinator_direct_control or args.coordinator_remove_before_recovery
+            or args.warm_recovery or args.warm_generation_change or args.invite_accept_delay_ms
+            or args.invite_accept_delay_seconds or args.pcp_gateway_mode != "disabled"):
+        parser.error("warm-fast-path requires one isolated two-Core default-transport Invite v7 direction")
+    if args.mode == "local-v4" and (not 0 <= args.warm_fast_path_delay_ms <= 5000
+                                      or (args.warm_fast_path_delay_ms and not args.warm_fast_path)):
+        parser.error("warm-fast-path-delay-ms must be 0..5000 and requires --warm-fast-path")
     if args.mode == "local-v4" and args.pcp_gateway_mode != "disabled" and (
             args.core_mode != "lab" or args.invite_protocol not in {"v5", "v7"}
             or args.three_core_relay or args.wss_relay):

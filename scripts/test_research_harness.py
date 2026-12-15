@@ -21,6 +21,14 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_one_sided_pcp_gateway_readiness_does_not_require_public_peer_gateway(self):
+        self.assertEqual(harness._pcp_gateway_participant_sides("supported", "a"), frozenset({"a"}))
+        self.assertEqual(harness._pcp_gateway_participant_sides("unsupported", "b"), frozenset({"b"}))
+        self.assertEqual(harness._pcp_gateway_participant_sides("supported", "both"),
+                         frozenset({"a", "b"}))
+        with self.assertRaises(harness.HarnessError):
+            harness._pcp_gateway_participant_sides("disabled", "a")
+
     def test_v4_coordinator_reservations_are_required_only_for_relay_path(self):
         self.assertTrue(harness._v4_relay_reservations_required(True, False))
         self.assertFalse(harness._v4_relay_reservations_required(True, True))

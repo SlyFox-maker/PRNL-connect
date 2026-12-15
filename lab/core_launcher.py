@@ -86,13 +86,15 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
             prepared.append("-external-stun-deny-russian")
             for port in observer_ports:
                 prepared.extend(["-external-stun-provider", f"{observer}:{port}"])
-        elif external_mode != "manual":
+        elif external_mode not in {"manual", "auto"} or (external_mode == "auto" and is_lab_binary):
             return None
         elif is_lab_binary:
             prepared.extend(["-lab-local-stun-provider", f"{observer}:3478"])
         else:
             # Standard Core uses its ordinary options, constrained to exactly
             # the observer injected from the validated isolated namespace map.
+            if external_mode == "auto":
+                prepared.append("-external-stun-deny-russian")
             endpoint = f"{observer}:3478"
             prepared.extend(["-external-stun-provider", endpoint,
                              "-external-stun-only-provider", endpoint])

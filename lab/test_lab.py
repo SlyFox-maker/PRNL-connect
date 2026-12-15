@@ -132,6 +132,44 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertTrue(args.warm_recovery)
         self.assertTrue(args.warm_generation_change)
 
+    def test_local_v7_runner_accepts_warm_fast_path_control(self):
+        argv = ["research_harness", "local-v4", "--invite-protocol", "v7",
+                "--binary", "/task/pornaul", "--results", "/task/result.jsonl",
+                "--core-mode", "lab", "--core-launcher", "/task/launcher",
+                "--warm-fast-path", "--warm-fast-path-delay-ms", "1100", "--direction", "a-to-b"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(research_harness, "local_v4_suite", return_value=0) as runner:
+            self.assertEqual(research_harness.main(), 0)
+        args = runner.call_args.args[0]
+        self.assertTrue(args.warm_fast_path)
+        self.assertEqual(args.warm_fast_path_delay_ms, 1100)
+        self.assertEqual(args.direction, "a-to-b")
+
+    def test_warm_fast_path_result_classifies_core_setup_and_proof_failures(self):
+        proof_failure = research_harness.HarnessError(
+            "proof failed", "v7_session_failed", {"session_state": "proof failed"})
+        self.assertEqual(research_harness.warm_fast_path_failure_status(proof_failure), "FAIL")
+        self.assertEqual(research_harness.warm_fast_path_failure_status(
+            research_harness.HarnessError("IPC unavailable", "daemon_unavailable")), "SETUP_FAILURE")
+        self.assertEqual(research_harness.warm_fast_path_failure_status(
+            research_harness.HarnessError("stage timeout", "warm_fast_path_stage_timeout")), "TIMEOUT")
+        self.assertEqual(research_harness.warm_fast_path_failure_status(
+            research_harness.HarnessError("unknown boundary", "unknown")), "INCONCLUSIVE")
+
+    def test_delayed_accept_health_gate_checks_processes_and_ipc(self):
+        processes = {name: mock.Mock() for name in ("a", "b")}
+        for process in processes.values():
+            process.poll.return_value = None
+        harness = mock.Mock(processes=processes)
+        research_harness.verify_delayed_accept_core_health(harness, ("a", "b"))
+        self.assertEqual(harness.cli.call_count, 2)
+        harness.cli.assert_any_call("a", ["status"], timeout=5)
+        harness.cli.assert_any_call("b", ["status"], timeout=5)
+        processes["b"].poll.return_value = 2
+        with self.assertRaises(research_harness.HarnessError) as raised:
+            research_harness.verify_delayed_accept_core_health(harness, ("a", "b"))
+        self.assertEqual(raised.exception.code, "delayed_accept_core_process_exited")
+
     def test_predictive_observer_drop_control_is_bounded_and_deterministic(self):
         self.assertEqual(_parse_predictive_observer_drop_ports("3479,3482"), (3479, 3482))
         for invalid in ("", "3479,3479", "3477", "3478,3480,3482", "abc,3482"):
@@ -422,6 +460,20 @@ class ExperimentModelTests(unittest.TestCase):
         command = popen.call_args.args[0]
         self.assertIn("--three-core-relay", command)
         self.assertIn("--coordinator-direct-control", command)
+
+    def test_one_sided_pcp_gateway_side_is_forwarded_to_v7_runner(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("pornaul"), Path("results.jsonl"), "a" * 40,
+                                 "run-id", Path("namespace-map.json"), 30,
+                                 invite_protocol="v7", pcp_gateway_mode="supported",
+                                 pcp_gateway_side="b")
+        command = popen.call_args.args[0]
+        self.assertIn("--pcp-gateway-side", command)
+        self.assertEqual(command[command.index("--pcp-gateway-side") + 1], "b")
 
     def test_public_coordinator_uses_distinct_isolated_ix_interface(self):
         lab = NamespaceLab.__new__(NamespaceLab)
@@ -1471,6 +1523,25 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("--warm-generation-change", command)
         self.assertEqual(process.communicate.call_args.kwargs["timeout"], 300)
 
+    def test_v7_warm_fast_path_harness_has_two_active_windows(self):
+        self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b", warm_fast_path=True), 300)
+        self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b", warm_fast_path=True,
+                                                             warm_fast_path_delay_ms=1100), 302)
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(
+                Path("/task/bin/pornaul"), Path("/task/result.jsonl"), "a" * 40,
+                "0123456789abcdef0123", Path("/task/map.json"), 120,
+                direction="a-to-b", invite_protocol="v7", warm_fast_path=True,
+                warm_fast_path_delay_ms=1100)
+        command = popen.call_args.args[0]
+        self.assertIn("--warm-fast-path", command)
+        self.assertEqual(command[command.index("--warm-fast-path-delay-ms") + 1], "1100")
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 302)
+
     def test_v7_delayed_harness_timeout_includes_manual_transfer_wait(self):
         self.assertEqual(lab_cli._harness_supervisor_timeout(120, "a-to-b", 300), 480)
         self.assertEqual(lab_cli._harness_supervisor_timeout(120, "", 300), 900)
@@ -1521,6 +1592,46 @@ class ExperimentModelTests(unittest.TestCase):
              mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
             self.assertEqual(lab_cli.main(), 0)
         self.assertTrue(runner.called)
+
+    def test_lab_cli_allows_current_v7_two_core_warm_fast_path(self):
+        argv = ["lab.cli", "run", "--topology", "public-public", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--warm-fast-path", "--warm-fast-path-delay-ms", "1100",
+                "--direction", "a-to-b"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"), \
+             mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+            self.assertEqual(lab_cli.main(), 0)
+        self.assertTrue(runner.called)
+
+    def test_lab_cli_allows_nat_public_v7_no_observer_control(self):
+        argv = ["lab.cli", "run", "--topology", "nat-public", "--binary", "/task/pornaul",
+                "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                "--invite-protocol", "v7", "--mapping-profile", "kernel-napt-approx",
+                "--stun-observer-placement", "none", "--capture-packets", "--direction", "a-to-b"]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(lab_cli, "_reexec_isolated"), \
+             mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+            self.assertEqual(lab_cli.main(), 0)
+        self.assertTrue(runner.called)
+
+    def test_lab_cli_allows_one_sided_nat_v7_pcp_fixtures(self):
+        for topology in ("nat-public", "public-nat"):
+            argv = ["lab.cli", "run", "--topology", topology, "--binary", "/task/pornaul",
+                    "--commit", "a" * 40, "--results", "/task/results.jsonl",
+                    "--invite-protocol", "v7", "--mapping-profile", "kernel-napt-approx",
+                    "--stun-observer-placement", "none", "--pcp-gateway-mode", "supported",
+                    "--capture-packets"]
+            with self.subTest(topology=topology), \
+                 mock.patch.object(sys, "argv", argv), \
+                 mock.patch.object(lab_cli, "_reexec_isolated"), \
+                 mock.patch.object(lab_cli, "_isolated_run", return_value=0) as runner:
+                self.assertEqual(lab_cli.main(), 0)
+                self.assertTrue(runner.called)
+
+    def test_pcp_gateway_fixture_uses_only_actual_nat_endpoints(self):
+        network = SimpleNamespace(nat_routers={"peer-b": [object()]})
+        self.assertEqual(lab_cli._pcp_gateway_endpoints(network), ["peer-b"])
 
     def test_nat_inspector_bundle_evidence_is_bounded_and_drops_session_identifiers(self):
         analysis = {
@@ -1733,10 +1844,12 @@ class ExperimentModelTests(unittest.TestCase):
         harness.core_mode = "lab"
         harness.lab_namespace_map = {
             "one-port": {"observer_ip": "8.8.8.9"},
+            "v7-one-port": {"observer_ip": "8.8.8.9"},
             "predictive": {"observer_ip": "8.8.8.9", "observer_ports": list(range(3478, 3486))},
             "none": {"listen_ip": "10.64.11.2"},
         }
         self.assertEqual(harness.expected_external_stun_mode("one-port"), "manual")
+        self.assertEqual(harness.expected_external_stun_mode("v7-one-port"), "auto")
         self.assertEqual(harness.expected_external_stun_mode("predictive"), "auto")
         self.assertEqual(harness.expected_external_stun_mode("none"), "disabled")
         self.assertTrue(harness.needs_pre_invite_observer_probe("one-port"))
@@ -2366,6 +2479,29 @@ class ExperimentModelTests(unittest.TestCase):
         records[2]["acknowledged"] = False
         self.assertFalse(_summarize(records)["chat_bidirectional_acknowledged"])
 
+    def test_summary_counts_warm_v7_fast_path_proof_and_application_checks(self):
+        path = {"connection_type": "Direct", "transport": "QUIC", "security_protocol": "TLS 1.3"}
+        records = [
+            {"stage": "v7.authentication", "status": "PASS", "proof_complete": True,
+             "connectivity_duration_ms": 120, "control_synced_both_directions": True,
+             "ping_both_directions": True, "path_a": path, "path_b": path},
+            {"stage": "v7.warm-fast-path.authentication", "status": "PASS",
+             "invite_session_proof": "PASS", "connectivity_duration_ms": 1300,
+             "control_synced_both_directions": True, "ping_both_directions": True,
+             "path_a": path, "path_b": path},
+            {"stage": "v7.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "v7.warm-fast-path.chat", "status": "PASS", "bidirectional": True, "acknowledged": True},
+            {"stage": "cleanup.v7-a-to-b", "status": "PASS"},
+            {"stage": "local-v7", "status": "PASS", "config_root_removed_after_run": True},
+        ]
+        result = _summarize(records)
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue(result["authenticated_peer_and_session_proof"])
+        self.assertEqual(result["session_proof"], "PASS")
+        self.assertTrue(result["control_ping"])
+        self.assertTrue(result["chat_bidirectional_acknowledged"])
+        self.assertEqual(result["interactive_v7_scenarios"], 2)
+
     def test_summary_labels_unpinned_v4_runs_separately_from_v3(self):
         records = [
             {"stage": "a-to-b.v4.authentication", "status": "PASS", "proof_complete": True,
@@ -2706,6 +2842,17 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(result.count("-external-stun-only-provider"), 1)
         self.assertNotIn("-lab-local-stun-provider", result)
 
+        auto_single_provider = ["/task/bin/pornaul", "daemon", "start", "-profile", "pair-a",
+                                "-external-stun-mode", "auto", "-listen", "/ip4/0.0.0.0/tcp/0",
+                                "-listen", "/ip4/0.0.0.0/udp/0/quic-v1"]
+        automatic = namespace_command(auto_single_provider, "pair-a", mapping)
+        self.assertIsNotNone(automatic)
+        assert automatic is not None
+        self.assertIn("-external-stun-deny-russian", automatic)
+        self.assertIn("-external-stun-only-provider", automatic)
+        self.assertIn("8.8.8.9:3478", automatic)
+        self.assertEqual(automatic.count("-external-stun-provider"), 1)
+
         # This remains an ordinary standard Core start. Observer ports come
         # only from the protected namespace map; no lab-only predictor flag or
         # altered production policy enters the argument vector.
@@ -2729,7 +2876,8 @@ class ExperimentModelTests(unittest.TestCase):
         caller_provider_only = [*arguments, "-external-stun-only-provider", "1.1.1.1:3478"]
         caller_russian_opt_in = [*arguments, "-external-stun-allow-russian"]
         outside = {"pair-a": {**mapping["pair-a"], "observer_ip": "1.1.1.1"}}
-        for rejected, supplied_map in ((auto, mapping), (caller_provider, mapping),
+        no_observer = {"pair-a": {"pid": os.getpid(), "listen_ip": "10.64.11.2"}}
+        for rejected, supplied_map in ((auto, no_observer), (caller_provider, mapping),
                                        (caller_inline_provider, mapping), (caller_provider_only, mapping),
                                        (caller_russian_opt_in, mapped),
                                        (arguments, outside)):

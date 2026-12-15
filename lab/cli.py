@@ -44,11 +44,14 @@ HARNESS_INTERRUPT_GRACE_SECONDS = 45
 
 def _harness_supervisor_timeout(connect_timeout: int, direction: str = "",
                                 invite_accept_delay_seconds: int = 0,
-                                warm_recovery: bool = False) -> int:
+                                warm_recovery: bool = False,
+                                warm_fast_path: bool = False,
+                                warm_fast_path_delay_ms: int = 0) -> int:
     """Bound the outer process for every requested direction plus lab setup/cleanup."""
     runs = 1 if direction else 2
-    windows = connect_timeout * (2 if warm_recovery else 1)
-    return runs * (windows + invite_accept_delay_seconds) + HARNESS_SETUP_AND_TEARDOWN_SECONDS
+    windows = connect_timeout * (2 if warm_recovery or warm_fast_path else 1)
+    return (runs * (windows + invite_accept_delay_seconds)
+            + (warm_fast_path_delay_ms + 999) // 1000 + HARNESS_SETUP_AND_TEARDOWN_SECONDS)
 
 
 def _print(value: dict[str, Any]) -> None:
@@ -87,6 +90,11 @@ def _resources_allowed() -> tuple[bool, str | None, dict[str, Any]]:
 def _needs_local_stun_observer(topology: str) -> bool:
     """Use the isolated observer only when a topology includes a NAT mapping."""
     return topology not in {"public-public", "no-route"}
+
+
+def _pcp_gateway_endpoints(network: NamespaceLab) -> list[str]:
+    """Return only participants whose task-owned topology includes a NAT gateway."""
+    return [endpoint for endpoint in ("peer-a", "peer-b") if endpoint in network.nat_routers]
 
 
 def _parse_predictive_observer_drop_ports(raw: str) -> tuple[int, ...]:
@@ -569,6 +577,11 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
                 })
     cleanup_pass = all(item.get("status") == "PASS" for item in cleanup)
     final_status = str(final.get("status", "")) if final else ""
+    proof_complete = all(
+        item.get("proof_complete") is True
+        or (".warm-fast-path.authentication" in str(item.get("stage", ""))
+            and item.get("invite_session_proof") == "PASS")
+        for item in auth)
     if final and final_status == "PASS" and len(auth) >= 1 and cleanup_pass:
         status = "PASS"
     elif final_status == "TIMEOUT":
@@ -683,8 +696,8 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
             continue
     result = {
         "status": status,
-        "authenticated_peer_and_session_proof": status == "PASS" and all(item.get("proof_complete") is True for item in auth),
-        "session_proof": "PASS" if status == "PASS" and all(item.get("proof_complete") is True for item in auth)
+        "authenticated_peer_and_session_proof": status == "PASS" and proof_complete,
+        "session_proof": "PASS" if status == "PASS" and proof_complete
         else "FAIL" if auth or failures else "NOT_RUN",
         "path_classification": connection,
         "transport": transport,
@@ -788,7 +801,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  direction: str = "", invite_pinning: str = "pinned",
                  core_start_order: str = "a-first",
                  fixed_quic_listener_side: str = "", warm_recovery: bool = False,
-                 warm_generation_change: bool = False,
+                 warm_generation_change: bool = False, warm_fast_path: bool = False,
+                 warm_fast_path_delay_ms: int = 0,
                  invite_protocol: str = "v3", tcp_only: bool = False,
                  wss_relay: bool = False,
                  require_stable_mapping: bool = False,
@@ -799,10 +813,22 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  invite_accept_delay_ms: int = 0,
                  invite_accept_delay_seconds: int = 0,
                  pcp_gateway_mode: str = "disabled",
+                 pcp_gateway_side: str = "both",
                  nat_inspector_record: bool = False,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5", "v6", "v7"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
+    if warm_fast_path and (invite_protocol != "v7" or direction not in {"a-to-b", "b-to-a"}
+                           or coordinator_relay or coordinator_direct_control
+                           or coordinator_remove_before_recovery or wss_relay or tcp_only
+                           or warm_recovery or warm_generation_change
+                           or invite_accept_delay_ms or invite_accept_delay_seconds
+                           or pcp_gateway_mode != "disabled"):
+        raise LabError("v7 warm Fast Path requires one two-Core default-transport run after Direct Genesis",
+                       "unsupported_v7_lab_scenario")
+    if not 0 <= warm_fast_path_delay_ms <= 5000 or (warm_fast_path_delay_ms and not warm_fast_path):
+        raise LabError("warm Fast Path diagnostic delay must be 1..5000 ms and requires warm Fast Path",
+                       "warm_fast_path_delay_invalid")
     predictive_v6 = invite_protocol == "v6" and predictive_method != "none"
     if predictive_v6:
         if (predictive_method not in {"n_plus_1", "evm", "psm"}
@@ -870,6 +896,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.extend(["--invite-accept-delay-seconds", str(invite_accept_delay_seconds)])
     if pcp_gateway_mode != "disabled":
         command.extend(["--pcp-gateway-mode", pcp_gateway_mode])
+        command.extend(["--pcp-gateway-side", pcp_gateway_side])
     if nat_inspector_record:
         command.append("--nat-inspector-record")
     if work_dir is not None:
@@ -895,6 +922,10 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.append("--warm-recovery")
     if warm_generation_change:
         command.append("--warm-generation-change")
+    if warm_fast_path:
+        command.append("--warm-fast-path")
+        if warm_fast_path_delay_ms:
+            command.extend(["--warm-fast-path-delay-ms", str(warm_fast_path_delay_ms)])
     if tcp_only:
         command.append("--tcp-only")
     if keep_artifacts:
@@ -931,7 +962,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                                start_new_session=True)
     try:
         _, stderr = process.communicate(timeout=_harness_supervisor_timeout(
-            connect_timeout, direction, invite_accept_delay_seconds, warm_recovery))
+            connect_timeout, direction, invite_accept_delay_seconds, warm_recovery,
+            warm_fast_path, warm_fast_path_delay_ms))
     except KeyboardInterrupt:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
@@ -1489,12 +1521,15 @@ def _isolated_run(args: argparse.Namespace) -> int:
                 args.topology,
                 start_stun_observers=args.stun_observer_placement == "peer-ip")
             if args.pcp_gateway_mode != "disabled":
-                for endpoint in ("peer-a", "peer-b"):
+                pcp_gateway_endpoints = _pcp_gateway_endpoints(network)
+                for endpoint in pcp_gateway_endpoints:
                     network.start_pcp_gateway(endpoint, run_root,
                                                unsupported=args.pcp_gateway_mode == "unsupported")
                 topology_result["pcp_gateway_fixture"] = {
                     "status": "VERIFIED", "mode": args.pcp_gateway_mode,
-                    "gateway_count": 2, "maximum_lease_seconds": 120,
+                    "gateway_count": len(pcp_gateway_endpoints),
+                    "gateway_sides": [endpoint[-1:].upper() for endpoint in pcp_gateway_endpoints],
+                    "maximum_lease_seconds": 120,
                     "isolated_namespaces_only": True,
                 }
             observer_ip: str | None = None
@@ -1615,11 +1650,16 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   fixed_quic_listener_ports=fixed_listener_ports,
                                                   warm_recovery=args.warm_recovery,
                                                   warm_generation_change=args.warm_generation_change,
+                                                  warm_fast_path=args.warm_fast_path,
+                                                  warm_fast_path_delay_ms=args.warm_fast_path_delay_ms,
                                                   tcp_only=args.tcp_only,
                                                   wss_relay=args.wss_relay,
                                                   invite_accept_delay_ms=args.invite_accept_delay_ms,
                                                   invite_accept_delay_seconds=args.invite_accept_delay_seconds,
                                                   pcp_gateway_mode=args.pcp_gateway_mode,
+                                                  pcp_gateway_side=(
+                                                      "both" if set(network.nat_routers) == {"peer-a", "peer-b"}
+                                                      else next((endpoint[-1] for endpoint in network.nat_routers), "both")),
                                                   nat_inspector_record=args.nat_inspector_record,
                                                   require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
                                                                           and not args.fixed_listener_ports),
@@ -1797,6 +1837,10 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "structured_harness_results": str(results),
             "task_owned_run_directory": str(run_root) if args.keep_artifacts else "REMOVED",
             "external_stun": ("DISABLED" if args.tcp_only or args.stun_observer_placement == "none" else
+                              "AUTO_RESTRICTED_INDEPENDENT_LOCAL_OBSERVER"
+                              if args.invite_protocol == "v7" and args.stun_observer_placement == "independent-ip" else
+                              "AUTO_RESTRICTED_LOCAL_OBSERVER"
+                              if args.invite_protocol == "v7" and _needs_local_stun_observer(args.topology) else
                               "MANUAL_INDEPENDENT_LOCAL_OBSERVER" if args.stun_observer_placement == "independent-ip" else
                               "MANUAL_LOCAL_OBSERVER" if _needs_local_stun_observer(args.topology) else "DISABLED"),
             "stun_observer_placement": args.stun_observer_placement,
@@ -2592,6 +2636,10 @@ def main() -> int:
                      help="retain two live Cores after v3, block task-namespace UDP, and observe Recovery")
     run.add_argument("--warm-generation-change", action="store_true",
                      help="also change the network generation before the UDP block and Recovery")
+    run.add_argument("--warm-fast-path", action="store_true",
+                     help="after v7 Direct Genesis, run a second Invite session over the authenticated channel")
+    run.add_argument("--warm-fast-path-delay-ms", type=int, default=0,
+                     help="bounded diagnostic interval after Direct Genesis before the warm Fast Path session")
     run.add_argument("--capture-packets", action="store_true",
                      help="capture bounded packet metadata on task-owned NAT router interfaces")
     run.add_argument("--tcp-only", action="store_true",
@@ -2756,11 +2804,12 @@ def main() -> int:
                 or args.coordinator_relay or args.wss_relay):
             parser.error("independent STUN observer requires captured two-Core NAT-NAT Invite v5/v6/v7 with the transparent reference")
         if args.stun_observer_placement == "none" and (
-                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v7"}
+                args.topology not in {"nat-nat", "nat-public", "public-nat"}
+                or args.invite_protocol not in {"v5", "v7"}
                 or args.mapping_profile not in {"transparent-udp-reference", "kernel-napt-approx"}
                 or not args.capture_packets
                 or (args.invite_protocol == "v5" and (args.coordinator_relay or args.wss_relay))):
-            parser.error("observer-free run requires captured NAT-NAT Invite v5/v7 with a supported mapping profile")
+            parser.error("observer-free run requires captured NAT-NAT, NAT-Public, or Public-NAT Invite v5/v7 with a supported mapping profile")
         if args.invite_accept_delay_ms and (
                 args.topology != "nat-nat" or args.mapping_profile != "transparent-udp-reference"
                 or args.coordinator_relay or args.wss_relay or not args.capture_packets):
@@ -2777,7 +2826,8 @@ def main() -> int:
                                      or args.coordinator_relay or args.wss_relay or not args.capture_packets):
             parser.error("peer QUIC filtering requires captured two-Core direct-only transparent NAT-NAT mode")
         if args.pcp_gateway_mode != "disabled" and (
-                args.topology != "nat-nat" or args.invite_protocol not in {"v5", "v7"}
+                args.topology not in {"nat-nat", "nat-public", "public-nat"}
+                or args.invite_protocol not in {"v5", "v7"}
                 or args.mapping_profile != "kernel-napt-approx" or args.stun_observer_placement != "none"
                 or not args.capture_packets or args.coordinator_relay or args.wss_relay or args.tcp_only
                 or args.fixed_listener_ports or args.fixed_listener_ports_after_observation):
@@ -2835,6 +2885,15 @@ def main() -> int:
         parser.error("--warm-recovery requires a two-Core supported topology and explicit --direction")
     if args.command == "run" and args.warm_generation_change and not args.warm_recovery:
         parser.error("--warm-generation-change requires --warm-recovery")
+    if args.command == "run" and args.warm_fast_path and (
+            args.invite_protocol != "v7" or not args.direction or args.coordinator_relay or args.wss_relay
+            or args.tcp_only or args.pcp_gateway_mode != "disabled" or args.warm_recovery
+            or args.warm_generation_change or args.invite_accept_delay_ms
+            or args.invite_accept_delay_seconds or args.topology == "no-route"):
+        parser.error("--warm-fast-path requires one isolated two-Core default-transport Invite v7 run")
+    if args.command == "run" and (not 0 <= args.warm_fast_path_delay_ms <= 5000
+                                   or (args.warm_fast_path_delay_ms and not args.warm_fast_path)):
+        parser.error("--warm-fast-path-delay-ms must be 0..5000 and requires --warm-fast-path")
     if args.command == "run" and args.invite_protocol in {"v4", "v5", "v6"} and (
             args.warm_recovery or args.warm_generation_change):
         parser.error("the Invite v4/v5/v6 runner supports two-Core cold scenarios only")
