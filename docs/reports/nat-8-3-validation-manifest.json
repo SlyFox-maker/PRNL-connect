@@ -1,0 +1,79 @@
+{
+  "schema": "prnl-nat-8-3-validation-manifest-v1",
+  "stage": "NAT.8.3",
+  "status": "FROZEN",
+  "created_at": "2026-12-15",
+  "base_main": "1a771c2112dd745d982978d8a3e4817db3d69eaf",
+  "production_checkpoint": "de22b915d5d90af6f5d414e94013b668ac77079e",
+  "baseline_manifest": {
+    "path": "docs/reports/nat-8-2-grand-challenge-manifest.json",
+    "sha256": "990d64b5b41e45f874aa6428772c87137149c96ab1e3821c7c6e5dc7f8e490a3",
+    "scenario_rows": 45,
+    "immutable": true
+  },
+  "policy": {
+    "invite_protocol": "current default v7",
+    "standard_binary_only": true,
+    "external_network_access": false,
+    "resource_policy": "standard 5 GiB free-disk floor; existing RAM/swap/PSI/OOM guards",
+    "unchanged_outcomes_and_scenario_weights": true,
+    "no_mixed_version_matrix": true
+  },
+  "note": "Runs completed before this scoped manifest was frozen are exploratory/diagnostic and remain separately recorded in the JSONL ledger; they do not enter a new aggregate denominator. These rows target outstanding mapping-expiry and Recovery questions only.",
+  "rows": [
+    {
+      "id": "N83-L5-SHORT-MAP-A2B",
+      "baseline_scenario_id": "L5-SHORT-MAPPING-LIFETIME",
+      "direction": "A_TO_B",
+      "topology": "nat-nat transparent-udp-reference",
+      "mapping_lifetime_ms": 250,
+      "invite_accept_delay_seconds": 2,
+      "observer": "independent-ip",
+      "coordinator": "none",
+      "relay": "disabled",
+      "port_mapping": "disabled",
+      "production_checkpoint": "de22b915d5d90af6f5d414e94013b668ac77079e",
+      "seed": 825010,
+      "status": "PLANNED"
+    },
+    {
+      "id": "N83-L5-SHORT-MAP-B2A",
+      "baseline_scenario_id": "L5-SHORT-MAPPING-LIFETIME",
+      "direction": "B_TO_A",
+      "topology": "nat-nat transparent-udp-reference",
+      "mapping_lifetime_ms": 250,
+      "invite_accept_delay_seconds": 2,
+      "observer": "independent-ip",
+      "coordinator": "none",
+      "relay": "disabled",
+      "port_mapping": "disabled",
+      "production_checkpoint": "de22b915d5d90af6f5d414e94013b668ac77079e",
+      "seed": 825010,
+      "status": "PLANNED"
+    },
+    {
+      "id": "N83-L9-NAT-RECOVERY-A2B",
+      "baseline_scenario_id": "L9-RECOVERY-CYCLES",
+      "direction": "A_TO_B",
+      "topology": "nat-nat transparent-udp-reference EIM/APDF matched profile",
+      "event": "three controlled disconnect/recovery cycles",
+      "invite_protocol": "v7",
+      "relay": "separate control; disabled in primary peer-only row",
+      "production_checkpoint": "de22b915d5d90af6f5d414e94013b668ac77079e",
+      "seed": 829030,
+      "status": "PLANNED"
+    },
+    {
+      "id": "N83-L9-NAT-RECOVERY-B2A",
+      "baseline_scenario_id": "L9-RECOVERY-CYCLES",
+      "direction": "B_TO_A",
+      "topology": "nat-nat transparent-udp-reference EIM/APDF matched profile",
+      "event": "three controlled disconnect/recovery cycles",
+      "invite_protocol": "v7",
+      "relay": "separate control; disabled in primary peer-only row",
+      "production_checkpoint": "de22b915d5d90af6f5d414e94013b668ac77079e",
+      "seed": 829030,
+      "status": "PLANNED"
+    }
+  ]
+}

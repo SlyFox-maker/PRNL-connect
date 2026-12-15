@@ -91,13 +91,16 @@ func automationHandler(core *node.Node, stop func()) localapi.Handler {
 			}}
 		case "status", "daemon.status":
 			return ok(core.Snapshot())
+		case "status.summary":
+			return ok(buildAutomationStatusSummary(core))
 		case "peers":
 			return ok(core.Snapshot().KnownPeers)
 		case "connections":
-			var connected []node.PeerSummary
+			var connected []automationConnectionSummary
 			for _, peer := range core.Snapshot().KnownPeers {
 				if peer.Connected {
-					connected = append(connected, peer)
+					_, stateCached := core.CachedControlState(peer.PeerID)
+					connected = append(connected, automationConnectionSummary{PeerSummary: peer, AuthenticatedControlStateCached: stateCached})
 				}
 			}
 			return ok(connected)
@@ -1206,7 +1209,16 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 	if command == "chat" && len(commandArgs) > 0 {
 		displayCommand += " " + commandArgs[0]
 	}
+	if command == "status" && len(commandArgs) > 0 {
+		displayCommand += " " + commandArgs[0]
+	}
 	response, err := localapi.Call(ctx, profileDir, request)
+	if err == nil && statusSummaryFallbackRequired(requestCommand, response) {
+		response, err = localapi.Call(ctx, profileDir, localapi.Request{Command: "status.summary", TimeoutMS: request.TimeoutMS})
+		if err == nil {
+			displayCommand = "status summary"
+		}
+	}
 	if err != nil {
 		code := 3
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -1234,6 +1246,10 @@ func runAutomationCLI(ctx context.Context, argv []string) error {
 	}
 	printAutomationResponse(response, options, displayCommand)
 	return nil
+}
+
+func statusSummaryFallbackRequired(command string, response localapi.Response) bool {
+	return (command == "status" || command == "daemon.status") && !response.OK && response.Code == "response_too_large"
 }
 
 // prepareAutomationToken exports successful invite tokens as before, and also
@@ -1568,6 +1584,12 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	}
 	switch command {
 	case "status", "daemon.status":
+		if command == "status" && len(args) == 1 && args[0] == "summary" {
+			return "status.summary", nil, nil
+		}
+		if len(args) != 0 {
+			return "", nil, errors.New("usage: status [summary]")
+		}
 		return "status", nil, nil
 	case "daemon.stop":
 		return "daemon.stop", nil, nil
@@ -1581,6 +1603,40 @@ func mapAutomationCommand(command string, args []string) (string, []string, erro
 	default:
 		return "", nil, fmt.Errorf("unknown automation command %q", command)
 	}
+}
+
+type automationConnectionSummary struct {
+	node.PeerSummary
+	// AuthenticatedControlStateCached indicates that this live connection has
+	// a validated remote Control declaration in the local process cache.
+	AuthenticatedControlStateCached bool `json:"authenticated_control_state_cached"`
+}
+
+func buildAutomationStatusSummary(core *node.Node) map[string]any {
+	snapshot := core.Snapshot()
+	return map[string]any{
+		"connected_peers":            snapshot.ConnectedPeers,
+		"known_peer_count":           len(snapshot.KnownPeers),
+		"roles":                      snapshot.Roles,
+		"reachability":               snapshot.Reachability,
+		"ipv4_reachability":          snapshot.IPv4Reachability,
+		"ipv6_reachability":          snapshot.IPv6Reachability,
+		"control_ready":              snapshot.ControlReady,
+		"control_revision":           snapshot.ControlRevision,
+		"control_remote_state_cache": snapshot.ControlRemoteStateCache,
+		"network_generation":         snapshot.Network.Generation,
+		"relay_mode":                 snapshot.Relay.Mode,
+		"relay_service_status":       snapshot.Relay.ServiceStatus,
+		"port_mapping_mode":          snapshot.PortMapping.Mode,
+		"active_port_mappings":       snapshot.PortMapping.ActiveMappings,
+	}
+}
+
+func printHumanStatusSummary(value map[string]any) {
+	fmt.Fprintf(os.Stdout, "Connected peers: %v · known peers %v\n", value["connected_peers"], value["known_peer_count"])
+	fmt.Fprintf(os.Stdout, "Control: ready=%v · revision=%v · remote states=%v\n", value["control_ready"], value["control_revision"], value["control_remote_state_cache"])
+	fmt.Fprintf(os.Stdout, "Reachability: %v · IPv4 %v · IPv6 %v · network generation %v\n", value["reachability"], value["ipv4_reachability"], value["ipv6_reachability"], value["network_generation"])
+	fmt.Fprintf(os.Stdout, "Relay: mode=%v · service=%v · port mapping=%v (%v active)\n", value["relay_mode"], value["relay_service_status"], value["port_mapping_mode"], value["active_port_mappings"])
 }
 
 func analyzeNATBundleFile(path string) (natinspector.Analysis, error) {
@@ -1810,6 +1866,12 @@ func printAutomationResponse(response localapi.Response, options automationOptio
 	if token, ok := tokenFromData(response.Data); ok {
 		fmt.Fprintln(os.Stdout, token)
 		return
+	}
+	if command == "status summary" {
+		if value, ok := response.Data.(map[string]any); ok {
+			printHumanStatusSummary(value)
+			return
+		}
 	}
 	if command == "status" || command == "daemon.status" {
 		if value, ok := response.Data.(map[string]any); ok {

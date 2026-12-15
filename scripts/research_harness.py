@@ -2457,7 +2457,11 @@ def run_warm_state_recovery(h: ResearchHarness, a: str, b: str, aid: str, bid: s
                 raise HarnessError("Core exited during warm Recovery", "warm_recovery_core_exit")
             if is_connected(recovered_a, bid) and is_connected(recovered_b, aid):
                 break
-            time.sleep(0.25)
+            # Each profile's local IPC endpoint has a 120-request rolling
+            # minute limit. Polling both Cores every 250 ms can exceed that
+            # limit during a bounded Recovery timeout and hide the actual
+            # connectivity outcome behind `rate_limited`.
+            time.sleep(V7_IPC_POLL_INTERVAL_SECONDS)
         recovery_ms = max(0, round((time.monotonic() - recovery_started) * 1000))
         if not is_connected(recovered_a, bid) or not is_connected(recovered_b, aid):
             raise HarnessError("warm Recovery did not restore both authenticated Core paths before deadline",

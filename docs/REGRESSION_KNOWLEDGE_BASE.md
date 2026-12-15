@@ -472,7 +472,18 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Invariant:** stale coordinator data is preserved only as signed historical transcript material and is ineligible for dialing. Never renew a TTL, claim optional coordination availability without a fresh signed candidate, or mutate an already signed v4 core.
 - **Regression tests:** `TestInteractiveV7CoordinatorSnapshotKeepsExpiredSignedEntries` failed before the fix (`got 1 want 2`) and passes after; `TestInteractiveV7WSSCoordinatorFreshnessPreservesInviteSignature` covers a current WSS coordinator candidate through standard v7 Invite creation.
 - **Related revisions/reports:** NAT.8.3 feature branch, corrective checkpoint pending. Initial sanitized lab artifact: `/var/tmp/nat83-wss-coordinator-v7.jsonl`.
-- **Experimental status:** source-level RED→GREEN regression is confirmed. The initial lab run confirmed authenticated WSS coordinator underlays and packet evidence but stopped at Invite creation; a post-fix standard-binary WSS-underlay run is still required. No WSS target connectivity result is claimed.
+- **Experimental status:** source-level RED→GREEN regression is confirmed. A post-fix standard-binary run with the same seed passed authenticated WSS coordinator underlay, target authenticated Relayed WSS, proof, Control/Ping/Chat and cleanup. No coordinator grant was observed; this does not prove WSS Direct or DCUtR.
+
+### PRNL-REG-NAT83-IPC-STATUS-SIZE-001 — Full profile status exceeded the bounded local IPC response
+
+- **Symptoms:** a current Ubuntu WAN profile's full `status` response returned `response_too_large` after its diagnostic snapshot grew; the Core and authenticated target connection remained alive. This is an observability/setup limitation, not a connectivity failure.
+- **Reproduction conditions:** request the full `Core.Snapshot()` through the profile-local API after enough peers, candidates, and lifecycle records accumulate to exceed the existing response-size cap.
+- **Root cause:** the status command serialized every snapshot collection through one bounded IPC response, with no compact projection available to the operator.
+- **Fix:** add a small `status summary` projection without Peer IDs, endpoint lists, or session payloads; if full status alone reaches `response_too_large`, the CLI requests this bounded projection. `connections` reports whether each live peer has a validated remote Control state in the local cache. Request/response limits remain unchanged.
+- **Invariant:** never remove response bounds or silently truncate data. The summary is explicitly partial; detailed peer/session views remain separate commands. `authenticated_control_state_cached` reflects a validated local Control-state cache entry, not transport authentication or application readiness by itself.
+- **Regression tests:** `TestAutomationCommandParsingAndTimeoutBounds` and `TestConnectionsAutomationCommandShowsNegotiatedSecurityProtocol` exercise bounded summary output, identity/endpoint omission, cache presence, and the narrow automatic fallback predicate.
+- **Related revisions/reports:** NAT.8.3 corrective checkpoint pending; source tree `feature/nat-8-3-final-improvements`.
+- **Experimental status:** targeted `cmd/pornaul` tests PASS locally. Exact-binary WAN confirmation of the summary and per-connection Control field is pending; no new WAN result is claimed by this entry.
 
 ## Update procedure
 

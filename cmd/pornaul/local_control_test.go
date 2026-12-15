@@ -59,6 +59,26 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	if command, args, err := mapAutomationCommand("nat-profile", nil); err != nil || command != "nat-profile" || len(args) != 0 {
 		t.Fatalf("NAT profile command mapping: command=%q args=%v err=%v", command, args, err)
 	}
+	if command, args, err := mapAutomationCommand("status", []string{"summary"}); err != nil || command != "status.summary" || len(args) != 0 {
+		t.Fatalf("status summary command mapping: command=%q args=%v err=%v", command, args, err)
+	}
+	if _, _, err := mapAutomationCommand("status", []string{"unbounded"}); err == nil {
+		t.Fatal("unknown status projection was accepted")
+	}
+	for _, tc := range []struct {
+		command  string
+		response localapi.Response
+		want     bool
+	}{
+		{command: "status", response: localapi.Response{OK: false, Code: "response_too_large"}, want: true},
+		{command: "daemon.status", response: localapi.Response{OK: false, Code: "response_too_large"}, want: true},
+		{command: "status", response: localapi.Response{OK: false, Code: "daemon_unavailable"}, want: false},
+		{command: "peers", response: localapi.Response{OK: false, Code: "response_too_large"}, want: false},
+	} {
+		if got := statusSummaryFallbackRequired(tc.command, tc.response); got != tc.want {
+			t.Errorf("status fallback for %q / %q = %v, want %v", tc.command, tc.response.Code, got, tc.want)
+		}
+	}
 	if _, err := parseEventLimit([]string{"12oops"}); err == nil {
 		t.Fatal("event limit with trailing non-numeric data was accepted")
 	}
@@ -70,6 +90,64 @@ func TestAutomationCommandParsingAndTimeoutBounds(t *testing.T) {
 	}
 	if localapi.MaxRequestTimeout != 5*time.Minute {
 		t.Fatalf("unexpected bounded IPC maximum: %s", localapi.MaxRequestTimeout)
+	}
+}
+
+func TestStatusCLIUsesBoundedSummaryWhenFullSnapshotExceedsIPCSize(t *testing.T) {
+	userConfig, err := os.MkdirTemp(os.TempDir(), "ps-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(userConfig) })
+	if runtime.GOOS == "windows" {
+		t.Setenv("APPDATA", userConfig)
+	} else {
+		t.Setenv("XDG_CONFIG_HOME", userConfig)
+	}
+	profileDir, err := config.ProfileDir("status-limit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	seen := map[string]int{}
+	server, err := localapi.Listen(profileDir, func(_ context.Context, request localapi.Request) localapi.Response {
+		mu.Lock()
+		seen[request.Command]++
+		mu.Unlock()
+		if request.Command == "status" {
+			return localapi.Response{OK: false, Code: "response_too_large", Error: "response exceeds the local API size limit"}
+		}
+		if request.Command == "status.summary" {
+			return localapi.Response{OK: true, Data: map[string]any{"connected_peers": 1, "control_ready": true}}
+		}
+		return localapi.Response{OK: false, Code: "unexpected_command", Error: "unexpected request"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveCtx, stop := context.WithCancel(context.Background())
+	serveDone := make(chan struct{})
+	go func() { defer close(serveDone); _ = server.Serve(serveCtx) }()
+	t.Cleanup(func() {
+		stop()
+		_ = server.Close()
+		<-serveDone
+	})
+
+	sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousStdout := os.Stdout
+	os.Stdout = sink
+	defer func() { os.Stdout = previousStdout; _ = sink.Close() }()
+	if err := runAutomationCLI(context.Background(), []string{"--profile", "status-limit", "--json", "status"}); err != nil {
+		t.Fatalf("status did not recover through its bounded projection: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seen["status"] != 1 || seen["status.summary"] != 1 || len(seen) != 2 {
+		t.Fatalf("unexpected status fallback requests: %#v", seen)
 	}
 }
 
@@ -1375,13 +1453,27 @@ func TestConnectionsAutomationCommandShowsNegotiatedSecurityProtocol(t *testing.
 	if err := a.AddEntryPoint(ctx, b.ListenAddresses()[0]); err != nil {
 		t.Fatalf("connect test profiles: %v", err)
 	}
+	remoteID, err := peer.Decode(b.PeerID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, cached := a.CachedControlState(remoteID); cached {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("authenticated remote Control state was not cached")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	response := automationHandler(a, nil)(ctx, localapi.Request{Command: "connections"})
 	if !response.OK {
 		t.Fatalf("connections command failed: %+v", response)
 	}
-	peers, ok := response.Data.([]node.PeerSummary)
+	peers, ok := response.Data.([]automationConnectionSummary)
 	if !ok {
-		t.Fatalf("connections command returned %T, want []node.PeerSummary", response.Data)
+		t.Fatalf("connections command returned %T, want []automationConnectionSummary", response.Data)
 	}
 	for _, peerInfo := range peers {
 		if peerInfo.PeerID.String() != b.PeerID() {
@@ -1390,12 +1482,34 @@ func TestConnectionsAutomationCommandShowsNegotiatedSecurityProtocol(t *testing.
 		if len(peerInfo.ActiveConnections) == 0 || peerInfo.ActiveConnections[0].SecurityProtocol != "/noise" {
 			t.Fatalf("Automation CLI omitted negotiated Noise: %+v", peerInfo.ActiveConnections)
 		}
+		if !peerInfo.AuthenticatedControlStateCached {
+			t.Fatal("Automation CLI omitted the authenticated remote Control state for the connected peer")
+		}
 		encoded, err := json.Marshal(response.Data)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(encoded), `"SecurityProtocol":"/noise"`) {
 			t.Fatalf("JSON connections output omitted the selected protocol: %s", encoded)
+		}
+		if !strings.Contains(string(encoded), `"authenticated_control_state_cached":true`) {
+			t.Fatalf("JSON connections output omitted the remote Control state: %s", encoded)
+		}
+		summary := automationHandler(a, nil)(ctx, localapi.Request{Command: "status.summary"})
+		if !summary.OK {
+			t.Fatalf("bounded status summary failed: %+v", summary)
+		}
+		encodedSummary, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encodedSummary) > 4096 {
+			t.Fatalf("status summary exceeded its intended compact bound: %d bytes", len(encodedSummary))
+		}
+		for _, forbidden := range []string{`"PeerID"`, `"Addresses"`, `"ListeningAddresses"`, `"InteractiveSessions"`} {
+			if strings.Contains(string(encodedSummary), forbidden) {
+				t.Fatalf("status summary includes a bulk or identity field %s", forbidden)
+			}
 		}
 		return
 	}

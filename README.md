@@ -125,7 +125,9 @@ Every running named profile exposes a local-only control endpoint: a private Uni
 ./pornaul daemon start --profile lab
 ./pornaul status --profile lab
 ./pornaul status --profile lab --json
+./pornaul status summary --profile lab
 ./pornaul peers --profile lab --json
+./pornaul connections --profile lab --json
 ./pornaul ping <PEER_ID> --profile lab
 ./pornaul invite --profile lab --output invite.txt
 ./pornaul invite accept --profile peer-b --input invite.txt --output accept.txt
@@ -138,6 +140,8 @@ Every running named profile exposes a local-only control endpoint: a private Uni
 ./pornaul events --profile lab --json
 ./pornaul daemon stop --profile lab
 ```
+
+`status summary` returns a bounded identity/address-free overview. If the full `status` snapshot exceeds the local IPC response limit, the CLI automatically falls back to this summary. `connections` also marks whether a live connection has a validated remote Control state cached locally.
 
 ### P2P Chat
 

@@ -172,7 +172,7 @@ Options:
   --confirm-peer <id>   confirm the full signed participant ID for connect <URL>
 
 Commands:
-  status, peers, connections, diagnostics, nat-profile, events
+  status [summary], peers, connections, diagnostics, nat-profile, events
   nat test [full] | status | export <path> | cancel | record start|stop
   nat analyze <bundle.zip>  validate and summarize a sanitized bundle offline
   connect <peer-id>, disconnect <peer-id>, ping <peer-id>

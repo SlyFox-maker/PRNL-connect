@@ -32,6 +32,55 @@ class HarnessHelpersTest(unittest.TestCase):
                                               "expected", timeout=0.05, protocol_version=7)
         sleep.assert_called_once_with(4.0)
 
+    def test_warm_recovery_polling_respects_local_ipc_rate_budget(self):
+        target_a, target_b = "peer-a", "peer-b"
+
+        def peer_evidence(target):
+            return {
+                "peer_id": target,
+                "authenticated_connection": True,
+                "connection_type": "direct",
+                "outcome": "authenticated-connection-success",
+            }
+
+        def cli(profile, args, timeout=30.0, **kwargs):
+            if args == ["status"]:
+                return {"data": {"network": {"generation": 1}}}
+            if args == ["nat-profile"]:
+                target = target_b if profile == "a" else target_a
+                return {"data": {"peer_connectivity": [peer_evidence(target)]}}
+            return {"data": {}}
+
+        fake_harness = SimpleNamespace(
+            cli=mock.Mock(side_effect=cli),
+            lab_namespace_action=mock.Mock(return_value={"status": "PASS"}),
+            emit=mock.Mock(),
+            processes={"a": SimpleNamespace(poll=lambda: None),
+                       "b": SimpleNamespace(poll=lambda: None)},
+        )
+        clock_value = [0.0]
+
+        def monotonic():
+            value = clock_value[0]
+            clock_value[0] += 0.25
+            return value
+
+        connected = mock.patch.object(harness, "is_connected", side_effect=[True, True] + [False] * 64)
+        clock = mock.patch.object(harness.time, "monotonic", side_effect=monotonic)
+        sleeper = mock.patch.object(harness.time, "sleep")
+        with connected, clock, sleeper as sleep:
+            with self.assertRaises(harness.HarnessError) as raised:
+                harness.run_warm_state_recovery(
+                    fake_harness, "a", "b", target_a, target_b,
+                    {"proof_state": "completed"}, timeout=2.0)
+        self.assertEqual(raised.exception.code, "warm_recovery_timeout")
+        self.assertGreater(len(sleep.call_args_list), 0)
+        self.assertTrue(all(call.args == (harness.V7_IPC_POLL_INTERVAL_SECONDS,)
+                            for call in sleep.call_args_list))
+        # One status request is made per Core per poll. Keep sustained polling
+        # well below the local IPC endpoint's 120 requests/minute cap.
+        self.assertLessEqual(60 / harness.V7_IPC_POLL_INTERVAL_SECONDS, 30)
+
     def test_candidate_deadline_is_reduced_to_bounded_seconds_without_retaining_timestamp(self):
         now = harness.datetime(2026, 12, 15, 12, 0, tzinfo=harness.timezone.utc)
         cases = (
