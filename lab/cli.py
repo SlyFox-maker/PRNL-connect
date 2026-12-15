@@ -1749,6 +1749,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
                          gateway.get("delete_requests", 0) >= gateway.get("mapping_created", 0)))
             if not args.keep_artifacts:
                 shutil.rmtree(run_root)
+        resources_after = resource_summary()
         if not cleanup_pass:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
@@ -1814,6 +1815,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "external_network_access": False,
             "host_network_namespace_modified": False,
             "resource_limits": resources,
+            "resource_limits_after": resources_after,
         })
         return 0 if return_code == 0 and overall_status in {
             "PASS", "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"} else 1

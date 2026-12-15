@@ -1528,7 +1528,11 @@ class ExperimentModelTests(unittest.TestCase):
             "components": {"planner": 2, "session": 1, "unexpected-private-value": 9},
             "outcomes": {"started": 2, "completed": 1},
             "strategies": [{"name": "interactive-direct", "scheduled_events": 1,
-                            "started_events": 1, "finished_events": 1, "skipped_events": 0}],
+                            "started_events": 1, "finished_events": 1, "skipped_events": 0},
+                           {"name": "direct", "scheduled_events": 2,
+                            "started_events": 1, "finished_events": 0, "skipped_events": 1},
+                           {"name": "unrecognized-private-value", "scheduled_events": 8,
+                            "started_events": 8, "finished_events": 8, "skipped_events": 0}],
             "predictors": [{"model": "n_plus_1", "evaluated_events": 1, "generated_candidates": 1}],
             "sessions": [{"session": "session-secret", "event_count": 3,
                           "first_observed_boundary": "invite:created:succeeded",
@@ -1558,9 +1562,106 @@ class ExperimentModelTests(unittest.TestCase):
                 result = harness.stop_and_summarize_nat_recording("peer-a", 0.0)
         self.assertEqual(result["status"], "PASS")
         self.assertEqual(result["components"], {"planner": 2, "session": 1})
+        self.assertEqual(result["strategies"], [
+            {"scheduled": 1, "started": 1, "finished": 1, "skipped": 0, "name": "interactive-direct"},
+            {"scheduled": 2, "started": 1, "finished": 0, "skipped": 1, "name": "direct"},
+        ])
         self.assertEqual(result["sessions"][0]["paths"], ["direct"])
         self.assertNotIn("session-secret", repr(result))
         self.assertNotIn("unexpected-private-value", repr(result))
+
+    def test_core_shutdown_reports_task_owned_process_health_without_log_contents(self):
+        class Process:
+            pid = 12345
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                self.returncode = 0
+                return self.returncode
+
+        with tempfile.TemporaryDirectory(prefix="prnl-nat82-health-") as directory:
+            root = Path(directory)
+            config = root / "config"
+            config.mkdir()
+            (config / "peer-a.core.log").write_bytes(b"Core stopped cleanly\n")
+            results = root / "result.jsonl"
+            harness = ResearchHarness(Path("/task/bin/pornaul"), config, results)
+            harness.processes["peer-a"] = Process()
+            with mock.patch.object(harness, "cli", return_value={"ok": True}):
+                self.assertTrue(harness.stop_core("peer-a"))
+            text = results.read_text()
+            records = [json.loads(line) for line in text.splitlines()]
+            health = next(item for item in records if item["stage"] == "core-process-health.participant-a")
+            self.assertEqual(health["status"], "PASS")
+            self.assertEqual(health["pid"], 12345)
+            self.assertEqual(health["exit_status"], 0)
+            self.assertFalse(health["process_alive"])
+            self.assertEqual(health["log_scan"], "PASS")
+            self.assertFalse(health["panic_detected"])
+            self.assertFalse(health["fatal_error_detected"])
+            self.assertNotIn("Core stopped cleanly", text)
+
+    def test_core_shutdown_marks_panic_in_task_owned_log(self):
+        class Process:
+            pid = 23456
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                self.returncode = 0
+                return self.returncode
+
+        with tempfile.TemporaryDirectory(prefix="prnl-nat82-health-") as directory:
+            root = Path(directory)
+            config = root / "config"
+            config.mkdir()
+            (config / "peer-b.core.log").write_bytes(b"panic: sanitized test marker\n")
+            results = root / "result.jsonl"
+            harness = ResearchHarness(Path("/task/bin/pornaul"), config, results)
+            harness.processes["peer-b"] = Process()
+            with mock.patch.object(harness, "cli", return_value={"ok": True}):
+                self.assertFalse(harness.stop_core("peer-b"))
+            text = results.read_text()
+            records = [json.loads(line) for line in text.splitlines()]
+            health = next(item for item in records if item["stage"] == "core-process-health.participant-b")
+            self.assertEqual(health["status"], "FAIL")
+            self.assertTrue(health["panic_detected"])
+            self.assertNotIn("sanitized test marker", text)
+
+    def test_core_shutdown_records_process_that_exceeds_stop_deadline(self):
+        class Process:
+            pid = 34567
+            returncode = None
+
+            def poll(self):
+                return None
+
+            def send_signal(self, _signum):
+                pass
+
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired("task-owned-core", timeout)
+
+        with tempfile.TemporaryDirectory(prefix="prnl-nat82-health-") as directory:
+            root = Path(directory)
+            config = root / "config"
+            config.mkdir()
+            results = root / "result.jsonl"
+            harness = ResearchHarness(Path("/task/bin/pornaul"), config, results)
+            harness.processes["peer-a"] = Process()
+            with mock.patch.object(harness, "cli", side_effect=HarnessError("IPC unavailable", "daemon_unavailable")):
+                self.assertFalse(harness.stop_core("peer-a"))
+            records = [json.loads(line) for line in results.read_text().splitlines()]
+            health = next(item for item in records if item["stage"] == "core-process-health.participant-a")
+            self.assertEqual(health["status"], "FAIL")
+            self.assertEqual(health["pid"], 34567)
+            self.assertTrue(health["process_alive"])
+            self.assertEqual(health["termination"], "stop-timeout")
 
     def test_v7_candidate_summary_does_not_parse_compact_signed_invite(self):
         # The v7 production Core remains the sole semantic and signature parser.

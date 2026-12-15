@@ -1098,7 +1098,8 @@ class ResearchHarness:
             strategy_allowed = {"interactive-ice", "interactive-direct", "interactive-webrtc-direct",
                                 "interactive-coordination", "interactive-direct-retry", "interactive-relay",
                                 "recovery-direct", "recovery-refresh", "recovery-direct-retry",
-                                "recovery-coordination"}
+                                "recovery-coordination", "ice", "direct", "webrtc-direct",
+                                "coordination", "direct-retry", "relay"}
             model_allowed = {"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical", "combined"}
             paths_allowed = {"direct", "relayed", "direct + relayed", "unknown"}
             transports_allowed = {"quic", "quic-v1", "tcp", "wss", "libp2p-wss", "webrtc", "unknown"}
@@ -1636,6 +1637,10 @@ class ResearchHarness:
     def stop_core(self, profile: str) -> bool:
         started = time.monotonic()
         process = self.processes.get(profile)
+        stop_signal_sent = False
+        profile_role = ("coordinator" if profile.endswith("-relay-coordinator") else
+                        "participant-a" if profile.endswith("-a") else
+                        "participant-b" if profile.endswith("-b") else "temporary-core")
         try:
             if process is not None and process.poll() is None:
                 try:
@@ -1644,11 +1649,53 @@ class ResearchHarness:
                     # The exact process object was created by this harness; use
                     # its normal interrupt path only when profile IPC is gone.
                     process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                    stop_signal_sent = True
                 try:
                     process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
+                    self.emit("core-process-health." + profile_role, "FAIL", started,
+                              pid=process.pid, process_alive=process.poll() is None,
+                              exit_status=process.poll(), termination="stop-timeout",
+                              log_scan="NOT_SCANNED", log_bytes_scanned=0,
+                              panic_detected=False, fatal_error_detected=False,
+                              profile_names_and_log_contents_redacted=True)
                     return False
-            return process is None or process.poll() is not None
+            exited = process is None or process.poll() is not None
+            exit_code = process.returncode if process is not None else None
+            expected_signal_exit = (0xC000013A if os.name == "nt" else -int(signal.SIGINT))
+            acceptable_exit = (process is None or exit_code == 0
+                               or stop_signal_sent and exit_code == expected_signal_exit)
+            log_path = self.config_root / f"{profile}.core.log"
+            log_bytes = 0
+            panic_detected = False
+            fatal_detected = False
+            log_scan_status = "INCONCLUSIVE"
+            try:
+                if log_path.is_symlink() or not log_path.is_file() or log_path.parent.resolve() != self.config_root.resolve():
+                    raise OSError("task-owned Core log is unavailable")
+                overlap = b""
+                with log_path.open("rb") as stream:
+                    while chunk := stream.read(64 * 1024):
+                        log_bytes += len(chunk)
+                        sample = (overlap + chunk).lower()
+                        panic_detected |= b"panic:" in sample
+                        fatal_detected |= (b"fatal error:" in sample or b"fatal:" in sample
+                                           or b"runtime: out of memory" in sample)
+                        overlap = sample[-32:]
+                log_scan_status = "PASS"
+            except OSError:
+                pass
+            healthy = exited and acceptable_exit and not panic_detected and not fatal_detected
+            health_status = ("FAIL" if not healthy else
+                             "PASS" if log_scan_status == "PASS" else "INCONCLUSIVE")
+            self.emit("core-process-health." + profile_role, health_status, started,
+                      pid=process.pid if process is not None else None,
+                      process_alive=not exited, exit_status=exit_code,
+                      termination=("signal-fallback" if stop_signal_sent else "profile-ipc-stop"),
+                      log_scan=log_scan_status, log_bytes_scanned=min(log_bytes, 2**63 - 1),
+                      panic_detected=panic_detected, fatal_error_detected=fatal_detected,
+                      profile_names_and_log_contents_redacted=True)
+            return healthy
         finally:
             self.emit("cleanup." + profile, "PASS" if process is None or process.poll() is not None else "FAIL", started,
                       profile_kind="temporary")
