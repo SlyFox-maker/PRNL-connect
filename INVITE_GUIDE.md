@@ -1,18 +1,18 @@
 # PRNL CONNECT Invitation Guide
 
-This guide describes the invitation commands available in the current local development branch. In a TTY dashboard, press `:` to open the command row. Press `Esc` to close it. Commands and reviews appear in the dashboard; invite tokens are redacted from command history.
+This guide describes the invitation commands available in the current mainline source. In a TTY dashboard, press `:` to open the command row. Press `Esc` to close it. Commands and reviews appear in the dashboard; invite tokens are redacted from command history.
 
 ## 1. Quick start
 
 Start PRNL on both computers and create or select a profile. At least one usable connection path must exist: a reachable direct endpoint, a Relay path, or another supported entry point. An invitation supplies signed or versioned dial hints; it does not create network reachability by itself.
 
-This NAT.7.2 feature branch makes compact signed Interactive Invite v7 the default; main remains on its merged version until this branch is approved for integration. On A, enter:
+NAT.7.2 is integrated in `main` at `5be8799`; compact signed Interactive Invite v7 is the default. On A, enter:
 
 ```text
 invite
 ```
 
-This creates a v7 Invite carrying the bounded v6.1 connectivity portfolio when it has eligible evidence. Send the complete URI to B. B enters `connect <URL>`, reviews the full signer Peer ID, and explicitly accepts; PRNL returns a signed Accept. A enters `connect <URL>` with that Accept and confirms the full responder Peer ID. The v7 lifecycle then exchanges signed candidate revision and readiness values through the same `connect <URL>` flow before the existing Genesis planner starts. Authentication and target session proof remain required; predictions and endpoint candidates remain unverified hints.
+This creates a v7 Invite carrying the bounded v6.1 connectivity portfolio when it has eligible evidence. Send the complete URI to B. B enters `connect <URL>`, reviews the full signer Peer ID, and explicitly accepts. When a fresh authenticated contact route is available, the signed Accept returns automatically and the Fast Path can start without a readiness exchange. Without that route, the existing Interactive Fallback uses signed Accept and candidate revision values through the same `connect <URL>` flow; the measured delayed WAN case used three OOB values total (Invite, Accept, revision). Authentication and target session proof remain required; predictions and endpoint candidates remain unverified hints.
 
 The signed v7 parent Invite is valid for 90 minutes. The active connectivity window is at most 120 seconds once the participants are ready. Individual candidates and ICE/WebRTC/prediction observations can expire much sooner; that does not expire the parent Invite or require creating another one. PRNL uses a fresh signed update through the same session when a valid path permits automatic exchange, or the same `connect <URL>` review flow when Interactive fallback is needed. It skips expired observations rather than extending their freshness.
 

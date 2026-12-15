@@ -2,28 +2,28 @@
 
 **Updated:** 2026-12-14 (America/Mexico_City)
 
-## Active task
+## Completed stage
 
-NAT.7.2 Final Acceptance & Main Integration. Published feature source/test checkpoint `e1b57694a188a940e3555decc8beac4d43e7f500` on `feature/nat-7-2-unified-compact-invite`; expected main baseline `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`. Corrective production source is `884e24b67badc49ef099bd4103503dcca696d1ab`. User authorized feature push, fast-forward merge and main push. No release or NAT.8.1.
+NAT.7.2 Final Acceptance & Main Integration is complete. Feature checkpoint `5be879953761d82b9f2b33cec9c3c05401872068` fast-forwarded `main` from `969dfa545d8aef62106cea6f7d561ed0eabaa5fb`. Corrective production source: `884e24b67badc49ef099bd4103503dcca696d1ab`. Documentation status closure is recorded in this mainline commit. NAT.8.1, release, and Freeze R3 were not started.
 
-## Final validation at published feature code/test tree
+## Validation
 
-- Full suite: `GOMAXPROCS=1 GOMEMLIMIT=1300MiB go test -p 1 ./... -count=1` — PASS; `internal/node` 333.630 s.
-- Vet: `GOMAXPROCS=1 GOMEMLIMIT=1300MiB go vet -p 1 ./...` — PASS.
-- Linux amd64: standard `go build -p 1 ./cmd/pornaul` — PASS; SHA-256 `e3ecf8c7c1fa444ea487eae5bea24fc6bd5a7fe94169ffcf51054d2c3beb0e93`.
-- Windows amd64 cross-build: `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p 1 ./cmd/pornaul` — PASS; SHA-256 `f8862a75575388b786a6f4c3b1d9e3f63403cd8cf0033b78d63058b0990c2c2b`.
-- Both builds report Go `go1.27.3-X:nodwarf5`, revision `e1b57694a188a940e3555decc8beac4d43e7f500`, `vcs.modified=true` because only documentation/HANDOFF changed in the worktree. No production Go source changed after `884e24b`; physical Windows runtime NOT RUN.
-- Final targeted lifecycle/Race and v3/v4 compatibility checks previously passed; no WAN was repeated. Corrective-source WAN remains NOT RUN.
+- `GOMAXPROCS=1 GOMEMLIMIT=1300MiB go test -p 1 ./... -count=1`: PASS at code/test revision `e1b57694a188a940e3555decc8beac4d43e7f500`; `internal/node` 333.630 s.
+- `GOMAXPROCS=1 GOMEMLIMIT=1300MiB go vet -p 1 ./...`: PASS at the same tree.
+- Linux amd64 standard build: PASS; Go `go1.27.3-X:nodwarf5`; SHA-256 `e3ecf8c7c1fa444ea487eae5bea24fc6bd5a7fe94169ffcf51054d2c3beb0e93`.
+- Windows amd64 cross-build: PASS; same Go version; SHA-256 `f8862a75575388b786a6f4c3b1d9e3f63403cd8cf0033b78d63058b0990c2c2b`. Both build metadata revisions are `e1b5769`, `vcs.modified=true` solely from documentation/HANDOFF changes; production Go sources are unchanged after `884e24b`. Physical Windows runtime is NOT RUN.
+- Targeted lifecycle/Race and v3/v4 proof compatibility tests PASS on corrective source. Corrective-source WAN is NOT RUN.
 
-## Preserved finding and boundaries
+## Confirmed delayed-session finding
 
-- In `n72c93`, both peers authenticated Direct QUIC and application checks passed. The initiator verified proof; a late revision on the responder restarted a second worker and overwrote completed state. Corrective source `884e24b` fixes this and adds regression coverage.
-- `n72c90` Fast Path/Recovery and `n72c93` delayed fallback remain evidence on `1424b4d`, NAT-to-public only; no private-to-private claim. Keep `8f512e9`, `1424b4d`, and `884e24b` evidence distinct.
-- Available memory stayed about 1.6–1.8 GiB, free swap 5.8 GiB, memory PSI near zero; no OOM indication. Persistent Go caches reused. Temporary build outputs are task-owned and may be removed after checksum recording.
+In `n72c93`, both peers authenticated Direct QUIC and Control, bidirectional Ping and Chat worked. Ubuntu's initiator event proves it received and verified the signed proof response. A later valid revision at Arch restarted a second bounded worker and overwrote the completed responder state. This was a production lifecycle regression, not a UI or network failure. `884e24b` fixes proof terminal-state handling, late revision/readiness behavior, and cancellation; generic local response-write state correctly says peer receipt is unknown. No extra acknowledgement exchange was added.
 
-## Next actions
+## Preserved evidence limits
 
-1. Update ROADMAP, PROJECT_CONTEXT, stage report, evidence status and NAT.8.1 diagnostic scope with final gate outcomes and integration status.
-2. Run JSON/diff checks and one Graphify refresh after final docs are settled.
-3. Commit/push the final feature checkpoint if needed, then fast-forward merge that exact SHA from `/home/sly/PRNL Connect` and push main.
-4. Verify local/remote main equality, cleanliness, Graphify freshness, and preserved `.vscode/`, Freeze tags and Data Plane refs. Do not start NAT.8.1.
+- WAN results are source `1424b4d`: `n72c90` Fast Path and Recovery PASS; `n72c93` delayed fallback reached authenticated Direct QUIC and application checks before the confirmed responder state regression. Explicit v6.1 controls passed both orientations. This Arch↔Ubuntu pair is NAT-to-public only.
+- Keep `8f512e9`, `1424b4d`, and `884e24b` cohorts separate. Corrective-source WAN, private-to-private WAN, physical Windows runtime, and universal NAT traversal are NOT established. Individual predictor causal efficacy is not proven.
+- NAT.8.1 retains the existing Self-Discovery work plus per-candidate eligibility/skip reasons, per-attempt/model attribution, actual dial initiator/transport direction, Invite session/revision correlation, Fast Path/Fallback distinction, Recovery correlation, and proof/authorization diagnostics.
+
+## Repository state
+
+The final docs include ROADMAP, PROJECT_CONTEXT, stage report, 70-record evidence ledger, Regression Knowledge Base and Graphify update. Local/remote main sync, feature ancestry, final cleanliness and Graphify freshness are checked in the closure report. Preserve the untracked user `.vscode/`, Freeze tags, Data Plane refs, existing worktrees, profiles and caches.
