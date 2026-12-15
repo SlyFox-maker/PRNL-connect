@@ -403,6 +403,40 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertEqual(reason, "sustained full memory pressure")
 
+    def test_nat82_task_disk_override_is_scoped_and_reserves_artifact_headroom(self):
+        gib = 1024**3
+        mib = 1024**2
+        resources = {
+            "task_temp_free_bytes": 4 * gib,
+            "memory_available_bytes": 2 * gib,
+            "swap_free_bytes": 4 * gib,
+            "memory_pressure": {"some_avg10": 0.2, "full_avg10": 0.1},
+        }
+        standard_allowed, _ = lab_cli.resource_budget_allowed(resources)
+        task_allowed, task_reason = lab_cli.resource_budget_allowed(
+            resources, minimum_free_bytes=3 * gib, expected_artifact_bytes=64 * mib)
+        self.assertFalse(standard_allowed)
+        self.assertTrue(task_allowed)
+        self.assertIsNone(task_reason)
+
+        resources["task_temp_free_bytes"] = 3 * gib + 64 * mib - 1
+        reserved_allowed, reserved_reason = lab_cli.resource_budget_allowed(
+            resources, minimum_free_bytes=3 * gib, expected_artifact_bytes=64 * mib)
+        self.assertFalse(reserved_allowed)
+        self.assertEqual(reserved_reason,
+                         "task temporary storage is below its configured floor plus artifact reserve")
+
+    def test_nat82_disk_policy_warns_at_four_gib_without_changing_standard_default(self):
+        gib = 1024**3
+        policy = lab_cli._run_resource_policy("nat82-3gib")
+        standard = lab_cli._run_resource_policy("standard")
+        self.assertEqual(policy["minimum_free_bytes"], 3 * gib)
+        self.assertEqual(policy["warning_below_bytes"], 4 * gib)
+        self.assertEqual(policy["expected_artifact_reserve_bytes"], 64 * 1024**2)
+        self.assertTrue(lab_cli._resource_policy_warning(policy, 4 * gib))
+        self.assertFalse(lab_cli._resource_policy_warning(policy, 4 * gib + 1))
+        self.assertFalse(lab_cli._resource_policy_warning(standard, 3 * gib))
+
     def test_public_topology_skips_local_stun_observer(self):
         self.assertFalse(lab_cli._needs_local_stun_observer("public-public"))
         self.assertFalse(lab_cli._needs_local_stun_observer("no-route"))

@@ -457,10 +457,16 @@ def resource_summary(path: Path = TASK_TEMP_ROOT) -> dict[str, Any]:
     }
 
 
-def resource_budget_allowed(resources: dict[str, Any]) -> tuple[bool, str | None]:
-    """Reject only low-disk or materially unsafe memory-pressure conditions."""
-    if resources.get("task_temp_free_bytes", 0) < MIN_FREE_BYTES:
-        return False, "less than 5 GiB free on task temporary storage"
+def resource_budget_allowed(resources: dict[str, Any], *, minimum_free_bytes: int = MIN_FREE_BYTES,
+                            expected_artifact_bytes: int = 0) -> tuple[bool, str | None]:
+    """Check task-temp headroom plus an optional bounded artifact reserve."""
+    if minimum_free_bytes < 1 or expected_artifact_bytes < 0:
+        return False, "invalid temporary-disk resource policy"
+    required_free_bytes = minimum_free_bytes + expected_artifact_bytes
+    if resources.get("task_temp_free_bytes", 0) < required_free_bytes:
+        if minimum_free_bytes == MIN_FREE_BYTES and expected_artifact_bytes == 0:
+            return False, "less than 5 GiB free on task temporary storage"
+        return False, "task temporary storage is below its configured floor plus artifact reserve"
 
     available = resources.get("memory_available_bytes")
     if not isinstance(available, int):

@@ -21,6 +21,7 @@ from typing import Any
 
 from lab.linux_backend import (
     LabError,
+    MIN_FREE_BYTES,
     NamespaceLab,
     preflight,
     resource_budget_allowed,
@@ -38,6 +39,11 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "scripts" / "research_harness.py"
 LAUNCHER = Path(__file__).with_name("core_launcher.py")
 MAX_RESULT_BYTES = 8 * 1024 * 1024
+GIB = 1024**3
+MIB = 1024**2
+NAT82_DISK_FLOOR_BYTES = 3 * GIB
+NAT82_DISK_WARNING_BYTES = 4 * GIB
+NAT82_ARTIFACT_RESERVE_BYTES = 64 * MIB
 HARNESS_SETUP_AND_TEARDOWN_SECONDS = 60
 HARNESS_INTERRUPT_GRACE_SECONDS = 45
 
@@ -81,10 +87,27 @@ def _reexec_isolated(command: list[str]) -> None:
     os.execvpe(args[0], args, _outer_namespace_environment())
 
 
-def _resources_allowed() -> tuple[bool, str | None, dict[str, Any]]:
+def _resources_allowed(*, minimum_free_bytes: int = MIN_FREE_BYTES,
+                       expected_artifact_bytes: int = 0) -> tuple[bool, str | None, dict[str, Any]]:
     resources = resource_summary()
-    allowed, reason = resource_budget_allowed(resources)
+    allowed, reason = resource_budget_allowed(
+        resources, minimum_free_bytes=minimum_free_bytes,
+        expected_artifact_bytes=expected_artifact_bytes)
     return allowed, reason, resources
+
+
+def _run_resource_policy(profile: str) -> dict[str, int | str | None]:
+    if profile == "nat82-3gib":
+        return {"name": profile, "minimum_free_bytes": NAT82_DISK_FLOOR_BYTES,
+                "warning_below_bytes": NAT82_DISK_WARNING_BYTES,
+                "expected_artifact_reserve_bytes": NAT82_ARTIFACT_RESERVE_BYTES}
+    return {"name": "standard", "minimum_free_bytes": MIN_FREE_BYTES,
+            "warning_below_bytes": None, "expected_artifact_reserve_bytes": 0}
+
+
+def _resource_policy_warning(policy: dict[str, int | str | None], free_bytes: int) -> bool:
+    warning_below = policy.get("warning_below_bytes")
+    return isinstance(warning_below, int) and free_bytes <= warning_below
 
 
 def _needs_local_stun_observer(topology: str) -> bool:
@@ -1387,6 +1410,7 @@ def _topology_probe_target(topology: str) -> tuple[str, str]:
 def _isolated_run(args: argparse.Namespace) -> int:
     invite_pinning = args.invite_pinning or "pinned"
     transparent_profiles = {"stable-eim-apdf-reference", "transparent-udp-reference"}
+    disk_policy = _run_resource_policy(getattr(args, "task_resource_profile", "standard"))
     if args.invite_protocol in {"v4", "v5", "v6", "v7"} and TOPOLOGIES[args.topology].static_port_forward_side:
         _print({"status": UNSUPPORTED,
                 "reason": "Interactive Invite v4 static-forward fixture is not implemented",
@@ -1395,9 +1419,18 @@ def _isolated_run(args: argparse.Namespace) -> int:
         return 0
     mapping_by_side = {"a": args.nat_a_mapping, "b": args.nat_b_mapping}
     filtering_by_side = {"a": args.nat_a_filtering, "b": args.nat_b_filtering}
-    resources_ok, resource_reason, resources = _resources_allowed()
+    resources_ok, resource_reason, resources = _resources_allowed(
+        minimum_free_bytes=int(disk_policy["minimum_free_bytes"]),
+        expected_artifact_bytes=int(disk_policy["expected_artifact_reserve_bytes"]))
+    disk_warning = _resource_policy_warning(disk_policy, resources.get("task_temp_free_bytes", 0))
+    if disk_warning:
+        print("WARNING: NAT.8.2 temporary-disk headroom is below 4 GiB; "
+              "the 64 MiB bounded-artifact reserve and 3 GiB stop floor remain enforced.",
+              file=sys.stderr, flush=True)
     if not resources_ok:
         _print({"status": UNSUPPORTED, "reason": resource_reason, "resources": resources,
+                "resource_policy": {**disk_policy, "warning": bool(disk_warning)},
+                "experiment_started": False,
                 "external_network_access": False, "host_network_namespace_modified": False})
         return 0
     try:
@@ -1790,6 +1823,12 @@ def _isolated_run(args: argparse.Namespace) -> int:
             if not args.keep_artifacts:
                 shutil.rmtree(run_root)
         resources_after = resource_summary()
+        disk_warning_after = _resource_policy_warning(
+            disk_policy, resources_after.get("task_temp_free_bytes", 0))
+        if disk_warning_after and not disk_warning:
+            print("WARNING: NAT.8.2 temporary-disk headroom fell below 4 GiB after this run; "
+                  "no further run may start below the 3 GiB floor plus artifact reserve.",
+                  file=sys.stderr, flush=True)
         if not cleanup_pass:
             summary["status"] = "FAIL"
             summary["cleanup"] = "FAIL"
@@ -1860,6 +1899,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
             "host_network_namespace_modified": False,
             "resource_limits": resources,
             "resource_limits_after": resources_after,
+            "resource_policy": {**disk_policy, "warning_before": bool(disk_warning),
+                                "warning_after": bool(disk_warning_after)},
         })
         return 0 if return_code == 0 and overall_status in {
             "PASS", "TIMEOUT", "INCONCLUSIVE", "NO_ROUTE"} else 1
@@ -2574,6 +2615,8 @@ def main() -> int:
                      help="label whether --commit identifies the exact source or only the dirty worktree base")
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--results", required=True)
+    run.add_argument("--task-resource-profile", choices=("standard", "nat82-3gib"), default="standard",
+                     help="explicit local NAT.8.2-only disk override; default policy remains 5 GiB")
     run.add_argument("--connect-timeout", type=int, default=20)
     run.add_argument("--invite-protocol", choices=("v3", "v4", "v5", "v6", "v7"), default="v3",
                      help="use an existing Invite protocol; v7 uses the standard current production `invite` flow")
