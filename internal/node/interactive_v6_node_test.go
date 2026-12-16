@@ -192,7 +192,8 @@ func TestInteractiveV6RetriesAfterFirstDirectAttemptFailure(t *testing.T) {
 func TestInteractiveV6RemoteCapabilityClaimIsFreshAndCannotForceICE(t *testing.T) {
 	now := time.Now()
 	n := &Node{interactiveSessions: map[string]*interactiveSessionEntry{
-		"legacy": {v5: &interactiveV5Session{}},
+		"legacy":  {v5: &interactiveV5Session{}},
+		"missing": {v5: &interactiveV5Session{remoteProfileRequired: true}},
 		"supported": {v5: &interactiveV5Session{remoteProfileRequired: true, remoteProfile: &invite.ConnectivityProfileV61{
 			IssuedAtUnixMillis: now.UnixMilli(), TTLMillis: uint32(time.Second / time.Millisecond), Capabilities: []string{"ice-assisted-quic"},
 		}}},
@@ -204,12 +205,21 @@ func TestInteractiveV6RemoteCapabilityClaimIsFreshAndCannotForceICE(t *testing.T
 		}}},
 	}}
 	for _, test := range []struct {
-		name string
-		want bool
-	}{{"legacy", true}, {"supported", true}, {"unsupported", false}, {"stale", false}} {
+		name       string
+		want       bool
+		wantReason string
+	}{{"legacy", true, ""}, {"supported", true, ""}, {"unsupported", false, "capability-disabled"},
+		{"missing", false, "remote-profile-missing"}, {"stale", false, "stale-observation"}} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := n.interactiveV6RemoteSupportsICE(test.name); got != test.want {
+			got, reason := n.interactiveV6RemoteICEEligibility(test.name)
+			if got != test.want {
 				t.Fatalf("remote ICE capability = %t, want %t", got, test.want)
+			}
+			if reason != test.wantReason {
+				t.Fatalf("remote ICE eligibility reason = %q, want %q", reason, test.wantReason)
+			}
+			if legacyBool := n.interactiveV6RemoteSupportsICE(test.name); legacyBool != test.want {
+				t.Fatalf("legacy remote ICE predicate = %t, want %t", legacyBool, test.want)
 			}
 		})
 	}

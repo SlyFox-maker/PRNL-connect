@@ -543,15 +543,25 @@ func multiaddrHasLoopbackIP(address ma.Multiaddr) bool {
 }
 
 func (n *Node) interactiveV6RemoteSupportsICE(sessionID string) bool {
+	supported, _ := n.interactiveV6RemoteICEEligibility(sessionID)
+	return supported
+}
+
+// interactiveV6RemoteICEEligibility preserves the existing ICE gate while
+// returning the exact local reason used by the planner when remote evidence
+// cannot authorize checks. In particular, a signed profile that declared ICE
+// support but was not installed because its freshness had expired is not
+// reported as a peer that disabled the capability.
+func (n *Node) interactiveV6RemoteICEEligibility(sessionID string) (bool, string) {
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v5 == nil || !entry.v5.remoteProfileRequired {
 		n.interactiveMu.Unlock()
-		return true // v6.0 and v5 peers retain their established ICE behavior.
+		return true, "" // v6.0 and v5 peers retain their established ICE behavior.
 	}
 	if entry.v5.remoteProfile == nil {
 		n.interactiveMu.Unlock()
-		return false
+		return false, "remote-profile-missing"
 	}
 	profile := *entry.v5.remoteProfile
 	profile.Capabilities = append([]string(nil), entry.v5.remoteProfile.Capabilities...)
@@ -561,14 +571,14 @@ func (n *Node) interactiveV6RemoteSupportsICE(sessionID string) bool {
 	monotonicDeadline := entry.v5.remoteProfileDeadline
 	n.interactiveMu.Unlock()
 	if v7 && monotonicDeadline <= n.monotonicElapsed() || !v7 && !invite.ConnectivityProfileFreshV61(&profile, n.wallNow()) {
-		return false
+		return false, "stale-observation"
 	}
 	for _, capability := range profile.Capabilities {
 		if capability == "ice-assisted-quic" {
-			return true
+			return true, ""
 		}
 	}
-	return false
+	return false, "capability-disabled"
 }
 
 func (n *Node) interactiveV6WebRTCCandidates(sessionID string, target peer.ID) []ma.Multiaddr {
