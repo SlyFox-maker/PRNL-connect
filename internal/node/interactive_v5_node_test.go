@@ -2,12 +2,32 @@ package node
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pornaul/pornaul/internal/invite"
 )
+
+func TestInteractiveV5ICEGatherFailureDiagnosticCodesAreBounded(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "endpoint binding", err: errors.New("ICE produced no candidate allowed by the signed v4 endpoint set"), want: "no-ice-candidate-matches-signed-endpoint"},
+		{name: "shared socket", err: errors.New("shared QUIC UDP socket is unavailable"), want: "shared-udp-socket-unavailable"},
+		{name: "gather timeout", err: context.DeadlineExceeded, want: "ice-gather-deadline"},
+		{name: "unknown error", err: errors.New("private endpoint 10.0.0.2:1234 refused"), want: "ice-gather-failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := interactiveV5ICEGatherFailureCode(test.err); got != test.want {
+				t.Fatalf("gather failure code = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
 
 func TestInteractiveV5ICEQUICPathAndProof(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

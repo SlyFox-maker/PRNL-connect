@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -240,6 +241,11 @@ func (n *Node) interactiveV5ICEPlanEligibility(sessionID string) (bool, string) 
 	state := entry.v5
 	switch {
 	case state.engine == nil:
+		if state.iceGatherSkipReason != "" {
+			reason := state.iceGatherSkipReason
+			n.interactiveMu.Unlock()
+			return false, reason
+		}
 		n.interactiveMu.Unlock()
 		return false, "ice-engine-unavailable"
 	case state.target == "":
@@ -309,6 +315,7 @@ func (n *Node) attachInteractiveV5Local(sessionID, inviteDigest string, local in
 	state.inviteDigest = inviteDigest
 	state.localICE = cloneInteractiveICE(local)
 	if engine != nil {
+		state.iceGatherSkipReason = ""
 		state.engine = engine
 		state.socketIndex = socketIndex
 		state.socketID = socketID
@@ -589,10 +596,48 @@ func (n *Node) setInteractiveV5ICEStatus(sessionID, status string, err error) {
 		entry.view.ICEStatus = status
 		if err != nil {
 			entry.view.LastError = "ICE unavailable; retaining existing connectivity fallbacks"
+			if entry.v5.engine == nil {
+				entry.v5.iceGatherSkipReason = interactiveV5ICEGatherFailureCode(err)
+			}
 		}
 		entry.view.UpdatedAt = n.wallNow()
 	}
 	n.interactiveMu.Unlock()
+}
+
+// interactiveV5ICEGatherFailureCode maps gather failures to bounded diagnostic
+// codes. It deliberately does not preserve or report lower-level error text,
+// which may contain endpoint or implementation details.
+func interactiveV5ICEGatherFailureCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "ice-gather-deadline"
+	}
+	message := err.Error()
+	switch {
+	case strings.Contains(message, "shared QUIC UDP socket is unavailable"), strings.Contains(message, "ICE requires an existing UDP shared socket"):
+		return "shared-udp-socket-unavailable"
+	case strings.Contains(message, "v4 Invite has no eligible QUIC endpoint"):
+		return "no-signed-quic-endpoint"
+	case strings.Contains(message, "no shared QUIC socket matches an eligible candidate family"):
+		return "no-shared-socket-for-candidate-family"
+	case strings.Contains(message, "network generation is unavailable"):
+		return "network-generation-unavailable"
+	case strings.Contains(message, "network generation changed during ICE gathering"):
+		return "network-generation-changed"
+	case strings.Contains(message, "ICE produced no candidate allowed by the signed v4 endpoint set"):
+		return "no-ice-candidate-matches-signed-endpoint"
+	case strings.Contains(message, "ICE gathered no usable candidates"):
+		return "ice-gathered-no-candidates"
+	case strings.Contains(message, "ICE candidate gathering deadline"):
+		return "ice-gather-deadline"
+	case strings.Contains(message, "ICE network generation changed"):
+		return "network-generation-changed"
+	default:
+		return "ice-gather-failed"
+	}
 }
 
 func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target peer.ID) error {

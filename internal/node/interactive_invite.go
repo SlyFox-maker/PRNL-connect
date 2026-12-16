@@ -92,6 +92,7 @@ type interactiveV5Session struct {
 	acceptURI                      string
 	localICE                       invite.InteractiveICEParametersV5
 	remoteICE                      invite.InteractiveICEParametersV5
+	iceGatherSkipReason            string
 	remoteCandidateModels          map[string]string
 	remotePredictionDeadlines      map[string]time.Duration
 	engine                         *iceconnectivity.Session
