@@ -517,21 +517,12 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(reason, "sustained full memory pressure")
 
     def test_run_resource_policy_restores_standard_five_gib_floor(self):
-        with mock.patch.dict(os.environ, {lab_cli._NAT83_DISK_GUARD_OVERRIDE_ENV: "disabled"}):
-            policy = lab_cli._run_resource_policy()
+        policy = lab_cli._run_resource_policy()
         self.assertEqual(policy["name"], "standard")
         self.assertEqual(policy["minimum_free_bytes"], 5 * 1024**3)
         self.assertEqual(policy["minimum_free_bytes"], lab_cli.MIN_FREE_BYTES)
         self.assertEqual(policy["warning_below_bytes"], None)
         self.assertEqual(policy["expected_artifact_reserve_bytes"], 0)
-
-    def test_nat83_temporary_disk_guard_override_is_explicit_and_bounded(self):
-        with mock.patch.dict(os.environ, {lab_cli._NAT83_DISK_GUARD_OVERRIDE_ENV: "enabled"}):
-            policy = lab_cli._run_resource_policy()
-        self.assertEqual(policy["name"], "temporary-nat-8.3-user-authorized")
-        self.assertEqual(policy["minimum_free_bytes"], 1024**3)
-        self.assertEqual(policy["warning_below_bytes"], 2 * 1024**3)
-        self.assertEqual(policy["expected_artifact_reserve_bytes"], 512 * 1024**2)
 
     def test_disk_warning_is_bounded_by_optional_policy_threshold(self):
         resources = {"task_temp_free_bytes": 4 * 1024**3}

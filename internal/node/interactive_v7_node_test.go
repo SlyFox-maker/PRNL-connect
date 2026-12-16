@@ -170,7 +170,7 @@ func TestInteractiveV7RemoteSnapshotKeepsProfileAfterICEAttachment(t *testing.T)
 	}
 }
 
-func TestInteractiveV7SignedPredictionBindsExpectedPeerAfterICEExpiry(t *testing.T) {
+func TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry(t *testing.T) {
 	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	source := networkclock.NewManualSource(start)
 	a := localTransportNode(t, "/ip4/127.0.0.1/udp/0/quic-v1", Options{
@@ -291,6 +291,22 @@ func TestInteractiveV7SignedPredictionBindsExpectedPeerAfterICEExpiry(t *testing
 	if reason != "" || len(candidates) != 1 || candidates[0].model != "n_plus_1" {
 		t.Fatalf("fresh signed prediction was not eligible without ICE: candidates=%d reason=%q", len(candidates), reason)
 	}
+	a.interactiveMu.Lock()
+	entry.v5.localICE = iceA
+	predictionDeadline := entry.v5.remotePredictionDeadlines[prediction.Candidate]
+	profileDeadline := entry.v5.remoteProfileDeadline
+	a.interactiveMu.Unlock()
+	a.expireInteractiveV5ICECredentials(sessionID, "test ICE credential expiry")
+	if entry.v5.localICE.Available || entry.v5.remoteICE.Available || entry.v5.engine != nil {
+		t.Fatal("ICE credential expiry retained ICE-only state")
+	}
+	candidates, reason = a.interactiveV7PredictedDirectCandidatesWithReason(sessionID, idB)
+	if reason != "" || len(candidates) != 1 || candidates[0].model != "n_plus_1" {
+		t.Fatalf("ICE credential expiry discarded an independently fresh signed prediction: candidates=%d reason=%q", len(candidates), reason)
+	}
+	if entry.v5.remotePredictionDeadlines[prediction.Candidate] != predictionDeadline || entry.v5.remoteProfileDeadline != profileDeadline {
+		t.Fatal("ICE credential expiry restarted or extended signed candidate/profile freshness")
+	}
 	if entry.v5.target != idB || entry.v5.acceptDigest != acceptDigest {
 		t.Fatal("signed Accept did not bind the already confirmed expected peer and transcript")
 	}
@@ -314,6 +330,10 @@ func TestInteractiveV7SignedPredictionBindsExpectedPeerAfterICEExpiry(t *testing
 	a.interactiveMu.Unlock()
 	if err == nil || entry.v5.target != "" {
 		t.Fatal("unconfirmed v7 peer was bound from a signed snapshot")
+	}
+	a.expireInteractiveV5ICE(sessionID, "test full session cleanup")
+	if len(entry.v5.remotePredictionOrder) != 0 || len(entry.v5.remotePredictionDeadlines) != 0 || len(entry.v5.remoteCandidateModels) != 0 {
+		t.Fatal("full v7 session cleanup retained signed predictions")
 	}
 }
 

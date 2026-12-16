@@ -326,7 +326,7 @@ func (n *Node) attachInteractiveV5Local(sessionID, inviteDigest string, local in
 			state.expiryTimer.Stop()
 		}
 		state.expiryTimer = time.AfterFunc(time.Duration(local.TTLMillis)*time.Millisecond, func() {
-			n.expireInteractiveV5ICE(sessionID, "ICE credentials expired")
+			n.expireInteractiveV5ICECredentials(sessionID, "ICE credentials expired")
 		})
 	}
 	if local.Available {
@@ -550,6 +550,18 @@ func (n *Node) interactiveV5STUNServers() []string {
 }
 
 func (n *Node) expireInteractiveV5ICE(sessionID, reason string) {
+	n.expireInteractiveV5ICEState(sessionID, reason, false)
+}
+
+// expireInteractiveV5ICECredentials expires only ICE-scoped credentials and
+// engine state. A v7 signed prediction has its own transcript binding and
+// monotonic candidate/profile deadlines, so an ICE credential timeout must
+// not erase an independently fresh Direct candidate before its planner stage.
+func (n *Node) expireInteractiveV5ICECredentials(sessionID, reason string) {
+	n.expireInteractiveV5ICEState(sessionID, reason, true)
+}
+
+func (n *Node) expireInteractiveV5ICEState(sessionID, reason string, preserveFreshV7Predictions bool) {
 	if n == nil {
 		return
 	}
@@ -563,9 +575,34 @@ func (n *Node) expireInteractiveV5ICE(sessionID, reason string) {
 	engine, timer := state.engine, state.expiryTimer
 	state.engine, state.expiryTimer = nil, nil
 	state.localICE, state.remoteICE = invite.InteractiveICEParametersV5{}, invite.InteractiveICEParametersV5{}
-	state.remotePredictionDeadlines = nil
-	state.remotePredictionOrder = nil
-	state.remoteCandidateModels = nil
+	nowElapsed := n.monotonicElapsed()
+	preservePredictions := preserveFreshV7Predictions && state.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID &&
+		state.remoteProfileRequired && state.remoteProfile != nil && state.remoteProfileDeadline > nowElapsed
+	if preservePredictions {
+		order := make([]string, 0, len(state.remotePredictionOrder))
+		deadlines := make(map[string]time.Duration, len(state.remotePredictionDeadlines))
+		models := make(map[string]string, len(state.remotePredictionOrder))
+		for _, candidate := range state.remotePredictionOrder {
+			deadline, model := state.remotePredictionDeadlines[candidate], state.remoteCandidateModels[candidate]
+			if deadline <= nowElapsed || model == "" {
+				continue
+			}
+			order = append(order, candidate)
+			deadlines[candidate] = deadline
+			models[candidate] = model
+		}
+		preservePredictions = len(order) > 0
+		if preservePredictions {
+			state.remotePredictionOrder = order
+			state.remotePredictionDeadlines = deadlines
+			state.remoteCandidateModels = models
+		}
+	}
+	if !preservePredictions {
+		state.remotePredictionDeadlines = nil
+		state.remotePredictionOrder = nil
+		state.remoteCandidateModels = nil
+	}
 	// ICE credentials and candidates have a short TTL, but the exact signed
 	// Invite binding belongs to the enclosing Interactive session. Keep that
 	// binding so a delayed Accept can continue through the existing v4 fallback.
@@ -692,7 +729,7 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		remaining = remoteExpires - n.monotonicElapsed()
 	}
 	if remaining <= 0 {
-		n.expireInteractiveV5ICE(sessionID, "ICE offer expired")
+		n.expireInteractiveV5ICECredentials(sessionID, "ICE offer expired")
 		return errors.New("ICE candidate evidence expired")
 	}
 	attempt, err := n.incrementInteractiveV4DialAttempt(sessionID)
