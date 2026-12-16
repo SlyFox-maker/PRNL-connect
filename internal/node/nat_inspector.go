@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/natinspector"
@@ -690,6 +691,38 @@ func (n *Node) recordInteractivePredictiveCandidates(sessionID string, predictio
 			NetworkGeneration: networkGeneration, SocketGeneration: socketGeneration, PredictionIndex: index, PredictionIndexKnown: true,
 			Candidates: len(predictions), Confidence: "unverified-hypothesis"}, time.Now())
 	}
+}
+
+// recordInteractiveV7PredictedCandidateSubmitted records the signed candidate
+// model and its bounded portfolio index at the Host dial API boundary. It
+// does not claim that the transport emitted a packet or that the candidate
+// established a connection.
+func (n *Node) recordInteractiveV7PredictedCandidateSubmitted(sessionID string, target peer.ID,
+	prediction interactiveV7PredictedDirectCandidate, attempt, candidateCount int) {
+	if n == nil || n.natInspector == nil || n.natInspector.recorder == nil ||
+		!n.natInspector.recorder.Status(time.Now()).Enabled || target == "" || attempt <= 0 || candidateCount <= 0 {
+		return
+	}
+	view := n.interactiveSession(sessionID)
+	if view.ID == "" {
+		return
+	}
+	model := diagnosticModel(prediction.model)
+	reason := "candidate-submitted-to-dial-api"
+	if model == "unknown" {
+		reason = "model-ambiguous-after-deduplication"
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{SessionID: view.ID, PeerID: target.String(),
+		Component: "planner", Type: "predictor-candidate-submitted", InviteRole: diagnosticInviteRole(view.Direction),
+		Actor: "local", Direction: "outbound", DialInitiator: "local", DialMode: "signed-prediction-portfolio",
+		ConnectivityPhase: n.interactiveDiagnosticPhase(view), Path: "predicted-direct", Transport: "quic-v1",
+		Strategy: "predicted-direct", PredictorModel: model, CandidateOrigin: "predicted-unverified",
+		Outcome: "scheduled", ReasonCode: reason, ProofState: diagnosticState(view.ProofState),
+		Authorization: diagnosticState(view.AuthorizationState), NetworkGeneration: n.currentNetworkGeneration(time.Now()),
+		SocketGeneration: n.interactiveSocketGenerationForSession(sessionID), Attempts: max(0, view.Attempts),
+		AttemptIndex: attempt, Candidates: candidateCount, CandidateSequence: view.CandidateSequence,
+		PredictionIndex: prediction.predictionIndex, PredictionIndexKnown: prediction.predictionIndex >= 0,
+		Confidence: "signed-candidate-submitted-to-dial-api"}, time.Now())
 }
 
 func (n *Node) recordInteractivePredictorEvaluations(sessionID string, evaluations []natprediction.ModelEvaluation,

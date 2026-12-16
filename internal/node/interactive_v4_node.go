@@ -796,6 +796,9 @@ func (n *Node) dialInteractiveV7PredictedDirectState(ctx context.Context, sessio
 		addresses = append(addresses, prediction.address)
 	}
 	view := n.interactiveSession(sessionID)
+	for _, prediction := range predictions {
+		n.recordInteractiveV7PredictedCandidateSubmitted(sessionID, target, prediction, attempt, len(predictions))
+	}
 	n.emit(Event{Kind: "interactive-v4-predicted-direct-attempt", PeerID: target, Connections: n.ConnectionCount(),
 		InteractiveSession: &view, inspectorSessionID: sessionID, NetworkGeneration: n.currentNetworkGeneration(time.Now()),
 		inspectorDirection: "outbound", inspectorDialMode: "signed-prediction-portfolio", inspectorPath: "direct",

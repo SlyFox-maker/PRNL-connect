@@ -166,9 +166,12 @@ func TestNATInspectorRecordsPlannerBoundariesAndDirectVsRelayAttempts(t *testing
 	n.recordInteractiveDialAttempt(sessionID, 2, "direct", "simultaneous", "quic-v1", "failed", 45*time.Millisecond, context.DeadlineExceeded)
 	n.recordInteractiveDialAttempt(sessionID, 3, "relay", "ordinary", "relay-v2", "completed", 30*time.Millisecond, nil)
 	n.recordInteractivePredictiveCandidates(sessionID, []invite.PredictedCandidateV6{{Model: "evm", Candidate: "secret-endpoint-candidate"}}, 4, 2)
+	n.recordInteractiveV7PredictedCandidateSubmitted(sessionID, target, interactiveV7PredictedDirectCandidate{
+		serialized: "secret-endpoint-candidate", model: "n_plus_1", predictionIndex: 2,
+	}, 3, 1)
 	events := n.NATDiagnosticEvents()
-	if len(events) != 5 {
-		t.Fatalf("expected strategy start/finish, two attempts, and one predictor candidate, got %+v", events)
+	if len(events) != 6 {
+		t.Fatalf("expected strategy start/finish, two attempts, one generated prediction, and one dial submission, got %+v", events)
 	}
 	if events[0].Component != "planner" || events[0].Type != "strategy-stage-started" || events[0].Attributes["strategy"] != "ice" ||
 		events[1].Type != "strategy-stage-finished" || events[1].Outcome != "failed" || events[1].ReasonCode != "deadline-expired" ||
@@ -184,6 +187,18 @@ func TestNATInspectorRecordsPlannerBoundariesAndDirectVsRelayAttempts(t *testing
 		events[4].Attributes["prediction_index"] != 0 || events[4].Attributes["strategy_index"] != nil ||
 		strings.Contains(string(encodedPredictor), "secret-endpoint-candidate") {
 		t.Fatalf("predictor attribution leaked its candidate or missed the model: %s", encodedPredictor)
+	}
+	encodedSubmission, err := json.Marshal(events[5])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events[5].Component != "planner" || events[5].Type != "predictor-candidate-submitted" ||
+		events[5].Attributes["predictor_model"] != "n_plus_1" ||
+		events[5].Attributes["candidate_origin"] != "predicted-unverified" ||
+		events[5].Attributes["attempt_index"] != 3 || events[5].Attributes["prediction_index"] != 2 ||
+		events[5].Outcome != "scheduled" || events[5].Confidence != "signed-candidate-submitted-to-dial-api" ||
+		strings.Contains(string(encodedSubmission), "secret-endpoint-candidate") {
+		t.Fatalf("signed predictor-to-dial attribution is incomplete or exposed endpoint data: %s", encodedSubmission)
 	}
 	for _, event := range events {
 		if event.Peer == target.String() || event.Session == sessionID {

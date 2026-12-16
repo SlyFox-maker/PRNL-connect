@@ -1613,10 +1613,11 @@ func interactiveV7ProfileHasCapability(profile *invite.ConnectivityProfileV61, c
 }
 
 type interactiveV7PredictedDirectCandidate struct {
-	serialized string
-	model      string
-	candidate  ice.Candidate
-	address    ma.Multiaddr
+	serialized      string
+	model           string
+	predictionIndex int
+	candidate       ice.Candidate
+	address         ma.Multiaddr
 }
 
 func (n *Node) interactiveV7PredictedDirectCandidates(sessionID string, target peer.ID) []interactiveV7PredictedDirectCandidate {
@@ -1629,9 +1630,10 @@ func (n *Node) interactiveV7PredictedDirectCandidatesWithReason(sessionID string
 		return nil, "peer-unconfirmed"
 	}
 	type signedPrediction struct {
-		serialized string
-		model      string
-		deadline   time.Duration
+		serialized      string
+		model           string
+		deadline        time.Duration
+		predictionIndex int
 	}
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]
@@ -1674,11 +1676,12 @@ func (n *Node) interactiveV7PredictedDirectCandidatesWithReason(sessionID string
 	}
 	predictions := make([]signedPrediction, 0, min(len(entry.v5.remotePredictionOrder), invite.InteractiveV6MaxPredictions))
 	stale := false
-	for _, serialized := range entry.v5.remotePredictionOrder {
+	for predictionIndex, serialized := range entry.v5.remotePredictionOrder {
 		deadline := entry.v5.remotePredictionDeadlines[serialized]
 		model := entry.v5.remoteCandidateModels[serialized]
 		if deadline > elapsed && model != "" {
-			predictions = append(predictions, signedPrediction{serialized: serialized, model: model, deadline: deadline})
+			predictions = append(predictions, signedPrediction{serialized: serialized, model: model, deadline: deadline,
+				predictionIndex: predictionIndex})
 		} else {
 			stale = true
 		}
@@ -1720,7 +1723,7 @@ func (n *Node) interactiveV7PredictedDirectCandidatesWithReason(sessionID string
 		}
 		seenAddresses[address.String()] = len(result)
 		result = append(result, interactiveV7PredictedDirectCandidate{serialized: prediction.serialized,
-			model: prediction.model, candidate: candidate, address: address})
+			model: prediction.model, predictionIndex: prediction.predictionIndex, candidate: candidate, address: address})
 	}
 	if len(result) == 0 {
 		if stale {
