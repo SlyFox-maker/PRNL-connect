@@ -561,7 +561,7 @@ func (n *Node) recordInteractiveStrategyBoundary(sessionID string, strategy conn
 // does not synthesize dial attempts or claim why an opaque lower-level dial
 // failed.
 func (n *Node) recordInteractiveGenesisPlan(sessionID string, plan []connectivityStrategy,
-	directCandidates, relayCandidates, webRTCCandidates int, iceSkipReason string) {
+	directCandidates, relayCandidates, webRTCCandidates, coordinatorCandidates int, iceSkipReason string) {
 	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
 		return
 	}
@@ -573,6 +573,8 @@ func (n *Node) recordInteractiveGenesisPlan(sessionID string, plan []connectivit
 			return webRTCCandidates
 		case strategyInteractiveRelay:
 			return relayCandidates
+		case strategyInteractiveCoordination:
+			return coordinatorCandidates
 		default:
 			return -1
 		}
@@ -599,6 +601,10 @@ func (n *Node) recordInteractiveGenesisPlan(sessionID string, plan []connectivit
 				}
 			case strategyInteractiveDirectRetry:
 				if directCandidates == 0 {
+					reason = "missing-candidate"
+				}
+			case strategyInteractiveCoordination:
+				if coordinatorCandidates == 0 {
 					reason = "missing-candidate"
 				}
 			case strategyInteractiveRelay:

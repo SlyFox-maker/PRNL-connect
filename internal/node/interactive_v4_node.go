@@ -717,7 +717,7 @@ func (n *Node) finishInteractiveStrategyObservation(sessionID string, index int,
 func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteInvite bool) []connectivityStrategy {
 	state := n.interactiveV4RemoteState(sessionID, remoteInvite)
 	var direct, relay bool
-	var directCandidates, relayCandidates int
+	var directCandidates, relayCandidates, coordinatorCandidates int
 	if state != nil {
 		directAddresses, relayAddresses := interactiveV3Addresses(*state, target)
 		directCandidates, relayCandidates = len(directAddresses), len(relayAddresses)
@@ -731,7 +731,8 @@ func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteIn
 		iceSkipReason = "capability-disabled"
 	}
 	webRTCCandidates := len(n.interactiveV6WebRTCCandidates(sessionID, target))
-	coordinator := len(n.interactiveV4CoordinatorEntries(sessionID)) > 0
+	coordinatorCandidates = len(n.interactiveV4CoordinatorEntries(sessionID))
+	coordinator := coordinatorCandidates > 0
 	facts := interactivePlanFacts{
 		ICEReady:           iceReady,
 		DirectCandidates:   direct,
@@ -747,7 +748,8 @@ func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteIn
 		entry.v4.connectivityPlan = append([]connectivityStrategy(nil), plan...)
 	}
 	n.interactiveMu.Unlock()
-	n.recordInteractiveGenesisPlan(sessionID, plan, directCandidates, relayCandidates, webRTCCandidates, iceSkipReason)
+	n.recordInteractiveGenesisPlan(sessionID, plan, directCandidates, relayCandidates,
+		webRTCCandidates, coordinatorCandidates, iceSkipReason)
 	return plan
 }
 
