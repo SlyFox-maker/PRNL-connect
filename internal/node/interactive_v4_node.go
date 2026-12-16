@@ -12,6 +12,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
+	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pornaul/pornaul/internal/control"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/invite"
@@ -499,7 +500,7 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 	var lastErr error
 	plan := n.interactiveGenesisPlan(sessionID, target, remoteInvite)
 	for _, strategy := range plan {
-		if strategy != strategyInteractiveICE && strategy != strategyInteractiveDirect && strategy != strategyInteractiveWebRTC {
+		if strategy != strategyInteractiveICE && strategy != strategyInteractiveDirect && strategy != strategyInteractivePredictedDirect && strategy != strategyInteractiveWebRTC {
 			break // Later stages remain owned by this existing bounded worker below.
 		}
 		if ctx.Err() != nil || n.Connected(target) {
@@ -511,10 +512,16 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 			lastErr = n.runInteractiveV5ICE(ctx, sessionID, target)
 		case strategyInteractiveDirect:
 			lastErr = n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+		case strategyInteractivePredictedDirect:
+			lastErr = n.dialInteractiveV7PredictedDirectState(ctx, sessionID, target, remoteInvite)
 		case strategyInteractiveWebRTC:
 			lastErr = n.dialInteractiveV6WebRTCState(ctx, sessionID, target)
 		}
 		n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, lastErr, ctx.Err() != nil, n.Connected(target))
+		if strategy == strategyInteractivePredictedDirect && n.Connected(target) {
+			model := n.interactiveV7AuthenticatedPredictionModel(sessionID, target)
+			n.recordInteractivePredictedDirectAttribution(sessionID, model, n.interactiveV7PredictedDirectCandidateCount(sessionID, target))
+		}
 	}
 	if n.Connected(target) {
 		if initiator {
@@ -735,14 +742,17 @@ func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteIn
 	webRTCCandidates := len(n.interactiveV6WebRTCCandidates(sessionID, target))
 	coordinatorCandidates = len(n.interactiveV4CoordinatorEntries(sessionID))
 	coordinator := coordinatorCandidates > 0
+	predictions, predictedDirectSkipReason := n.interactiveV7PredictedDirectCandidatesWithReason(sessionID, target)
+	predictedDirectCandidates := len(predictions)
 	facts := interactivePlanFacts{
-		ICEReady:           iceReady,
-		DirectCandidates:   direct,
-		DirectBeforeICE:    n.interactiveV7ShortLivedDirectCandidates(sessionID),
-		WebRTCCandidates:   webRTCCandidates > 0,
-		Coordinator:        coordinator,
-		RelayCandidates:    relay,
-		PreviousDirectPath: n.hasFreshAuthenticatedDirectPath(target),
+		ICEReady:                  iceReady,
+		DirectCandidates:          direct,
+		PredictedDirectCandidates: predictedDirectCandidates,
+		DirectBeforeICE:           n.interactiveV7ShortLivedDirectCandidates(sessionID),
+		WebRTCCandidates:          webRTCCandidates > 0,
+		Coordinator:               coordinator,
+		RelayCandidates:           relay,
+		PreviousDirectPath:        n.hasFreshAuthenticatedDirectPath(target),
 	}
 	plan := planInteractiveGenesis(facts)
 	n.interactiveMu.Lock()
@@ -750,9 +760,63 @@ func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteIn
 		entry.v4.connectivityPlan = append([]connectivityStrategy(nil), plan...)
 	}
 	n.interactiveMu.Unlock()
-	n.recordInteractiveGenesisPlan(sessionID, plan, directCandidates, relayCandidates,
+	n.recordInteractiveGenesisPlan(sessionID, plan, directCandidates, predictedDirectCandidates, predictedDirectSkipReason, relayCandidates,
 		webRTCCandidates, coordinatorCandidates, iceSkipReason)
 	return plan
+}
+
+func (n *Node) dialInteractiveV7PredictedDirectState(ctx context.Context, sessionID string, target peer.ID, remoteInvite bool) error {
+	if ctx == nil {
+		return errors.New("predicted Direct dial context is required")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !n.v4LocalGenerationCurrent(sessionID) {
+		return errors.New("local network generation changed before predicted Direct dial")
+	}
+	predictions := n.interactiveV7PredictedDirectCandidates(sessionID, target)
+	if len(predictions) == 0 {
+		return errors.New("no fresh signed predicted Direct candidate is available")
+	}
+	state := n.interactiveV4RemoteState(sessionID, remoteInvite)
+	if state == nil {
+		return errors.New("signed v7 candidate state is unavailable for predicted Direct dial")
+	}
+	_, relay := interactiveV3Addresses(*state, target)
+	if n.interactiveV4DialAttempts(sessionID) >= interactiveV4DirectDialLimit(len(relay) > 0) {
+		return errors.New("shared v4 Direct attempt budget exhausted; remaining slot retained for Relay or proof")
+	}
+	attempt, err := n.incrementInteractiveV4DialAttempt(sessionID)
+	if err != nil {
+		return err
+	}
+	addresses := make([]ma.Multiaddr, 0, len(predictions))
+	for _, prediction := range predictions {
+		addresses = append(addresses, prediction.address)
+	}
+	view := n.interactiveSession(sessionID)
+	n.emit(Event{Kind: "interactive-v4-predicted-direct-attempt", PeerID: target, Connections: n.ConnectionCount(),
+		InteractiveSession: &view, inspectorSessionID: sessionID, NetworkGeneration: n.currentNetworkGeneration(time.Now()),
+		inspectorDirection: "outbound", inspectorDialMode: "signed-prediction-portfolio", inspectorPath: "direct",
+		inspectorTransport: "quic-v1", inspectorSocketGeneration: n.interactiveSocketGenerationForSession(sessionID)})
+	started := time.Now()
+	dialCtx, cancel := context.WithTimeout(ctx, interactiveDialTimeout)
+	err = n.dialInteractiveAddressesMode(dialCtx, target, addresses, true, attempt%2 == 0)
+	cancel()
+	outcome := "failed"
+	if err == nil && n.Connected(target) {
+		outcome = "completed"
+	} else if err == nil {
+		err = errors.New("predicted Direct dial did not establish the expected authenticated peer")
+	}
+	n.recordInteractiveDialAttempt(sessionID, attempt, "predicted-direct", "signed-prediction-portfolio", "quic-v1",
+		outcome, time.Since(started), err)
+	return err
+}
+
+func (n *Node) interactiveV7PredictedDirectCandidateCount(sessionID string, target peer.ID) int {
+	return len(n.interactiveV7PredictedDirectCandidates(sessionID, target))
 }
 
 func (n *Node) interactiveV7ShortLivedDirectCandidates(sessionID string) bool {
@@ -1011,7 +1075,10 @@ func (n *Node) retryInteractiveV4Direct(ctx context.Context, sessionID string, t
 	if state == nil {
 		return errors.New("no v4 candidate state is available for direct retries")
 	}
-	_, relay := interactiveV3Addresses(*state, target)
+	direct, relay := interactiveV3Addresses(*state, target)
+	if len(direct) == 0 && len(n.interactiveV7PredictedDirectCandidates(sessionID, target)) == 0 {
+		return errors.New("no fresh signed candidate is available for direct retries")
+	}
 	directLimit := interactiveV4DirectDialLimit(len(relay) > 0)
 	deadline := n.interactiveV4CheckDeadline(sessionID)
 	var attempt int
@@ -1024,9 +1091,10 @@ func (n *Node) retryInteractiveV4Direct(ctx context.Context, sessionID string, t
 			return errors.New("v4 candidate state expired during direct retries")
 		}
 		direct, relay := interactiveV3Addresses(*state, target)
-		if len(direct) == 0 {
+		predictedOnly := len(direct) == 0
+		if predictedOnly && len(n.interactiveV7PredictedDirectCandidates(sessionID, target)) == 0 {
 			if lastErr == nil {
-				lastErr = errors.New("v4 direct candidates expired in the local monotonic retention window")
+				lastErr = errors.New("signed direct candidates expired in the local monotonic retention window")
 			}
 			return lastErr
 		}
@@ -1037,7 +1105,12 @@ func (n *Node) retryInteractiveV4Direct(ctx context.Context, sessionID string, t
 			}
 			return lastErr
 		}
-		attemptErr := n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+		var attemptErr error
+		if predictedOnly {
+			attemptErr = n.dialInteractiveV7PredictedDirectState(ctx, sessionID, target, remoteInvite)
+		} else {
+			attemptErr = n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, false)
+		}
 		if n.Connected(target) {
 			return nil
 		}

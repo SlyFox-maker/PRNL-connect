@@ -376,6 +376,7 @@ func (n *Node) attachInteractiveV5Remote(sessionID, inviteDigest, acceptDigest, 
 		entry.v5.remoteProfileDeadline = 0
 		entry.v5.remoteWebRTCCandidateDeadlines = make(map[string]time.Duration)
 		entry.v5.remotePredictionDeadlines = make(map[string]time.Duration)
+		entry.v5.remotePredictionOrder = nil
 	}
 	for _, candidate := range remote.Candidates {
 		entry.v5.remoteCandidateModels[candidate] = "ordinary"
@@ -562,6 +563,9 @@ func (n *Node) expireInteractiveV5ICE(sessionID, reason string) {
 	engine, timer := state.engine, state.expiryTimer
 	state.engine, state.expiryTimer = nil, nil
 	state.localICE, state.remoteICE = invite.InteractiveICEParametersV5{}, invite.InteractiveICEParametersV5{}
+	state.remotePredictionDeadlines = nil
+	state.remotePredictionOrder = nil
+	state.remoteCandidateModels = nil
 	// ICE credentials and candidates have a short TTL, but the exact signed
 	// Invite binding belongs to the enclosing Interactive session. Keep that
 	// binding so a delayed Accept can continue through the existing v4 fallback.

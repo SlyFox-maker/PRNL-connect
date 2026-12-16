@@ -335,13 +335,14 @@ func TestNATInspectorRecordsPlannerOrderAndConservativeSkipReasons(t *testing.T)
 		t.Fatal(err)
 	}
 	plan := []connectivityStrategy{strategyInteractiveDirect, strategyInteractiveRelay}
-	n.recordInteractiveGenesisPlan(sessionID, plan, 1, 1, 0, 0, "capability-disabled")
+	n.recordInteractiveGenesisPlan(sessionID, plan, 1, 0, "capability-disabled", 1, 0, 0, "capability-disabled")
 	events := n.NATDiagnosticEvents()
-	if len(events) != 6 || events[0].Type != "strategy-stage-scheduled" || events[0].Attributes["strategy"] != "direct" || events[0].Attributes["strategy_index"] != 0 ||
+	if len(events) != 7 || events[0].Type != "strategy-stage-scheduled" || events[0].Attributes["strategy"] != "direct" || events[0].Attributes["strategy_index"] != 0 ||
 		events[1].Type != "strategy-stage-scheduled" || events[1].Attributes["strategy"] != "relay" || events[1].Attributes["strategy_index"] != 1 ||
 		events[2].Type != "strategy-stage-skipped" || events[2].Attributes["strategy"] != "ice" || events[2].ReasonCode != "capability-disabled" || events[2].Attributes["strategy_index"] != nil ||
-		events[4].Attributes["strategy"] != "coordination" || events[4].ReasonCode != "missing-candidate" ||
-		events[5].Attributes["strategy"] != "direct-retry" || events[5].ReasonCode != "unknown" {
+		events[3].Type != "strategy-stage-skipped" || events[3].Attributes["strategy"] != "predicted-direct" || events[3].ReasonCode != "capability-disabled" ||
+		events[5].Attributes["strategy"] != "coordination" || events[5].ReasonCode != "missing-candidate" ||
+		events[6].Attributes["strategy"] != "direct-retry" || events[6].ReasonCode != "unknown" {
 		t.Fatalf("planner diagnostic order or conservative skips are incorrect: %+v", events)
 	}
 }

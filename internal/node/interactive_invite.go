@@ -95,6 +95,7 @@ type interactiveV5Session struct {
 	iceGatherSkipReason            string
 	remoteCandidateModels          map[string]string
 	remotePredictionDeadlines      map[string]time.Duration
+	remotePredictionOrder          []string
 	engine                         *iceconnectivity.Session
 	expiryTimer                    *time.Timer
 	deadlineElapsed                time.Duration

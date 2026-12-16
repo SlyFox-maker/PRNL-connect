@@ -3,33 +3,35 @@ package node
 type connectivityStrategy string
 
 const (
-	strategyInteractiveICE          connectivityStrategy = "interactive-ice"
-	strategyInteractiveDirect       connectivityStrategy = "interactive-direct"
-	strategyInteractiveWebRTC       connectivityStrategy = "interactive-webrtc-direct"
-	strategyInteractiveCoordination connectivityStrategy = "interactive-coordination"
-	strategyInteractiveDirectRetry  connectivityStrategy = "interactive-direct-retry"
-	strategyInteractiveRelay        connectivityStrategy = "interactive-relay"
-	strategyRecoveryDirect          connectivityStrategy = "recovery-direct"
-	strategyRecoveryRefresh         connectivityStrategy = "recovery-refresh"
-	strategyRecoveryDirectRetry     connectivityStrategy = "recovery-direct-retry"
-	strategyRecoveryCoordination    connectivityStrategy = "recovery-coordination"
+	strategyInteractiveICE             connectivityStrategy = "interactive-ice"
+	strategyInteractiveDirect          connectivityStrategy = "interactive-direct"
+	strategyInteractivePredictedDirect connectivityStrategy = "interactive-predicted-direct"
+	strategyInteractiveWebRTC          connectivityStrategy = "interactive-webrtc-direct"
+	strategyInteractiveCoordination    connectivityStrategy = "interactive-coordination"
+	strategyInteractiveDirectRetry     connectivityStrategy = "interactive-direct-retry"
+	strategyInteractiveRelay           connectivityStrategy = "interactive-relay"
+	strategyRecoveryDirect             connectivityStrategy = "recovery-direct"
+	strategyRecoveryRefresh            connectivityStrategy = "recovery-refresh"
+	strategyRecoveryDirectRetry        connectivityStrategy = "recovery-direct-retry"
+	strategyRecoveryCoordination       connectivityStrategy = "recovery-coordination"
 )
 
 type interactivePlanFacts struct {
-	ICEReady           bool
-	DirectCandidates   bool
-	DirectBeforeICE    bool
-	WebRTCCandidates   bool
-	Coordinator        bool
-	RelayCandidates    bool
-	PreviousDirectPath bool
+	ICEReady                  bool
+	DirectCandidates          bool
+	PredictedDirectCandidates int
+	DirectBeforeICE           bool
+	WebRTCCandidates          bool
+	Coordinator               bool
+	RelayCandidates           bool
+	PreviousDirectPath        bool
 }
 
 // planInteractiveGenesis returns the per-session fallthrough order. The
 // existing Invite worker executes each stage under one shared budget, proof,
 // cancellation, coordinator grants, and Relay fallback.
 func planInteractiveGenesis(facts interactivePlanFacts) []connectivityStrategy {
-	plan := make([]connectivityStrategy, 0, 6)
+	plan := make([]connectivityStrategy, 0, 7)
 	if facts.DirectBeforeICE && facts.DirectCandidates {
 		plan = append(plan, strategyInteractiveDirect)
 		if facts.ICEReady {
@@ -47,6 +49,9 @@ func planInteractiveGenesis(facts interactivePlanFacts) []connectivityStrategy {
 		if facts.DirectCandidates {
 			plan = append(plan, strategyInteractiveDirect)
 		}
+	}
+	if facts.PredictedDirectCandidates > 0 {
+		plan = append(plan, strategyInteractivePredictedDirect)
 	}
 	if facts.WebRTCCandidates {
 		plan = append(plan, strategyInteractiveWebRTC)

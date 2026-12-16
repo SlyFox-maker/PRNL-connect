@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
+	ice "github.com/pion/ice/v4"
 	"github.com/pornaul/pornaul/internal/iceconnectivity"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/networkclock"
@@ -156,6 +158,83 @@ func TestInteractiveV7RemoteSnapshotKeepsProfileAfterICEAttachment(t *testing.T)
 	n.interactiveMu.Unlock()
 	if !remoteICEInstalled {
 		t.Fatal("fresh ICE credentials were not attached with the signed profile")
+	}
+}
+
+func TestInteractiveV7SignedPredictionFeedsDirectWhenICEUnavailable(t *testing.T) {
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	source := networkclock.NewManualSource(start)
+	n := localTransportNode(t, "/ip4/127.0.0.1/udp/0/quic-v1", Options{
+		DisableHolePunching: true, RelayMode: "disabled", PortMappingMode: "disabled", STUNMode: "disabled",
+		ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"}, ClockSource: source,
+	})
+	_, target := newInteractiveNodeKey(t)
+	const sessionID = "00112233445566778899aabbccddeeff"
+	inviteDigest, acceptDigest := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	base := n.monotonicElapsed()
+	v5 := &interactiveV5Session{inviteDigest: inviteDigest, acceptDigest: acceptDigest, inviteV6Protocol: invite.InteractiveSessionV7ProtocolID,
+		target: target, remoteProfileRequired: true,
+		v6ParentExpiryElapsed: base + time.Hour, v6AttemptDeadline: base + 120*time.Second, v6AttemptActive: true}
+	entry := &interactiveSessionEntry{v4: &interactiveV4Session{checkDeadlineSet: true, checkDeadlineElapsed: base + 120*time.Second}, v5: v5}
+	n.interactiveMu.Lock()
+	n.interactiveSessions[sessionID] = entry
+	n.interactiveMu.Unlock()
+	if v5.localICE.Available || v5.remoteICE.Available || v5.engine != nil {
+		t.Fatal("test unexpectedly has an active ICE engine")
+	}
+	models := []string{"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical", "combined"}
+	lastCandidate := ""
+	for index, model := range models {
+		candidate, err := ice.NewCandidateServerReflexive(&ice.CandidateServerReflexiveConfig{
+			Network: "udp4", Address: "8.8.8.8", Port: 41005 + index, Component: 1, Priority: 2,
+			Foundation: "predtest", RelAddr: "192.0.2.10", RelPort: 4100,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prediction := invite.PredictedCandidateV6{Provenance: "predicted-unverified", Model: model, Candidate: candidate.Marshal(),
+			BasisSHA256: strings.Repeat("c", 64), IssuedAtUnixMillis: source.WallNow().UnixMilli(), OwnerNetworkGeneration: 4,
+			OwnerSocketGeneration: 9, TTLMillis: uint32(15 * time.Second / time.Millisecond)}
+		capability, ok := invite.PredictionCapabilityV7(model)
+		if !ok {
+			t.Fatalf("production predictive model %q has no signed capability", model)
+		}
+		profile := invite.ConnectivityProfileV61{SessionID: sessionID, IssuedAtUnixMillis: source.WallNow().UnixMilli(),
+			TTLMillis: uint32(60 * time.Second / time.Millisecond), AvailableCapabilities: []string{"predictive-traversal", capability}}
+		if !n.installInteractiveV7Profile(sessionID, profile, invite.InteractiveV7SnapshotFreshness{ProfileRemaining: 60 * time.Second}) {
+			t.Fatalf("fresh signed profile for %s was not installed", model)
+		}
+		installed := n.installInteractiveV7Predictions(sessionID, inviteDigest, acceptDigest, target.String(),
+			[]invite.PredictedCandidateV6{prediction}, map[string]time.Duration{prediction.Candidate: 9 * time.Second})
+		if installed != 1 {
+			t.Fatalf("fresh signed %s prediction install count = %d, want 1", model, installed)
+		}
+		got, reason := n.interactiveV7PredictedDirectCandidatesWithReason(sessionID, target)
+		if reason != "" || len(got) != 1 || got[0].model != model || got[0].address.String() != fmt.Sprintf("/ip4/8.8.8.8/udp/%d/quic-v1", 41005+index) {
+			t.Fatalf("signed %s prediction was not available to the bounded Direct stage", model)
+		}
+		lastCandidate = prediction.Candidate
+		if remaining := v5.remotePredictionDeadlines[lastCandidate] - n.monotonicElapsed(); remaining != 9*time.Second {
+			t.Fatalf("%s prediction deadline used %s, want signed remaining freshness 9s", model, remaining)
+		}
+	}
+	source.Advance(10 * time.Second)
+	if got, reason := n.interactiveV7PredictedDirectCandidatesWithReason(sessionID, target); len(got) != 0 || reason != "stale-observation" {
+		t.Fatalf("expired predicted candidate remained dialable: %+v", got)
+	}
+	profile := invite.ConnectivityProfileV61{SessionID: sessionID, IssuedAtUnixMillis: source.WallNow().UnixMilli(),
+		TTLMillis: uint32(10 * time.Second / time.Millisecond), AvailableCapabilities: []string{"direct-genesis"}}
+	if !n.installInteractiveV7Profile(sessionID, profile, invite.InteractiveV7SnapshotFreshness{ProfileRemaining: 10 * time.Second}) {
+		t.Fatal("fresh replacement profile was not installed")
+	}
+	if installed := n.installInteractiveV7Predictions(sessionID, inviteDigest, acceptDigest, target.String(), nil, nil); installed != 0 {
+		t.Fatalf("empty signed revision installed %d predictions", installed)
+	}
+	if got, reason := n.interactiveV7PredictedDirectCandidatesWithReason(sessionID, target); len(got) != 0 || reason != "capability-disabled" {
+		t.Fatalf("signed profile without predictor capability remains eligible: candidates=%v reason=%q", got, reason)
+	}
+	if len(v5.remotePredictionOrder) != 0 || len(v5.remotePredictionDeadlines) != 0 || v5.remoteCandidateModels[lastCandidate] != "" {
+		t.Fatal("empty signed revision retained the prior prediction portfolio")
 	}
 }
 

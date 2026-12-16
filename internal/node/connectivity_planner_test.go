@@ -4,10 +4,10 @@ import "testing"
 
 func TestInteractivePlannerUsesRecentDirectEvidenceBeforeICE(t *testing.T) {
 	plan := planInteractiveGenesis(interactivePlanFacts{
-		ICEReady: true, DirectCandidates: true, WebRTCCandidates: true, Coordinator: true,
+		ICEReady: true, DirectCandidates: true, PredictedDirectCandidates: 2, WebRTCCandidates: true, Coordinator: true,
 		RelayCandidates: true, PreviousDirectPath: true,
 	})
-	want := []connectivityStrategy{strategyInteractiveDirect, strategyInteractiveICE, strategyInteractiveWebRTC, strategyInteractiveCoordination,
+	want := []connectivityStrategy{strategyInteractiveDirect, strategyInteractiveICE, strategyInteractivePredictedDirect, strategyInteractiveWebRTC, strategyInteractiveCoordination,
 		strategyInteractiveDirectRetry, strategyInteractiveRelay}
 	if len(plan) != len(want) {
 		t.Fatalf("plan=%v, want %v", plan, want)
@@ -15,6 +15,39 @@ func TestInteractivePlannerUsesRecentDirectEvidenceBeforeICE(t *testing.T) {
 	for i := range want {
 		if plan[i] != want[i] {
 			t.Fatalf("plan=%v, want %v", plan, want)
+		}
+	}
+}
+
+func TestInteractivePlannerRunsSignedPredictionsAfterOrdinaryPaths(t *testing.T) {
+	plan := planInteractiveGenesis(interactivePlanFacts{DirectCandidates: true, PredictedDirectCandidates: 2,
+		ICEReady: true, RelayCandidates: true})
+	want := []connectivityStrategy{strategyInteractiveICE, strategyInteractiveDirect, strategyInteractivePredictedDirect,
+		strategyInteractiveDirectRetry, strategyInteractiveRelay}
+	if len(plan) != len(want) {
+		t.Fatalf("prediction plan=%v, want %v", plan, want)
+	}
+	for i := range want {
+		if plan[i] != want[i] {
+			t.Fatalf("prediction plan=%v, want %v", plan, want)
+		}
+	}
+	withoutCandidates := planInteractiveGenesis(interactivePlanFacts{DirectCandidates: true})
+	if connectivityPlanHas(withoutCandidates, strategyInteractivePredictedDirect) {
+		t.Fatalf("planner scheduled signed prediction strategy without a fresh candidate: %v", withoutCandidates)
+	}
+	predictionOnly := planInteractiveGenesis(interactivePlanFacts{PredictedDirectCandidates: 1})
+	if len(predictionOnly) != 1 || predictionOnly[0] != strategyInteractivePredictedDirect {
+		t.Fatalf("prediction-only session plan=%v, want one bounded predicted-direct stage", predictionOnly)
+	}
+	coordinated := planInteractiveGenesis(interactivePlanFacts{PredictedDirectCandidates: 1, Coordinator: true})
+	wantCoordinated := []connectivityStrategy{strategyInteractivePredictedDirect, strategyInteractiveCoordination, strategyInteractiveDirectRetry}
+	if len(coordinated) != len(wantCoordinated) {
+		t.Fatalf("coordinated prediction plan=%v, want %v", coordinated, wantCoordinated)
+	}
+	for i := range wantCoordinated {
+		if coordinated[i] != wantCoordinated[i] {
+			t.Fatalf("coordinated prediction plan=%v, want %v", coordinated, wantCoordinated)
 		}
 	}
 }

@@ -561,7 +561,7 @@ func (n *Node) recordInteractiveStrategyBoundary(sessionID string, strategy conn
 // does not synthesize dial attempts or claim why an opaque lower-level dial
 // failed.
 func (n *Node) recordInteractiveGenesisPlan(sessionID string, plan []connectivityStrategy,
-	directCandidates, relayCandidates, webRTCCandidates, coordinatorCandidates int, iceSkipReason string) {
+	directCandidates, predictedDirectCandidates int, predictedDirectSkipReason string, relayCandidates, webRTCCandidates, coordinatorCandidates int, iceSkipReason string) {
 	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
 		return
 	}
@@ -569,6 +569,8 @@ func (n *Node) recordInteractiveGenesisPlan(sessionID string, plan []connectivit
 		switch strategy {
 		case strategyInteractiveDirect, strategyInteractiveDirectRetry:
 			return directCandidates
+		case strategyInteractivePredictedDirect:
+			return predictedDirectCandidates
 		case strategyInteractiveWebRTC:
 			return webRTCCandidates
 		case strategyInteractiveRelay:
@@ -594,6 +596,12 @@ func (n *Node) recordInteractiveGenesisPlan(sessionID string, plan []connectivit
 			case strategyInteractiveDirect:
 				if directCandidates == 0 {
 					reason = "missing-candidate"
+				}
+			case strategyInteractivePredictedDirect:
+				if predictedDirectSkipReason != "" {
+					reason = safeDiagnosticToken(predictedDirectSkipReason)
+				} else if predictedDirectCandidates == 0 {
+					reason = "no-signed-prediction"
 				}
 			case strategyInteractiveWebRTC:
 				if webRTCCandidates == 0 {
@@ -631,12 +639,35 @@ func (n *Node) recordInteractiveGenesisPlan(sessionID string, plan []connectivit
 	}
 	// Skips have no plan position. Emit them after scheduled entries in a stable
 	// order and preserve only reasons derived from the planner's actual inputs.
-	for _, strategy := range []connectivityStrategy{strategyInteractiveICE, strategyInteractiveDirect, strategyInteractiveWebRTC,
+	for _, strategy := range []connectivityStrategy{strategyInteractiveICE, strategyInteractiveDirect, strategyInteractivePredictedDirect, strategyInteractiveWebRTC,
 		strategyInteractiveCoordination, strategyInteractiveDirectRetry, strategyInteractiveRelay} {
 		if !connectivityPlanHas(plan, strategy) {
 			recordDecision(strategy, -1, false)
 		}
 	}
+}
+
+func (n *Node) recordInteractivePredictedDirectAttribution(sessionID, model string, candidateCount int) {
+	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
+		return
+	}
+	view := n.interactiveSession(sessionID)
+	if view.ID == "" {
+		return
+	}
+	reason := "remote-endpoint-match"
+	if model == "" {
+		model = "unknown"
+		reason = "authenticated-path-unattributed"
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{SessionID: view.ID, PeerID: view.PeerID,
+		Component: "planner", Type: "predictor-direct-attribution", InviteRole: diagnosticInviteRole(view.Direction), Actor: "local",
+		Direction: "outbound", DialInitiator: "local", Strategy: "predicted-direct", PredictorModel: diagnosticModel(model),
+		CandidateOrigin: "predicted-unverified", Path: "direct", Transport: "quic-v1", Outcome: "authenticated-connection",
+		ReasonCode: reason, ProofState: diagnosticState(view.ProofState), Authorization: diagnosticState(view.AuthorizationState),
+		ConnectivityPhase: n.interactiveDiagnosticPhase(view), NetworkGeneration: n.currentNetworkGeneration(time.Now()),
+		SocketGeneration: n.interactiveSocketGenerationForSession(sessionID), Attempts: max(0, view.Attempts),
+		Candidates: max(0, candidateCount), Confidence: "authenticated-peer-and-remote-endpoint-match"}, time.Now())
 }
 
 func (n *Node) recordInteractivePredictiveCandidates(sessionID string, predictions []invite.PredictedCandidateV6,
@@ -1135,7 +1166,7 @@ func diagnosticOutcome(kind string) string {
 
 func isInteractiveDialAttempt(kind string) bool {
 	switch kind {
-	case "interactive-v4-connectivity-attempt", "interactive-v4-reverse-attempt-started", "interactive-v6-webrtc-direct-attempt":
+	case "interactive-v4-connectivity-attempt", "interactive-v4-reverse-attempt-started", "interactive-v4-predicted-direct-attempt", "interactive-v6-webrtc-direct-attempt":
 		return true
 	default:
 		return false
@@ -1188,6 +1219,8 @@ func diagnosticStrategyName(value string) string {
 		return "ice"
 	case strategyInteractiveDirect:
 		return "direct"
+	case strategyInteractivePredictedDirect:
+		return "predicted-direct"
 	case strategyInteractiveWebRTC:
 		return "webrtc-direct"
 	case strategyInteractiveCoordination:

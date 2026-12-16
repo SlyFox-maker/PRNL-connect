@@ -1494,63 +1494,262 @@ func (n *Node) installInteractiveV7Profile(sessionID string, profile invite.Conn
 
 func (n *Node) installInteractiveV7Predictions(sessionID, inviteDigest, acceptDigest, target string,
 	predictions []invite.PredictedCandidateV6, freshness map[string]time.Duration) int {
-	installed := 0
+	if n == nil || n.host == nil {
+		return 0
+	}
+	id, err := peer.Decode(target)
+	if err != nil || id == n.host.ID() {
+		return 0
+	}
+	type preparedPrediction struct {
+		serialized string
+		model      string
+		capability string
+		remaining  time.Duration
+	}
+	prepared := make([]preparedPrediction, 0, min(len(predictions), invite.InteractiveV6MaxPredictions))
+	seen := make(map[string]struct{}, len(predictions))
 	for index := range predictions {
-		if installed >= invite.InteractiveV6MaxPredictions {
+		if len(prepared) >= invite.InteractiveV6MaxPredictions {
 			break
 		}
 		prediction := &predictions[index]
 		remaining := freshness[prediction.Candidate]
-		if remaining <= 0 {
-			continue
-		}
-		candidate, err := ice.UnmarshalCandidate(prediction.Candidate)
-		if err != nil || candidate == nil {
-			continue
-		}
-		id, err := peer.Decode(target)
-		if err != nil || id == n.host.ID() || validateInteractiveV5Candidate(candidate, id, n.coordinationCandidatePolicy()) != nil {
-			continue
-		}
-		now := n.wallNow()
-		generation := n.currentNetworkGeneration(now)
-		if n.stun == nil || generation == 0 || n.stun.NetworkGeneration() != generation || prediction.TTLMillis == 0 ||
+		capability, modelOK := invite.PredictionCapabilityV7(prediction.Model)
+		if remaining <= 0 || remaining > invite.InteractiveV6MaxTTL || prediction.Provenance != "predicted-unverified" ||
+			!modelOK || prediction.OwnerNetworkGeneration == 0 || prediction.OwnerSocketGeneration == 0 || prediction.TTLMillis == 0 ||
 			prediction.TTLMillis > uint32(invite.InteractiveV6MaxTTL/time.Millisecond) {
 			continue
 		}
-		n.interactiveMu.Lock()
-		entry := n.interactiveSessions[sessionID]
-		if entry == nil || entry.v5 == nil || entry.v5.inviteDigest != inviteDigest || entry.v5.acceptDigest != acceptDigest ||
-			entry.v5.target != id || !entry.v5.localICE.Available || !entry.v5.remoteICE.Available || entry.v5.networkGeneration != generation ||
-			n.currentSocketGenerations()[entry.v5.socketID] != entry.v5.socketGeneration {
-			n.interactiveMu.Unlock()
+		candidate, err := ice.UnmarshalCandidate(prediction.Candidate)
+		if err != nil || candidate == nil || validateInteractiveV5Candidate(candidate, id, n.coordinationCandidatePolicy()) != nil {
 			continue
 		}
-		duplicate := false
-		for _, existing := range entry.v5.remoteICE.Candidates {
-			if existing == prediction.Candidate {
-				duplicate = true
-				break
-			}
+		if _, err := interactiveV5CandidateAddress(candidate); err != nil {
+			continue
 		}
-		if !duplicate && len(entry.v5.remoteICE.Candidates) < invite.InteractiveSessionV5MaxICECandidates {
-			entry.v5.remoteICE.Candidates = append(entry.v5.remoteICE.Candidates, prediction.Candidate)
-			if entry.v5.remoteCandidateModels == nil {
-				entry.v5.remoteCandidateModels = make(map[string]string)
-			}
-			entry.v5.remoteCandidateModels[prediction.Candidate] = prediction.Model
-			deadline := n.monotonicElapsed() + remaining
-			if entry.v5.remoteProfileDeadline < deadline {
-				deadline = entry.v5.remoteProfileDeadline
-			}
-			entry.v5.remotePredictionDeadlines[prediction.Candidate] = deadline
-			entry.view.ICECandidateCount = len(entry.v5.remoteICE.Candidates)
-			entry.view.UpdatedAt = now
-			installed++
+		if _, duplicate := seen[prediction.Candidate]; duplicate {
+			continue
 		}
-		n.interactiveMu.Unlock()
+		seen[prediction.Candidate] = struct{}{}
+		prepared = append(prepared, preparedPrediction{serialized: prediction.Candidate, model: prediction.Model,
+			capability: capability, remaining: remaining})
 	}
+
+	nowElapsed := n.monotonicElapsed()
+	now := n.wallNow()
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
+		entry.v5.inviteDigest != inviteDigest || entry.v5.acceptDigest != acceptDigest || entry.v5.target != id ||
+		entry.v5.remoteProfile == nil || entry.v5.remoteProfile.SessionID != sessionID || entry.v5.remoteProfileDeadline <= nowElapsed ||
+		n.sessionExpiredLocked(entry, now) {
+		n.interactiveMu.Unlock()
+		return 0
+	}
+	state := entry.v5
+	// A newly signed v7 snapshot replaces the old prediction portfolio. It
+	// must not leave an earlier revision's hints eligible after refresh.
+	for _, serialized := range state.remotePredictionOrder {
+		delete(state.remoteCandidateModels, serialized)
+	}
+	state.remotePredictionOrder = nil
+	state.remotePredictionDeadlines = make(map[string]time.Duration, len(prepared))
+	models := make(map[string]string, len(state.remoteCandidateModels)+len(prepared))
+	for serialized, model := range state.remoteCandidateModels {
+		if model == "ordinary" {
+			models[serialized] = model
+		}
+	}
+	state.remoteCandidateModels = models
+	if state.remoteICE.Available {
+		ordinary := state.remoteICE.Candidates[:0]
+		for _, serialized := range state.remoteICE.Candidates {
+			if state.remoteCandidateModels[serialized] == "ordinary" {
+				ordinary = append(ordinary, serialized)
+			}
+		}
+		state.remoteICE.Candidates = ordinary
+	}
+	iceUsable := state.localICE.Available && state.remoteICE.Available && state.engine != nil
+	for _, prediction := range prepared {
+		if !interactiveV7ProfileHasCapability(state.remoteProfile, prediction.capability) {
+			continue
+		}
+		deadline := nowElapsed + prediction.remaining
+		if deadline > state.remoteProfileDeadline {
+			deadline = state.remoteProfileDeadline
+		}
+		if deadline <= nowElapsed {
+			continue
+		}
+		state.remoteCandidateModels[prediction.serialized] = prediction.model
+		state.remotePredictionDeadlines[prediction.serialized] = deadline
+		state.remotePredictionOrder = append(state.remotePredictionOrder, prediction.serialized)
+		// Keep the ICE portfolio behavior when an ICE agent is available, while
+		// retaining the same signed hypotheses for the bounded QUIC Direct
+		// fallback when candidate gathering or the ICE engine is unavailable.
+		if iceUsable && len(state.remoteICE.Candidates) < invite.InteractiveSessionV5MaxICECandidates {
+			state.remoteICE.Candidates = append(state.remoteICE.Candidates, prediction.serialized)
+		}
+	}
+	entry.view.ICECandidateCount = len(state.remoteICE.Candidates)
+	entry.view.UpdatedAt = now
+	installed := len(state.remotePredictionOrder)
+	n.interactiveMu.Unlock()
 	return installed
+}
+
+func interactiveV7ProfileHasCapability(profile *invite.ConnectivityProfileV61, capability string) bool {
+	if profile == nil || capability == "" {
+		return false
+	}
+	for _, available := range profile.AvailableCapabilities {
+		if available == capability {
+			return true
+		}
+	}
+	return false
+}
+
+type interactiveV7PredictedDirectCandidate struct {
+	serialized string
+	model      string
+	candidate  ice.Candidate
+	address    ma.Multiaddr
+}
+
+func (n *Node) interactiveV7PredictedDirectCandidates(sessionID string, target peer.ID) []interactiveV7PredictedDirectCandidate {
+	candidates, _ := n.interactiveV7PredictedDirectCandidatesWithReason(sessionID, target)
+	return candidates
+}
+
+func (n *Node) interactiveV7PredictedDirectCandidatesWithReason(sessionID string, target peer.ID) ([]interactiveV7PredictedDirectCandidate, string) {
+	if n == nil || n.host == nil || target == "" || target == n.host.ID() {
+		return nil, "peer-unconfirmed"
+	}
+	type signedPrediction struct {
+		serialized string
+		model      string
+		deadline   time.Duration
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil {
+		n.interactiveMu.Unlock()
+		return nil, "v7-session-unavailable"
+	}
+	if entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID {
+		n.interactiveMu.Unlock()
+		return nil, "protocol-not-v7"
+	}
+	if entry.v5.target != target {
+		n.interactiveMu.Unlock()
+		return nil, "peer-unconfirmed"
+	}
+	if !entry.v5.remoteProfileRequired || entry.v5.remoteProfile == nil {
+		n.interactiveMu.Unlock()
+		return nil, "remote-profile-missing"
+	}
+	elapsed := n.monotonicElapsed()
+	if n.sessionExpiredLocked(entry, n.wallNow()) {
+		n.interactiveMu.Unlock()
+		return nil, "session-expired"
+	}
+	if !entry.v4.checkDeadlineSet || elapsed >= entry.v4.checkDeadlineElapsed {
+		n.interactiveMu.Unlock()
+		return nil, "deadline-expired"
+	}
+	if entry.v5.remoteProfileDeadline <= elapsed {
+		n.interactiveMu.Unlock()
+		return nil, "stale-observation"
+	}
+	if !interactiveV7ProfileHasCapability(entry.v5.remoteProfile, "predictive-traversal") {
+		n.interactiveMu.Unlock()
+		return nil, "capability-disabled"
+	}
+	if len(entry.v5.remotePredictionOrder) == 0 {
+		n.interactiveMu.Unlock()
+		return nil, "no-signed-prediction"
+	}
+	predictions := make([]signedPrediction, 0, min(len(entry.v5.remotePredictionOrder), invite.InteractiveV6MaxPredictions))
+	stale := false
+	for _, serialized := range entry.v5.remotePredictionOrder {
+		deadline := entry.v5.remotePredictionDeadlines[serialized]
+		model := entry.v5.remoteCandidateModels[serialized]
+		if deadline > elapsed && model != "" {
+			predictions = append(predictions, signedPrediction{serialized: serialized, model: model, deadline: deadline})
+		} else {
+			stale = true
+		}
+		if len(predictions) >= invite.InteractiveV6MaxPredictions {
+			break
+		}
+	}
+	n.interactiveMu.Unlock()
+	if len(predictions) == 0 {
+		if stale {
+			return nil, "stale-observation"
+		}
+		return nil, "no-signed-prediction"
+	}
+
+	result := make([]interactiveV7PredictedDirectCandidate, 0, len(predictions))
+	seenAddresses := make(map[string]int, len(predictions))
+	policyRejected := false
+	for _, prediction := range predictions {
+		candidate, err := ice.UnmarshalCandidate(prediction.serialized)
+		if err != nil || candidate == nil || validateInteractiveV5Candidate(candidate, target, n.coordinationCandidatePolicy()) != nil {
+			policyRejected = true
+			continue
+		}
+		address, err := interactiveV5CandidateAddress(candidate)
+		if err != nil {
+			policyRejected = true
+			continue
+		}
+		if prediction.deadline <= n.monotonicElapsed() {
+			stale = true
+			continue
+		}
+		if previous, duplicate := seenAddresses[address.String()]; duplicate {
+			if result[previous].model != prediction.model {
+				result[previous].model = ""
+			}
+			continue
+		}
+		seenAddresses[address.String()] = len(result)
+		result = append(result, interactiveV7PredictedDirectCandidate{serialized: prediction.serialized,
+			model: prediction.model, candidate: candidate, address: address})
+	}
+	if len(result) == 0 {
+		if stale {
+			return nil, "stale-observation"
+		}
+		if policyRejected {
+			return nil, "candidate-policy-rejected"
+		}
+		return nil, "no-signed-prediction"
+	}
+	return result, ""
+}
+
+func (n *Node) interactiveV7AuthenticatedPredictionModel(sessionID string, target peer.ID) string {
+	if n == nil || n.host == nil || target == "" {
+		return ""
+	}
+	predictions := n.interactiveV7PredictedDirectCandidates(sessionID, target)
+	for _, connection := range n.host.Network().ConnsToPeer(target) {
+		if connection.RemotePeer() != target || connection.Stat().Limited || transportFor(connection.RemoteMultiaddr()) != "libp2p-quic-v1" {
+			continue
+		}
+		for _, prediction := range predictions {
+			if interactiveV5AddressMatchesCandidate(connection.RemoteMultiaddr(), prediction.candidate) {
+				return prediction.model
+			}
+		}
+	}
+	return ""
 }
 
 func (n *Node) interactiveV4StateLocked(entry *interactiveSessionEntry, peerID string) invite.InteractiveCandidateStateV3 {
