@@ -117,8 +117,9 @@ func TestInteractiveV7RemoteSnapshotKeepsProfileAfterICEAttachment(t *testing.T)
 	})
 	_, owner := newInteractiveNodeKey(t)
 	const sessionID = "00112233445566778899aabbccddeeff"
-	inviteDigest := strings.Repeat("b", 64)
-	acceptDigest := strings.Repeat("c", 64)
+	inviteURI, acceptURI := "signed-invite", "signed-accept"
+	inviteDigest := invite.InteractiveV5Digest(inviteURI)
+	acceptDigest := invite.InteractiveV5Digest(acceptURI)
 	state := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkID: invite.InteractiveNetworkID,
 		AppVersion: "test", Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{},
 		ProxyProtocols: []string{}, Revision: 1, NetworkGeneration: 1, Candidates: []invite.InteractiveCandidateV3{{
@@ -137,15 +138,19 @@ func TestInteractiveV7RemoteSnapshotKeepsProfileAfterICEAttachment(t *testing.T)
 		Capabilities: []string{"ice-assisted-quic"}, EnabledCapabilities: []string{"ice-assisted-quic"},
 		AvailableCapabilities: []string{"ice-assisted-quic"}}
 	entry := &interactiveSessionEntry{v4: &interactiveV4Session{
-		invite: &invite.InteractiveInviteV4{Initiator: owner.String()}, candidateOverrides: make(map[string]invite.InteractiveCandidateStateV3),
-	}, v5: &interactiveV5Session{inviteDigest: inviteDigest, inviteV6Protocol: invite.InteractiveSessionV7ProtocolID}}
+		invite:             &invite.InteractiveInviteV4{Initiator: owner.String()},
+		accept:             &invite.InteractiveAcceptV4{Initiator: owner.String(), Responder: n.host.ID().String()},
+		responderConfirmed: true, candidateOverrides: make(map[string]invite.InteractiveCandidateStateV3),
+	}, v5: &interactiveV5Session{inviteDigest: inviteDigest, v7InviteURI: inviteURI, v7AcceptURI: acceptURI,
+		inviteV6Protocol:      invite.InteractiveSessionV7ProtocolID,
+		v6ParentExpiryElapsed: n.monotonicElapsed() + invite.InteractiveV7ParentLifetime}}
 	entry.view.ID = sessionID
 	entry.view.Direction = "responder"
 	n.interactiveMu.Lock()
 	n.interactiveSessions[sessionID] = entry
 	n.interactiveMu.Unlock()
 
-	if _, err := n.installInteractiveV7RemoteSnapshot(sessionID, inviteDigest, acceptDigest, "signed-accept",
+	if _, err := n.installInteractiveV7RemoteSnapshot(sessionID, inviteDigest, acceptDigest, acceptURI,
 		owner, state, ice, nil, profile); err != nil {
 		t.Fatalf("install fresh signed v7 snapshot: %v", err)
 	}
@@ -158,6 +163,156 @@ func TestInteractiveV7RemoteSnapshotKeepsProfileAfterICEAttachment(t *testing.T)
 	n.interactiveMu.Unlock()
 	if !remoteICEInstalled {
 		t.Fatal("fresh ICE credentials were not attached with the signed profile")
+	}
+	if entry.v5.target != owner || entry.v5.acceptDigest != acceptDigest {
+		t.Fatal("validated v7 transcript did not retain its expected peer and Accept binding")
+	}
+}
+
+func TestInteractiveV7SignedPredictionBindsExpectedPeerAfterICEExpiry(t *testing.T) {
+	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	source := networkclock.NewManualSource(start)
+	a := localTransportNode(t, "/ip4/127.0.0.1/udp/0/quic-v1", Options{
+		DisableHolePunching: true, RelayMode: "disabled", PortMappingMode: "disabled", STUNMode: "disabled",
+		ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"}, ClockSource: source,
+	})
+	keyA := a.host.Peerstore().PrivKey(a.host.ID())
+	idA := a.host.ID()
+	keyB, idB := newInteractiveNodeKey(t)
+	_, idC := newInteractiveNodeKey(t)
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := source.WallNow().UTC().Truncate(time.Millisecond)
+	state := func(id peer.ID, address string, port int) invite.InteractiveCandidateStateV3 {
+		candidates := []invite.InteractiveCandidateV3{}
+		if address != "" {
+			candidates = append(candidates, invite.InteractiveCandidateV3{
+				ObservationID: strings.Repeat("1", 32),
+				Multiaddr:     fmt.Sprintf("/ip4/%s/udp/%d/quic-v1/p2p/%s", address, port, id),
+				Transport:     "quic-v1", Family: "ipv4", Source: "external-stun", Claim: "observed-unverified",
+				NetworkGeneration: 1, SocketGeneration: 1,
+				FreshnessTTLMillis: uint32(invite.InteractiveSessionV5ICEMaxTTL / time.Millisecond),
+			})
+		}
+		return invite.InteractiveCandidateStateV3{PeerID: id.String(), NetworkID: invite.InteractiveNetworkID,
+			AppVersion: "0.5.17.5.2", Roles: []string{}, Protocols: []string{}, Transports: []string{},
+			Capabilities: []string{}, ProxyProtocols: []string{}, Revision: 1, NetworkGeneration: 1,
+			Candidates: candidates}
+	}
+	stateA := state(idA, "8.8.4.4", 40001)
+	stateB := state(idB, "8.8.8.8", 40000)
+	coreInvite, err := invite.NewInteractiveInviteV4(keyA, sessionID, challenge, stateA, []invite.InteractiveCoordinatorEntryV4{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAccept, err := invite.NewInteractiveAcceptV4(keyB, coreInvite, stateB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iceA := invite.InteractiveICEParametersV5{Available: true, UsernameFragment: "inviteufrag", Password: "invite-ice-password-012345",
+		Candidates: []string{"candidate:hosta 1 UDP 100 8.8.4.4 40001 typ host"}, Role: "controlling",
+		NetworkGeneration: 1, SocketGeneration: 1, TTLMillis: uint32(30 * time.Second / time.Millisecond)}
+	iceB := invite.InteractiveICEParametersV5{Available: true, UsernameFragment: "acceptufrag", Password: "accept-ice-password-012345",
+		Candidates: []string{"candidate:hostb 1 UDP 100 8.8.8.8 40000 typ host"}, Role: "controlled",
+		NetworkGeneration: 1, SocketGeneration: 1, TTLMillis: uint32(time.Second / time.Millisecond)}
+	inviteProfile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase,
+		Capabilities: []string{}, EnabledCapabilities: []string{}, AvailableCapabilities: []string{}}
+	inviteValue, err := invite.NewInteractiveInviteV7(keyA, coreInvite, issued, iceA, nil, inviteProfile)
+	if err != nil {
+		t.Fatalf("create signed v7 Invite with a matching ICE socket: %v", err)
+	}
+	inviteURI, err := invite.FormatInteractiveInviteV7URI(inviteValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelCapability, ok := invite.PredictionCapabilityV7("n_plus_1")
+	if !ok {
+		t.Fatal("N+1 model is missing its signed capability identifier")
+	}
+	capabilities := []string{"predictive-traversal", modelCapability}
+	slices.Sort(capabilities)
+	prediction := invite.PredictedCandidateV6{Provenance: "predicted-unverified", Model: "n_plus_1",
+		Candidate:   "candidate:predicted 1 UDP 1 9.9.9.9 41005 typ srflx raddr 8.8.8.8 rport 40000",
+		BasisSHA256: strings.Repeat("c", 64), IssuedAtUnixMillis: issued.UnixMilli(),
+		OwnerNetworkGeneration: 1, OwnerSocketGeneration: 1, TTLMillis: uint32(15 * time.Second / time.Millisecond)}
+	acceptProfile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase,
+		Capabilities: append([]string(nil), capabilities...), EnabledCapabilities: append([]string(nil), capabilities...),
+		AvailableCapabilities: append([]string(nil), capabilities...)}
+	acceptValue, err := invite.NewInteractiveAcceptV7(keyB, inviteURI, coreAccept, issued,
+		iceB, []invite.PredictedCandidateV6{prediction}, acceptProfile)
+	if err != nil {
+		t.Fatalf("create signed v7 Accept with a short ICE TTL and a fresh prediction: %v", err)
+	}
+	acceptURI, err := invite.FormatInteractiveAcceptV7URI(acceptValue, inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedAccept, err := invite.ParseInteractiveAcceptV7URI(acceptURI, inviteURI)
+	if err != nil {
+		t.Fatalf("validate signed prediction transcript: %v", err)
+	}
+	source.Advance(2 * time.Second)
+	freshness, err := invite.InteractiveV7SnapshotFreshnessAt(idB.String(), sessionID, parsedAccept.Core.State,
+		parsedAccept.ICE, parsedAccept.Predictions, parsedAccept.Profile, source.WallNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freshness.ICERemaining != 0 || freshness.PredictionRemaining[prediction.Candidate] <= 0 {
+		t.Fatalf("test did not isolate expired ICE with a fresh prediction: ICE=%s prediction=%s", freshness.ICERemaining,
+			freshness.PredictionRemaining[prediction.Candidate])
+	}
+
+	inviteDigest := invite.InteractiveV5Digest(inviteURI)
+	acceptDigest := invite.InteractiveV5Digest(acceptURI)
+	base := a.monotonicElapsed()
+	entry := &interactiveSessionEntry{view: invite.InteractiveSession{ID: sessionID, Direction: "initiator"},
+		v4: &interactiveV4Session{invite: &coreInvite, accept: &coreAccept, responderConfirmed: true,
+			checkDeadlineSet: true, checkDeadlineElapsed: base + invite.InteractiveV7ConnectWindow,
+			candidateOverrides: make(map[string]invite.InteractiveCandidateStateV3)},
+		v5: &interactiveV5Session{inviteDigest: inviteDigest, inviteV6Digest: inviteDigest,
+			inviteV6Protocol: invite.InteractiveSessionV7ProtocolID, v7InviteURI: inviteURI, v7AcceptURI: acceptURI,
+			remoteProfileRequired: true, v6ParentExpiryElapsed: base + invite.InteractiveV7ParentLifetime},
+		candidateExpiryElapsed: make(map[string]time.Duration)}
+	a.interactiveMu.Lock()
+	a.interactiveSessions[sessionID] = entry
+	a.interactiveMu.Unlock()
+
+	if _, err := a.installInteractiveV7RemoteSnapshot(sessionID, inviteDigest, acceptDigest, acceptURI, idB,
+		parsedAccept.Core.State, parsedAccept.ICE, parsedAccept.Predictions, parsedAccept.Profile); err != nil {
+		t.Fatalf("install signed v7 Accept after its ICE credentials expired: %v", err)
+	}
+	if entry.v5.remoteICE.Available || entry.v5.engine != nil {
+		t.Fatal("expired ICE credentials unexpectedly attached an ICE engine")
+	}
+	candidates, reason := a.interactiveV7PredictedDirectCandidatesWithReason(sessionID, idB)
+	if reason != "" || len(candidates) != 1 || candidates[0].model != "n_plus_1" {
+		t.Fatalf("fresh signed prediction was not eligible without ICE: candidates=%d reason=%q", len(candidates), reason)
+	}
+	if entry.v5.target != idB || entry.v5.acceptDigest != acceptDigest {
+		t.Fatal("signed Accept did not bind the already confirmed expected peer and transcript")
+	}
+	a.interactiveMu.Lock()
+	err = a.bindInteractiveV7SnapshotPeerLocked(entry, inviteDigest, invite.InteractiveV5Digest("different-accept"), idB)
+	a.interactiveMu.Unlock()
+	if err == nil || entry.v5.target != idB || entry.v5.acceptDigest != acceptDigest {
+		t.Fatal("snapshot with a different Accept digest changed the confirmed session binding")
+	}
+
+	a.interactiveMu.Lock()
+	err = a.bindInteractiveV7SnapshotPeerLocked(entry, inviteDigest, acceptDigest, idC)
+	a.interactiveMu.Unlock()
+	if err == nil || entry.v5.target != idB {
+		t.Fatal("snapshot from another peer changed the already confirmed target")
+	}
+	a.interactiveMu.Lock()
+	entry.v4.responderConfirmed = false
+	entry.v5.target = ""
+	err = a.bindInteractiveV7SnapshotPeerLocked(entry, inviteDigest, acceptDigest, idB)
+	a.interactiveMu.Unlock()
+	if err == nil || entry.v5.target != "" {
+		t.Fatal("unconfirmed v7 peer was bound from a signed snapshot")
 	}
 }
 
