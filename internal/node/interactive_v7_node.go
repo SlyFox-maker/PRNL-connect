@@ -614,7 +614,16 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 			return "", n.interactiveSession(view.ID), err
 		}
 	}
-	if freshness.ProfileRemaining > 0 && n.interactiveV7FastPathHasFreshTargetRoute(view.ID, confirmed.String()) {
+	// A live libp2p connection to the explicitly confirmed inviter is itself a
+	// usable contact route. Do not make Fast Path Accept delivery depend on the
+	// freshness of an older dial candidate: the signed Accept below carries a
+	// new local snapshot, while any expired remote observations remain expired.
+	// When no authenticated connection exists, retain the stricter fresh-route
+	// eligibility check before starting the planner.
+	contactConnected := n.Connected(confirmed)
+	freshCandidateRoute := freshness.ProfileRemaining > 0 &&
+		n.interactiveV7FastPathHasFreshTargetRoute(view.ID, confirmed.String())
+	if contactConnected || freshCandidateRoute {
 		n.interactiveMu.Lock()
 		if entry := n.interactiveSessions[view.ID]; entry != nil && entry.v4 != nil && entry.v5 != nil && !entry.v4.checksRunning {
 			entry.v5.v7Phase = "fast-path-eligible"

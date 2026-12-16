@@ -367,6 +367,135 @@ func TestInteractiveV7FastPathUsesAuthenticatedBootstrapAndExplicitPeerReview(t 
 	}
 }
 
+func TestInteractiveV7FastPathUsesAuthenticatedContactWithoutFreshPeerCandidates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	keyB, idB := newInteractiveNodeKey(t)
+	a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
+	b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+
+	// Model a previously authenticated connection whose old peer endpoint is no
+	// longer advertised as a fresh candidate. The live, Peer-ID-authenticated
+	// connection remains a valid bounded contact route for this new session.
+	if err := a.host.Connect(ctx, peer.AddrInfo{ID: idB, Addrs: b.host.Addrs()}); err != nil && !a.Connected(idB) {
+		t.Fatalf("establish the pre-existing authenticated contact connection: %v", err)
+	}
+	if err := waitFor(5*time.Second, func() bool { return a.Connected(idB) && b.Connected(idA) }); err != nil {
+		t.Fatalf("pre-existing authenticated contact route was not ready: %v", err)
+	}
+
+	_, created, err := a.CreateInteractiveInviteV7(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalURI := ""
+	a.interactiveMu.Lock()
+	if entry := a.interactiveSessions[created.ID]; entry != nil && entry.v5 != nil {
+		originalURI = entry.v5.v7InviteURI
+	}
+	a.interactiveMu.Unlock()
+	parsed, err := invite.ParseInteractiveInviteV7URI(originalURI)
+	if err != nil {
+		t.Fatalf("parse test-created signed v7 Invite: %v", err)
+	}
+
+	// Produce a correctly signed v7 Invite with an empty dial-candidate set.
+	// This models expired/insufficient endpoint evidence without fabricating a
+	// replacement observation or changing the authenticated target connection.
+	state := parsed.Core.State
+	state.Candidates = []invite.InteractiveCandidateV3{}
+	core, err := invite.NewInteractiveInviteV4(keyA, parsed.Core.SessionID, parsed.Core.InitiatorChallenge,
+		state, parsed.Core.Coordinators)
+	if err != nil {
+		t.Fatalf("re-sign the empty-candidate v4 core: %v", err)
+	}
+	coreURI, err := invite.FormatInteractiveInviteV4URI(core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := time.UnixMilli(parsed.IssuedAtUnixMillis)
+	profile := a.interactiveV7ConnectivityProfile(created.ID, invite.InteractiveV5Digest(coreURI), core.State,
+		invite.InteractiveICEParametersV5{}, nil)
+	value, err := invite.NewInteractiveInviteV7(keyA, core, issued, invite.InteractiveICEParametersV5{}, nil, profile)
+	if err != nil {
+		t.Fatalf("sign v7 Invite without peer dial candidates: %v", err)
+	}
+	inviteURI, err := invite.FormatInteractiveInviteV7URI(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedWithoutCandidates, err := invite.ParseInteractiveInviteV7URI(inviteURI)
+	if err != nil || len(signedWithoutCandidates.Core.State.Candidates) != 0 {
+		t.Fatalf("test Invite unexpectedly retained dial candidates: %v", err)
+	}
+	digest := invite.InteractiveV5Digest(inviteURI)
+	a.interactiveMu.Lock()
+	entry := a.interactiveSessions[created.ID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil {
+		a.interactiveMu.Unlock()
+		t.Fatal("created v7 session disappeared while installing the signed test Invite")
+	}
+	entry.v4.invite = &core
+	entry.v4.candidateOverrides = map[string]invite.InteractiveCandidateStateV3{idA.String(): core.State}
+	entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	entry.v5.inviteDigest, entry.v5.inviteV6Digest = digest, digest
+	entry.v5.v7InviteURI = inviteURI
+	entry.v5.v7Phase = "waiting for acceptance"
+	entry.view.State = "waiting for acceptance"
+	a.interactiveMu.Unlock()
+
+	if _, _, err := b.ProcessInteractiveInviteV7(ctx, inviteURI, ""); err == nil {
+		t.Fatal("authenticated transport bypassed explicit Invite identity confirmation")
+	}
+	acceptURI, responder, err := b.ProcessInteractiveInviteV7(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatalf("accept v7 Invite over an authenticated contact route: %v", err)
+	}
+	if _, err := invite.ParseInteractiveAcceptV7URI(acceptURI, inviteURI); err != nil {
+		t.Fatalf("responder did not create a transcript-bound Accept: %v", err)
+	}
+	if !b.Connected(idA) {
+		t.Fatal("test no longer has the intended authenticated contact route")
+	}
+	if err := waitFor(10*time.Second, func() bool {
+		return a.interactiveSession(created.ID).State == "awaiting responder identity confirmation"
+	}); err != nil {
+		t.Fatalf("authenticated contact did not carry Accept despite missing fresh peer candidates: inviter=%+v responder=%+v: %v",
+			a.interactiveSession(created.ID), b.interactiveSession(responder.ID), err)
+	}
+	a.interactiveMu.Lock()
+	entry = a.interactiveSessions[created.ID]
+	stagedWithoutAuthorization := entry != nil && entry.v4.accept == nil && entry.v5.v7FastPathAcceptURI != "" && entry.v5.v7FastPathPeer == idB
+	a.interactiveMu.Unlock()
+	if !stagedWithoutAuthorization {
+		t.Fatal("authenticated contact did not stage the signed Accept for explicit identity review")
+	}
+	if _, _, err := a.ProcessInteractiveInviteV7(ctx, inviteURI, idB); err != nil {
+		t.Fatalf("explicitly confirm the staged Fast Path Accept: %v", err)
+	}
+	if err := waitFor(15*time.Second, func() bool {
+		return a.interactiveSession(created.ID).State == "session authenticated" &&
+			b.interactiveSession(responder.ID).State == "proof response sent · peer receipt unknown"
+	}); err != nil {
+		t.Fatalf("Fast Path did not complete the separately authenticated Invite proof: inviter=%+v responder=%+v: %v",
+			a.interactiveSession(created.ID), b.interactiveSession(responder.ID), err)
+	}
+	b.interactiveMu.Lock()
+	entry = b.interactiveSessions[responder.ID]
+	sent := entry != nil && entry.v5 != nil && entry.v5.v7FastPathAcceptSent
+	b.interactiveMu.Unlock()
+	if !sent || !a.Connected(idB) || !b.Connected(idA) {
+		t.Fatal("authenticated contact Fast Path did not preserve the target connection")
+	}
+	if _, err := a.Ping(ctx, idB); err != nil {
+		t.Fatalf("Control/Ping failed after the Fast Path proof: %v", err)
+	}
+	if _, err := b.Ping(ctx, idA); err != nil {
+		t.Fatalf("reverse Control/Ping failed after the Fast Path proof: %v", err)
+	}
+}
+
 func TestInteractiveV7LateRevisionAfterProofDoesNotRestartGenesis(t *testing.T) {
 	setTestConfigRootForGenesis(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
