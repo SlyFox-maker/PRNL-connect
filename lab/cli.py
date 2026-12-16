@@ -516,7 +516,8 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
                             predictive_lab: bool = False,
                             stable_mapping_control: bool = False,
                             observer_ip: str | None = None,
-                            observer_ports: list[int] | None = None) -> Path:
+                            observer_ports: list[int] | None = None,
+                            observer_ips: list[str] | None = None) -> Path:
     path = run_root / "core-namespaces.json"
     if predictive_lab and invite_protocol != "v6":
         raise LabError("predictive namespace mapping is limited to the test-only v6 lifecycle",
@@ -541,7 +542,7 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
             stun_endpoints.add("coordinator")
         lab.namespace_map(path, profiles, enable_stun=enable_stun, stun_endpoints=stun_endpoints,
                           stable_mapping_control=stable_mapping_control, observer_ip=observer_ip,
-                          observer_ports=observer_ports)
+                          observer_ports=observer_ports, observer_ips=observer_ips)
     else:
         profiles = []
         if invite_protocol in {"v4", "v5", "v6", "v7"}:
@@ -558,8 +559,25 @@ def _write_profile_seed_map(lab: NamespaceLab, run_root: Path, *, enable_stun: b
         lab.namespace_map(path, profiles, enable_stun=enable_stun,
                           stun_endpoints=nat_participants,
                           stable_mapping_control=stable_mapping_control, observer_ip=observer_ip,
-                          observer_ports=observer_ports)
+                          observer_ports=observer_ports, observer_ips=observer_ips)
     return path
+
+
+def _predictive_observer_ports(invite_protocol: str, predictive_method: str,
+                               observer_placement: str) -> list[int] | None:
+    """Expose the legacy v6 test fixture's bounded multi-port observer."""
+    if observer_placement != "independent-ip":
+        return None
+    if invite_protocol == "v6" and predictive_method == "none":
+        return list(range(3478, 3486))
+    return None
+
+
+def _predictive_observer_ips(invite_protocol: str, observer_placement: str) -> list[str] | None:
+    """Use distinct isolated IX destinations for standard-v7 mapping observations."""
+    if invite_protocol != "v7" or observer_placement != "independent-ip":
+        return None
+    return [f"8.8.8.{value}" for value in range(10, 18)]
 
 
 def _read_harness_result(path: Path) -> list[dict[str, Any]]:
@@ -1636,13 +1654,21 @@ def _isolated_run(args: argparse.Namespace) -> int:
                     "isolated_namespaces_only": True,
                 }
             observer_ip: str | None = None
+            observer_ips: list[str] | None = None
             if args.stun_observer_placement == "independent-ip":
                 network.add_public_device("stun-observer", "8.8.8.10/24")
                 observer_ip = network.endpoint_public_ips["stun-observer"]
-                observer_end = 3499 if args.invite_protocol == "v6" else 3478
-                network._start_local_stun_observer(
-                    "stun-observer", observer_ip, 3478, observer_end,
-                    drop_ports=args.predictive_observer_drop_ports)
+                observer_ips = _predictive_observer_ips(args.invite_protocol,
+                                                        args.stun_observer_placement)
+                if observer_ips is not None:
+                    for address in observer_ips[1:]:
+                        network._ns("stun-observer", ["ip", "addr", "add", f"{address}/24", "dev", "eth0"])
+                    network._start_local_stun_observer_aliases("stun-observer", observer_ips)
+                else:
+                    observer_end = 3499 if args.invite_protocol == "v6" else 3478
+                    network._start_local_stun_observer(
+                        "stun-observer", observer_ip, 3478, observer_end,
+                        drop_ports=args.predictive_observer_drop_ports)
                 network.assert_isolated_fabric()
                 topology_result["stun_observer"] = {
                     "status": "VERIFIED",
@@ -1726,11 +1752,10 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                                             == "stable-port-preserving"
                                                                             and not args.fixed_listener_ports),
                                                     observer_ip=observer_ip,
-                                                    observer_ports=(list(range(3478, 3486))
-                                                                    if args.invite_protocol == "v6"
-                                                                    and args.predictive_method == "none"
-                                                                    and args.stun_observer_placement == "independent-ip"
-                                                                    else None))
+                                                    observer_ports=_predictive_observer_ports(
+                                                        args.invite_protocol, args.predictive_method,
+                                                        args.stun_observer_placement),
+                                                    observer_ips=observer_ips)
             harness_work_dir = run_root / "harness"
             harness_work_dir.mkdir(mode=0o700)
             records, harness_exit = _harness_run(binary, results, args.commit.lower(), run_id,

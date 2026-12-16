@@ -57,6 +57,13 @@ type Strategy interface {
 	Evaluate([]MappingObservation, time.Time) (Hypothesis, bool)
 }
 
+// ReasonedStrategy reports a bounded reason only for opt-in local diagnostics.
+// The reason must never contain an endpoint, Peer ID, or observation value.
+type ReasonedStrategy interface {
+	Strategy
+	EvaluateWithReason([]MappingObservation, time.Time) (Hypothesis, bool, string)
+}
+
 // Portfolio evaluates registered models against one normalized evidence set.
 // It owns no mutable network state and emits only the candidate count allowed
 // by the caller's existing session budget.
@@ -65,9 +72,8 @@ type Portfolio struct {
 }
 
 // ModelEvaluation is a bounded diagnostic result for one portfolio evaluator.
-// It deliberately excludes the predicted endpoint. A model that returns no
-// hypothesis has an unknown reason unless the input count proves its minimum
-// observation requirement was not met.
+// It deliberately excludes the predicted endpoint and reports only a bounded
+// reason code for a model that does not emit a hypothesis.
 type ModelEvaluation struct {
 	Model          string
 	Outcome        string
@@ -153,7 +159,21 @@ func (p Portfolio) selectCandidates(observations []MappingObservation, now time.
 		if strategy == nil {
 			continue
 		}
-		hypothesis, ok := strategy.Evaluate(values, now)
+		var hypothesis Hypothesis
+		var ok bool
+		reason := "unknown"
+		if trace {
+			if detailed, supported := strategy.(ReasonedStrategy); supported {
+				hypothesis, ok, reason = detailed.EvaluateWithReason(values, now)
+			} else {
+				hypothesis, ok = strategy.Evaluate(values, now)
+				if !ok {
+					reason = insufficientReason(strategy.Name(), len(values))
+				}
+			}
+		} else {
+			hypothesis, ok = strategy.Evaluate(values, now)
+		}
 		resultIndex := -1
 		if trace {
 			resultIndex = evaluationIndex(evaluations, strategy.Name())
@@ -161,7 +181,7 @@ func (p Portfolio) selectCandidates(observations []MappingObservation, now time.
 		if !ok {
 			if resultIndex >= 0 {
 				evaluations[resultIndex].Outcome = "no-hypothesis"
-				evaluations[resultIndex].ReasonCode = insufficientReason(strategy.Name(), len(values))
+				evaluations[resultIndex].ReasonCode = reason
 			}
 			continue
 		}
@@ -293,14 +313,26 @@ type NPlusOne struct{}
 func (NPlusOne) Name() string { return "n_plus_1" }
 
 func (NPlusOne) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	hypothesis, ok, _ := (NPlusOne{}).EvaluateWithReason(values, now)
+	return hypothesis, ok
+}
+
+func (NPlusOne) EvaluateWithReason(values []MappingObservation, now time.Time) (Hypothesis, bool, string) {
 	if len(values) < MinNPlusOne {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "insufficient-evidence"
 	}
 	values = values[len(values)-MinNPlusOne:]
-	if !sameMappedIP(values) || !strictUnitStep(values) {
-		return Hypothesis{}, false
+	if !sameMappedIP(values) {
+		return Hypothesis{}, false, "mapping-address-varied"
 	}
-	return makeHypothesis("n_plus_1", values[len(values)-1].Mapped, 1, 0, values, now, 0.84)
+	if !strictUnitStep(values) {
+		return Hypothesis{}, false, "allocation-sequence-not-unit-step"
+	}
+	hypothesis, ok := makeHypothesis("n_plus_1", values[len(values)-1].Mapped, 1, 0, values, now, 0.84)
+	if !ok {
+		return Hypothesis{}, false, "prediction-out-of-range"
+	}
+	return hypothesis, true, "unknown"
 }
 
 // EVM implements the published expected-value equation only when a bounded
@@ -311,10 +343,18 @@ type EVM struct{}
 func (EVM) Name() string { return "evm" }
 
 func (EVM) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	hypothesis, ok, _ := (EVM{}).EvaluateWithReason(values, now)
+	return hypothesis, ok
+}
+
+func (EVM) EvaluateWithReason(values []MappingObservation, now time.Time) (Hypothesis, bool, string) {
 	if len(values) < MinEVM || !sameMappedIP(values) {
-		return Hypothesis{}, false
+		if len(values) < MinEVM {
+			return Hypothesis{}, false, "insufficient-evidence"
+		}
+		return Hypothesis{}, false, "mapping-address-varied"
 	}
-	return evaluateEVM(values, now)
+	return evaluateEVMWithReason(values, now)
 }
 
 // PSM implements the corrected bounded interpretation of Huang et al. Eq. 4.
@@ -325,14 +365,23 @@ type PSM struct{}
 func (PSM) Name() string { return "psm" }
 
 func (PSM) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	hypothesis, ok, _ := (PSM{}).EvaluateWithReason(values, now)
+	return hypothesis, ok
+}
+
+func (PSM) EvaluateWithReason(values []MappingObservation, now time.Time) (Hypothesis, bool, string) {
 	if len(values) < MinPSM || !sameMappedIP(values) {
-		return Hypothesis{}, false
+		if len(values) < MinPSM {
+			return Hypothesis{}, false, "insufficient-evidence"
+		}
+		return Hypothesis{}, false, "mapping-address-varied"
 	}
 	seedBytes := make([]byte, 8)
 	if _, err := rand.Read(seedBytes); err != nil {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "random-source-unavailable"
 	}
-	return evaluatePSM(values, now, mathrand.New(mathrand.NewSource(int64(binary.LittleEndian.Uint64(seedBytes)))))
+	return evaluatePSMWithReason(values, now,
+		mathrand.New(mathrand.NewSource(int64(binary.LittleEndian.Uint64(seedBytes)))))
 }
 
 // VariableIncrement predicts a repeated bounded allocation increment only
@@ -343,23 +392,35 @@ type VariableIncrement struct{}
 func (VariableIncrement) Name() string { return "variable_increment" }
 
 func (VariableIncrement) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	hypothesis, ok, _ := (VariableIncrement{}).EvaluateWithReason(values, now)
+	return hypothesis, ok
+}
+
+func (VariableIncrement) EvaluateWithReason(values []MappingObservation, now time.Time) (Hypothesis, bool, string) {
 	if len(values) < MinVariableIncrement || !sameMappedIP(values) {
-		return Hypothesis{}, false
+		if len(values) < MinVariableIncrement {
+			return Hypothesis{}, false, "insufficient-evidence"
+		}
+		return Hypothesis{}, false, "mapping-address-varied"
 	}
 	increments, ok := mappedIncrements(values)
 	if !ok || len(increments) == 0 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-sequence-not-monotonic"
 	}
 	period := repeatedIncrementPeriod(increments)
 	if period == 0 || (period == 1 && increments[len(increments)-1] == 1) {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "increment-pattern-not-repeated"
 	}
 	next := increments[len(increments)-period]
 	if next < 1 || next > MaxObservedIncrement {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "increment-out-of-range"
 	}
 	confidence := 0.70 + min(0.15, 0.03*float64(len(increments)-period))
-	return makeHypothesis("variable_increment", values[len(values)-1].Mapped, next, 0, values, now, confidence)
+	hypothesis, ok := makeHypothesis("variable_increment", values[len(values)-1].Mapped, next, 0, values, now, confidence)
+	if !ok {
+		return Hypothesis{}, false, "prediction-out-of-range"
+	}
+	return hypothesis, true, "unknown"
 }
 
 // AdaptiveStatistical applies a conservative rate-stability gate before using
@@ -369,26 +430,37 @@ type AdaptiveStatistical struct{}
 func (AdaptiveStatistical) Name() string { return "adaptive_statistical" }
 
 func (AdaptiveStatistical) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	hypothesis, ok, _ := (AdaptiveStatistical{}).EvaluateWithReason(values, now)
+	return hypothesis, ok
+}
+
+func (AdaptiveStatistical) EvaluateWithReason(values []MappingObservation, now time.Time) (Hypothesis, bool, string) {
 	if len(values) < MinAdaptiveStatistical || !sameMappedIP(values) {
-		return Hypothesis{}, false
+		if len(values) < MinAdaptiveStatistical {
+			return Hypothesis{}, false, "insufficient-evidence"
+		}
+		return Hypothesis{}, false, "mapping-address-varied"
 	}
 	counts, ok := extraAllocationCounts(values)
 	if !ok || len(counts) < 2 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-sequence-not-monotonic"
 	}
 	mid := len(counts) / 2
 	firstRate, firstDuration := rateAndDuration(counts[:mid], values, 0, mid)
 	secondRate, secondDuration := rateAndDuration(counts[mid:], values, mid, len(counts))
-	if firstDuration <= 0 || secondDuration <= 0 || firstRate <= 0 || secondRate <= 0 {
-		return Hypothesis{}, false
+	if firstRate <= 0 || secondRate <= 0 {
+		return Hypothesis{}, false, "allocation-rate-unavailable"
+	}
+	if firstDuration <= 0 || secondDuration <= 0 {
+		return Hypothesis{}, false, "observation-window-invalid"
 	}
 	ratio := max(firstRate, secondRate) / min(firstRate, secondRate)
 	if ratio > 1.5 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-rate-unstable"
 	}
 	totalDuration := values[len(values)-1].At.Sub(values[0].At).Seconds()
 	if totalDuration <= 0 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "observation-window-invalid"
 	}
 	globalRate := sumCounts(counts) / totalDuration
 	recentRate := secondRate
@@ -396,14 +468,18 @@ func (AdaptiveStatistical) Evaluate(values []MappingObservation, now time.Time) 
 	meanInterval := totalDuration / float64(len(values)-1)
 	age := now.Sub(values[len(values)-1].At).Seconds()
 	if age < 0 || weightedRate*meanInterval > maxPoissonMean {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-rate-out-of-range"
 	}
 	offset := 1 + int(weightedRate*(meanInterval+age)+0.5)
 	if offset < 2 || offset > MaxCandidateOffset {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "prediction-out-of-range"
 	}
 	confidence := 0.52 + min(0.12, 0.04*float64(len(values)-MinAdaptiveStatistical))
-	return makeHypothesis("adaptive_statistical", values[len(values)-1].Mapped, offset, weightedRate, values, now, confidence)
+	hypothesis, ok := makeHypothesis("adaptive_statistical", values[len(values)-1].Mapped, offset, weightedRate, values, now, confidence)
+	if !ok {
+		return Hypothesis{}, false, "prediction-out-of-range"
+	}
+	return hypothesis, true, "unknown"
 }
 
 // CombinedPortfolio is applicable only when at least two independent bounded
@@ -414,6 +490,17 @@ type CombinedPortfolio struct{}
 func (CombinedPortfolio) Name() string { return "combined" }
 
 func (CombinedPortfolio) Evaluate(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	hypothesis, ok, _ := (CombinedPortfolio{}).EvaluateWithReason(values, now)
+	return hypothesis, ok
+}
+
+func (CombinedPortfolio) EvaluateWithReason(values []MappingObservation, now time.Time) (Hypothesis, bool, string) {
+	if len(values) < MinVariableIncrement {
+		return Hypothesis{}, false, "insufficient-evidence"
+	}
+	if !sameMappedIP(values) {
+		return Hypothesis{}, false, "mapping-address-varied"
+	}
 	models := []Strategy{NPlusOne{}, VariableIncrement{}, EVM{}, AdaptiveStatistical{}}
 	votes := make(map[netip.AddrPort][]Hypothesis)
 	for _, model := range models {
@@ -431,13 +518,13 @@ func (CombinedPortfolio) Evaluate(values []MappingObservation, now time.Time) (H
 		}
 	}
 	if len(best) < 2 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "model-consensus-unavailable"
 	}
 	sort.Slice(best, func(i, j int) bool { return best[i].Confidence > best[j].Confidence })
 	consensus := best[0]
 	consensus.Model = "combined"
 	consensus.Confidence = min(0.99, consensus.Confidence+0.08*float64(len(best)-1))
-	return consensus, true
+	return consensus, true, "unknown"
 }
 
 func normalize(observations []MappingObservation, now time.Time) []MappingObservation {
@@ -505,9 +592,14 @@ func strictUnitStep(values []MappingObservation) bool {
 }
 
 func evaluateEVM(values []MappingObservation, now time.Time) (Hypothesis, bool) {
+	hypothesis, ok, _ := evaluateEVMWithReason(values, now)
+	return hypothesis, ok
+}
+
+func evaluateEVMWithReason(values []MappingObservation, now time.Time) (Hypothesis, bool, string) {
 	counts, ok := extraAllocationCounts(values)
 	if !ok || len(counts) == 0 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-sequence-not-monotonic"
 	}
 	zeroCount, nonzeroCount := 0, 0
 	for _, count := range counts {
@@ -518,42 +610,51 @@ func evaluateEVM(values []MappingObservation, now time.Time) (Hypothesis, bool) 
 		}
 	}
 	if zeroCount == 0 || nonzeroCount < 2 || sumCounts(counts) == 0 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-gaps-not-identifiable"
 	}
 	totalSeconds := values[len(values)-1].At.Sub(values[0].At).Seconds()
 	if totalSeconds <= 0 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "observation-window-invalid"
 	}
 	lambda := sumCounts(counts) / totalSeconds
 	meanInterval := totalSeconds / float64(len(values)-1)
 	observedAge := now.Sub(values[len(values)-1].At).Seconds()
 	if observedAge < 0 || lambda*meanInterval > maxPoissonMean {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-rate-out-of-range"
 	}
 	offset := int(1 + lambda*(meanInterval+observedAge) + 0.5)
 	if offset < 1 || offset > MaxCandidateOffset {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "prediction-out-of-range"
 	}
-	return makeHypothesis("evm", values[len(values)-1].Mapped, offset, lambda, values, now, 0.68)
+	hypothesis, ok := makeHypothesis("evm", values[len(values)-1].Mapped, offset, lambda, values, now, 0.68)
+	if !ok {
+		return Hypothesis{}, false, "prediction-out-of-range"
+	}
+	return hypothesis, true, "unknown"
 }
 
 func evaluatePSM(values []MappingObservation, now time.Time, rng *mathrand.Rand) (Hypothesis, bool) {
+	hypothesis, ok, _ := evaluatePSMWithReason(values, now, rng)
+	return hypothesis, ok
+}
+
+func evaluatePSMWithReason(values []MappingObservation, now time.Time, rng *mathrand.Rand) (Hypothesis, bool, string) {
 	if rng == nil {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "random-source-unavailable"
 	}
 	counts, ok := extraAllocationCounts(values)
 	if !ok || len(counts) == 0 || sumCounts(counts) == 0 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-gaps-not-identifiable"
 	}
 	totalSeconds := values[len(values)-1].At.Sub(values[0].At).Seconds()
 	if totalSeconds <= 0 {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "observation-window-invalid"
 	}
 	lambda := sumCounts(counts) / totalSeconds
 	interval := totalSeconds / float64(len(values)-1)
 	age := now.Sub(values[len(values)-1].At).Seconds()
 	if age < 0 || lambda*interval > maxPoissonMean {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "allocation-rate-out-of-range"
 	}
 	// Corrected Eq. 4 for s=1: last+s+sum(n_0..n_s)+s*lambda*t_s.
 	// The previously published test implementation omitted the base +s step.
@@ -561,9 +662,13 @@ func evaluatePSM(values []MappingObservation, now time.Time, rng *mathrand.Rand)
 	delay := int(lambda*age + 0.5)
 	offset := 1 + sampled + delay
 	if offset < 1 || offset > MaxCandidateOffset {
-		return Hypothesis{}, false
+		return Hypothesis{}, false, "prediction-out-of-range"
 	}
-	return makeHypothesis("psm", values[len(values)-1].Mapped, offset, lambda, values, now, 0.40)
+	hypothesis, ok := makeHypothesis("psm", values[len(values)-1].Mapped, offset, lambda, values, now, 0.40)
+	if !ok {
+		return Hypothesis{}, false, "prediction-out-of-range"
+	}
+	return hypothesis, true, "unknown"
 }
 
 func poissonCount(mean float64, rng *mathrand.Rand) int {

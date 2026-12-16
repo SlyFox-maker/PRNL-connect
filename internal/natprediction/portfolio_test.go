@@ -182,6 +182,47 @@ func TestPortfolioTraceUsesUnknownWhenEvaluatorReasonIsUnavailable(t *testing.T)
 	}
 }
 
+func TestProductionPortfolioTraceExplainsModelRejectionsWithoutEndpoints(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	unitSteps := observations(now, []uint16{43000, 43001, 43002, 43003, 43004, 43005, 43006, 43007})
+	_, trace := ProductionPortfolio().SelectCandidatesWithTrace(unitSteps, now, MaxPortfolioCandidateBudget)
+	reasons := make(map[string]string, len(trace))
+	for _, evaluation := range trace {
+		reasons[evaluation.Model] = evaluation.ReasonCode
+	}
+	want := map[string]string{
+		"n_plus_1":             "unknown",
+		"variable_increment":   "increment-pattern-not-repeated",
+		"evm":                  "allocation-gaps-not-identifiable",
+		"adaptive_statistical": "allocation-rate-unavailable",
+		"psm":                  "allocation-gaps-not-identifiable",
+		"combined":             "model-consensus-unavailable",
+	}
+	for model, reason := range want {
+		if reasons[model] != reason {
+			t.Fatalf("%s rejection reason = %q, want %q; all=%+v", model, reasons[model], reason, trace)
+		}
+	}
+	if len(trace) != len(want) {
+		t.Fatalf("production portfolio trace omitted a registered model: %+v", trace)
+	}
+	for _, evaluation := range trace {
+		if evaluation.Outcome == "no-hypothesis" && evaluation.CandidateIndex != -1 {
+			t.Fatalf("rejected model unexpectedly retained a candidate index: %+v", evaluation)
+		}
+	}
+}
+
+func TestNPlusOneTraceExplainsNonUnitAllocationSequence(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	values := observations(now, []uint16{43000, 43001, 43003, 43004})
+	_, trace := NewPortfolio(NPlusOne{}).SelectCandidatesWithTrace(values, now, 1)
+	if len(trace) != 1 || trace[0].Outcome != "no-hypothesis" ||
+		trace[0].ReasonCode != "allocation-sequence-not-unit-step" {
+		t.Fatalf("N+1 failure did not expose its bounded rejection reason: %+v", trace)
+	}
+}
+
 type fixedStrategy struct {
 	name       string
 	endpoint   netip.AddrPort

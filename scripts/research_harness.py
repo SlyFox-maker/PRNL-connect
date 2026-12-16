@@ -329,6 +329,25 @@ def load_lab_namespace_map(env: dict[str, str]) -> dict[str, dict[str, Any]]:
             if address.version != 4 or not allowed:
                 raise HarnessError("isolated Core namespace address is outside the lab IX", "lab_namespace_map_invalid")
             normalized[name] = str(address)
+        observer_ips = normalized.get("observer_ips")
+        if observer_ips is not None:
+            if (not isinstance(observer_ips, list) or len(observer_ips) != 8
+                    or any(not isinstance(raw, str) for raw in observer_ips)):
+                raise HarnessError("isolated observer address set is invalid", "lab_namespace_map_invalid")
+            parsed_observers = []
+            for raw in observer_ips:
+                try:
+                    address = ipaddress.ip_address(raw)
+                except ValueError:
+                    raise HarnessError("isolated observer address is invalid", "lab_namespace_map_invalid")
+                if address.version != 4 or address not in allowed_ix:
+                    raise HarnessError("isolated observer address is outside the lab IX", "lab_namespace_map_invalid")
+                parsed_observers.append(str(address))
+            if (len(set(parsed_observers)) != 8
+                    or [ipaddress.ip_address(raw).packed[3] for raw in parsed_observers] != list(range(10, 18))
+                    or parsed_observers[0] != normalized.get("observer_ip")):
+                raise HarnessError("isolated observer address set does not match its base", "lab_namespace_map_invalid")
+            normalized["observer_ips"] = parsed_observers
         if (normalized.get("observer_ip") is None) != (normalized.get("expected_mapped_ip") is None):
             raise HarnessError("local observer mapping facts are incomplete", "lab_namespace_map_invalid")
         if any(key in normalized for key in ("nat_control_pid", "nat_inside_ip", "nat_public_ip")):
@@ -1157,6 +1176,68 @@ class ResearchHarness:
         except HarnessError as exc:
             return {"status": "INCONCLUSIVE", "enabled": False, "reason_code": exc.code}
 
+    def external_stun_summary(self, profile: str) -> dict[str, Any]:
+        """Read bounded counters only; never export provider or endpoint values."""
+        try:
+            response = self.cli(profile, ["stun", "status"], timeout=10)
+            data = field(response, "data", {}) or {}
+            external = field(data, "external", {}) or {}
+            observations = field(external, "Observations", []) or []
+            requests = field(external, "Requests", 0)
+            if not isinstance(observations, list) or not isinstance(requests, int) or isinstance(requests, bool):
+                raise HarnessError("External STUN status returned an invalid bounded shape",
+                                   "external_stun_status_invalid")
+            last_result = str(field(external, "LastResult", "unknown")).casefold()
+            if last_result not in {"", "idle", "running", "failed", "cancelled", "observed-unverified"}:
+                last_result = "unknown"
+            return {"status": "CAPTURED", "request_count": max(0, min(1_000_000, requests)),
+                    "fresh_observation_count": min(8, len(observations)), "last_result": last_result,
+                    "raw_providers_and_endpoints_retained": False}
+        except HarnessError as exc:
+            return {"status": "INCONCLUSIVE", "reason_code": exc.code,
+                    "raw_providers_and_endpoints_retained": False}
+
+    def nat_prediction_observation_summary(self, profile: str) -> dict[str, Any]:
+        """Count current external-STUN evidence by shared UDP socket without exporting endpoints."""
+        try:
+            snapshot = field(self.cli(profile, ["nat-profile"], timeout=10), "data", {}) or {}
+            family = field(snapshot, "IPv4", {}) or {}
+            transports = field(family, "Mapping", []) or []
+            udp = next((item for item in transports
+                        if str(field(item, "Transport", "")).casefold() == "udp"), None)
+            samples = field(udp, "recent_samples", []) if isinstance(udp, dict) else []
+            if not isinstance(samples, list):
+                raise HarnessError("NAT profile returned an invalid observation list",
+                                   "nat_profile_observations_invalid")
+            groups: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
+            for item in samples[:128]:
+                if (not isinstance(item, dict) or str(field(item, "Source", "")).casefold() != "external-stun"
+                        or field(item, "Current", False) is not True):
+                    continue
+                socket_id = str(field(item, "socket_id", ""))[:32]
+                socket_generation = field(item, "socket_generation", 0)
+                local_port = field(item, "local_port", 0)
+                if (not socket_id or not isinstance(socket_generation, int) or isinstance(socket_generation, bool)
+                        or not isinstance(local_port, int) or isinstance(local_port, bool)):
+                    continue
+                groups.setdefault((socket_id, socket_generation, local_port), []).append(item)
+            best: list[dict[str, Any]] = max(groups.values(), key=len, default=[])
+            destinations = {str(field(item, "destination", "")).rsplit(":", 1)[0] for item in best
+                            if field(item, "destination", "")}
+            mapped = {str(field(item, "mapped_endpoint", "")) for item in best
+                      if field(item, "mapped_endpoint", "")}
+            mapped_addresses = {endpoint.rsplit(":", 1)[0] for endpoint in mapped}
+            return {"status": "CAPTURED", "current_external_stun_samples": min(128, sum(map(len, groups.values()))),
+                    "max_same_socket_sample_count": min(8, len(best)),
+                    "distinct_destination_address_count": min(8, len(destinations)),
+                    "distinct_mapped_address_count": min(8, len(mapped_addresses)),
+                    "distinct_mapped_endpoint_count": min(8, len(mapped)),
+                    "socket_generation_group_count": min(8, len(groups)),
+                    "raw_socket_ids_and_endpoints_retained": False}
+        except HarnessError as exc:
+            return {"status": "INCONCLUSIVE", "reason_code": exc.code,
+                    "raw_socket_ids_and_endpoints_retained": False}
+
     def stop_and_summarize_nat_recording(self, profile: str, started: float) -> dict[str, Any] | None:
         """Export and analyze one task-owned recorder bundle, returning allowlisted aggregates only."""
         if profile not in self.nat_recording_profiles:
@@ -1196,7 +1277,8 @@ class ResearchHarness:
                                 "recovery-direct", "recovery-refresh", "recovery-direct-retry",
                                 "recovery-coordination", "ice", "direct", "webrtc-direct",
                                 "coordination", "direct-retry", "relay"}
-            model_allowed = {"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical", "combined"}
+            model_allowed = {"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical",
+                             "combined", "combined_portfolio"}
             paths_allowed = {"direct", "relayed", "direct + relayed", "unknown"}
             transports_allowed = {"quic", "quic-v1", "tcp", "wss", "libp2p-wss", "webrtc", "unknown"}
             def enum_values(items: Any, allowed: set[str]) -> list[str]:
@@ -1238,9 +1320,19 @@ class ResearchHarness:
             if isinstance(raw_predictors, list):
                 for predictor in raw_predictors[:8]:
                     if isinstance(predictor, dict) and predictor.get("model") in model_allowed:
-                        predictors.append({"model": predictor["model"],
+                        model = "combined" if predictor["model"] == "combined_portfolio" else predictor["model"]
+                        predictors.append({"model": model,
                                            "evaluated": max(0, min(1024, int(predictor.get("evaluated_events", 0) or 0))),
-                                           "generated": max(0, min(1024, int(predictor.get("generated_candidates", 0) or 0)))})
+                                           "generated": max(0, min(1024, int(predictor.get("generated_candidates", 0) or 0))),
+                                           "reasons": bounded_map(predictor.get("reason_counts"), {
+                                               "insufficient-evidence", "unknown", "attempt-budget-exhausted",
+                                               "mapping-address-varied", "allocation-sequence-not-unit-step",
+                                               "allocation-sequence-not-monotonic", "allocation-gaps-not-identifiable",
+                                               "increment-pattern-not-repeated", "increment-out-of-range",
+                                               "allocation-rate-unavailable", "allocation-rate-unstable",
+                                               "allocation-rate-out-of-range", "observation-window-invalid",
+                                               "prediction-out-of-range", "model-consensus-unavailable",
+                                               "random-source-unavailable"})})
             result = {
                 "status": "PASS" if int(analysis.get("schema_version", 0) or 0) == 1 else "INCONCLUSIVE",
                 "schema_version": max(0, min(16, int(analysis.get("schema_version", 0) or 0))),
@@ -1268,7 +1360,7 @@ class ResearchHarness:
 
     def lab_observer(self, profile: str) -> dict[str, Any] | None:
         item = self.lab_namespace_map.get(profile)
-        return item if item and item.get("observer_ip") else None
+        return item if item and (item.get("observer_ip") or item.get("observer_ips")) else None
 
     def expected_external_stun_mode(self, profile: str) -> str:
         """Return the policy applied by the isolated namespace launcher."""
@@ -1287,7 +1379,8 @@ class ResearchHarness:
     def needs_pre_invite_observer_probe(self, profile: str) -> bool:
         """Multi-port v6 evidence is gathered by the ordinary Invite lifecycle."""
         observer = self.lab_observer(profile)
-        return observer is not None and observer.get("observer_ports") is None
+        return (observer is not None and observer.get("observer_ports") is None
+                and observer.get("observer_ips") is None)
 
     def lab_namespace_action(self, profile: str, action: str,
                              candidate_port: int | None = None, *,
@@ -2877,7 +2970,8 @@ def v4_session(h: ResearchHarness, profile: str, session_id: str, protocol_versi
 
 def interactive_session_diagnostics(session: dict[str, Any]) -> dict[str, Any]:
     """Return only bounded, allowlisted local Core diagnostics for LAB evidence."""
-    models = {"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical", "combined"}
+    models = {"n_plus_1", "evm", "psm", "variable_increment", "adaptive_statistical", "combined",
+              "combined_portfolio"}
     origins = {"ordinary", "predicted", "unattributed"}
     strategy_names = {
         "interactive-ice", "interactive-direct", "interactive-webrtc-direct",
@@ -2930,7 +3024,8 @@ def interactive_session_diagnostics(session: dict[str, Any]) -> dict[str, Any]:
             "frozen", "waiting", "in-progress", "succeeded", "failed", "selected",
         } else None,
         "ice_selected_candidate_origin": selected_origin if isinstance(selected_origin, str) and selected_origin in origins else "unattributed",
-        "ice_selected_prediction_model": selected_model if isinstance(selected_model, str) and selected_model in models else None,
+        "ice_selected_prediction_model": ("combined" if selected_model == "combined_portfolio" else selected_model)
+        if isinstance(selected_model, str) and selected_model in models else None,
         "strategy_observations": trace,
         "endpoint_data_retained": False,
     }
@@ -3456,6 +3551,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
         invite_path = h.config_root / f"{suffix}.{stage}-invite"
         accept_path = h.config_root / f"{suffix}.{stage}-accept"
+        multi_observer_profiles = (h.core_mode == "lab" and any(
+            (h.lab_observer(profile) or {}).get("observer_ips") is not None for profile in (initiator, responder)))
+        external_before = ({profile: h.external_stun_summary(profile) for profile in (initiator, responder)}
+                           if multi_observer_profiles else {})
         if v6_lab_predictor:
             creator_side = "a" if initiator == a else "b"
             method = (h.lab_predictive_method
@@ -3476,6 +3575,18 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             raise HarnessError("laboratory v6 prediction could not be bound to its signed socket candidates",
                                str(field(created, "code", "invite_v6_create_failed")),
                                v6_prediction_failure_diagnostic(created))
+        if multi_observer_profiles:
+            current = h.external_stun_summary(initiator)
+            previous = external_before.get(initiator, {})
+            request_delta = max(0, current.get("request_count", 0) - previous.get("request_count", 0))
+            observation_summary = h.nat_prediction_observation_summary(initiator)
+            h.emit(f"{scenario}.{stage}.external-stun-observations",
+                   "CAPTURED" if current["status"] == "CAPTURED" else "INCONCLUSIVE", started,
+                   participant="initiator", probe_requests_delta=request_delta,
+                   fresh_socket_observation_count=current.get("fresh_observation_count"),
+                   predictor_input=observation_summary,
+                   last_result=current.get("last_result", "unknown"),
+                   endpoints_and_provider_values_redacted=True)
         invite_meta = validate_token_file(invite_path, f"prnlconnect://session/{wire_protocol}/invite/")
         invite_candidates = candidate_summary_for_protocol(invite_path, protocol)
         invite_session = field(field(created, "data", {}), "session", {}) or {}
@@ -3495,9 +3606,9 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                prediction_candidate_count=invite_candidates.get("prediction_candidate_count", 0),
                prediction_models=invite_candidates.get("prediction_models", []),
                webrtc_direct_candidate_count=invite_candidates.get("webrtc_direct_candidate_count", 0),
-               prediction_provenance=("signed-predicted-unverified"
-                                      if invite_candidates.get("prediction_candidate_count", 0)
-                                      else "none"),
+               prediction_provenance=("unknown" if invite_candidates.get("prediction_candidate_count") is None
+                                      else "signed-predicted-unverified"
+                                      if invite_candidates.get("prediction_candidate_count", 0) else "none"),
                initial_candidate_fresh_remaining_seconds=bounded_deadline_remaining_seconds(
                    field(invite_session, "candidate_fresh_until")),
                initial_parent_invite_remaining_seconds=bounded_deadline_remaining_seconds(
@@ -3525,6 +3636,18 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             raise HarnessError("laboratory v6 prediction could not be bound while accepting signed candidates",
                                str(field(accepted, "code", "invite_v6_accept_failed")),
                                v6_prediction_failure_diagnostic(accepted))
+        if multi_observer_profiles:
+            current = h.external_stun_summary(responder)
+            previous = external_before.get(responder, {})
+            request_delta = max(0, current.get("request_count", 0) - previous.get("request_count", 0))
+            observation_summary = h.nat_prediction_observation_summary(responder)
+            h.emit(f"{scenario}.{stage}.external-stun-observations",
+                   "CAPTURED" if current["status"] == "CAPTURED" else "INCONCLUSIVE", started,
+                   participant="responder", probe_requests_delta=request_delta,
+                   fresh_socket_observation_count=current.get("fresh_observation_count"),
+                   predictor_input=observation_summary,
+                   last_result=current.get("last_result", "unknown"),
+                   endpoints_and_provider_values_redacted=True)
         accept_meta = validate_token_file(accept_path, f"prnlconnect://session/{wire_protocol}/accept/")
         accept_candidates = candidate_summary_for_protocol(accept_path, protocol)
         responder_session = field(field(accepted, "data", {}), "session", {}) or {}
@@ -3546,9 +3669,9 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                prediction_candidate_count=accept_candidates.get("prediction_candidate_count", 0),
                prediction_models=accept_candidates.get("prediction_models", []),
                webrtc_direct_candidate_count=accept_candidates.get("webrtc_direct_candidate_count", 0),
-               prediction_provenance=("signed-predicted-unverified"
-                                      if accept_candidates.get("prediction_candidate_count", 0)
-                                      else "none"),
+               prediction_provenance=("unknown" if accept_candidates.get("prediction_candidate_count") is None
+                                      else "signed-predicted-unverified"
+                                      if accept_candidates.get("prediction_candidate_count", 0) else "none"),
                accept_candidate_fresh_remaining_seconds=bounded_deadline_remaining_seconds(
                    field(responder_session, "candidate_fresh_until")),
                accept_values_and_peer_ids_redacted=True)

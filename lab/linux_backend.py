@@ -809,6 +809,57 @@ table inet prnl_lab_filter {
         self.observer_bindings.update((bind_ip, current) for current in range(port, port_end + 1))
         return worker_name
 
+    def _start_local_stun_observer_aliases(self, namespace: str, bind_ips: list[str],
+                                           port: int = 3478) -> str:
+        """Bind one bounded task-owned STUN worker to distinct IX destination IPs."""
+        worker_name = f"{namespace}:aliases-{port}"
+        try:
+            addresses = [ipaddress.ip_address(value) for value in bind_ips]
+        except ValueError as exc:
+            raise LabError("observer alias is outside the isolated IX", "observer_alias_invalid") from exc
+        if (worker_name in self.workers or len(addresses) != 8 or len(set(addresses)) != 8
+                or not 1024 <= port <= 65535
+                or any(address.version != 4 or address not in ipaddress.ip_network("8.8.8.0/24")
+                       for address in addresses)
+                or any((str(address), port) in self.observer_bindings for address in addresses)):
+            raise LabError("observer alias set is outside the isolated fixture bounds", "observer_alias_invalid")
+        script = Path(__file__).with_name("local_stun_observer.py")
+        arguments = ["--port", str(port)]
+        for address in addresses:
+            arguments.extend(("--bind-ip", str(address)))
+        process = subprocess.Popen(
+            ["nsenter", f"--net=/proc/{self.holders[namespace].pid}/ns/net", "--",
+             sys.executable, "-B", str(script), *arguments],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.workers[worker_name] = process
+        try:
+            if process.stdout is None:
+                raise LabError("local observer readiness pipe is unavailable", "observer_start_failed")
+            selector = selectors.DefaultSelector()
+            selector.register(process.stdout, selectors.EVENT_READ)
+            ready = bool(selector.select(timeout=3.0))
+            selector.close()
+            line = process.stdout.readline(32) if ready else b""
+            if line.strip() != b"READY" or process.poll() is not None:
+                raise LabError("multi-address observer did not bind its task-owned UDP endpoints",
+                               "observer_start_failed")
+        except BaseException:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2)
+            if process.stdout is not None:
+                process.stdout.close()
+            self.workers.pop(worker_name, None)
+            raise
+        self.observer_bindings.update((str(address), port) for address in addresses)
+        return worker_name
+
     def _stop_local_stun_observer(self, worker_name: str, bind_ip: str, port: int,
                                   port_end: int | None = None) -> bool:
         port_end = port if port_end is None else port_end
@@ -1957,7 +2008,8 @@ table inet prnl_lab_filter {
                       stun_endpoints: set[str] | None = None,
                       stable_mapping_control: bool = False,
                       observer_ip: str | None = None,
-                      observer_ports: list[int] | None = None) -> None:
+                      observer_ports: list[int] | None = None,
+                      observer_ips: list[str] | None = None) -> None:
         if len(profiles) > 6:
             raise LabError("profile-to-namespace map exceeds the lab limit", "profile_limit")
         if observer_ports is not None and (
@@ -1966,6 +2018,21 @@ table inet prnl_lab_filter {
                        for port in observer_ports)):
             raise LabError("predictive observer port set is outside its isolated fixture bounds",
                            "namespace_map_invalid")
+        if observer_ports is not None and observer_ips is not None:
+            raise LabError("predictive observer ports and aliases are mutually exclusive",
+                           "namespace_map_invalid")
+        if observer_ips is not None:
+            try:
+                parsed_observers = [ipaddress.ip_address(value) for value in observer_ips]
+            except ValueError as exc:
+                raise LabError("predictive observer address set is invalid", "namespace_map_invalid") from exc
+            if (len(parsed_observers) != 8 or len(set(parsed_observers)) != 8
+                    or [address.packed[3] for address in parsed_observers] != list(range(10, 18))
+                    or any(address.version != 4 or address not in ipaddress.ip_network("8.8.8.0/24")
+                           for address in parsed_observers)
+                    or observer_ip != str(parsed_observers[0])):
+                raise LabError("predictive observer address set is outside its isolated fixture bounds",
+                               "namespace_map_invalid")
         mapping = {}
         for profile, endpoint in profiles:
             if endpoint not in self.holders:
@@ -1980,6 +2047,8 @@ table inet prnl_lab_filter {
                 item["expected_mapped_ip"] = self.endpoint_public_ips[endpoint]
                 if observer_ports is not None:
                     item["observer_ports"] = list(observer_ports)
+                if observer_ips is not None and observer_ip != self.endpoint_public_ips[endpoint]:
+                    item["observer_ips"] = list(observer_ips)
             if stable_mapping_control and endpoint in {"peer-a", "peer-b"}:
                 routers = self.nat_routers.get(endpoint, [])
                 if len(routers) != 1:

@@ -56,6 +56,7 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
     observer_ip = value.get("observer_ip")
     expected_mapped_ip = value.get("expected_mapped_ip")
     observer_ports = value.get("observer_ports")
+    observer_ips = value.get("observer_ips")
     if observer_ip is not None:
         try:
             observer = ipaddress.ip_address(observer_ip)
@@ -86,6 +87,29 @@ def namespace_command(arguments: list[str], profile: str, mapping: dict[str, obj
             prepared.append("-external-stun-deny-russian")
             for port in observer_ports:
                 prepared.extend(["-external-stun-provider", f"{observer}:{port}"])
+        elif observer_ips is not None:
+            if (is_lab_binary or not isinstance(observer_ips, list) or len(observer_ips) != 8
+                    or external_mode != "auto"):
+                return None
+            parsed_observers = []
+            try:
+                parsed_observers = [ipaddress.ip_address(item) for item in observer_ips]
+            except (TypeError, ValueError):
+                return None
+            if (len(set(parsed_observers)) != 8
+                    or [address.packed[3] for address in parsed_observers] != list(range(10, 18))
+                    or any(address.version != 4 or address not in LAB_IX_NETWORK
+                           or address in {mapped, parsed_ip} for address in parsed_observers)
+                    or parsed_observers[0] != observer):
+                return None
+            if any(argument in {"-external-stun-allow-russian", "--external-stun-allow-russian"}
+                   or argument.startswith(("-external-stun-allow-russian=", "--external-stun-allow-russian="))
+                   for argument in prepared):
+                return None
+            prepared = replace_external_stun_mode(prepared, "auto")
+            prepared.append("-external-stun-deny-russian")
+            for address in parsed_observers:
+                prepared.extend(["-external-stun-provider", f"{address}:3478"])
         elif external_mode not in {"manual", "auto"} or (external_mode == "auto" and is_lab_binary):
             return None
         elif is_lab_binary:

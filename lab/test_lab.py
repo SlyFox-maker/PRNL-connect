@@ -64,6 +64,16 @@ from scripts import research_harness
 
 
 class ExperimentModelTests(unittest.TestCase):
+    def test_predictive_observer_fixture_isolated_for_standard_v7(self):
+        expected = list(range(3478, 3486))
+        self.assertEqual(lab_cli._predictive_observer_ports("v6", "none", "independent-ip"), expected)
+        self.assertIsNone(lab_cli._predictive_observer_ports("v6", "psm", "independent-ip"))
+        self.assertIsNone(lab_cli._predictive_observer_ports("v7", "none", "independent-ip"))
+        self.assertEqual(lab_cli._predictive_observer_ips("v7", "independent-ip"),
+                         [f"8.8.8.{value}" for value in range(10, 18)])
+        self.assertIsNone(lab_cli._predictive_observer_ips("v6", "independent-ip"))
+        self.assertIsNone(lab_cli._predictive_observer_ips("v7", "none"))
+
     def test_v7_coordinator_grant_observation_correlates_session_without_exporting_id(self):
         session_id = "session-secret-test-value"
         responses = [
@@ -1809,7 +1819,11 @@ class ExperimentModelTests(unittest.TestCase):
                             "started_events": 1, "finished_events": 0, "skipped_events": 1},
                            {"name": "unrecognized-private-value", "scheduled_events": 8,
                             "started_events": 8, "finished_events": 8, "skipped_events": 0}],
-            "predictors": [{"model": "n_plus_1", "evaluated_events": 1, "generated_candidates": 1}],
+            "predictors": [
+                {"model": "n_plus_1", "evaluated_events": 1, "generated_candidates": 1},
+                {"model": "combined_portfolio", "evaluated_events": 1, "generated_candidates": 0,
+                 "reason_counts": {"allocation-sequence-not-monotonic": 1}},
+            ],
             "sessions": [{"session": "session-secret", "event_count": 3,
                           "first_observed_boundary": "invite:created:succeeded",
                           "last_observed_boundary": "invite:proof-verified:succeeded",
@@ -1843,6 +1857,8 @@ class ExperimentModelTests(unittest.TestCase):
             {"scheduled": 2, "started": 1, "finished": 0, "skipped": 1, "name": "direct"},
         ])
         self.assertEqual(result["sessions"][0]["paths"], ["direct"])
+        self.assertIn({"model": "combined", "evaluated": 1, "generated": 0,
+                       "reasons": {"allocation-sequence-not-monotonic": 1}}, result["predictors"])
         self.assertNotIn("session-secret", repr(result))
         self.assertNotIn("unexpected-private-value", repr(result))
 
@@ -2549,7 +2565,7 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertEqual(value["b"]["observer_ip"], "8.8.8.21")
         self.assertNotIn("observer_ip", value["coord"])
 
-    def test_predictive_v6_namespace_map_binds_six_observer_ports_to_each_target(self):
+    def test_predictive_namespace_map_binds_isolated_observers_to_each_target(self):
         lab = NamespaceLab.__new__(NamespaceLab)
         lab.holders = {name: SimpleNamespace(pid=index + 10)
                        for index, name in enumerate(("peer-a", "peer-b", "coordinator"))}
@@ -2573,6 +2589,20 @@ class ExperimentModelTests(unittest.TestCase):
             with self.assertRaises(LabError):
                 lab.namespace_map(Path(directory) / "bad-map.json", [("a", "peer-a")],
                                   observer_ports=[3478, 3479, 3480, 3481, 3482, 3483, 3484, 3484])
+
+        ips = [f"8.8.8.{address}" for address in range(10, 18)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "namespace-map.json"
+            lab.namespace_map(path, [("a", "peer-a"), ("b", "peer-b")],
+                              stun_endpoints={"peer-a", "peer-b"}, observer_ip=ips[0], observer_ips=ips)
+            value = json.loads(path.read_text(encoding="ascii"))
+        self.assertEqual(value["a"]["observer_ips"], ips)
+        self.assertEqual(value["b"]["observer_ips"], ips)
+        self.assertNotIn("observer_ips", value["coord"] if "coord" in value else {})
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(LabError):
+                lab.namespace_map(Path(directory) / "bad-map.json", [("a", "peer-a")],
+                                  observer_ip=ips[0], observer_ips=[*ips[:-1], ips[-2]])
 
     def test_two_core_namespace_map_covers_both_v4_directions(self):
         lab = NamespaceLab.__new__(NamespaceLab)
@@ -3074,6 +3104,23 @@ class ExperimentModelTests(unittest.TestCase):
             self.assertIn(f"8.8.8.9:{port}", predictive)
         self.assertNotIn("-external-stun-only-provider", predictive)
         self.assertNotIn("-lab-local-stun-provider", predictive)
+
+        observer_ips = [f"8.8.8.{port}" for port in range(10, 18)]
+        multi_address = {"pair-a": {**mapping["pair-a"], "observer_ip": observer_ips[0],
+                                    "observer_ips": observer_ips}}
+        multi_provider = namespace_command(auto_single_provider, "pair-a", multi_address)
+        self.assertIsNotNone(multi_provider)
+        assert multi_provider is not None
+        self.assertEqual(multi_provider.count("-external-stun-provider"), 8)
+        for address in observer_ips:
+            self.assertIn(f"{address}:3478", multi_provider)
+        self.assertNotIn("-external-stun-only-provider", multi_provider)
+        for invalid in ([*observer_ips[:-1], "1.1.1.1"], [*observer_ips[:-1], observer_ips[-2]],
+                        [*observer_ips[:-1], "8.8.8.9"]):
+            self.assertIsNone(namespace_command(
+                auto_single_provider, "pair-a", {"pair-a": {**mapping["pair-a"],
+                                                              "observer_ip": observer_ips[0],
+                                                              "observer_ips": invalid}}))
 
         auto = ["/task/bin/pornaul", "daemon", "start", "-profile", "pair-a",
                 "-external-stun-mode=auto", "-listen", "/ip4/0.0.0.0/tcp/0"]

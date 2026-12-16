@@ -21,6 +21,56 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_external_stun_summary_exports_only_bounded_counts(self):
+        helper = harness.ResearchHarness.__new__(harness.ResearchHarness)
+        helper.cli = mock.Mock(return_value={"data": {"external": {
+            "Requests": 8, "LastResult": "observed-unverified", "InFlight": False,
+            "Observations": [{"Provider": "private-provider", "Endpoint": "secret-endpoint"}],
+        }}})
+        summary = helper.external_stun_summary("task-profile")
+        self.assertEqual(summary["request_count"], 8)
+        self.assertEqual(summary["fresh_observation_count"], 1)
+        self.assertEqual(summary["last_result"], "observed-unverified")
+        self.assertNotIn("private-provider", repr(summary))
+        self.assertNotIn("secret-endpoint", repr(summary))
+
+    def test_predictor_input_summary_counts_current_samples_without_endpoints(self):
+        helper = harness.ResearchHarness.__new__(harness.ResearchHarness)
+        helper.cli = mock.Mock(return_value={"data": {"ipv4": {"mapping": [{
+            "transport": "udp", "recent_samples": [
+                {"source": "external-stun", "current": True, "socket_id": "private-socket",
+                 "socket_generation": 4, "local_port": 50000, "destination": "8.8.8.10:3478",
+                 "mapped_endpoint": "8.8.8.21:40000"},
+                {"source": "external-stun", "current": True, "socket_id": "private-socket",
+                 "socket_generation": 4, "local_port": 50000, "destination": "8.8.8.11:3478",
+                 "mapped_endpoint": "8.8.8.21:40001"},
+                {"source": "external-stun", "current": False, "socket_id": "private-socket",
+                 "socket_generation": 4, "local_port": 50000, "destination": "8.8.8.12:3478",
+                 "mapped_endpoint": "8.8.8.21:40002"},
+            ]}]}}})
+        summary = helper.nat_prediction_observation_summary("task-profile")
+        self.assertEqual(summary["current_external_stun_samples"], 2)
+        self.assertEqual(summary["max_same_socket_sample_count"], 2)
+        self.assertEqual(summary["distinct_destination_address_count"], 2)
+        self.assertEqual(summary["distinct_mapped_address_count"], 1)
+        self.assertEqual(summary["distinct_mapped_endpoint_count"], 2)
+        self.assertNotIn("private-socket", repr(summary))
+        self.assertNotIn("8.8.8", repr(summary))
+
+    def test_multi_address_stun_observer_needs_no_manual_preinvite_probe(self):
+        helper = harness.ResearchHarness.__new__(harness.ResearchHarness)
+        helper.core_mode = "lab"
+        helper.lab_namespace_map = {
+            "v7-multi": {"observer_ip": "8.8.8.10",
+                         "observer_ips": [f"8.8.8.{value}" for value in range(10, 18)]},
+            "v7-single": {"observer_ip": "8.8.8.10"},
+            "none": {"listen_ip": "10.64.11.2"},
+        }
+        self.assertEqual(helper.expected_external_stun_mode("v7-multi"), "auto")
+        self.assertFalse(helper.needs_pre_invite_observer_probe("v7-multi"))
+        self.assertTrue(helper.needs_pre_invite_observer_probe("v7-single"))
+        self.assertIsNone(helper.lab_observer("none"))
+
     def test_v7_connectivity_polling_respects_local_ipc_rate_budget(self):
         fake_harness = SimpleNamespace(cli=mock.Mock(return_value={"data": {}}))
         clock = mock.patch.object(harness.time, "monotonic", side_effect=(0.0, 0.0, 0.1))
@@ -278,6 +328,8 @@ class HarnessHelpersTest(unittest.TestCase):
                          ["interactive-ice", "interactive-relay"])
         self.assertNotIn("last_error", value)
         self.assertFalse(value["endpoint_data_retained"])
+        combined = harness.interactive_session_diagnostics({"ice_selected_prediction_model": "combined_portfolio"})
+        self.assertEqual(combined["ice_selected_prediction_model"], "combined")
 
     def test_result_summary_retains_per_session_attempts_and_prediction_labels(self):
         records = [

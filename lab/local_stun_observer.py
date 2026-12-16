@@ -44,7 +44,7 @@ def drop_observer_response(local_port: int, drop_ports: set[int]) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bind-ip", required=True)
+    parser.add_argument("--bind-ip", action="append", required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--port-end", type=int)
     parser.add_argument("--drop-port", action="append", type=int, default=[])
@@ -56,10 +56,12 @@ def main() -> int:
         return 64
     if str(os.stat("/proc/self/ns/net").st_ino) == parent_inode:
         return 65
-    address = ipaddress.ip_address(args.bind_ip)
+    addresses = [ipaddress.ip_address(value) for value in args.bind_ip]
     port_end = args.port if args.port_end is None else args.port_end
     drop_ports = set(args.drop_port)
-    if (address.version != 4 or address not in LAB_IX_NETWORK or not 1024 <= args.port <= port_end <= 65535
+    if (not 1 <= len(addresses) <= 8 or len(set(addresses)) != len(addresses)
+            or any(address.version != 4 or address not in LAB_IX_NETWORK for address in addresses)
+            or not 1024 <= args.port <= port_end <= 65535
             or port_end - args.port > 31 or len(drop_ports) > 2
             or any(port < args.port or port > port_end for port in drop_ports)):
         return 66
@@ -69,12 +71,13 @@ def main() -> int:
     sockets: list[socket.socket] = []
     selector = selectors.DefaultSelector()
     try:
-        for port in range(args.port, port_end + 1):
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.bind((args.bind_ip, port))
-            sock.setblocking(False)
-            selector.register(sock, selectors.EVENT_READ)
-            sockets.append(sock)
+        for address in addresses:
+            for port in range(args.port, port_end + 1):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.bind((str(address), port))
+                sock.setblocking(False)
+                selector.register(sock, selectors.EVENT_READ)
+                sockets.append(sock)
         print("READY", flush=True)
         requests = 0
         while not stopping.is_set() and requests < MAX_REQUESTS:
