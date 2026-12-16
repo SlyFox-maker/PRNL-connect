@@ -524,6 +524,17 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		return "", invite.InteractiveSession{}, errors.New("this v7 Invite is already being accepted")
 	}
 	n.interactiveMu.Unlock()
+	// Match v6's responder lifecycle: after the v7 signer has been explicitly
+	// confirmed, gather this peer's bounded current mapping observations before
+	// snapshotting the signed Accept. Without this step, only the Invite creator
+	// can enter the normal on-demand predictive-observation path, so a responder
+	// without an eligible internal candidate can silently omit its locally
+	// supported prediction candidates from the Accept/revision portfolio. This
+	// remains optional: a non-cancellation probe failure preserves the existing
+	// candidate path.
+	if err := n.prepareInteractiveV6PredictiveEvidence(ctx); err != nil && ctx.Err() != nil {
+		return "", invite.InteractiveSession{}, err
+	}
 
 	coreInviteURI, err := invite.FormatInteractiveInviteV4URI(value.Core)
 	if err != nil {

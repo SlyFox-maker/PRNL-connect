@@ -41,6 +41,10 @@ LAUNCHER = Path(__file__).with_name("core_launcher.py")
 MAX_RESULT_BYTES = 8 * 1024 * 1024
 HARNESS_SETUP_AND_TEARDOWN_SECONDS = 60
 HARNESS_INTERRUPT_GRACE_SECONDS = 45
+_NAT83_DISK_GUARD_OVERRIDE_ENV = "PRNL_NAT83_TEMP_DISK_GUARD_OVERRIDE"
+_NAT83_DISK_MINIMUM_BYTES = 1024**3
+_NAT83_DISK_WARNING_BYTES = 2 * 1024**3
+_NAT83_DISK_ARTIFACT_RESERVE_BYTES = 512 * 1024**2
 
 
 def _harness_supervisor_timeout(connect_timeout: int, direction: str = "",
@@ -108,6 +112,14 @@ def _resources_allowed(*, minimum_free_bytes: int = MIN_FREE_BYTES,
 
 
 def _run_resource_policy() -> dict[str, int | str | None]:
+    # Temporary, user-authorized operational exception for NAT.8.3 only.
+    # The standard policy remains the default and the override is enabled only
+    # by an explicit task-scoped environment value on the isolated lab command.
+    if os.environ.get(_NAT83_DISK_GUARD_OVERRIDE_ENV) == "enabled":
+        return {"name": "temporary-nat-8.3-user-authorized",
+                "minimum_free_bytes": _NAT83_DISK_MINIMUM_BYTES,
+                "warning_below_bytes": _NAT83_DISK_WARNING_BYTES,
+                "expected_artifact_reserve_bytes": _NAT83_DISK_ARTIFACT_RESERVE_BYTES}
     return {"name": "standard", "minimum_free_bytes": MIN_FREE_BYTES,
             "warning_below_bytes": None, "expected_artifact_reserve_bytes": 0}
 

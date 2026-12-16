@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -533,6 +534,82 @@ func TestInteractiveV7ReadinessBeforeParentExpiryGetsFullActiveWindow(t *testing
 	parent.Advance(invite.InteractiveV7ConnectWindow - 2*time.Second)
 	if !n.sessionExpiredLocked(entry, n.wallNow()) {
 		t.Fatal("active v7 connectivity attempt remained alive beyond its 120-second bound")
+	}
+}
+
+func TestInteractiveV7AcceptCollectsBoundedLocalSTUNBeforeCandidateSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	keyA, idA := newInteractiveNodeKey(t)
+	sessionID, challenge, err := invite.NewInteractiveInviteV4Session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreState := invite.InteractiveCandidateStateV3{
+		NetworkID: invite.InteractiveNetworkID, AppVersion: "test",
+		Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{}, ProxyProtocols: []string{},
+		Candidates: []invite.InteractiveCandidateV3{},
+	}
+	core, err := invite.NewInteractiveInviteV4(keyA, sessionID, challenge, coreState, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capabilities := []string{"direct-genesis", "ipv4", "quic"}
+	profile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase,
+		Capabilities: capabilities, EnabledCapabilities: capabilities, AvailableCapabilities: []string{}}
+	v7, err := invite.NewInteractiveInviteV7(keyA, core, time.Now(), invite.InteractiveICEParametersV5{}, nil, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteURI, err := invite.FormatInteractiveInviteV7URI(v7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := startExternalSTUNTestNode(t)
+	observerB := newLocalExternalSTUNResponder(t, net.IPv4(8, 8, 4, 4))
+	if err := b.SetExternalSTUNPolicy(ctx, ExternalSTUNPolicy{
+		Mode: "auto", CustomServers: []string{observerB.endpoint}, ProviderOnly: observerB.endpoint,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, unconfirmedPeer := newInteractiveNodeKey(t)
+	if _, _, err := b.ProcessInteractiveInviteV7(ctx, inviteURI, unconfirmedPeer); err == nil {
+		t.Fatal("v7 responder accepted an Invite before explicit signer confirmation")
+	}
+	if got := observerB.requests.Load(); got != 0 {
+		t.Fatalf("v7 responder probed STUN before explicit signer confirmation: requests=%d", got)
+	}
+	acceptURI, responder, err := b.ProcessInteractiveInviteV7(ctx, inviteURI, idA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observerB.wait(t)
+	answer, err := invite.ParseInteractiveAcceptV7URI(acceptURI, inviteURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Core.State.Candidates) == 0 || responder.CandidateCount == 0 {
+		t.Fatalf("v7 responder signed Accept before retaining its permitted local observation: candidates=%d session=%+v",
+			len(answer.Core.State.Candidates), responder)
+	}
+	var externalCandidate bool
+	for _, candidate := range answer.Core.State.Candidates {
+		if candidate.Source == "external-stun" && candidate.Claim == "observed-unverified" {
+			externalCandidate = true
+			break
+		}
+	}
+	if !externalCandidate {
+		t.Fatal("v7 responder Accept omitted the bounded external-STUN observation from its signed candidate state")
+	}
+	state := b.Snapshot().ExternalSTUN
+	if len(state.Observations) != 1 || observerB.requests.Load() != 1 {
+		t.Fatalf("v7 responder did not retain exactly one real local-observer response: observations=%d local_requests=%d",
+			len(state.Observations), observerB.requests.Load())
+	}
+	if answer.Profile.SessionID != responder.ID {
+		t.Fatalf("v7 responder profile was not bound to the accepted session: profile=%q session=%q",
+			answer.Profile.SessionID, responder.ID)
 	}
 }
 
