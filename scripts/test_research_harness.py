@@ -21,6 +21,36 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_nat_recording_summary_preserves_allowlisted_strategy_skip_reasons(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config"
+            config.mkdir()
+            helper = harness.ResearchHarness.__new__(harness.ResearchHarness)
+            helper.nat_recording_profiles = {"task-profile"}
+            helper.config_root = config
+            helper.executable = Path("/bin/true")
+            helper.env = {}
+
+            def cli(_profile, args, **_kwargs):
+                if args[:2] == ["nat", "export"]:
+                    Path(args[2]).write_bytes(b"bounded-test-bundle")
+                    return {"data": {"event_count": 3}}
+                return {"data": {"event_count": 2, "dropped_events": 0}}
+
+            helper.cli = mock.Mock(side_effect=cli)
+            analysis = {"schema_version": 1, "event_count": 3, "session_count": 1,
+                        "strategies": [{"name": "coordination", "skipped_events": 1,
+                                        "skip_reasons": {"missing-candidate": 1,
+                                                         "203.0.113.9:40000": 9}}]}
+            completed = subprocess.CompletedProcess([], 0, json.dumps(analysis).encode(), b"")
+            with mock.patch.object(harness.subprocess, "run", return_value=completed):
+                summary = helper.stop_and_summarize_nat_recording("task-profile", 1.0)
+
+        coordination = next(item for item in summary["strategies"] if item["name"] == "coordination")
+        self.assertEqual(coordination["skip_reasons"], {"missing-candidate": 1})
+        self.assertNotIn("203.0.113.9", repr(summary))
+
     def test_external_stun_summary_exports_only_bounded_counts(self):
         helper = harness.ResearchHarness.__new__(harness.ResearchHarness)
         helper.cli = mock.Mock(return_value={"data": {"external": {

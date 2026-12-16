@@ -1314,7 +1314,10 @@ class ResearchHarness:
                                                            ("started", "started_events"),
                                                            ("finished", "finished_events"),
                                                            ("skipped", "skipped_events"))} |
-                                       {"name": strategy["name"]})
+                                       {"name": strategy["name"],
+                                        "skip_reasons": bounded_map(strategy.get("skip_reasons"), {
+                                            "missing-candidate", "capability-disabled", "insufficient-evidence",
+                                            "relay-unavailable", "attempt-budget-exhausted", "unknown"})})
             predictors = []
             raw_predictors = analysis.get("predictors", [])
             if isinstance(raw_predictors, list):
