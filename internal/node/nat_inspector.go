@@ -557,6 +557,59 @@ func (n *Node) recordInteractiveStrategyBoundary(sessionID string, strategy conn
 		Confidence: "local-execution-boundary"}, time.Now())
 }
 
+func (n *Node) recordInteractiveICEGather(sessionID string, summary interactiveICEGatherSummary, networkGeneration, socketGeneration uint64) {
+	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
+		return
+	}
+	view := n.interactiveSession(sessionID)
+	if view.ID == "" {
+		return
+	}
+	outcome := "candidate-filtered"
+	if summary.reasonCode == "fresh-candidate-added" || summary.reasonCode == "endpoint-match" {
+		outcome = "candidate-available"
+	} else if summary.reasonCode == "" {
+		outcome = "unknown"
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{SessionID: view.ID, PeerID: view.PeerID,
+		Component: "ice", Type: "candidate-gathering", InviteRole: diagnosticInviteRole(view.Direction), Actor: "local",
+		Outcome: outcome, ReasonCode: safeICEGatherReason(summary.reasonCode), ICEStatus: outcome,
+		NetworkGeneration: networkGeneration, SocketGeneration: socketGeneration,
+		Candidates: summary.gathered, ICEGatherMetricsKnown: true,
+		ICEGatheredCandidates: summary.gathered, ICEHostCandidates: summary.host,
+		ICEServerReflexiveCandidates: summary.srflx, ICEEndpointMatches: summary.endpointMatches,
+		ICEEndpointMismatches: summary.endpointMismatches, ICEPolicyRejections: summary.policyRejections,
+		ICESnapshotCandidateAdditions:    summary.snapshotAdditions,
+		ICECandidateFreshnessRemainingMS: summary.minimumFreshnessMS,
+		Confidence:                       "local-gathering-boundary"}, time.Now())
+}
+
+func safeICEGatherReason(value string) string {
+	switch value {
+	case "endpoint-mismatch-rejected", "endpoint-mismatch-not-added", "fresh-candidate-added", "endpoint-match",
+		"network-generation-changed", "ice-gather-deadline", "shared-udp-socket-unavailable", "ice-gather-failed":
+		return value
+	default:
+		return "unknown"
+	}
+}
+
+func (n *Node) recordInteractiveV7SignedCandidateAdditions(sessionID string, count int) {
+	if n == nil || count <= 0 || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
+		return
+	}
+	view := n.interactiveSession(sessionID)
+	if view.ID == "" {
+		return
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{SessionID: view.ID, PeerID: view.PeerID,
+		Component: "invite", Type: "candidate-snapshot-signed", InviteRole: diagnosticInviteRole(view.Direction), Actor: "local",
+		Outcome: "signed", ReasonCode: "fresh-shared-socket-candidate", ICEGatherMetricsKnown: true,
+		ICESnapshotCandidateAdditions: count, NetworkGeneration: n.currentNetworkGeneration(n.wallNow()),
+		SocketGeneration: n.interactiveSocketGenerationForSession(sessionID),
+		Confidence:       "local-signature-boundary"}, time.Now())
+}
+
 // recordInteractiveGenesisPlan records the exact bounded strategy plan and
 // only those skip reasons that follow directly from the planner's inputs. It
 // does not synthesize dial attempts or claim why an opaque lower-level dial

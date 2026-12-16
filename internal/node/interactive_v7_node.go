@@ -40,9 +40,19 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite candidate freshness unavailable")
 		return "", view, err
 	}
-	localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV5ICE(ctx, view.ID, "controlling", core.State)
+	initialCandidateCount := len(core.State.Candidates)
+	localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV7ICE(ctx, view.ID, "controlling", &core.State, nil)
 	if gatherErr != nil {
 		localICE = invite.InteractiveICEParametersV5{}
+	} else if len(core.State.Candidates) != initialCandidateCount {
+		core, coreURI, err = n.resignInteractiveV7InviteState(view.ID, core.State)
+		if err != nil {
+			if engine != nil {
+				_ = engine.Close()
+			}
+			n.expireInteractiveV5ICE(view.ID, "v7 Invite candidate addition could not be signed")
+			return "", n.interactiveSession(view.ID), err
+		}
 	}
 	placeholderDigest := invite.InteractiveV5Digest(coreURI)
 	if err := n.attachInteractiveV5Local(view.ID, placeholderDigest, localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration); err != nil {
@@ -73,6 +83,7 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite formatting failed")
 		return "", view, err
 	}
+	n.recordInteractiveV7SignedCandidateAdditions(view.ID, len(core.State.Candidates)-initialCandidateCount)
 	n.recordInteractiveV7Capabilities(view.ID, "local", value.Profile)
 	digest := invite.InteractiveV5Digest(uri)
 	n.interactiveMu.Lock()
@@ -99,6 +110,87 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		n.setInteractiveV5ICEStatus(view.ID, "unavailable · existing connectivity fallback", gatherErr)
 	}
 	return uri, n.interactiveSession(view.ID), nil
+}
+
+// resignInteractiveV7InviteState replaces the not-yet-published v4 core
+// after ICE gathering found a fresh, policy-allowed candidate on the same
+// shared socket and network generation. The outer v7 envelope then signs the
+// resulting endpoint set together with its independent freshness values.
+func (n *Node) resignInteractiveV7InviteState(sessionID string, state invite.InteractiveCandidateStateV3) (invite.InteractiveInviteV4, string, error) {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5 == nil ||
+		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || entry.v4.accept != nil || entry.v4.checksRunning {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveInviteV4{}, "", errors.New("unpublished v7 Invite is unavailable for candidate signing")
+	}
+	original := *entry.v4.invite
+	n.interactiveMu.Unlock()
+	key := n.host.Peerstore().PrivKey(n.host.ID())
+	updated, err := invite.NewInteractiveInviteV4(key, original.SessionID, original.InitiatorChallenge, state, original.Coordinators)
+	if err != nil {
+		return invite.InteractiveInviteV4{}, "", err
+	}
+	uri, err := invite.FormatInteractiveInviteV4URI(updated)
+	if err != nil {
+		return invite.InteractiveInviteV4{}, "", err
+	}
+	n.interactiveMu.Lock()
+	entry = n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept != nil || entry.v4.checksRunning ||
+		entry.v4.invite.SessionID != original.SessionID || entry.v4.invite.InitiatorChallenge != original.InitiatorChallenge {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveInviteV4{}, "", errors.New("v7 Invite changed while signing its gathered candidate")
+	}
+	entry.v4.invite = &updated
+	if entry.v4.candidateOverrides == nil {
+		entry.v4.candidateOverrides = make(map[string]invite.InteractiveCandidateStateV3)
+	}
+	entry.v4.candidateOverrides[state.PeerID] = state
+	n.anchorInteractiveV4CandidatesLocked(entry, state, nil, false)
+	entry.view.CandidateCount = len(state.Candidates)
+	entry.view.UpdatedAt = n.wallNow()
+	n.interactiveMu.Unlock()
+	return updated, uri, nil
+}
+
+func (n *Node) resignInteractiveV7AcceptState(sessionID string, inviteCore invite.InteractiveInviteV4,
+	state invite.InteractiveCandidateStateV3) (invite.InteractiveAcceptV4, string, error) {
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v4.accept == nil || entry.v5 == nil ||
+		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || !entry.v4.responderConfirmed || entry.v4.checksRunning {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveAcceptV4{}, "", errors.New("unpublished v7 Accept is unavailable for candidate signing")
+	}
+	original := *entry.v4.accept
+	n.interactiveMu.Unlock()
+	updated, err := invite.NewInteractiveAcceptV4(n.host.Peerstore().PrivKey(n.host.ID()), inviteCore, state)
+	if err != nil {
+		return invite.InteractiveAcceptV4{}, "", err
+	}
+	uri, err := invite.FormatInteractiveAcceptV4URI(updated, inviteCore)
+	if err != nil {
+		return invite.InteractiveAcceptV4{}, "", err
+	}
+	n.interactiveMu.Lock()
+	entry = n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.accept == nil || entry.v4.checksRunning ||
+		entry.v4.accept.Responder != original.Responder || entry.v4.accept.InitiatorChallenge != original.InitiatorChallenge {
+		n.interactiveMu.Unlock()
+		return invite.InteractiveAcceptV4{}, "", errors.New("v7 Accept changed while signing its gathered candidate")
+	}
+	entry.v4.accept = &updated
+	entry.acceptURI = uri
+	if entry.v4.candidateOverrides == nil {
+		entry.v4.candidateOverrides = make(map[string]invite.InteractiveCandidateStateV3)
+	}
+	entry.v4.candidateOverrides[state.PeerID] = state
+	n.anchorInteractiveV4CandidatesLocked(entry, state, nil, false)
+	entry.view.CandidateCount = len(inviteCore.State.Candidates) + len(state.Candidates)
+	entry.view.UpdatedAt = n.wallNow()
+	n.interactiveMu.Unlock()
+	return updated, uri, nil
 }
 
 // interactiveV7ConnectivityProfile reports the compiled mechanism portfolio,
@@ -593,9 +685,19 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept candidate freshness unavailable")
 		return "", view, err
 	}
-	localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV5ICE(ctx, view.ID, "controlled", coreAccept.State)
+	initialCandidateCount := len(coreAccept.State.Candidates)
+	localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV7ICE(ctx, view.ID, "controlled", &coreAccept.State, nil)
 	if gatherErr != nil {
 		localICE = invite.InteractiveICEParametersV5{}
+	} else if len(coreAccept.State.Candidates) != initialCandidateCount {
+		coreAccept, coreAcceptURI, err = n.resignInteractiveV7AcceptState(view.ID, value.Core, coreAccept.State)
+		if err != nil {
+			if engine != nil {
+				_ = engine.Close()
+			}
+			n.expireInteractiveV5ICE(view.ID, "v7 Accept candidate addition could not be signed")
+			return "", n.interactiveSession(view.ID), err
+		}
 	}
 	inviteDigest := invite.InteractiveV5Digest(raw)
 	if err := n.attachInteractiveV5Local(view.ID, inviteDigest, localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration); err != nil {
@@ -623,6 +725,7 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		n.expireInteractiveV5ICE(view.ID, "v7 Accept formatting failed")
 		return "", view, err
 	}
+	n.recordInteractiveV7SignedCandidateAdditions(view.ID, len(coreAccept.State.Candidates)-initialCandidateCount)
 	n.recordInteractiveV7Capabilities(view.ID, "local", accept.Profile)
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[view.ID]
@@ -814,7 +917,8 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	if freshness.ICERemaining <= 0 {
 		remoteICE = invite.InteractiveICEParametersV5{}
 	}
-	localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV5ICE(ctx, sessionID, "controlling", state)
+	initialCandidateCount := len(state.Candidates)
+	localICE, engine, socketIndex, socketID, socketGeneration, networkGeneration, gatherErr := n.gatherInteractiveV7ICE(ctx, sessionID, "controlling", &state, deadlines)
 	if gatherErr != nil {
 		localICE = invite.InteractiveICEParametersV5{}
 	}
@@ -843,6 +947,7 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 		n.expireInteractiveV5ICE(sessionID, "v7 candidate revision formatting failed")
 		return "", n.interactiveSession(sessionID), err
 	}
+	n.recordInteractiveV7SignedCandidateAdditions(sessionID, len(state.Candidates)-initialCandidateCount)
 	n.recordInteractiveV7Capabilities(sessionID, "local", value.Profile)
 	n.interactiveMu.Lock()
 	entry = n.interactiveSessions[sessionID]

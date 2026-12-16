@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sort"
 	"strings"
 	"time"
 
@@ -398,15 +399,80 @@ func (n *Node) attachInteractiveV5Remote(sessionID, inviteDigest, acceptDigest, 
 	return nil
 }
 
+type interactiveV7ICEGatheredCandidate struct {
+	candidate invite.InteractiveCandidateV3
+	deadline  time.Duration
+}
+
+type interactiveICEGatherSummary struct {
+	gathered, host, srflx, endpointMatches, endpointMismatches, policyRejections, snapshotAdditions int
+	minimumFreshnessMS                                                                              int64
+	reasonCode                                                                                      string
+}
+
 func (n *Node) gatherInteractiveV5ICE(ctx context.Context, sessionID, role string, coreState invite.InteractiveCandidateStateV3) (invite.InteractiveICEParametersV5, *iceconnectivity.Session, int, string, uint64, uint64, error) {
+	local, engine, socketIndex, socketID, socketGeneration, networkGeneration, _, _, err := n.gatherInteractiveICE(ctx, sessionID, role, coreState, nil)
+	return local, engine, socketIndex, socketID, socketGeneration, networkGeneration, err
+}
+
+// gatherInteractiveV7ICE may add a fresh Pion host/srflx observation to the
+// exact snapshot that will be signed. It never dials an endpoint outside the
+// signed state: additions are policy-checked, owner-bound, socket/generation
+// bound, freshness-bounded, and included in that state before signing.
+func (n *Node) gatherInteractiveV7ICE(ctx context.Context, sessionID, role string, state *invite.InteractiveCandidateStateV3,
+	deadlines map[string]time.Duration) (invite.InteractiveICEParametersV5, *iceconnectivity.Session, int, string, uint64, uint64, error) {
+	if state == nil {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("v7 candidate snapshot is unavailable")
+	}
+	working := *state
+	working.Candidates = append([]invite.InteractiveCandidateV3(nil), state.Candidates...)
+	local, engine, socketIndex, socketID, socketGeneration, networkGeneration, additions, _, err := n.gatherInteractiveICE(ctx, sessionID, role, working, &working)
+	if err != nil {
+		return local, engine, socketIndex, socketID, socketGeneration, networkGeneration, err
+	}
+	for _, addition := range additions {
+		working.Candidates = append(working.Candidates, addition.candidate)
+	}
+	if len(additions) != 0 {
+		sort.Slice(working.Candidates, func(i, j int) bool { return working.Candidates[i].ObservationID < working.Candidates[j].ObservationID })
+	}
+	for _, addition := range additions {
+		n.interactiveV7AnchorGatheredCandidate(sessionID, working.PeerID, addition)
+	}
+	fresh, err := n.interactiveV7StateWithCurrentFreshness(sessionID, working)
+	if err != nil {
+		n.interactiveV7UnanchorGatheredCandidates(sessionID, working.PeerID, additions)
+		if engine != nil {
+			_ = engine.Close()
+		}
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, err
+	}
+	for _, addition := range additions {
+		if deadlines != nil {
+			deadlines[addition.candidate.ObservationID] = addition.deadline
+		}
+	}
+	*state = fresh
+	return local, engine, socketIndex, socketID, socketGeneration, networkGeneration, nil
+}
+
+func (n *Node) gatherInteractiveICE(ctx context.Context, sessionID, role string, coreState invite.InteractiveCandidateStateV3,
+	v7Snapshot *invite.InteractiveCandidateStateV3) (invite.InteractiveICEParametersV5, *iceconnectivity.Session, int, string, uint64, uint64, []interactiveV7ICEGatheredCandidate, interactiveICEGatherSummary, error) {
 	if n == nil || n.stun == nil || len(n.stunLocalSockets) == 0 {
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("shared QUIC UDP socket is unavailable")
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, errors.New("shared QUIC UDP socket is unavailable")
 	}
 	if ctx == nil {
 		ctx = n.ctx
 	}
 	if err := n.waitForInitialNetworkBaseline(ctx); err != nil {
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, err
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, err
+	}
+	generation := n.currentNetworkGeneration(n.wallNow())
+	if generation == 0 {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, errors.New("network generation is unavailable")
+	}
+	if coreState.NetworkGeneration != generation {
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, errors.New("candidate state network generation changed before ICE gathering")
 	}
 	allowed := make(map[string]struct{}, len(coreState.Candidates))
 	families := make(map[int]bool)
@@ -424,7 +490,7 @@ func (n *Node) gatherInteractiveV5ICE(ctx context.Context, sessionID, role strin
 		}
 	}
 	if len(allowed) == 0 {
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("v4 Invite has no eligible QUIC endpoint for ICE")
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, errors.New("v4 Invite has no eligible QUIC endpoint for ICE")
 	}
 	index := -1
 	for i := range n.stunLocalSockets {
@@ -435,17 +501,13 @@ func (n *Node) gatherInteractiveV5ICE(ctx context.Context, sessionID, role strin
 		}
 	}
 	if index < 0 {
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("no shared QUIC socket matches an eligible candidate family")
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, errors.New("no shared QUIC socket matches an eligible candidate family")
 	}
 	iceRole := iceconnectivity.RoleControlled
 	if role == "controlling" {
 		iceRole = iceconnectivity.RoleControlling
 	} else if role != "controlled" {
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("ICE role is invalid")
-	}
-	generation := n.currentNetworkGeneration(n.wallNow())
-	if generation == 0 {
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("network generation is unavailable")
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, errors.New("ICE role is invalid")
 	}
 	engine, err := iceconnectivity.New(n.ctx, iceconnectivity.Config{
 		Service: n.stun, Socket: index, NetworkGeneration: generation, STUNServers: n.interactiveV5STUNServers(), Role: iceRole,
@@ -464,44 +526,113 @@ func (n *Node) gatherInteractiveV5ICE(ctx context.Context, sessionID, role strin
 		},
 	})
 	if err != nil {
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, err
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, err
 	}
 	gatherCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	gatherStartedElapsed, gatherStartedWall := n.monotonicElapsed(), n.wallNow()
 	params, err := engine.Gather(gatherCtx)
 	if err != nil {
 		_ = engine.Close()
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, err
+		summary := interactiveICEGatherSummary{reasonCode: interactiveV5ICEGatherFailureCode(err)}
+		n.recordInteractiveICEGather(sessionID, summary, generation, 1)
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, err
 	}
 	if n.currentNetworkGeneration(n.wallNow()) != generation || n.stun.NetworkGeneration() != generation {
 		_ = engine.Close()
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("network generation changed during ICE gathering")
+		n.recordInteractiveICEGather(sessionID, interactiveICEGatherSummary{reasonCode: "network-generation-changed"}, generation, 1)
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, interactiveICEGatherSummary{}, errors.New("network generation changed during ICE gathering")
 	}
 	filtered := make([]string, 0, len(params.Candidates))
+	additionCapacity := max(0, invite.InteractiveSessionV3MaxPeers-len(coreState.Candidates))
+	additions := make([]interactiveV7ICEGatheredCandidate, 0, min(additionCapacity, len(params.Candidates)))
+	summary := interactiveICEGatherSummary{gathered: len(params.Candidates)}
+	newCandidateSlots := 0
+	if v7Snapshot != nil {
+		newCandidateSlots = max(0, invite.InteractiveSessionV3MaxPeers-len(coreState.Candidates))
+	}
 	for _, encoded := range params.Candidates {
 		candidate, err := ice.UnmarshalCandidate(encoded)
 		if err != nil || candidate == nil || !candidate.NetworkType().IsUDP() || candidate.Component() != 1 ||
 			(candidate.Type() != ice.CandidateTypeHost && candidate.Type() != ice.CandidateTypeServerReflexive) {
 			continue
 		}
+		if candidate.Type() == ice.CandidateTypeHost {
+			summary.host++
+		} else {
+			summary.srflx++
+		}
 		address, err := interactiveV5CandidateAddress(candidate)
 		if err != nil {
 			continue
 		}
-		if _, ok := allowed[stripInteractiveV5Transport(address).String()]; !ok {
-			continue
+		_, endpointMatches := allowed[stripInteractiveV5Transport(address).String()]
+		if endpointMatches {
+			summary.endpointMatches++
+		} else {
+			summary.endpointMismatches++
+			if v7Snapshot == nil || len(additions) >= newCandidateSlots {
+				continue
+			}
 		}
 		source := coordination.SourceLocal
+		wireSource, claim := "listener", "observed-unverified"
 		if candidate.Type() == ice.CandidateTypeServerReflexive {
 			source = coordination.SourceSTUN
+			wireSource = "external-stun"
 		}
-		metadata, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, source, 50, n.stunSocketID(index), 1, n.coordinationCandidatePolicy())
+		policy := n.coordinationCandidatePolicy()
+		metadata, err := coordination.AddressCandidateWithPolicy(n.host.ID(), address, source, 50, n.stunSocketID(index), 1, policy)
 		if err != nil {
+			summary.policyRejections++
 			continue
 		}
 		metadata.TTLMillis = uint32(invite.InteractiveSessionV5ICEMaxTTL / time.Millisecond)
 		if err := coordination.ValidateCandidateWithPolicy(metadata, n.host.ID(), n.coordinationCandidatePolicy()); err != nil {
+			summary.policyRejections++
 			continue
+		}
+		if v7Snapshot != nil && !endpointMatches {
+			isDiagnosticLoopback := false
+			if rawIP, ipErr := address.ValueForProtocol(ma.P_IP4); ipErr == nil {
+				parsed, _ := netip.ParseAddr(rawIP)
+				isDiagnosticLoopback = parsed.IsLoopback()
+			} else if rawIP, ipErr := address.ValueForProtocol(ma.P_IP6); ipErr == nil {
+				parsed, _ := netip.ParseAddr(rawIP)
+				isDiagnosticLoopback = parsed.IsLoopback()
+			}
+			if !publicInviteEndpoint(address) && !(isDiagnosticLoopback && v7Snapshot.Diagnostic && policy.AllowLoopback) {
+				summary.policyRejections++
+				continue
+			}
+			if isDiagnosticLoopback && v7Snapshot.Diagnostic && policy.AllowLoopback {
+				wireSource, claim = "diagnostic", "diagnostic-loopback"
+			}
+			ttl := invite.InteractiveSessionV5ICEMaxTTL
+			deadline := gatherStartedElapsed + ttl
+			inviteCandidate := invite.InviteCandidate{Multiaddr: metadata.Address, Transport: "quic-v1", Family: metadata.Family,
+				Source: wireSource, Claim: claim, ObservedAt: gatherStartedWall.UnixMilli(), ExpiresAt: gatherStartedWall.Add(ttl).UnixMilli(),
+				NetworkEpoch: generation, SocketGeneration: 1}
+			observationID, idErr := n.interactiveV3ObservationID(inviteCandidate)
+			if idErr != nil {
+				_ = engine.Close()
+				return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, summary, idErr
+			}
+			parsedAddress, parseErr := ma.NewMultiaddr(metadata.Address)
+			if parseErr != nil {
+				summary.policyRejections++
+				continue
+			}
+			observation := invite.InteractiveCandidateV3{ObservationID: observationID, Multiaddr: parsedAddress.String(), Transport: "quic-v1",
+				Family: metadata.Family, Source: wireSource, Claim: claim, NetworkGeneration: generation, SocketGeneration: 1,
+				FreshnessTTLMillis: uint32(ttl / time.Millisecond)}
+			if err := coordination.ValidateCandidateWithPolicy(metadata, n.host.ID(), policy); err != nil {
+				summary.policyRejections++
+				continue
+			}
+			additions = append(additions, interactiveV7ICEGatheredCandidate{candidate: observation, deadline: deadline})
+			allowed[stripInteractiveV5Transport(address).String()] = struct{}{}
+			summary.snapshotAdditions++
 		}
 		filtered = append(filtered, candidate.Marshal())
 		if len(filtered) == invite.InteractiveSessionV5MaxICECandidates {
@@ -510,14 +641,84 @@ func (n *Node) gatherInteractiveV5ICE(ctx context.Context, sessionID, role strin
 	}
 	if len(filtered) == 0 {
 		_ = engine.Close()
-		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, errors.New("ICE produced no candidate allowed by the signed v4 endpoint set")
+		summary.reasonCode = "endpoint-mismatch-rejected"
+		minimumFreshness := n.interactiveV7GatherFreshnessRemaining(sessionID, coreState)
+		summary.minimumFreshnessMS = minimumFreshness.Milliseconds()
+		n.recordInteractiveICEGather(sessionID, summary, generation, 1)
+		return invite.InteractiveICEParametersV5{}, nil, 0, "", 0, 0, nil, summary, errors.New("ICE produced no candidate allowed by the signed v4 endpoint set")
 	}
+	if summary.endpointMismatches != 0 && summary.snapshotAdditions == 0 {
+		summary.reasonCode = "endpoint-mismatch-not-added"
+	} else if summary.snapshotAdditions != 0 {
+		summary.reasonCode = "fresh-candidate-added"
+	} else {
+		summary.reasonCode = "endpoint-match"
+	}
+	minimumFreshness := n.interactiveV7GatherFreshnessRemaining(sessionID, coreState)
+	summary.minimumFreshnessMS = minimumFreshness.Milliseconds()
+	n.recordInteractiveICEGather(sessionID, summary, generation, 1)
 	params.Role = iceRole
 	params.Candidates = filtered
 	local := invite.InteractiveICEParametersV5{Available: true, UsernameFragment: params.UsernameFragment, Password: params.Password,
 		Candidates: filtered, Role: role, NetworkGeneration: generation, SocketGeneration: 1,
 		TTLMillis: uint32(invite.InteractiveSessionV5ICEMaxTTL / time.Millisecond)}
-	return local, engine, index, n.stunSocketID(index), 1, generation, nil
+	return local, engine, index, n.stunSocketID(index), 1, generation, additions, summary, nil
+}
+
+func (n *Node) interactiveV7UnanchorGatheredCandidates(sessionID, owner string, candidates []interactiveV7ICEGatheredCandidate) {
+	if n == nil || owner == "" || len(candidates) == 0 {
+		return
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil {
+		return
+	}
+	for _, candidate := range candidates {
+		delete(entry.candidateExpiryElapsed, interactiveV4CandidateDeadlineKey(owner, candidate.candidate.ObservationID))
+	}
+}
+
+func (n *Node) interactiveV7AnchorGatheredCandidate(sessionID, owner string, candidate interactiveV7ICEGatheredCandidate) {
+	if n == nil || owner == "" || candidate.deadline <= n.monotonicElapsed() {
+		return
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil {
+		return
+	}
+	if entry.candidateExpiryElapsed == nil {
+		entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	}
+	entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(owner, candidate.candidate.ObservationID)] = candidate.deadline
+}
+
+func (n *Node) interactiveV7GatherFreshnessRemaining(sessionID string, state invite.InteractiveCandidateStateV3) time.Duration {
+	if n == nil || state.PeerID == "" {
+		return 0
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil {
+		return 0
+	}
+	now := n.monotonicElapsed()
+	minimum := time.Duration(0)
+	for _, candidate := range state.Candidates {
+		deadline := entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(state.PeerID, candidate.ObservationID)]
+		remaining := deadline - now
+		if deadline <= now {
+			continue
+		}
+		if minimum == 0 || remaining < minimum {
+			minimum = remaining
+		}
+	}
+	return minimum
 }
 
 func (n *Node) interactiveV5STUNServers() []string {

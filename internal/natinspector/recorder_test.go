@@ -89,6 +89,43 @@ func TestRecorderAutoStopsAtRetentionBound(t *testing.T) {
 	}
 }
 
+func TestRecorderKeepsICEGatherMetricsOptInBoundedAndSanitized(t *testing.T) {
+	r := NewRecorder()
+	started := time.Now()
+	input := Observation{SessionID: "ice-session-private", PeerID: "12D3KooW-private-peer", Component: "ice", Type: "candidate-gathering",
+		Outcome: "candidate-filtered", ReasonCode: "endpoint-mismatch-rejected", NetworkGeneration: 17, SocketGeneration: 1,
+		ICEGatherMetricsKnown: true, ICEGatheredCandidates: 100, ICEHostCandidates: 2, ICEServerReflexiveCandidates: 3,
+		ICEEndpointMatches: 0, ICEEndpointMismatches: 5, ICEPolicyRejections: 80, ICESnapshotCandidateAdditions: 1,
+		ICECandidateFreshnessRemainingMS: 42123}
+	r.Record(input, started)
+	if status := r.Status(started); status.EventCount != 0 || status.Enabled {
+		t.Fatalf("ICE gather details were retained while recording was disabled: %+v", status)
+	}
+	if err := r.Start(started); err != nil {
+		t.Fatal(err)
+	}
+	r.Record(input, started.Add(time.Second))
+	events := r.Events()
+	if len(events) != 1 {
+		t.Fatalf("enabled recorder retained %d ICE gather events, want one", len(events))
+	}
+	attrs := events[0].Attributes
+	if attrs["ice_gathered_candidates"] != 16 || attrs["ice_host_candidates"] != 2 || attrs["ice_srflx_candidates"] != 3 ||
+		attrs["ice_endpoint_mismatches"] != 5 || attrs["ice_policy_rejections"] != 16 || attrs["ice_snapshot_candidate_additions"] != 1 ||
+		attrs["ice_candidate_freshness_remaining_ms"] != int64(42123) || attrs["network_generation"] != uint64(17) {
+		t.Fatalf("ICE gather metrics were missing, unbounded, or changed type: %+v", attrs)
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"ice-session-private", "12D3KooW-private-peer", "10.0.0.1", "203.0.113.1", "invite-token"} {
+		if bytes.Contains(encoded, []byte(forbidden)) {
+			t.Fatalf("ICE gather metrics leaked %q: %s", forbidden, encoded)
+		}
+	}
+}
+
 func TestRecorderConcurrentCollectionIsBounded(t *testing.T) {
 	r := NewRecorder()
 	if err := r.Start(time.Now()); err != nil {

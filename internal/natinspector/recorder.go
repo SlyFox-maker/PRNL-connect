@@ -35,6 +35,9 @@ var allowedAttributes = map[string]struct{}{
 	"capability":      {}, "capability_supported": {}, "capability_enabled": {}, "capability_available": {},
 	"ice_pair_local_type": {}, "ice_pair_remote_type": {}, "ice_pair_state": {}, "attempt_elapsed_ms": {}, "network_generation": {},
 	"socket_generation": {}, "attempts": {}, "attempt_index": {}, "candidates": {}, "ice_checks": {},
+	"ice_gathered_candidates": {}, "ice_host_candidates": {}, "ice_srflx_candidates": {},
+	"ice_endpoint_matches": {}, "ice_endpoint_mismatches": {}, "ice_policy_rejections": {},
+	"ice_snapshot_candidate_additions": {}, "ice_candidate_freshness_remaining_ms": {},
 	"strategy_index": {}, "strategy_elapsed_ms": {}, "candidate_sequence": {}, "control_validated": {},
 	"ice_nominated": {}, "ping_rtt_ms": {},
 }
@@ -58,54 +61,63 @@ type Event struct {
 // Observation is an in-memory input. IDs are pseudonymized before an Event is
 // retained; callers must pass only static, bounded diagnostic values.
 type Observation struct {
-	SessionID            string
-	PeerID               string
-	Component            string
-	Type                 string
-	InviteRole           string
-	Actor                string
-	Direction            string
-	DialInitiator        string
-	DialMode             string
-	ConnectivityPhase    string
-	Path                 string
-	Transport            string
-	Strategy             string
-	PredictorModel       string
-	CandidateOrigin      string
-	Outcome              string
-	ReasonCode           string
-	ProofState           string
-	Authorization        string
-	ICEStatus            string
-	ICEPairLocalType     string
-	ICEPairRemoteType    string
-	ICEPairState         string
-	Confidence           string
-	NetworkGeneration    uint64
-	SocketGeneration     uint64
-	Attempts             int
-	AttemptIndex         int
-	AttemptElapsedMS     int64
-	Candidates           int
-	ICEChecks            int
-	ControlValidated     bool
-	ControlKnown         bool
-	ICENominated         bool
-	ICEKnown             bool
-	PingRTTMillis        int64
-	StrategyIndex        int
-	StrategyElapsedMS    int64
-	CandidateSequence    uint64
-	CandidateIndex       int
-	CandidateIndexKnown  bool
-	PredictionIndex      int
-	PredictionIndexKnown bool
-	Capability           string
-	CapabilityStateKnown bool
-	CapabilitySupported  bool
-	CapabilityEnabled    bool
-	CapabilityAvailable  bool
+	SessionID                        string
+	PeerID                           string
+	Component                        string
+	Type                             string
+	InviteRole                       string
+	Actor                            string
+	Direction                        string
+	DialInitiator                    string
+	DialMode                         string
+	ConnectivityPhase                string
+	Path                             string
+	Transport                        string
+	Strategy                         string
+	PredictorModel                   string
+	CandidateOrigin                  string
+	Outcome                          string
+	ReasonCode                       string
+	ProofState                       string
+	Authorization                    string
+	ICEStatus                        string
+	ICEPairLocalType                 string
+	ICEPairRemoteType                string
+	ICEPairState                     string
+	Confidence                       string
+	NetworkGeneration                uint64
+	SocketGeneration                 uint64
+	Attempts                         int
+	AttemptIndex                     int
+	AttemptElapsedMS                 int64
+	Candidates                       int
+	ICEChecks                        int
+	ControlValidated                 bool
+	ControlKnown                     bool
+	ICENominated                     bool
+	ICEKnown                         bool
+	PingRTTMillis                    int64
+	StrategyIndex                    int
+	StrategyElapsedMS                int64
+	CandidateSequence                uint64
+	CandidateIndex                   int
+	CandidateIndexKnown              bool
+	PredictionIndex                  int
+	PredictionIndexKnown             bool
+	ICEGatherMetricsKnown            bool
+	ICEGatheredCandidates            int
+	ICEHostCandidates                int
+	ICEServerReflexiveCandidates     int
+	ICEEndpointMatches               int
+	ICEEndpointMismatches            int
+	ICEPolicyRejections              int
+	ICESnapshotCandidateAdditions    int
+	ICECandidateFreshnessRemainingMS int64
+	Capability                       string
+	CapabilityStateKnown             bool
+	CapabilitySupported              bool
+	CapabilityEnabled                bool
+	CapabilityAvailable              bool
 }
 
 type RecorderStatus struct {
@@ -295,6 +307,18 @@ func (r *Recorder) Record(input Observation, now time.Time) {
 	if input.PingRTTMillis > 0 {
 		event.Attributes["ping_rtt_ms"] = input.PingRTTMillis
 	}
+	if input.ICEGatherMetricsKnown {
+		event.Attributes["ice_gathered_candidates"] = boundedCount(input.ICEGatheredCandidates)
+		event.Attributes["ice_host_candidates"] = boundedCount(input.ICEHostCandidates)
+		event.Attributes["ice_srflx_candidates"] = boundedCount(input.ICEServerReflexiveCandidates)
+		event.Attributes["ice_endpoint_matches"] = boundedCount(input.ICEEndpointMatches)
+		event.Attributes["ice_endpoint_mismatches"] = boundedCount(input.ICEEndpointMismatches)
+		event.Attributes["ice_policy_rejections"] = boundedCount(input.ICEPolicyRejections)
+		event.Attributes["ice_snapshot_candidate_additions"] = boundedCount(input.ICESnapshotCandidateAdditions)
+		if input.ICECandidateFreshnessRemainingMS > 0 {
+			event.Attributes["ice_candidate_freshness_remaining_ms"] = input.ICECandidateFreshnessRemainingMS
+		}
+	}
 	if len(event.Attributes) == 0 {
 		event.Attributes = nil
 	}
@@ -306,6 +330,16 @@ func (r *Recorder) Record(input Observation, now time.Time) {
 	}
 	r.events = append(r.events, event)
 	r.bytes += eventSize
+}
+
+func boundedCount(value int) int {
+	if value < 0 {
+		return 0
+	}
+	if value > 16 {
+		return 16
+	}
+	return value
 }
 
 func (r *Recorder) Events() []Event {
