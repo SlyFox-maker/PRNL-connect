@@ -723,11 +723,13 @@ func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteIn
 		directCandidates, relayCandidates = len(directAddresses), len(relayAddresses)
 		direct, relay = directCandidates > 0, relayCandidates > 0
 	}
-	localICEReady := n.interactiveV5ICEPlanReady(sessionID)
+	localICEReady, localICESkipReason := n.interactiveV5ICEPlanEligibility(sessionID)
 	remoteICESupported, remoteICESkipReason := n.interactiveV6RemoteICEEligibility(sessionID)
 	iceReady := localICEReady && remoteICESupported
 	iceSkipReason := "insufficient-evidence"
-	if !remoteICESupported {
+	if !localICEReady {
+		iceSkipReason = localICESkipReason
+	} else if !remoteICESupported {
 		iceSkipReason = remoteICESkipReason
 	}
 	webRTCCandidates := len(n.interactiveV6WebRTCCandidates(sessionID, target))

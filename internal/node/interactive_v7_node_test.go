@@ -15,6 +15,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
+	"github.com/pornaul/pornaul/internal/iceconnectivity"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/networkclock"
 )
@@ -155,6 +156,55 @@ func TestInteractiveV7RemoteSnapshotKeepsProfileAfterICEAttachment(t *testing.T)
 	n.interactiveMu.Unlock()
 	if !remoteICEInstalled {
 		t.Fatal("fresh ICE credentials were not attached with the signed profile")
+	}
+}
+
+func TestInteractiveV5ICEPlannerReportsPrerequisiteSkipReason(t *testing.T) {
+	_, target := newInteractiveNodeKey(t)
+	cases := []struct {
+		name   string
+		mutate func(*interactiveV5Session, time.Duration)
+		want   string
+	}{
+		{name: "engine unavailable", mutate: func(s *interactiveV5Session, _ time.Duration) { s.engine = nil }, want: "ice-engine-unavailable"},
+		{name: "peer unconfirmed", mutate: func(s *interactiveV5Session, _ time.Duration) { s.target = "" }, want: "peer-unconfirmed"},
+		{name: "local credentials unavailable", mutate: func(s *interactiveV5Session, _ time.Duration) { s.localICE.Available = false }, want: "local-ice-unavailable"},
+		{name: "remote credentials unavailable", mutate: func(s *interactiveV5Session, _ time.Duration) { s.remoteICE.Available = false }, want: "remote-ice-unavailable"},
+		{name: "profile missing", mutate: func(s *interactiveV5Session, _ time.Duration) { s.remoteProfile = nil }, want: "remote-profile-missing"},
+		{name: "profile expired", mutate: func(s *interactiveV5Session, now time.Duration) { s.remoteProfileDeadline = now }, want: "remote-profile-expired"},
+		{name: "local credentials expired", mutate: func(s *interactiveV5Session, now time.Duration) { s.deadlineElapsed = now }, want: "local-ice-expired"},
+		{name: "remote credentials expired", mutate: func(s *interactiveV5Session, now time.Duration) { s.remoteDeadlineElapsed = now - time.Second }, want: "remote-ice-expired"},
+		{name: "ready", mutate: func(*interactiveV5Session, time.Duration) {}, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const sessionID = "00112233445566778899aabbccddeeff"
+			source := networkclock.NewManualSource(time.Now().UTC())
+			n := &Node{clock: networkclock.NewMonitor(source), interactiveSessions: make(map[string]*interactiveSessionEntry)}
+			elapsed := n.monotonicElapsed()
+			state := &interactiveV5Session{
+				inviteV6Protocol:      invite.InteractiveSessionV7ProtocolID,
+				engine:                &iceconnectivity.Session{},
+				target:                target,
+				localICE:              invite.InteractiveICEParametersV5{Available: true},
+				remoteICE:             invite.InteractiveICEParametersV5{Available: true},
+				deadlineElapsed:       elapsed + time.Minute,
+				remoteDeadlineElapsed: elapsed + time.Minute,
+				remoteProfileRequired: true,
+				remoteProfile:         &invite.ConnectivityProfileV61{SessionID: "00112233445566778899aabbccddeeff"},
+				remoteProfileDeadline: elapsed + time.Minute,
+			}
+			tc.mutate(state, elapsed)
+			n.interactiveSessions[sessionID] = &interactiveSessionEntry{v5: state}
+			gotReady, gotReason := n.interactiveV5ICEPlanEligibility(sessionID)
+			wantReady := tc.want == ""
+			if gotReady != wantReady || gotReason != tc.want {
+				t.Fatalf("ICE planner eligibility = (%t, %q), want (%t, %q)", gotReady, gotReason, wantReady, tc.want)
+			}
+			if legacyReady := n.interactiveV5ICEPlanReady(sessionID); legacyReady != wantReady {
+				t.Fatalf("legacy ICE planner readiness = %t, want %t", legacyReady, wantReady)
+			}
+		})
 	}
 }
 

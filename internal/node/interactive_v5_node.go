@@ -219,34 +219,67 @@ func (n *Node) hasInteractiveV5(sessionID string) bool {
 // ordering. runInteractiveV5ICE repeats all generation, expiry, policy and
 // authentication-path checks before performing network work.
 func (n *Node) interactiveV5ICEPlanReady(sessionID string) bool {
+	ready, _ := n.interactiveV5ICEPlanEligibility(sessionID)
+	return ready
+}
+
+// interactiveV5ICEPlanEligibility keeps the planner's existing readiness
+// decision and reports which local prerequisite prevented ICE scheduling.
+// It is diagnostic only; runInteractiveV5ICE repeats the authoritative
+// generation, freshness, policy and authentication checks before network work.
+func (n *Node) interactiveV5ICEPlanEligibility(sessionID string) (bool, string) {
 	if n == nil {
-		return false
+		return false, "ice-node-unavailable"
 	}
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v5 == nil {
 		n.interactiveMu.Unlock()
-		return false
+		return false, "ice-session-unavailable"
 	}
 	state := entry.v5
-	ready := state.engine != nil && state.target != "" && state.localICE.Available && state.remoteICE.Available
+	switch {
+	case state.engine == nil:
+		n.interactiveMu.Unlock()
+		return false, "ice-engine-unavailable"
+	case state.target == "":
+		n.interactiveMu.Unlock()
+		return false, "peer-unconfirmed"
+	case !state.localICE.Available:
+		n.interactiveMu.Unlock()
+		return false, "local-ice-unavailable"
+	case !state.remoteICE.Available:
+		n.interactiveMu.Unlock()
+		return false, "remote-ice-unavailable"
+	}
 	localDeadline, remoteDeadline := state.deadlineElapsed, state.remoteDeadlineElapsed
 	if state.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
 		elapsed := n.monotonicElapsed()
-		ready = ready && state.remoteProfileRequired && state.remoteProfile != nil && state.remoteProfileDeadline > elapsed
+		if !state.remoteProfileRequired || state.remoteProfile == nil {
+			n.interactiveMu.Unlock()
+			return false, "remote-profile-missing"
+		}
+		if state.remoteProfileDeadline <= elapsed {
+			n.interactiveMu.Unlock()
+			return false, "remote-profile-expired"
+		}
 		if state.remoteProfileDeadline < remoteDeadline || remoteDeadline == 0 {
 			remoteDeadline = state.remoteProfileDeadline
 		}
 	}
 	n.interactiveMu.Unlock()
-	if !ready {
-		return false
-	}
-	remaining := localDeadline - n.monotonicElapsed()
+	elapsed := n.monotonicElapsed()
+	remaining := localDeadline - elapsed
 	if remoteDeadline < localDeadline {
-		remaining = remoteDeadline - n.monotonicElapsed()
+		remaining = remoteDeadline - elapsed
+		if remaining <= 0 {
+			return false, "remote-ice-expired"
+		}
 	}
-	return remaining > 0
+	if remaining <= 0 {
+		return false, "local-ice-expired"
+	}
+	return true, ""
 }
 
 func (n *Node) attachInteractiveV5Local(sessionID, inviteDigest string, local invite.InteractiveICEParametersV5, engine *iceconnectivity.Session, socketIndex int, socketID string, socketGeneration, networkGeneration uint64) error {
