@@ -58,7 +58,9 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite snapshot issue time unavailable")
 		return "", view, err
 	}
+	coordinatorSnapshotElapsed := n.monotonicElapsed()
 	core.Coordinators = n.interactiveV7CoordinatorSnapshotAt(view.ID, issued)
+	n.anchorInteractiveV7CoordinatorSnapshot(view.ID, core.Coordinators, coordinatorSnapshotElapsed)
 	interactiveV7AdjustCoordinatorCapabilities(&profile, core.Coordinators)
 	startedElapsed := n.monotonicElapsed()
 	value, err := invite.NewInteractiveInviteV7(n.host.Peerstore().PrivKey(n.host.ID()), core, issued, localICE, predictions, profile)
@@ -300,6 +302,39 @@ func (n *Node) interactiveV7CoordinatorSnapshotAt(sessionID string, profileIssue
 		}
 	}
 	return entries
+}
+
+// anchorInteractiveV7CoordinatorSnapshot intersects the local monotonic
+// candidate deadlines with the exact freshness signed into the v7 snapshot.
+// It can only shorten an existing deadline, never renew one.
+func (n *Node) anchorInteractiveV7CoordinatorSnapshot(sessionID string,
+	coordinators []invite.InteractiveCoordinatorEntryV4, snapshotElapsed time.Duration) {
+	if n == nil {
+		return
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v4.invite == nil ||
+		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID || entry.candidateExpiryElapsed == nil {
+		return
+	}
+	for _, coordinator := range coordinators {
+		for _, candidate := range coordinator.Candidates {
+			key := interactiveV4CandidateDeadlineKey(coordinator.Coordinator, candidate.ObservationID)
+			deadline, exists := entry.candidateExpiryElapsed[key]
+			if !exists || deadline <= snapshotElapsed {
+				continue
+			}
+			snapshotDeadline := snapshotElapsed + time.Duration(candidate.FreshnessTTLMillis)*time.Millisecond
+			if candidate.FreshnessTTLMillis == 0 {
+				snapshotDeadline = snapshotElapsed
+			}
+			if snapshotDeadline < deadline {
+				entry.candidateExpiryElapsed[key] = snapshotDeadline
+			}
+		}
+	}
 }
 
 func interactiveV7AdjustCoordinatorCapabilities(profile *invite.ConnectivityProfileV61,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -527,14 +528,33 @@ func TestInteractiveV7CoordinatorFreshnessAndFailoverCoreIntegration(t *testing.
 		return f.a.interactiveSession(inviterSession.ID).State == "session authenticated" &&
 			f.b.interactiveSession(responderSession.ID).State != "" && f.a.Connected(f.idB) && f.b.Connected(f.idA)
 	}); err != nil {
-		t.Fatalf("fresh v7 coordinator failover did not complete target proof: A=%+v B=%+v deniedA=%d deniedB=%d: %v",
-			f.a.interactiveSession(inviterSession.ID), f.b.interactiveSession(responderSession.ID), f.gateA.denied.Load(), f.gateB.denied.Load(), err)
+		t.Fatalf("fresh v7 coordinator failover did not complete target proof: A=%+v B=%+v coordinator_attempts=%d/%d fresh_entries=%d/%d coordinator_events=%v/%v deniedA=%d deniedB=%d: %v",
+			f.a.interactiveSession(inviterSession.ID), f.b.interactiveSession(responderSession.ID),
+			f.a.interactiveV4CoordinatorAttempts(inviterSession.ID), f.b.interactiveV4CoordinatorAttempts(responderSession.ID),
+			len(f.a.interactiveV4CoordinatorEntries(inviterSession.ID)), len(f.b.interactiveV4CoordinatorEntries(responderSession.ID)),
+			interactiveCoordinatorFailureEvents(f.a), interactiveCoordinatorFailureEvents(f.b),
+			f.gateA.denied.Load(), f.gateB.denied.Load(), err)
 	}
 	if f.a.connectionType(f.idB) != "Direct" || f.b.connectionType(f.idA) != "Direct" {
 		t.Fatalf("coordinator path incorrectly replaced authenticated target Direct: A=%s B=%s", f.a.connectionType(f.idB), f.b.connectionType(f.idA))
 	}
 	if f.gateA.denied.Load() == 0 || f.gateB.denied.Load() == 0 {
 		t.Fatalf("fixture did not fail the first coordinator/direct paths: denied A=%d B=%d", f.gateA.denied.Load(), f.gateB.denied.Load())
+	}
+	if f.a.interactiveV4CoordinatorAttempts(inviterSession.ID) == 0 || f.b.interactiveV4CoordinatorAttempts(responderSession.ID) == 0 {
+		t.Fatalf("v7 ICE delayed the still-fresh coordinator stage: attempts=%d/%d",
+			f.a.interactiveV4CoordinatorAttempts(inviterSession.ID), f.b.interactiveV4CoordinatorAttempts(responderSession.ID))
+	}
+	if !strings.Contains(f.a.interactiveSession(inviterSession.ID).ConnectivityStrategyTrace, "interactive-ice|failed|") ||
+		!strings.Contains(f.b.interactiveSession(responderSession.ID).ConnectivityStrategyTrace, "interactive-ice|failed|") {
+		t.Fatalf("bounded ICE stage was not attempted before coordinator failover: A=%s B=%s",
+			f.a.interactiveSession(inviterSession.ID).ConnectivityStrategyTrace,
+			f.b.interactiveSession(responderSession.ID).ConnectivityStrategyTrace)
+	}
+	if !hasInteractiveCoordinatorEvent(f.a, "interactive-v4-coordinator-grant-authorized") ||
+		!hasInteractiveCoordinatorEvent(f.b, "interactive-v4-coordinator-grant-received") {
+		t.Fatalf("authenticated coordinator grant path was not exercised: A=%v B=%v",
+			interactiveCoordinatorFailureEvents(f.a), interactiveCoordinatorFailureEvents(f.b))
 	}
 	for _, pair := range []struct {
 		local, remote *Node
@@ -544,6 +564,29 @@ func TestInteractiveV7CoordinatorFreshnessAndFailoverCoreIntegration(t *testing.
 			t.Fatalf("post-proof target Ping: %v", err)
 		}
 	}
+}
+
+func interactiveCoordinatorFailureEvents(n *Node) []string {
+	var events []string
+	for _, event := range n.RecentEvents(200) {
+		if strings.HasPrefix(event.Kind, "interactive-v4-coordinator-") {
+			if event.Error != "" {
+				events = append(events, event.Kind+":"+event.Error)
+			} else {
+				events = append(events, event.Kind)
+			}
+		}
+	}
+	return events
+}
+
+func hasInteractiveCoordinatorEvent(n *Node, kind string) bool {
+	for _, event := range n.RecentEvents(200) {
+		if event.Kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func containsString(values []string, value string) bool {

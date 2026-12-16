@@ -1549,6 +1549,52 @@ func (n *Node) interactiveV4CoordinatorEntries(sessionID string) []invite.Intera
 	return result
 }
 
+// interactiveV7CoordinatorCandidateRemaining returns the longest still-fresh
+// signed coordinator candidate that the current session plan may use. The
+// result is anchored to local monotonic deadlines installed from the signed
+// v7 snapshot; it never renews observations from wall-clock time.
+func (n *Node) interactiveV7CoordinatorCandidateRemaining(sessionID string) time.Duration {
+	if n == nil {
+		return 0
+	}
+	n.interactiveMu.Lock()
+	defer n.interactiveMu.Unlock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5 == nil ||
+		entry.v5.inviteV6Protocol != invite.InteractiveSessionV7ProtocolID ||
+		!connectivityPlanHas(entry.v4.connectivityPlan, strategyInteractiveCoordination) {
+		return 0
+	}
+	elapsed := n.monotonicElapsed()
+	var best time.Duration
+	for _, coordinator := range entry.v4.invite.Coordinators {
+		if coordinator.FreshnessV7 == nil {
+			continue
+		}
+		coordinatorRemaining := entry.v4.coordinatorDeadlines[coordinator.Coordinator] - elapsed
+		if coordinatorRemaining <= 0 {
+			continue
+		}
+		for _, candidate := range coordinator.Candidates {
+			if candidate.FreshnessTTLMillis == 0 {
+				continue
+			}
+			remaining := entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(coordinator.Coordinator, candidate.ObservationID)] - elapsed
+			if remaining > coordinatorRemaining {
+				remaining = coordinatorRemaining
+			}
+			candidateTTL := time.Duration(candidate.FreshnessTTLMillis) * time.Millisecond
+			if remaining > candidateTTL {
+				remaining = candidateTTL
+			}
+			if remaining > best {
+				best = remaining
+			}
+		}
+	}
+	return best
+}
+
 func (n *Node) interactiveV4CoordinatorCandidates(sessionID string, entry invite.InteractiveCoordinatorEntryV4) []invite.InteractiveCandidateV3 {
 	candidates := append([]invite.InteractiveCandidateV3(nil), entry.Candidates...)
 	n.interactiveMu.Lock()

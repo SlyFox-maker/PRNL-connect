@@ -17,6 +17,8 @@ import (
 	"github.com/pornaul/pornaul/internal/invite"
 )
 
+const interactiveV5ICECheckTimeout = 20 * time.Second
+
 // CreateInteractiveInviteV5 adds bounded ICE evidence around a normal signed
 // v4 Invite. If ICE gathering is unavailable, v5 carries an unavailable marker
 // and the unchanged v4 connectivity paths remain available.
@@ -732,12 +734,24 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		n.expireInteractiveV5ICECredentials(sessionID, "ICE offer expired")
 		return errors.New("ICE candidate evidence expired")
 	}
+	checkWindow := min(remaining, interactiveV5ICECheckTimeout)
+	if protocol == invite.InteractiveSessionV7ProtocolID {
+		coordinatorRemaining := n.interactiveV7CoordinatorCandidateRemaining(sessionID)
+		if coordinatorRemaining > 0 {
+			checkWindow = interactiveV7ICECheckWindow(remaining, coordinatorRemaining)
+			if checkWindow <= 0 {
+				err := errors.New("ICE check deferred to preserve fresh signed coordinator candidates")
+				n.setInteractiveV5ICEStatus(sessionID, "skipped · preserving coordinator freshness", err)
+				return err
+			}
+		}
+	}
 	attempt, err := n.incrementInteractiveV4DialAttempt(sessionID)
 	if err != nil {
 		return err
 	}
 	n.setInteractiveV5ICEStatus(sessionID, "checking", nil)
-	checkCtx, cancel := context.WithTimeout(ctx, min(remaining, 20*time.Second))
+	checkCtx, cancel := context.WithTimeout(ctx, checkWindow)
 	defer cancel()
 	if err := waitInteractiveV5LabCheckBarrier(checkCtx); err != nil {
 		n.setInteractiveV5ICEStatus(sessionID, "failed · v4 fallback", err)
@@ -830,6 +844,21 @@ func (n *Node) runInteractiveV5ICE(ctx context.Context, sessionID string, target
 		return errors.New("QUIC connection did not match the nominated endpoint and shared socket")
 	}
 	return nil
+}
+
+// interactiveV7ICECheckWindow reserves the existing coordinator attempt
+// deadline when the signed coordinator candidate would otherwise expire while
+// ICE checks are running. It never extends either freshness or the ICE window.
+func interactiveV7ICECheckWindow(iceRemaining, coordinatorRemaining time.Duration) time.Duration {
+	window := min(iceRemaining, interactiveV5ICECheckTimeout)
+	if coordinatorRemaining <= 0 {
+		return window
+	}
+	coordinatorWindow := coordinatorRemaining - operationTimeout
+	if coordinatorWindow <= 0 {
+		return 0
+	}
+	return min(window, coordinatorWindow)
 }
 
 func interactiveV5Role(value string) iceconnectivity.Role {

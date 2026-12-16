@@ -29,6 +29,27 @@ func TestInteractiveV5ICEGatherFailureDiagnosticCodesAreBounded(t *testing.T) {
 	}
 }
 
+func TestInteractiveV7ICEWindowPreservesFreshCoordinatorFallback(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		iceRemaining         time.Duration
+		coordinatorRemaining time.Duration
+		want                 time.Duration
+	}{
+		{name: "no coordinator route", iceRemaining: time.Minute, want: interactiveV5ICECheckTimeout},
+		{name: "fresh coordinator leaves full ICE window", iceRemaining: time.Minute, coordinatorRemaining: operationTimeout + interactiveV5ICECheckTimeout, want: interactiveV5ICECheckTimeout},
+		{name: "short-lived coordinator reserves its attempt window", iceRemaining: time.Minute, coordinatorRemaining: 15 * time.Second, want: 3 * time.Second},
+		{name: "coordinator window is not consumed by ICE", iceRemaining: time.Minute, coordinatorRemaining: operationTimeout, want: 0},
+		{name: "shorter ICE credentials remain the bound", iceRemaining: 2 * time.Second, coordinatorRemaining: time.Minute, want: 2 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := interactiveV7ICECheckWindow(test.iceRemaining, test.coordinatorRemaining); got != test.want {
+				t.Fatalf("ICE check window = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
 func TestInteractiveV5ICEQUICPathAndProof(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
