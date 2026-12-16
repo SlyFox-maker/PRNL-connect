@@ -177,7 +177,8 @@ def _start_transparent_udp_reference_workers(
         mapping_by_side: dict[str, str] | None = None,
         filtering_by_side: dict[str, str] | None = None,
         lifetime_seconds: float = 120.0,
-        block_peer_quic: bool = False) -> dict[str, Path]:
+        block_peer_quic: bool = False,
+        observer_ips: list[str] | None = None) -> dict[str, Path]:
     """Start isolated per-side mapping/filtering workers on the transparent TUN path."""
     mapping_by_side = mapping_by_side or {"a": "endpoint-independent", "b": "endpoint-independent"}
     filtering_by_side = filtering_by_side or {"a": "address-port-dependent", "b": "address-port-dependent"}
@@ -189,6 +190,7 @@ def _start_transparent_udp_reference_workers(
         for endpoint_name in ("coordinator", "stun-observer"):
             if endpoint_name in network.endpoint_public_ips:
                 remote_ips.add(network.endpoint_public_ips[endpoint_name])
+        remote_ips.update(observer_ips or ())
         paths[side] = network.start_transparent_udp_reference(
             endpoint, remote_ips, directory,
             seed=seed + index + 1, mapping=mapping_by_side[side],
@@ -1693,7 +1695,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
                     network, run_root, args.seed, mapping_by_side=mapping_by_side,
                     filtering_by_side=filtering_by_side,
                     lifetime_seconds=args.mapping_lifetime_ms / 1000.0,
-                    block_peer_quic=args.block_peer_quic)
+                    block_peer_quic=args.block_peer_quic, observer_ips=observer_ips)
                 topology_result["mapping_profile"] = args.mapping_profile
                 topology_result["mapping_model"] = "PACKET_VERIFIED_PER_SIDE"
                 topology_result["filtering_model"] = "PACKET_VERIFIED_PER_SIDE"

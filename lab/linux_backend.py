@@ -892,7 +892,7 @@ table inet prnl_lab_filter {
                                         lifetime_seconds: float = 120.0) -> Path:
         """Start the isolated IPv4 UDP mapping/filtering model for one NAT endpoint."""
         routers = self.nat_routers.get(endpoint, [])
-        if endpoint not in {"peer-a", "peer-b"} or len(routers) != 1 or len(remote_ips) not in range(1, 9):
+        if endpoint not in {"peer-a", "peer-b"} or len(routers) != 1 or len(remote_ips) not in range(1, 10):
             raise LabError("transparent UDP reference requires one NAT layer and a bounded peer allowlist",
                            "stable_eim_reference_unsupported")
         if mapping not in {"endpoint-independent", "address-dependent", "address-port-dependent"} or \

@@ -134,7 +134,8 @@ class TransparentUDPReference:
                  deliver_packet: Callable[[bytes], None]) -> None:
         self.internal_ip = str(ipaddress.IPv4Address(internal_ip))
         self.external_ip = str(ipaddress.IPv4Address(external_ip))
-        if not 1 <= len(remote_ips) <= 8:
+        # A Core may need the eight isolated STUN aliases plus its peer.
+        if not 1 <= len(remote_ips) <= 9:
             raise ValueError("remote endpoint allowlist is outside the lab bound")
         self.remote_ips = {str(ipaddress.IPv4Address(value)) for value in remote_ips}
         if mapping not in {"endpoint-independent", "address-dependent", "address-port-dependent"}:

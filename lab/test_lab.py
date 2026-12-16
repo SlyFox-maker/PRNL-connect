@@ -28,6 +28,7 @@ from lab.linux_backend import (LabError, NamespaceLab, _summarize_conntrack, _su
                                stable_udp_egress_rule)
 from lab.local_stun_observer import MAGIC_COOKIE, drop_observer_response, response_for
 from lab.local_stun_probe import decode_binding_response
+from lab.tun_nat_reference import TransparentUDPReference
 from lab.udp_nat_reproducer import (PORTS, SEQUENCES, _delete_outer_lab_links, summarize_nft_trace,
                                     summarize_udp_conntrack)
 from lab.models import (
@@ -73,6 +74,40 @@ class ExperimentModelTests(unittest.TestCase):
                          [f"8.8.8.{value}" for value in range(10, 18)])
         self.assertIsNone(lab_cli._predictive_observer_ips("v6", "independent-ip"))
         self.assertIsNone(lab_cli._predictive_observer_ips("v7", "none"))
+
+    def test_transparent_nat_routes_all_predictive_observer_aliases(self):
+        network = NamespaceLab.__new__(NamespaceLab)
+        network.endpoint_public_ips = {
+            "peer-a": "8.8.8.21", "peer-b": "8.8.8.22", "stun-observer": "8.8.8.10",
+        }
+        calls = []
+
+        def start(endpoint, remote_ips, _directory, **kwargs):
+            calls.append((endpoint, set(remote_ips), kwargs))
+            return Path(f"/tmp/{endpoint}.json")
+
+        network.start_transparent_udp_reference = start
+        observer_ips = [f"8.8.8.{value}" for value in range(10, 18)]
+        with tempfile.TemporaryDirectory() as directory:
+            lab_cli._start_transparent_udp_reference_workers(
+                network, Path(directory), 823100, observer_ips=observer_ips)
+        self.assertEqual(len(calls), 2)
+        for endpoint, remote_ips, kwargs in calls:
+            peer_address = network.endpoint_public_ips["peer-b" if endpoint == "peer-a" else "peer-a"]
+            self.assertEqual(remote_ips, {*observer_ips, peer_address})
+            self.assertEqual(kwargs["mapping"], "endpoint-independent")
+
+    def test_transparent_nat_accepts_eight_observers_plus_peer_but_stays_bounded(self):
+        observer_ips = {f"198.18.0.{value}" for value in range(1, 9)}
+        allowed = TransparentUDPReference(
+            internal_ip="10.0.0.2", external_ip="198.18.1.1",
+            remote_ips=observer_ips | {"198.18.0.9"}, deliver_packet=lambda _packet: None)
+        allowed.close()
+        with self.assertRaises(ValueError):
+            TransparentUDPReference(
+                internal_ip="10.0.0.2", external_ip="198.18.1.1",
+                remote_ips=observer_ips | {"198.18.0.9", "198.18.0.10"},
+                deliver_packet=lambda _packet: None)
 
     def test_v7_coordinator_grant_observation_correlates_session_without_exporting_id(self):
         session_id = "session-secret-test-value"
