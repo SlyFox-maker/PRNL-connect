@@ -146,6 +146,28 @@ func (n *Node) installInteractiveV7ReceivedSnapshot(sessionID, inviteDigest, acc
 	return freshness, nil
 }
 
+// installInteractiveV7RemoteSnapshot binds fresh ICE parameters before
+// installing the corresponding signed profile. attachInteractiveV5Remote
+// intentionally clears v7 profile state because a bare v5 ICE attachment is
+// not signed v7 capability evidence; reversing this order would erase the
+// profile just validated from the same v7 snapshot.
+func (n *Node) installInteractiveV7RemoteSnapshot(sessionID, inviteDigest, acceptDigest, acceptURI string,
+	owner peer.ID, state invite.InteractiveCandidateStateV3, iceParameters invite.InteractiveICEParametersV5,
+	predictions []invite.PredictedCandidateV6, profile invite.ConnectivityProfileV61) (invite.InteractiveV7SnapshotFreshness, error) {
+	freshness, err := invite.InteractiveV7SnapshotFreshnessAt(owner.String(), sessionID, state,
+		iceParameters, predictions, profile, n.wallNow())
+	if err != nil {
+		return invite.InteractiveV7SnapshotFreshness{}, err
+	}
+	if freshness.ICERemaining > 0 && iceParameters.Available {
+		if err := n.attachInteractiveV5Remote(sessionID, inviteDigest, acceptDigest, acceptURI, owner.String(), iceParameters); err != nil {
+			return invite.InteractiveV7SnapshotFreshness{}, err
+		}
+	}
+	return n.installInteractiveV7ReceivedSnapshot(sessionID, inviteDigest, acceptDigest, owner,
+		state, iceParameters, predictions, profile)
+}
+
 func (n *Node) interactiveV7FastPathHasFreshTargetRoute(sessionID, target string) bool {
 	n.interactiveMu.Lock()
 	defer n.interactiveMu.Unlock()
@@ -245,16 +267,10 @@ func (n *Node) confirmInteractiveV7FastPath(ctx context.Context, sessionID, invi
 	if _, err := n.connectInteractiveInviteV4(ctx, coreAcceptURI, confirmed, false); err != nil {
 		return "", n.interactiveSession(sessionID), err
 	}
-	freshness, err := n.installInteractiveV7ReceivedSnapshot(sessionID, invite.InteractiveV5Digest(inviteURI),
-		invite.InteractiveV5Digest(acceptURI), confirmed, answer.Core.State, answer.ICE, answer.Predictions, answer.Profile)
+	_, err = n.installInteractiveV7RemoteSnapshot(sessionID, invite.InteractiveV5Digest(inviteURI),
+		invite.InteractiveV5Digest(acceptURI), acceptURI, confirmed, answer.Core.State, answer.ICE, answer.Predictions, answer.Profile)
 	if err != nil {
 		return "", n.interactiveSession(sessionID), err
-	}
-	if freshness.ICERemaining > 0 && answer.ICE.Available {
-		if err := n.attachInteractiveV5Remote(sessionID, invite.InteractiveV5Digest(inviteURI), invite.InteractiveV5Digest(acceptURI), acceptURI,
-			confirmed.String(), answer.ICE); err != nil {
-			return "", n.interactiveSession(sessionID), err
-		}
 	}
 	n.interactiveMu.Lock()
 	entry = n.interactiveSessions[sessionID]

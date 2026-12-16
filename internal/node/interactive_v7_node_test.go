@@ -107,6 +107,57 @@ func TestInteractiveV7RemoteSnapshotInstallsOnlyRemainingMonotonicFreshness(t *t
 	}
 }
 
+func TestInteractiveV7RemoteSnapshotKeepsProfileAfterICEAttachment(t *testing.T) {
+	n := localTransportNode(t, "/ip4/127.0.0.1/udp/0/quic-v1", Options{
+		DisableHolePunching: true, RelayMode: "disabled", PortMappingMode: "disabled",
+		STUNMode: "disabled", ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"},
+	})
+	_, owner := newInteractiveNodeKey(t)
+	const sessionID = "00112233445566778899aabbccddeeff"
+	inviteDigest := strings.Repeat("b", 64)
+	acceptDigest := strings.Repeat("c", 64)
+	state := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkID: invite.InteractiveNetworkID,
+		AppVersion: "test", Roles: []string{}, Protocols: []string{}, Transports: []string{}, Capabilities: []string{},
+		ProxyProtocols: []string{}, Revision: 1, NetworkGeneration: 1, Candidates: []invite.InteractiveCandidateV3{{
+			ObservationID: "101112131415161718191a1b1c1d1e1f",
+			Multiaddr:     "/ip4/8.8.8.8/udp/40000/quic-v1/p2p/" + owner.String(),
+			Transport:     "quic-v1", Family: "ipv4", Source: "external-stun", Claim: "observed-unverified",
+			NetworkGeneration: 1, SocketGeneration: 1, FreshnessTTLMillis: uint32(time.Minute / time.Millisecond),
+		}}}
+	ice := invite.InteractiveICEParametersV5{Available: true, UsernameFragment: "remoteufrag", Password: "remote-ice-password-012345",
+		Candidates: []string{"candidate:host 1 UDP 100 8.8.8.8 40000 typ host"}, Role: "controlled",
+		NetworkGeneration: 1, SocketGeneration: 1, TTLMillis: uint32(time.Minute / time.Millisecond)}
+	now := n.wallNow()
+	profile := invite.ConnectivityProfileV61{SchemaVersion: invite.ConnectivityProfileV61SchemaBase,
+		SessionID: sessionID, TranscriptSHA256: strings.Repeat("a", 64), IssuedAtUnixMillis: now.UnixMilli(),
+		TTLMillis: uint32(time.Minute / time.Millisecond), OwnerNetworkGeneration: 1, OwnerSocketGeneration: 1,
+		Capabilities: []string{"ice-assisted-quic"}, EnabledCapabilities: []string{"ice-assisted-quic"},
+		AvailableCapabilities: []string{"ice-assisted-quic"}}
+	entry := &interactiveSessionEntry{v4: &interactiveV4Session{
+		invite: &invite.InteractiveInviteV4{Initiator: owner.String()}, candidateOverrides: make(map[string]invite.InteractiveCandidateStateV3),
+	}, v5: &interactiveV5Session{inviteDigest: inviteDigest, inviteV6Protocol: invite.InteractiveSessionV7ProtocolID}}
+	entry.view.ID = sessionID
+	entry.view.Direction = "responder"
+	n.interactiveMu.Lock()
+	n.interactiveSessions[sessionID] = entry
+	n.interactiveMu.Unlock()
+
+	if _, err := n.installInteractiveV7RemoteSnapshot(sessionID, inviteDigest, acceptDigest, "signed-accept",
+		owner, state, ice, nil, profile); err != nil {
+		t.Fatalf("install fresh signed v7 snapshot: %v", err)
+	}
+	if !n.interactiveV6RemoteSupportsICE(sessionID) {
+		_, reason := n.interactiveV6RemoteICEEligibility(sessionID)
+		t.Fatalf("ICE attachment erased the fresh signed remote profile: %s", reason)
+	}
+	n.interactiveMu.Lock()
+	remoteICEInstalled := entry.v5.remoteICE.Available && entry.v5.remoteICE.UsernameFragment == ice.UsernameFragment
+	n.interactiveMu.Unlock()
+	if !remoteICEInstalled {
+		t.Fatal("fresh ICE credentials were not attached with the signed profile")
+	}
+}
+
 func TestInteractiveV7RefreshesOnlyStillListeningStableCandidates(t *testing.T) {
 	_, id := newInteractiveNodeKey(t)
 	listenerBase := ma.StringCast("/ip4/8.8.8.8/tcp/40230")

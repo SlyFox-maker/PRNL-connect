@@ -601,18 +601,11 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 		n.expireInteractiveV5ICE(view.ID, "v7 parent Invite expired during Accept")
 		return "", invite.InteractiveSession{}, err
 	}
-	freshness, freshnessErr := n.installInteractiveV7ReceivedSnapshot(view.ID, inviteDigest,
-		invite.InteractiveV5Digest(acceptURI), confirmed, value.Core.State, value.ICE, value.Predictions, value.Profile)
+	freshness, freshnessErr := n.installInteractiveV7RemoteSnapshot(view.ID, inviteDigest,
+		invite.InteractiveV5Digest(acceptURI), acceptURI, confirmed, value.Core.State, value.ICE, value.Predictions, value.Profile)
 	if freshnessErr != nil {
 		n.expireInteractiveV5ICE(view.ID, "v7 Invite snapshot freshness validation failed")
 		return "", n.interactiveSession(view.ID), freshnessErr
-	}
-	if freshness.ICERemaining > 0 && value.ICE.Available {
-		if err := n.attachInteractiveV5Remote(view.ID, inviteDigest, invite.InteractiveV5Digest(acceptURI), acceptURI,
-			value.Core.Initiator, value.ICE); err != nil {
-			n.expireInteractiveV5ICE(view.ID, "v7 Invite remote state attachment failed")
-			return "", n.interactiveSession(view.ID), err
-		}
 	}
 	// A live libp2p connection to the explicitly confirmed inviter is itself a
 	// usable contact route. Do not make Fast Path Accept delivery depend on the
@@ -766,7 +759,7 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	if err != nil {
 		return "", n.interactiveSession(sessionID), err
 	}
-	freshness, err := n.installInteractiveV7ReceivedSnapshot(sessionID, outerDigest, invite.InteractiveV5Digest(acceptURI),
+	freshness, err := n.installInteractiveV7RemoteSnapshot(sessionID, outerDigest, invite.InteractiveV5Digest(acceptURI), acceptURI,
 		responderID, answer.Core.State, answer.ICE, answer.Predictions, answer.Profile)
 	if err != nil {
 		return "", n.interactiveSession(sessionID), err
@@ -784,13 +777,6 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 			_ = engine.Close()
 		}
 		return "", n.interactiveSession(sessionID), err
-	}
-	if remoteICE.Available {
-		if err := n.attachInteractiveV5Remote(sessionID, outerDigest, invite.InteractiveV5Digest(acceptURI), acceptURI,
-			responderPeer, remoteICE); err != nil {
-			n.expireInteractiveV5ICE(sessionID, "v7 candidate revision remote ICE binding failed")
-			return "", n.interactiveSession(sessionID), err
-		}
 	}
 	predictions := n.interactiveV6Predictions(sessionID)
 	profile := n.interactiveV7ConnectivityProfile(sessionID, interactiveV7TranscriptDigestNode(inviteURI, acceptURI), state, localICE, predictions)
