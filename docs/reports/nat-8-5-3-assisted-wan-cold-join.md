@@ -383,3 +383,35 @@ The component vet completed under sequential resource limits while the filesyste
 **Confirmed production improvement:** a responder/newcomer can now execute the existing Relay fallback from a fresh inviter-owned remote candidate instead of stopping at the wait branch. **Confirmed only in isolated lab:** the actual local Relayed path, proof and application checks work for that worker route. **Still unknown:** signed public Relay candidate delivery through a real independent helper, A-to-B WAN Relay, coordinator-assisted target Direct, and Direct persistence after helper disconnect. The only independent third peer available in the existing fixture was a same-host loopback service; it is not three independent WAN peers. No current evidence establishes why the historical Ubuntu→Arch or Windows tether Direct attempt timed out.
 
 For the operator's later three-peer test, record separately: inviter/recipient roles; actual dial direction; the helper's active service state and the participant's real reservation; signed `relay-reservation` candidate selection; receiver freshness/eligibility; `interactive-relay` attempt and actual `Relayed` path; proof, Control, bidirectional Ping/Chat; and helper disconnect/Recovery. A Direct result does not count as Relay, and an enabled service without a reservation does not count as a Relay candidate.
+
+## Signed Relay lifecycle validation attempt — two-machine setup
+
+The operator authorized task-owned Arch A/B instances and Ubuntu C. This is a two-machine experiment, not three independent WAN networks or the friend's Android-tethered test. The production/test source checkpoint was `efa0f59aa049e17ce9771bc68ce2846fb99046e6`.
+
+### Git-native builds and endpoint setup
+
+- Published only `research/nat853-signed-relay-efa0` at exact commit `efa0f59aa049e17ce9771bc68ce2846fb99046e6`. The commit was checked for private-key/API-token patterns and contained only the current source, test and NAT.8.5.3 evidence files. No main, Freeze, or Data Plane refs were changed.
+- Ubuntu fetched the branch, verified the exact commit, and created a detached task-owned worktree at `~/prnl-research/nat853-signed-relay-efa0`. Its standard Linux binary was natively built from that clean tree using Go `1.27.4`; `vcs.revision=efa0f59aa049e17ce9771bc68ce2846fb99046e6`, `vcs.modified=false`, SHA-256 `c73dabd026a07bb656d59ab27a2be0c2840d1fdbca497151b0bcd5424bde917c`.
+- Local operator binaries were built from the clean detached source worktree at the same SHA using local Go `1.27.3-X:nodwarf5`, `CGO_ENABLED=0`, `-trimpath`, `-p 1`. Linux amd64 `vcs.modified=false`, SHA-256 `cb46b3de1006a2e3dc0ecf82bcdd1373401b0f195e8836319d9375fda9b5a26b`; Windows amd64 `vcs.modified=false`, SHA-256 `0b315b7d365aa13bbb5bb1df24c8c890e8641bee63e9446e7bf8530bcb8b5bc0`. The Linux path is `/home/sly/Pornaul-connectivity-lab-operator-binaries/efa0f59aa049e17ce9771bc68ce2846fb99046e/pornaul`; the Windows path is `/home/sly/Pornaul-connectivity-lab-operator-binaries/efa0f59aa049e17ce9771bc68ce2846fb99046e/pornaul.exe`. Linux permissions are executable. Different Linux SHA-256 values are expected because local and Ubuntu Go patch/toolchain builds differ; both embed the same clean source revision. Cross-compilation is not physical Windows runtime evidence.
+- Ubuntu C used a new task-owned XDG profile and identity, with the standard binary, Relay mode enabled, TCP listener on port 4001, port mapping and STUN disabled. It started and bound `0.0.0.0:4001`. The Core reported Relay service `active · unverified`, `waiting for confirmed public reachability`, and zero reservations. Its advertised/listener addresses contained only loopback and private interfaces; no confirmed public address was present.
+- From Arch, one connection attempt to the authorized Ubuntu listener endpoint on TCP/4001 timed out. SSH access remained available on its separately configured port. No firewall, route, SSH setting, or system service was changed. The failed listener setup means B could not establish the required reachable Relay connection or obtain a reservation. C was then stopped through its own Automation CLI; the process exited 0 and the port closed. Task-owned profile and sanitized run logs remain under `/var/tmp/p85c` and `/var/tmp/pr853c` on Ubuntu.
+
+### Lifecycle disposition
+
+| Required boundary | Result |
+|---|---|
+| B authenticated connection to C | **NOT RUN** — public Core listener could not be reached from Arch on the selected port. The daemon itself started; this is an endpoint setup blocker, not a target connectivity result. |
+| B real reservation | **NOT RUN** — C had zero reservations; it had no confirmed public reachability and B could not reach its listener. |
+| Candidate collected before Invite signing | **NOT RUN** — prerequisite reservation absent. |
+| Signed Invite / decode / freshness / eligibility | **NOT RUN** — no signed Relay candidate was produced. |
+| A clean responder Relay dial / authenticated path / proof / applications | **NOT RUN** — no eligible signed route existed. |
+| Reverse Invite orientation | **NOT RUN** — same blocked C prerequisite; not classified as a failure. |
+| Ordinary Direct without gater | **NOT RUN in this two-machine run**; previous targeted v7 Direct/Fast Path control remains PASS on the same production source. |
+
+The earlier isolated regression remains valid for the downstream boundary: once a fresh inviter-owned Relay candidate is present in the responder's session state, the fixed responder performs the Relay dial. That test deliberately injected a local loopback candidate after the signed exchange and is not evidence for the candidate-collection/signature chain. The two-machine attempt did not reproduce or invalidate that test.
+
+### Validation and resource disposition
+
+On this unchanged production source, the targeted responder Relay regression, its Race run, freshness-only snapshot, post-proof no-restart, no-candidate planner stage, bounded Relay budget, cancellation, v7 Direct/Fast Path, v3 proof over Relay, Direct-failure Relay-retention, and `go vet -p 1 ./internal/node` passed. Full Go suite was **NOT RUN**: after the required builds, local free space was `5,280,034,816` bytes, only `179,761,152` bytes above the explicitly authorized 4.75 GiB temporary floor. Full-suite test/cache/temp growth was not safely bounded within that headroom. The temporary floor must not carry forward to later work; restore the standard 5 GiB policy.
+
+The Git-native branch is retained for the authorized research run. No binary was transferred over SSH. The local standard binaries and Ubuntu build identify the same clean production SHA, but the only experiment reached the listener-setup boundary. No signed Relay lifecycle PASS, Direct/Relay fallback comparison, independent three-network result, or real friend test is claimed. To resume, Ubuntu must provide an already-authorized, externally reachable task listener on a port accessible to the research run (without changing system firewall), or the operator must authorize an existing public Relay endpoint; then rerun the bounded v7 chain using the already built exact-SHA binaries.
