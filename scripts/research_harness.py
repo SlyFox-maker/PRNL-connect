@@ -1934,6 +1934,14 @@ def is_connected(snapshot: dict[str, Any], remote: str) -> bool:
     return False
 
 
+def warm_recovery_control_ready(status_a: dict[str, Any], status_b: dict[str, Any],
+                                peer_a: str, peer_b: str) -> bool:
+    """Wait for authenticated paths and Control before post-Recovery app checks."""
+    return (is_connected(status_a, peer_b) and is_connected(status_b, peer_a)
+            and bool(field(status_a, "controlready", False))
+            and bool(field(status_b, "controlready", False)))
+
+
 def active_path(snapshot: dict[str, Any], remote: str) -> dict[str, str]:
     paths = active_paths(snapshot, remote)
     if paths:
@@ -2551,7 +2559,7 @@ def run_warm_state_recovery(h: ResearchHarness, a: str, b: str, aid: str, bid: s
             if (process_a is None or process_a.poll() is not None
                     or process_b is None or process_b.poll() is not None):
                 raise HarnessError("Core exited during warm Recovery", "warm_recovery_core_exit")
-            if is_connected(recovered_a, bid) and is_connected(recovered_b, aid):
+            if warm_recovery_control_ready(recovered_a, recovered_b, aid, bid):
                 break
             # Each profile's local IPC endpoint has a 120-request rolling
             # minute limit. Polling both Cores every 250 ms can exceed that
@@ -2562,6 +2570,9 @@ def run_warm_state_recovery(h: ResearchHarness, a: str, b: str, aid: str, bid: s
         if not is_connected(recovered_a, bid) or not is_connected(recovered_b, aid):
             raise HarnessError("warm Recovery did not restore both authenticated Core paths before deadline",
                                "warm_recovery_timeout")
+        if not (field(recovered_a, "controlready", False) and field(recovered_b, "controlready", False)):
+            raise HarnessError("warm Recovery restored peer paths but Control was not ready before deadline",
+                               "warm_recovery_control_timeout")
         paths_a, paths_b = active_paths(recovered_a, bid), active_paths(recovered_b, aid)
         path_a = next((path for path in paths_a if path["connection_type"].casefold() == "direct"
                        and path["transport"].casefold() == "tcp"), None)
