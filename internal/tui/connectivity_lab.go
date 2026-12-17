@@ -34,14 +34,17 @@ func (m *model) startConnectivityLab() tea.Cmd {
 		defer close(done)
 		defer close(messages)
 		report := connectivitylab.Run(runCtx, current, recorder, func(stage connectivitylab.Stage) {
-			if len(messages) < cap(messages)-1 {
-				select {
-				case messages <- connectivityLabStageMsg{stage: stage}:
-				default:
-				}
+			// Keep the bounded queue lossless. In particular, terminal cleanup
+			// and cancellation states must not be dropped behind long-stage updates.
+			select {
+			case messages <- connectivityLabStageMsg{stage: stage}:
+			case <-m.ctx.Done():
 			}
 		})
-		messages <- connectivityLabDoneMsg{report: report}
+		select {
+		case messages <- connectivityLabDoneMsg{report: report}:
+		case <-m.ctx.Done():
+		}
 	}()
 	return waitConnectivityLabMessage(m.ctx, m.labMessages)
 }
@@ -271,7 +274,11 @@ func (m *model) setLabPeerResult(status connectivitylab.Status, summary string, 
 	} else {
 		for _, existing := range m.labReport.Stages {
 			if existing.ID != "remote-peer" && existing.Status != connectivitylab.Pending {
-				m.labReport.Scope = "LOCAL + EXISTING PEER"
+				if m.labReport.Scope == "LOCAL + EXTERNAL SELF" {
+					m.labReport.Scope = "LOCAL + EXTERNAL SELF + EXISTING PEER"
+				} else {
+					m.labReport.Scope = "LOCAL + EXISTING PEER"
+				}
 				break
 			}
 		}
@@ -291,7 +298,7 @@ func (m *model) setLabPeerResult(status connectivitylab.Status, summary string, 
 		default:
 			m.labReport.Outcome = "EXISTING PEER CHECK · " + string(status)
 		}
-	} else if m.labReport.Scope == "LOCAL + EXISTING PEER" {
+	} else if m.labReport.Scope == "LOCAL + EXISTING PEER" || m.labReport.Scope == "LOCAL + EXTERNAL SELF + EXISTING PEER" {
 		m.labReport.FinishedAt = time.Now()
 		switch status {
 		case connectivitylab.Pass:
@@ -317,9 +324,9 @@ func (m *model) renderConnectivityLab(width int) []string {
 		"LOCAL loopback success is not WAN or NAT traversal evidence.", ""}
 	if m.labReport.StartedAt.IsZero() {
 		lines = append(lines, connectedStyle.Render("Ready · press S to start the full test."),
-			"The test reads the current Core, runs NAT Inspector under its existing policy, validates isolated v7 direct transports, then runs separate Relay/DCUtR and Recovery checks.",
+			"The test reads the current Core, runs NAT Inspector under its existing policy, checks signed external candidates in both Invite directions with fresh disposable identities when allowed, validates isolated v7 transports, then runs separate Relay/DCUtR and Recovery checks.",
 			"A remote peer is optional. Import one with I; the standard Invite v7 consent and identity review still applies.",
-			warningStyle.Render("If the profile allows External STUN, Full Test may contact its approved provider. That operator sees your public source IP/UDP endpoint and request timing; no Peer ID or PRNL payload is sent in the Binding request."), "")
+			warningStyle.Render("If allowed by the profile, Full Test may contact the approved External STUN provider from the running Core and up to four short-lived test Cores (two per Invite direction). The provider sees the source public IP/UDP endpoint and request timing; the Binding request carries no PRNL Peer ID or application payload. Same-device success cannot prove WAN reachability."), "")
 	} else {
 		completed, total, running := 0, len(m.labReport.Stages), false
 		for _, stage := range m.labReport.Stages {
@@ -329,6 +336,12 @@ func (m *model) renderConnectivityLab(width int) []string {
 			if stage.Status != connectivitylab.Pending && stage.Status != connectivitylab.Running {
 				completed++
 			}
+		}
+		// The worker emits the completed cleanup stage immediately before it
+		// publishes the formed report. Keep the bar below full until that final
+		// report message arrives.
+		if m.labRunning && total > 0 && completed == total {
+			completed--
 		}
 		elapsed := time.Since(m.labReport.StartedAt).Round(time.Second)
 		lines = append(lines, fmt.Sprintf("%s · elapsed %s · stages %d/%d", m.labReport.Outcome, elapsed, completed, total))

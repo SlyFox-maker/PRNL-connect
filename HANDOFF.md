@@ -1,6 +1,28 @@
 # HANDOFF
 
-## Current task — TUI Connectivity Lab
+## Current task — NAT.8.5.2 External Self-Test / Autonomous WAN Diagnostics
+
+**Updated:** 2026-12-16. Worktree `/home/sly/PRNL Connect-connectivity-lab`; branch `feature/connectivity-lab`; base/checkpoint `bbd456cd36df2adf5314b9e129b5a4d132013a33`. `main` and `origin/main` remain at `1a771c2112dd745d982978d8a3e4817db3d69eaf`. Worktree was clean at start. Graphify freshness was CURRENT. Disk free 7.7 GiB; MemAvailable 1.3 GiB, free swap 5.2 GiB; use sequential bounded Go work and keep standard 5 GiB disk floor.
+
+**Objective:** extend the existing TUI Full Connectivity Test with an External Self-Test and Path Stability evidence using two fresh temporary production Core instances, identities, sockets, random TCP/QUIC ports, separate task-owned registry roots, and the standard signed Invite v7 lifecycle. Honor the active profile's External STUN and port-mapping policy. Test both Invite orientations, record actual dial directions, and accept an external-candidate result only when signed public endpoint evidence matches the real direct transport path. A same-device test cannot prove general WAN reachability; return UNKNOWN/INCONCLUSIVE unless independent evidence can establish path scope. Keep the existing S button, progress, cancel/join, partial report, cleanup, sanitized details/ZIP, and all existing checks.
+
+**Affected components:** `internal/connectivitylab`, `internal/tui`, targeted tests, `docs/connectivity-lab.md`, `HANDOFF.md`, and Graphify. Review existing lab harness support and official Android/IETF/Beeline sources; document fixture limitations without claiming Linux nftables emulates Android or a carrier. Audit Connectivity Cache/Fast Path and preserve all diagnostic evidence as test-scoped only; never feed planner decisions.
+
+**Invariants:** no main-profile identity/config/registry or connection reuse; no participant/bootstrap/Relay requirement; no non-policy STUN, arbitrary probes, or local/private fallback PASS; preserve signatures, consent, exact signed endpoint policy, freshness, socket/network generations, replay protection, deadlines/shared budgets, privacy, cancellation, and active NAT Inspector ownership. Do not mutate firewall/routes/system settings or close existing connections. Do not import temporary credentials/proofs/connections into user state; do not change planner strategy ordering.
+
+**Minimum validation:** candidate/path/privacy unit tests; real production-Core local fixture with External STUN disabled proving no probe/no false PASS; existing connectivitylab/TUI targeted tests; targeted Race for added concurrent cleanup/progress; relevant NAT.8.3 regressions; rootless lab preflight/topology checks where supported; full Go suite and vet if resource guards allow; standard Linux amd64 build and Windows amd64 cross-build; `git diff --check`; Graphify check/build/freshness. Preserve binaries at an explicit durable output path and verify commit, `vcs.modified`, architecture, permissions, and SHA-256.
+
+**Exclusions:** no Assisted WAN peer, no use of the Ubuntu endpoint, no new wire format, no planner path reuse, no manual Invite, no main/Freeze/Data Plane changes, and no push/merge/release. Stop when supported self-test evidence and limits are accurately represented, all validations pass or exact resource blockers are recorded, docs/Graphify are fresh, stable binaries are built, and a local checkpoint exists.
+
+### NAT.8.5.2 continuation — Recovery progress and cancellation checks
+
+Latest tree remains based on `bbd456cd36df2adf5314b9e129b5a4d132013a33`; no commit has been made yet. Full Test stage IDs are unique and follow local controls → NAT discovery → External Self-Test → Path Stability → Relay/DCUtR and dependent checks → cleanup. TCP is last because it includes local Recovery; its nested Recovery stage now reports RUNNING while preparing a peer-scoped hint and waiting for the ordinary bounded worker. A regression assertion checks that these observed progress events precede temporary-resource cleanup.
+
+Added a cancellation test that cancels after both disposable Cores reach network readiness, with External STUN and port mapping disabled; it verifies both test Cores are joined and their temporary registry directory is removed. This does not trigger public probes. The prior pre-start cancellation test remains. Request counters from the disposable Cores are collected after shutdown so the External Self-Test summary includes actual request count.
+
+Most recent checks: selected connectivitylab/TUI tests, complete `./internal/connectivitylab ./internal/tui` suites, focused local Invite/Recovery, and post-start temporary-Core cancellation cleanup all PASS. Targeted Race PASS. Full `env GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 ./... -count=1` PASS (`internal/connectivitylab` 121.825 s; `internal/node` 347.816 s). `env GOMAXPROCS=1 GOMEMLIMIT=850MiB go vet -p 1 ./...` PASS. Graphify check/build/freshness PASS and CURRENT (430 inputs, 7,315 nodes, 307 communities). Exact focused commands and results are in `docs/reports/nat-8-5-2-external-self-test.md`. Platform builds and durable binary builds remain pending. Latest observed resource sample during full suite was about 7.0 GiB disk free, 1.0–1.2 GiB MemAvailable, and 3.2–3.6 GiB free swap; PSI briefly rose then subsided, OOM was not observed. Keep operations sequential and preserve caches. No Go process remains active.
+
+## Previous checkpoint — TUI Connectivity Lab base
 
 **Updated:** 2026-12-16. Feature branch `feature/connectivity-lab`, worktree `/home/sly/PRNL Connect-connectivity-lab`, based on NAT.8.3 checkpoint `0a08a44106449917be197b7d48f7b6b1f2aa6bd0` (production Core source `95cc23fc9dee580c126bcfee31dd3fe6c0680181`). The primary `/home/sly/PRNL Connect` remains on `main` with user `.vscode/` and `docs.zip` untouched.
 

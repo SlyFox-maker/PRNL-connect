@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -30,6 +31,37 @@ func TestConnectivityLabRendersActualProgressAndIndeterminateETA(t *testing.T) {
 	}
 	if strings.Contains(view, "99%") || strings.Contains(view, "100%") {
 		t.Fatalf("progress displayed a fabricated percentage:\n%s", view)
+	}
+}
+
+func TestConnectivityLabWarnsAboutExternalSTUNScopeAndRequests(t *testing.T) {
+	m := newModel(context.Background(), &fakeCore{events: make(chan node.Event)}, "test")
+	view := strings.Join(m.renderConnectivityLab(160), "\n")
+	for _, want := range []string{"up to four short-lived test Cores", "source public IP/UDP endpoint and request timing", "no PRNL Peer ID or application payload", "cannot prove WAN reachability"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("Connectivity Lab consent/privacy disclosure omitted %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestConnectivityLabDoesNotShowCompleteBeforeFinalReport(t *testing.T) {
+	m := newModel(context.Background(), &fakeCore{events: make(chan node.Event)}, "test")
+	m.activeTab = tabConnectivityLab
+	m.labReport = connectivitylab.NewReport(time.Now().Add(-time.Second))
+	for i := range m.labReport.Stages {
+		m.labReport.Stages[i].Status = connectivitylab.Pass
+	}
+	m.labRunning = true
+	view := strings.Join(m.renderConnectivityLab(120), "\n")
+	if strings.Contains(view, fmt.Sprintf("stages %d/%d", len(m.labReport.Stages), len(m.labReport.Stages))) {
+		t.Fatalf("the UI showed all stages complete before receiving the final report:\n%s", view)
+	}
+	m.labReport.Outcome = "INCONCLUSIVE"
+	m.labReport.FinishedAt = time.Now()
+	m.labRunning = false
+	view = strings.Join(m.renderConnectivityLab(120), "\n")
+	if !strings.Contains(view, fmt.Sprintf("stages %d/%d", len(m.labReport.Stages), len(m.labReport.Stages))) {
+		t.Fatalf("the UI did not show completion after receiving the final report:\n%s", view)
 	}
 }
 
@@ -155,4 +187,29 @@ func TestExistingPeerReportUsesExplicitScope(t *testing.T) {
 	if !strings.Contains(text, "EXISTING PEER") || !strings.Contains(text, "does not prove cold private-to-private Genesis") {
 		t.Fatalf("peer-only report lacks scope boundaries: %s", text)
 	}
+}
+
+func TestExternalSelfScopeIsPreservedAndExplainsItsLimit(t *testing.T) {
+	m := newModel(context.Background(), &fakeCore{events: make(chan node.Event)}, "test")
+	m.labReport = connectivitylab.NewReport(time.Now())
+	m.labReport.Scope = "LOCAL + EXTERNAL SELF"
+	externalStage := connectivityLabStage(&m.labReport, "external-self-test")
+	if externalStage == nil {
+		t.Fatal("External Self-Test stage is missing from Full Test")
+	}
+	externalStage.Status = connectivitylab.Unknown
+	externalStage.Summary = "same-device public-candidate path"
+	text := connectivitylab.TextReport(m.labReport)
+	if !strings.Contains(text, "LOCAL + EXTERNAL SELF") || !strings.Contains(text, "cannot prove that packets crossed an external NAT") {
+		t.Fatalf("external self report omitted scope limitation: %q", text)
+	}
+}
+
+func connectivityLabStage(report *connectivitylab.Report, id string) *connectivitylab.Stage {
+	for i := range report.Stages {
+		if report.Stages[i].ID == id {
+			return &report.Stages[i]
+		}
+	}
+	return nil
 }

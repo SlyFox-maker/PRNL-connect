@@ -98,22 +98,25 @@ type stageDef struct{ id, name string }
 
 var fullStages = []stageDef{
 	{"local-core", "Local Core and listeners"},
-	{"nat-discovery", "NAT discovery and observations"},
 	{"direct-ipv6", "Local v7 Direct · IPv6 loopback"},
-	{"direct-tcp", "Local v7 Direct · TCP"},
 	{"direct-quic", "Local v7 Direct · QUIC"},
 	{"direct-wss", "Local v7 Direct · WSS"},
 	{"direct-webrtc", "Local v7 Direct · WebRTC"},
+	{"direct-tcp", "Local v7 Direct · TCP"},
+	{"recovery", "Isolated Recovery"},
+	{"nat-discovery", "NAT discovery and observations"},
+	{"external-self-test", "External candidate self-test · two temporary identities"},
+	{"path-stability", "Candidate, socket, and path consistency"},
 	{"relay-fallback", "Authenticated Relay fallback"},
 	{"v7-relay-candidate", "Invite v7 Relay candidate eligibility"},
 	{"dcutr", "Isolated DCUtR upgrade and Direct retention"},
-	{"recovery", "Isolated Recovery"},
 	{"revision-readiness", "Candidate revision and readiness"},
 	{"coordination", "Consenting third-party coordination"},
 	{"remote-peer", "Selected authenticated peer"},
 	{"remote-wan", "Remote peer and WAN"},
 	{"mapping-lifetime", "Mapping stability and lifetime"},
 	{"generation-change", "Network-generation Recovery"},
+	{"final-cleanup", "Stop test workers and release temporary resources"},
 }
 
 func NewReport(now time.Time) Report {
@@ -129,6 +132,8 @@ func NewReport(now time.Time) Report {
 func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress ProgressFunc) Report {
 	started := time.Now()
 	report := NewReport(started)
+	recordingOwned := false
+	recordingWasAlreadyActive := recorder != nil && recorder.NATDiagnosticRecordingStatus().Enabled
 	emit := func(stage Stage) {
 		for i := range report.Stages {
 			if report.Stages[i].ID == stage.ID {
@@ -141,7 +146,36 @@ func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress
 		}
 	}
 	finish := func() Report {
-		report.FinishedAt = time.Now()
+		for i := range report.Stages {
+			if report.Stages[i].ID != "final-cleanup" && report.Stages[i].Status == Pending {
+				report.Stages[i].Status = NotRun
+				if ctx.Err() != nil {
+					report.Stages[i].Summary = "Not run because the Full Test was canceled before this stage began."
+				} else {
+					report.Stages[i].Summary = "Not run because its prerequisite was not met or the check was not applicable in this run."
+				}
+				emit(report.Stages[i])
+			}
+		}
+		cleanup := beginStage("final-cleanup", "Stop test workers and release temporary resources", started)
+		cleanup.ProgressKnown, cleanup.ProgressDone, cleanup.ProgressTotal = true, 0, 1
+		cleanup.Summary = "Waiting for stage-owned test hosts to stop; preserving any pre-existing user recording."
+		emit(cleanup)
+		if recordingOwned {
+			status := recorder.StopNATDiagnosticRecording()
+			recordingOwned = false
+			if status.Enabled {
+				cleanup.Status, cleanup.Summary = Fail, "The Full Test could not confirm that its own diagnostic recording stopped."
+			} else {
+				cleanup.Status, cleanup.Summary, cleanup.ProgressDone = Pass, "All stage workers have returned and the Full Test's recording has stopped.", 1
+			}
+		} else if recordingWasAlreadyActive {
+			cleanup.Status, cleanup.Summary, cleanup.ProgressDone = Pass, "All stage workers have returned; the pre-existing user recording was left untouched.", 1
+		} else {
+			cleanup.Status, cleanup.Summary, cleanup.ProgressDone = Pass, "All stage workers have returned; no test-owned recording or temporary Core remains active.", 1
+		}
+		cleanup = completeStage(cleanup, time.Now())
+		emit(cleanup)
 		if ctx.Err() != nil {
 			report.Outcome = "PARTIAL · CANCELED"
 		} else {
@@ -163,33 +197,17 @@ func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress
 				report.Outcome = "INCONCLUSIVE"
 			}
 		}
-		for i := range report.Stages {
-			if report.Stages[i].Status == Pending {
-				report.Stages[i].Status = NotRun
-				if ctx.Err() != nil {
-					report.Stages[i].Summary = "Not run because the Full Test was canceled before this stage began."
-				} else {
-					report.Stages[i].Summary = "Not run because its prerequisite was not met or the check was not applicable in this run."
-				}
-				emit(report.Stages[i])
-			}
-		}
+		report.FinishedAt = time.Now()
 		return report
 	}
 
-	recordingOwned := false
 	if recorder != nil && ctx.Err() == nil {
-		if !recorder.NATDiagnosticRecordingStatus().Enabled {
+		if !recordingWasAlreadyActive {
 			if err := recorder.StartNATDiagnosticRecording(); err == nil {
 				recordingOwned = true
 			}
 		}
 	}
-	defer func() {
-		if recordingOwned {
-			recorder.StopNATDiagnosticRecording()
-		}
-	}()
 
 	stage := beginStage("local-core", "Local Core and listeners", started)
 	if ctx.Err() != nil {
@@ -208,18 +226,13 @@ func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress
 	stage = completeStage(stage, time.Now())
 	emit(stage)
 
-	if current == nil {
-		setStage(&report, emit, "nat-discovery", Unknown, "NAT Inspector is unavailable on this Core.")
-	} else {
-		runNATStage(ctx, current, emit)
-	}
-
 	transportStages := []struct{ id, name, address, transport string }{
 		{"direct-ipv6", "Local v7 Direct · IPv6 loopback", "/ip6/::1/tcp/0", "libp2p-tcp"},
-		{"direct-tcp", "Local v7 Direct · TCP", "/ip4/127.0.0.1/tcp/0", "libp2p-tcp"},
 		{"direct-quic", "Local v7 Direct · QUIC", "/ip4/127.0.0.1/udp/0/quic-v1", "libp2p-quic-v1"},
 		{"direct-wss", "Local v7 Direct · WSS", "/ip4/127.0.0.1/tcp/0/tls/ws", "libp2p-wss"},
 		{"direct-webrtc", "Local v7 Direct · WebRTC", "/ip4/127.0.0.1/udp/0/webrtc-direct", "libp2p-webrtc-direct"},
+		// TCP runs last because its isolated control includes the bounded Recovery check.
+		{"direct-tcp", "Local v7 Direct · TCP", "/ip4/127.0.0.1/tcp/0", "libp2p-tcp"},
 	}
 	for _, transport := range transportStages {
 		if ctx.Err() != nil {
@@ -234,10 +247,17 @@ func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress
 		stage.Summary = "Preparing two isolated test identities and random listeners."
 		stage.ProgressDone = 1
 		emit(stage)
+		var recoveryStage Stage
 		result, recovery, err := runLocalTransport(ctx, transport.address, transport.transport, transport.id == "direct-tcp", func(done int, description string) {
 			stage.ProgressDone = done
 			stage.Summary = description
 			emit(stage)
+			if transport.id == "direct-tcp" && strings.HasPrefix(description, "Recovery:") && recoveryStage.ID == "" {
+				recoveryStage = beginStage("recovery", "Isolated Recovery", started)
+				recoveryStage.ProgressKnown, recoveryStage.ProgressDone, recoveryStage.ProgressTotal = true, 0, 2
+				recoveryStage.Summary = description
+				emit(recoveryStage)
+			}
 		})
 		stage = completeStage(stage, time.Now())
 		if err != nil {
@@ -247,17 +267,10 @@ func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress
 			stage.Details = append(stage.Details, "Scope: LOCAL loopback fixture; this is not WAN/NAT reachability evidence.")
 		} else {
 			stage.Status, stage.Summary, stage.Details = Pass, result.Summary, result.Details
-			if transport.id == "direct-tcp" {
-				recoveryStage := beginStage("recovery", "Isolated Recovery", started)
-				recoveryStage.ProgressKnown, recoveryStage.ProgressDone, recoveryStage.ProgressTotal = true, 1, 2
-				recoveryStage.Summary = "Controlled disconnect completed; waiting for the isolated Core's normal bounded Recovery worker."
-				emit(recoveryStage)
+			if recoveryStage.ID != "" {
 				if recovery.err != nil {
 					recoveryStage.Status, recoveryStage.Summary = classifyFailure(recovery.err)
 					recoveryStage.Details = []string{"Sanitized Recovery diagnostic: " + safeText(recovery.err.Error())}
-					if strings.Contains(errorCode(recovery.err), "recovery-timeout") {
-						recoveryStage.ProgressDone = 2
-					}
 				} else {
 					recoveryStage.Status, recoveryStage.Summary, recoveryStage.ProgressDone = Pass, "The isolated target reconnected through its saved candidate; proof state, Control, Ping, and Chat were rechecked.", 2
 					recoveryStage.Details = recovery.details
@@ -268,7 +281,6 @@ func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress
 		}
 		emit(stage)
 	}
-
 	if ctx.Err() == nil {
 		for _, stage := range report.Stages {
 			if stage.ID == "recovery" && stage.Status == Pending {
@@ -276,6 +288,31 @@ func Run(ctx context.Context, current InspectorCore, recorder Recorder, progress
 				break
 			}
 		}
+	}
+
+	if current == nil {
+		setStage(&report, emit, "nat-discovery", Unknown, "NAT Inspector is unavailable on this Core.")
+	} else {
+		runNATStage(ctx, current, emit)
+	}
+	var externalEvidence externalSelfEvidence
+	if current == nil {
+		setStage(&report, emit, "external-self-test", NotRun, "External Self-Test requires a running Core snapshot to read the existing consent and provider policy.")
+		setStage(&report, emit, "path-stability", Unknown, "The running Core snapshot is unavailable; network generation, mapping observations, and cache scope could not be inspected.")
+	} else if ctx.Err() != nil {
+		setStage(&report, emit, "external-self-test", Unknown, "External Self-Test did not start because Full Test was canceled.")
+		setStage(&report, emit, "path-stability", NotRun, "Not run because Full Test was canceled before path evidence could be compared.")
+	} else {
+		snapshot := current.Snapshot()
+		mode := snapshot.ExternalSTUN.Policy.Mode
+		if mode == "auto" || mode == "manual" {
+			report.Scope = "LOCAL + EXTERNAL SELF"
+		}
+		externalEvidence = runExternalSelfTest(ctx, snapshot, emit)
+		runPathStabilityStage(current.Snapshot(), externalEvidence, emit)
+	}
+
+	if ctx.Err() == nil {
 		runRelayStage(ctx, started, emit)
 		if ctx.Err() == nil {
 			runV7RelayCandidateStage(ctx, started, emit)
@@ -460,6 +497,9 @@ func runLocalTransport(parent context.Context, listen, expectedTransport string,
 	if !runRecovery {
 		return result, recoveryResult{}, nil
 	}
+	if update != nil {
+		update(7, "Recovery: preparing a peer-scoped hint and controlled disconnect on the temporary participants.")
+	}
 
 	addr := firstAddressForPeer(b.ListenAddresses(), idB)
 	if addr == "" {
@@ -470,6 +510,9 @@ func runLocalTransport(parent context.Context, listen, expectedTransport string,
 	}
 	if err := a.Disconnect(idB); err != nil {
 		return result, recoveryResult{err: fmt.Errorf("controlled-disconnect-failed: %w", err)}, nil
+	}
+	if update != nil {
+		update(7, "Recovery: waiting within the normal bounded window for the existing Recovery worker to reconnect.")
 	}
 	if err := waitContext(ctx, recoveryWait, func() bool { return connectedPeer(a.Snapshot(), idB) }); err != nil {
 		return result, recoveryResult{err: fmt.Errorf("recovery-timeout: %w", err)}, nil
@@ -892,6 +935,11 @@ func directStateSummary(snapshot node.Snapshot, id peer.ID) string {
 }
 
 func validateApplicationPair(ctx context.Context, nodes []*node.Node, peers []peer.ID, expectedPath string) error {
+	return validateApplicationPairProgress(ctx, nodes, peers, expectedPath, nil)
+}
+
+func validateApplicationPairProgress(ctx context.Context, nodes []*node.Node, peers []peer.ID, expectedPath string, progress func(int, string)) error {
+	done := 0
 	for i, current := range nodes {
 		target := peers[i]
 		if expectedPath != "" && !pathMatches(peerConnectionType(current.Snapshot(), target), expectedPath) {
@@ -900,12 +948,24 @@ func validateApplicationPair(ctx context.Context, nodes []*node.Node, peers []pe
 		if _, err := current.ControlState(ctx, target); err != nil {
 			return fmt.Errorf("control-failed: %w", err)
 		}
+		done++
+		if progress != nil {
+			progress(done, "Control passed for one participant; checking Ping")
+		}
 		if _, err := current.Ping(ctx, target); err != nil {
 			return fmt.Errorf("ping-failed: %w", err)
+		}
+		done++
+		if progress != nil {
+			progress(done, "Ping passed in one direction; checking diagnostic Chat")
 		}
 		message, err := current.SendChat(ctx, target, "Connectivity Lab agreed diagnostic check")
 		if err != nil || message.Status != "delivered" {
 			return errors.Join(errors.New("chat-not-delivered"), err)
+		}
+		done++
+		if progress != nil {
+			progress(done, "Control, Ping, and diagnostic Chat passed for one participant")
 		}
 		if expectedPath != "" && !pathMatches(peerConnectionType(current.Snapshot(), target), expectedPath) {
 			return fmt.Errorf("application-path-changed: expected %s", expectedPath)
@@ -1346,7 +1406,7 @@ func cloneStage(s Stage) Stage { s.Details = append([]string(nil), s.Details...)
 func sanitizeReport(report Report) Report {
 	report.SchemaVersion = SchemaVersion
 	switch report.Scope {
-	case "LOCAL", "EXISTING PEER", "LOCAL + EXISTING PEER":
+	case "LOCAL", "EXISTING PEER", "LOCAL + EXISTING PEER", "LOCAL + EXTERNAL SELF", "LOCAL + EXTERNAL SELF + EXISTING PEER":
 	default:
 		report.Scope = "UNKNOWN"
 	}
@@ -1455,7 +1515,7 @@ func TextReport(report Report) string {
 			fmt.Fprintf(&b, "  - %s\n", safeText(detail))
 		}
 	}
-	b.WriteString("\nScope note: LOCAL loopback results do not establish WAN or NAT traversal. An existing-peer check uses only an already authenticated connection and does not prove cold private-to-private Genesis. Export omits peer IDs, endpoint addresses, Invite values, and credentials.\n")
+	b.WriteString("\nScope note: LOCAL loopback results do not establish WAN or NAT traversal. External Self-Test uses two temporary identities on this device; without an independent observer it cannot prove that packets crossed an external NAT. An existing-peer check uses only an already authenticated connection and does not prove cold private-to-private Genesis. Export omits peer IDs, endpoint addresses, Invite values, and credentials.\n")
 	return b.String()
 }
 

@@ -97,6 +97,24 @@ func TestCanceledRunMarksPartialAndDoesNotStartNetworkWorkers(t *testing.T) {
 	}
 }
 
+func TestFullConnectivityStagesAreUniqueAndFollowExecutionPhases(t *testing.T) {
+	report := NewReport(time.Now())
+	positions := make(map[string]int, len(report.Stages))
+	for i, stage := range report.Stages {
+		if _, exists := positions[stage.ID]; exists {
+			t.Fatalf("stage ID %q occurs more than once", stage.ID)
+		}
+		positions[stage.ID] = i
+	}
+	ordered := []string{"local-core", "direct-ipv6", "direct-quic", "direct-wss", "direct-webrtc", "direct-tcp", "recovery",
+		"nat-discovery", "external-self-test", "path-stability", "relay-fallback", "v7-relay-candidate", "dcutr", "final-cleanup"}
+	for i := 1; i < len(ordered); i++ {
+		if positions[ordered[i-1]] >= positions[ordered[i]] {
+			t.Fatalf("Full Test stage order does not match execution phases: %s=%d, %s=%d", ordered[i-1], positions[ordered[i-1]], ordered[i], positions[ordered[i]])
+		}
+	}
+}
+
 type inspectorStub struct {
 	status      node.NATInspectorStatus
 	cancelCalls int
@@ -203,6 +221,41 @@ func TestCancelAfterLocalSnapshotStopsBeforeActiveDiscoveryAndClosesOwnedRecordi
 	}
 }
 
+func TestFinalCleanupProgressFollowsOwnedRecorderStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core := &inspectorStub{status: node.NATInspectorStatus{State: "idle"}}
+	recorder := &recorderStub{}
+	var running, terminal Stage
+	report := Run(ctx, core, recorder, func(stage Stage) {
+		if stage.ID == "local-core" && stage.Status == Pass {
+			cancel()
+		}
+		if stage.ID == "final-cleanup" {
+			if stage.Status == Running {
+				running = stage
+			}
+			if stage.Status != Running {
+				terminal = stage
+				if recorder.stops != 1 {
+					t.Errorf("cleanup reported terminal before stopping owned recording: stops=%d", recorder.stops)
+				}
+			}
+		}
+	})
+	if recorder.starts != 1 || recorder.stops != 1 {
+		t.Fatalf("owned recording lifecycle starts=%d stops=%d", recorder.starts, recorder.stops)
+	}
+	if running.ProgressDone != 0 || running.ProgressTotal != 1 || terminal.Status != Pass || terminal.ProgressDone != terminal.ProgressTotal {
+		t.Fatalf("cleanup progress was not tied to actual stop: running=%+v terminal=%+v", running, terminal)
+	}
+	for _, stage := range report.Stages {
+		if stage.Status == Pending || stage.Status == Running {
+			t.Fatalf("final report left stage %q unfinished: %s", stage.ID, stage.Status)
+		}
+	}
+}
+
 func TestLocalInviteTransportProofApplicationAndRecovery(t *testing.T) {
 	transports := []struct {
 		name, address, expected string
@@ -227,8 +280,10 @@ func TestLocalInviteTransportProofApplicationAndRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			var progress []int
-			result, recovery, err := runLocalTransport(ctx, transport.address, transport.expected, transport.recovery, func(done int, _ string) {
+			var descriptions []string
+			result, recovery, err := runLocalTransport(ctx, transport.address, transport.expected, transport.recovery, func(done int, description string) {
 				progress = append(progress, done)
+				descriptions = append(descriptions, description)
 				if done == 8 {
 					after, globErr := filepath.Glob(filepath.Join(os.TempDir(), "pornaul-connectivity-lab-*"))
 					if globErr != nil || len(after) != len(before) {
@@ -244,6 +299,15 @@ func TestLocalInviteTransportProofApplicationAndRecovery(t *testing.T) {
 			}
 			if !strings.Contains(result.Summary, "authenticated Invite v7") || recovery.err != nil {
 				t.Fatalf("local self-test or recovery incomplete: result=%+v recovery=%+v", result, recovery)
+			}
+			if transport.recovery {
+				sequence := strings.Join(descriptions, "\n")
+				preparing := strings.Index(sequence, "Recovery: preparing")
+				waiting := strings.Index(sequence, "Recovery: waiting")
+				cleanup := strings.Index(sequence, "Application and Recovery checks completed")
+				if preparing < 0 || waiting <= preparing || cleanup <= waiting {
+					t.Fatalf("Recovery progress did not reflect its actual lifecycle before cleanup: %q", sequence)
+				}
 			}
 			if !strings.Contains(strings.Join(result.Details, "\n"), "creator=") || !strings.Contains(strings.Join(result.Details, "\n"), "attempts=") {
 				t.Fatalf("report omitted role/direction or attempt evidence: %+v", result.Details)
