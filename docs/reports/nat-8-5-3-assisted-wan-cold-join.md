@@ -1,9 +1,10 @@
 # NAT.8.5.3 — Assisted WAN and Cold Join Diagnostics
 
-**Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS (bounded continuation complete; full suite and independent WAN remain unrun)
+**Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS (STUN-only local scenarios and two exact-source Arch↔Ubuntu WAN Invite orientations validated; full Go suite incomplete; third-peer assistance NOT RUN)
 **Branch:** `feature/connectivity-lab`
 **Base checkpoint:** `b16fb38548f4eedb8271d200f6bcfb35c848c980`
 **Local implementation checkpoint:** `4b8a7ef70c015c5ec0795e099276f7f4f950403f`
+**Final WAN source/test checkpoint:** `5496169c4b2fea8b3588f514139c42a0cf0e37ff`
 **Previously validated production source:** `bbe38c335fd70a951fba6e882218f42f57cbd914`
 
 ## Scope and result
@@ -59,9 +60,9 @@ Operator-reported Arch evidence from NAT.8.5.2 remains historical and source-coh
 | Targeted `internal/node` Ping no-dial test | **PASS** — disconnected Ping returned without starting a connection. |
 | Targeted TUI Assisted/resume tests | **PASS** — no traffic before local consent, decline stays NOT RUN, existing local report resumes without rerunning its completed local stage. |
 | Targeted Race | **PASS** — Connectivity Lab and TUI Assisted lifecycle plus selected-peer cancellation/join. |
-| Full production Go suite, vet, builds, WAN and representative NAT Core scenarios | **PENDING** — not run yet in this working block; see the current HANDOFF for resource and access limits. |
+| Full production Go suite, vet, builds and WAN | **Historical status: PENDING at this earlier report point.** Superseded by the final gate ledger below. |
 
-No independent WAN attempt, External STUN provider request, physical replay of the supplied Windows run, or three-human-peer attempt was performed in this continuation. The task-owned lab preflight is not a scenario PASS. Any later test result must identify the exact standard binary/source SHA and remain separate from previous source cohorts.
+At this earlier report point no independent WAN attempt, physical replay of the supplied Windows run, or three-peer attempt had been performed. The task-owned lab preflight is not a scenario PASS. The later exact-source WAN attempt and its evidence are recorded in the final continuation below.
 
 ## NAT.8.5.4 preparation — not implemented here
 
@@ -133,7 +134,26 @@ Across the four runs, External STUN instrumentation recorded 36 bounded operatio
 
 The existing **A — Assisted WAN** action is a consent-gated check on an already authenticated, locally authorized v7 session. It sends no-dial Control/Ping/Chat checks on the existing path. It does not create a cold session, perform an inbound/reverse dial, or establish a third-party signaling path. Full Test's Coordination stage remains `NOT RUN` unless an operator selects a participant and explicit consent/eligibility evidence exists. Relay requires an actual eligible reservation and a path available to both target participants; a peer's unrelated connection to a third peer is not such evidence.
 
-No authorized live third participant or confirmed reservation was available for this closure. The requested Arch↔Ubuntu WAN run is `NOT RUN`: the exact current feature checkpoint is local-only (`git ls-remote origin` advertises `main` but no `feature/connectivity-lab` ref), while this task forbids push and compiled-binary transfer. The approved remote workflow requires a Git-native build of the exact source SHA; deploying an older published SHA would not be same-source validation. No SSH deployment or WAN attempt was made. This is a publication constraint, not a network result.
+#### Exact-source Arch↔Ubuntu WAN control
+
+The user authorized one separate Git research ref solely for this test. Exact source/test checkpoint `5496169c4b2fea8b3588f514139c42a0cf0e37ff` was published as `origin/research/nat-8-5-3-wan-5496169c`. Ubuntu fetched that ref and built the same commit in a separate detached worktree. No main, tag, or Data Plane ref changed.
+
+The standard binaries were built with `CGO_ENABLED=0`; both report `vcs.revision=5496169c4b2fea8b3588f514139c42a0cf0e37ff` and `vcs.modified=false`. The local Arch build used Go `1.27.3-X:nodwarf5`; its SHA-256 is `17217b5d3777869c070bf0d560ceb93335cd503a2d245f34e64e70cad033b2a0`. Ubuntu used Go `1.27.4`; its SHA-256 is `3d658970464e15cb64e8836d0cf43d323ab840cd32c09ff2ebe56bd637ad842f`. The binaries are from the same exact source but are not byte-identical because the Go toolchains differ. Earlier persistent operator builds from this source remain at `/home/sly/Pornaul-connectivity-lab-operator-binaries/5496169c4b2fea8b3588f514139c42a0cf0e37ff/` (`pornaul` SHA-256 `17217b5d3777869c070bf0d560ceb93335cd503a2d245f34e64e70cad033b2a0`; `pornaul.exe` SHA-256 `cc1b767a281242c3886065632ed55dbd615ccd1d9f2dc80300ab3f9fc7c7ce12`).
+
+Two cold profile pairs used standard Invite v7 and default connectivity policy. Identity confirmation was performed by matching each CLI's signed participant ID to the independently queried Peer ID of the other task-owned Core over the approved SSH channel. No raw IDs, invitation values, credentials, or full addresses are included here.
+
+| Invite creator → recipient | Authenticated path and actual dial | Proof and application evidence | ICE diagnostics |
+|---|---|---|---|
+| Arch → Ubuntu | `Direct · QUIC · IPv4` on both peers; Arch connection direction `outbound`, Ubuntu `inbound`; 1 Direct and 0 Relay paths. | Both peers reported the authenticated expected connection and cached Control state. Arch initiator reported proof response verified locally; Ubuntu responder reported proof response sent, remote receipt unknown. Bidirectional Ping passed; both Chat directions returned delivery acknowledgement and appeared as `delivered` / `received`. | No nomination. Arch reported ICE skipped (`ice-gather-failed`, 2 connectivity attempts); Ubuntu reported no candidate matching the signed endpoint (`no-ice-candidate-matches-signed-endpoint`, 5 attempts). Both fell back to v4 Direct. Per-side ICE check counters were not exposed in the captured session status. |
+| Ubuntu → Arch | `Direct · QUIC · IPv4` on both peers; Arch connection direction `outbound`, Ubuntu `inbound`; 1 Direct and 0 Relay paths. | Both peers reported the authenticated expected connection and cached Control state. Ubuntu initiator reported proof response verified locally; Arch responder reported proof response sent, remote receipt unknown. Bidirectional Ping passed (about 255–258 ms); both Chat directions returned delivery acknowledgement and appeared as `delivered` / `received`. | No nomination. Arch reported `remote-ice-unavailable` and one attempt; Ubuntu session status showed v4 fallback and one attempt without a distinct skip reason. Per-side ICE check counters were not exposed. |
+
+**Interpretation:** both out-of-band Invite orientations completed authenticated Direct QUIC and application checks, but both actual outbound dials originated from Arch. Reversing Invite creator/recipient did not make Ubuntu the dialer. Thus this control proves the v7 exchange works in both orientations on these two networks; it does not prove that Ubuntu can independently establish the outbound Direct path, nor explain the operator's Windows → Android USB tether → Beeline result. ICE was not the path that carried either connection; Direct fallback did. No production defect was identified by this bounded run.
+
+Each test used two fresh named profiles, task-owned short `XDG_CONFIG_HOME` roots, standard binaries, ordinary daemon/Automation CLI/IPC, the existing consent and expected-peer checks, and existing deadlines/budgets. Both task-owned Cores were stopped with `daemon stop` and verified exited. Initial readiness snapshots showed active network monitoring, generation 1, Control ready, eight listeners and three automatic port mappings on each node. Those mapping counts are local status observations; they do not identify which mapping carried the successful path or classify either NAT.
+
+#### Third peer, Relay and Coordination
+
+`NOT RUN`: no authorized third PRNL participant was available. The two target profiles reported zero Relay reservations at startup; no coordinator entry, grant, or third-peer path was tested. The unrelated fact that a peer may be connected to another peer is not evidence of an eligible coordinator or Relay.
 
 ### Path reuse audit and minimal NAT.8.5.4 plan
 
@@ -149,4 +169,22 @@ Minimal plan for the already planned NAT.8.5.4: use one pre-Invite readiness pro
 
 ### Remaining validation and artifact gates
 
-The full Go suite, full vet, targeted Race, clean-source operator builds and final Graphify refresh are still pending this addendum. Their exact results and source SHA will be recorded after the corresponding gates; no earlier validation result is promoted to a new run.
+#### Final gate ledger (2026-12-17)
+
+Implementation checkpoint `7b4364b64174d2af0b0294ee2d243a8c8daae79b` adds the STUN-only diagnostic scenario. A subsequent test-only correction is checkpoint `5496169c4b2fea8b3588f514139c42a0cf0e37ff`; production source is unchanged by that correction. It sets `StartedByCaller=true` in the Inspector stub only when the stub itself creates the run, matching the in-process ownership marker contract. The targeted `TestCanceledLabDoesNotCancelExistingNATInspectorRun` passes on this checkpoint.
+
+| Gate | Result on the final source/test tree | Evidence and boundary |
+|---|---|---|
+| Targeted Go regressions | **PASS** | STUN-only signing/source restriction, Full Test/hairpin attribution, cancellation/cleanup, TUI scope, IPv4 classification; commands and earlier source-cohort checks above. |
+| STUN-only local external self test | **PASS / LOCAL** | Two modes × both Invite orientations; Direct QUIC, local proof, Control, bidirectional Ping/Chat, cleanup. Not independent WAN or confirmed hairpin evidence. |
+| Full Go suite | **INCOMPLETE — no clean full invocation yet** | First run on `7b4364b` found only the stale Inspector stub expectation; all other packages, including `internal/node`, passed. The fixture correction was targeted PASS. A retry using disk-backed `GOTMPDIR` but system `/tmp` failed test setup/cleanup on `/tmp` per-user tmpfs quota (`disk quota exceeded`); packages that ran, including `internal/node`, passed. A retry with both `TMPDIR=/var/tmp/n853` and disk-backed `GOTMPDIR` passed the packages through `internal/networkclock`, then was interrupted during the long `internal/node` tests when memory PSI stayed high (full PSI peaked at 18.25% over 10 s, swap nearly full). It is not a suite PASS. No package test failure was reported before that interruption. Logs: `/var/tmp/nat853-go-test-7b4364b.log`, `/var/tmp/nat853-go-test-5496169-diskbacked.log`, and `/var/tmp/nat853-go-test-5496169-clean-temp.log`. |
+| Full `go vet -p 1 ./...` | **PASS** | `env GOTMPDIR=/var/tmp/nat853-gotmp GOMAXPROCS=1 GOMEMLIMIT=500MiB go vet -p 1 ./...`, checkpoint `5496169`. |
+| Targeted Race | **PASS** | `connectivitylab`: hairpin wait/ownership and canceled temporary-Core cleanup; `node`: Inspector ownership and STUN-only signing. Both used `-race -p 1`, `GOMAXPROCS=1`, `GOMEMLIMIT=500MiB` on checkpoint `5496169`. |
+| Standard operator binaries | **PASS** | Local Linux amd64, Windows amd64, and Ubuntu Linux amd64 binaries were built from exact source `5496169`; all report clean VCS metadata. SHA-256 values and Go versions are listed above. |
+| Exact-source Arch↔Ubuntu WAN | **PASS — two Invite orientations** | Both default v7 orientations established authenticated Direct QUIC IPv4 with Control, bidirectional Ping/Chat, and cleanup. Actual outbound dial came from Arch in both orientations. The responder's proof state is locally “response sent / remote receipt unknown”; the initiator locally verified it. Full row-level evidence is above. |
+| Third-peer Relay/Coordination | **NOT RUN** | No authorized third participant or reservation was available. No Relay/Coordination success or failure is inferred. |
+| Graphify final freshness | **PASS / CURRENT** | Graphify `0.9.53`, 434 inputs, 7,412 nodes, 325 aggregated communities; current input hashes after report/HANDOFF updates. Generated files remain ignored. |
+
+Resource observation explains why the full invocation stopped: `/home` and `/var/tmp` remained above the standard 5 GiB reserve, but after the long `internal/node` run the host had roughly 0.8–1.0 GiB `MemAvailable`, swap under 1 GiB free, and sustained high memory PSI. Only the task-owned `go test` was interrupted; no user process, system setting, or persistent cache was touched. The tmpfs `disk quota exceeded` retries were test setup failures, not network failures. Before any remaining build/suite retry, recheck both `/home` free space and current RAM/swap/PSI; use the existing disk-backed task temporary roots so test-created profiles do not consume `/tmp` quota.
+
+The full Go suite remains `INCOMPLETE`, not PASS or FAIL. The first corrected-tree retry encountered `/tmp` per-user tmpfs quota errors; the disk-backed retry passed packages through `internal/networkclock` and was interrupted during the long `internal/node` tests after sustained memory PSI rose. No package failure preceded interruption. No duplicate suite is running, and it was not restarted. Two corrected orchestration/setup errors were contained before connectivity conclusions: an initial local CLI call omitted the task XDG path and reached no IPC socket; a remote shell quoting/order error happened before the affected step. Both were corrected, and the WAN evidence above came only from successful operations on verified running Cores. The exact-source WAN control and standard operator builds are complete, but do not cover physical Windows runtime, the operator's Android USB-tether/Beeline topology, independent outbound dialing from Ubuntu, or third-peer Relay/Coordination. The current resource guard remains the standard 5 GiB; no user process or persistent cache was changed.
