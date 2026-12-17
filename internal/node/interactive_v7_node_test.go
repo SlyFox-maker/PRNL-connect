@@ -1144,12 +1144,12 @@ func TestInteractiveV7FastPathFailureFallsBackToFreshRevisionWithinSameBudget(t 
 	if err != nil || revisionURI == "" {
 		t.Fatalf("inviter did not produce a fresh signed revision for fallback: revision=%t err=%v", revisionURI != "", err)
 	}
-	_, resumed, err := b.ProcessInteractiveInviteV7(ctx, revisionURI, "")
+	readinessURI, resumed, err := b.ProcessInteractiveInviteV7(ctx, revisionURI, "")
 	if err != nil {
 		t.Fatalf("active Fast Path worker did not yield to the signed fallback revision: %v", err)
 	}
-	if !resumed.ChecksRunning {
-		t.Fatalf("shared Genesis worker did not resume after revision: %+v", resumed)
+	if readinessURI == "" || !resumed.ChecksRunning {
+		t.Fatalf("responder did not return signed readiness and resume shared Genesis after revision: readiness=%t session=%+v", readinessURI != "", resumed)
 	}
 	b.interactiveMu.Lock()
 	after := b.interactiveSessions[recipient.ID].v4.checkDeadlineElapsed
@@ -1164,6 +1164,84 @@ func TestInteractiveV7FastPathFailureFallsBackToFreshRevisionWithinSameBudget(t 
 	if after != before || afterAttempts < beforeAttempts || !priorDirectFailed {
 		t.Fatalf("fallback reset the common deadline/budget or lost the failed Direct trace: deadline %s -> %s, dials %d -> %d, trace=%+v",
 			before, after, beforeAttempts, afterAttempts, b.interactiveSession(recipient.ID).ConnectivityStrategyTrace)
+	}
+	parsedReadiness, err := invite.ParseInteractiveReadinessV7URI(readinessURI, inviteURI, acceptURI, revisionURI, idA)
+	if err != nil {
+		t.Fatalf("responder readiness was not bound to the active Invite/Accept/revision: %v", err)
+	}
+	if parsedReadiness.Sender != idB.String() {
+		t.Fatalf("readiness signer = %q, want responder %q", parsedReadiness.Sender, idB)
+	}
+	a.interactiveMu.Lock()
+	initiatorEntry := a.interactiveSessions[inviter.ID]
+	initiatorBefore := initiatorEntry.v4.checkDeadlineElapsed
+	initiatorAttempts := initiatorEntry.v4.dialAttempts
+	initiatorRunID := initiatorEntry.v4.checkRunID
+	localState, hasLocalState := initiatorEntry.v4.candidateOverrides[idA.String()]
+	if !hasLocalState || len(localState.Candidates) == 0 {
+		a.interactiveMu.Unlock()
+		t.Fatalf("initiator has no local candidate state to expire for the stale-snapshot control: %+v", localState)
+	}
+	for _, candidate := range localState.Candidates {
+		initiatorEntry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(idA.String(), candidate.ObservationID)] = a.monotonicElapsed() - time.Second
+	}
+	a.interactiveMu.Unlock()
+	updatedRevisionURI, refreshedInitiator, err := a.ProcessInteractiveInviteV7(ctx, readinessURI, "")
+	if err != nil || updatedRevisionURI == "" || !refreshedInitiator.ChecksRunning {
+		t.Fatalf("stale local snapshot was not refreshed through a signed revision within the active attempt: revision=%t session=%+v err=%v", updatedRevisionURI != "", refreshedInitiator, err)
+	}
+	a.interactiveMu.Lock()
+	initiatorEntry = a.interactiveSessions[inviter.ID]
+	initiatorAfter := initiatorEntry.v4.checkDeadlineElapsed
+	initiatorAfterAttempts := initiatorEntry.v4.dialAttempts
+	initiatorAfterRunID := initiatorEntry.v4.checkRunID
+	a.interactiveMu.Unlock()
+	if initiatorAfter != initiatorBefore ||
+		initiatorAfterAttempts < initiatorAttempts || initiatorAfterRunID != initiatorRunID+1 {
+		t.Fatalf("stale-snapshot refresh reset the common attempt: deadline %s -> %s, dials %d -> %d, runs %d -> %d",
+			initiatorBefore, initiatorAfter, initiatorAttempts, initiatorAfterAttempts, initiatorRunID, initiatorAfterRunID)
+	}
+	b.interactiveMu.Lock()
+	responderBeforeSecondRevision := b.interactiveSessions[recipient.ID].v4.checkRunID
+	b.interactiveMu.Unlock()
+	secondReadinessURI, resumedResponder, err := b.ProcessInteractiveInviteV7(ctx, updatedRevisionURI, "")
+	if err != nil || secondReadinessURI == "" || !resumedResponder.ChecksRunning {
+		t.Fatalf("responder did not refresh its signed snapshot for the new candidate revision: readiness=%t session=%+v err=%v", secondReadinessURI != "", resumedResponder, err)
+	}
+	parsedSecondReadiness, err := invite.ParseInteractiveReadinessV7URI(secondReadinessURI, inviteURI, acceptURI, updatedRevisionURI, idA)
+	if err != nil || parsedSecondReadiness.Sender != idB.String() {
+		t.Fatalf("second responder readiness was not transcript-bound to the replacement revision: sender=%q err=%v", parsedSecondReadiness.Sender, err)
+	}
+	b.interactiveMu.Lock()
+	responderAfterSecondRevision := b.interactiveSessions[recipient.ID].v4.checkRunID
+	b.interactiveMu.Unlock()
+	if responderAfterSecondRevision != responderBeforeSecondRevision+1 {
+		t.Fatalf("new candidate revision did not resume exactly one responder worker: runs %d -> %d", responderBeforeSecondRevision, responderAfterSecondRevision)
+	}
+	ackURI, resumedInitiator, err := a.ProcessInteractiveInviteV7(ctx, secondReadinessURI, "")
+	if err != nil || ackURI == "" || !resumedInitiator.ChecksRunning {
+		t.Fatalf("initiator did not install fresh readiness after its signed candidate refresh: ack=%t session=%+v err=%v", ackURI != "", resumedInitiator, err)
+	}
+	a.interactiveMu.Lock()
+	initiatorEntry = a.interactiveSessions[inviter.ID]
+	installedState, hasInstalledState := initiatorEntry.v4.candidateOverrides[idB.String()]
+	initiatorFinalDeadline := initiatorEntry.v4.checkDeadlineElapsed
+	initiatorFinalRuns := initiatorEntry.v4.checkRunID
+	a.interactiveMu.Unlock()
+	if !hasInstalledState || installedState.PeerID != parsedSecondReadiness.State.PeerID ||
+		len(installedState.Candidates) != len(parsedSecondReadiness.State.Candidates) || initiatorFinalDeadline != initiatorBefore ||
+		initiatorFinalRuns != initiatorAfterRunID+1 {
+		t.Fatalf("fresh responder readiness was not installed with one same-deadline resume: installed=%t deadline %s -> %s runs %d -> %d",
+			hasInstalledState, initiatorBefore, initiatorFinalDeadline, initiatorAfterRunID, initiatorFinalRuns)
+	}
+	if _, _, err := b.ProcessInteractiveInviteV7(ctx, ackURI, ""); err != nil {
+		t.Fatalf("responder did not accept the signed readiness acknowledgement: %v", err)
+	}
+	b.interactiveMu.Lock()
+	responderAfterAckRunID := b.interactiveSessions[recipient.ID].v4.checkRunID
+	b.interactiveMu.Unlock()
+	if responderAfterAckRunID != responderAfterSecondRevision {
+		t.Fatalf("readiness acknowledgement launched a duplicate responder worker: run %d -> %d", responderAfterSecondRevision, responderAfterAckRunID)
 	}
 	if inviter.State == "session authenticated" {
 		t.Fatal("blocked contact path unexpectedly completed the Fast Path")
