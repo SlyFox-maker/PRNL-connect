@@ -229,7 +229,7 @@ func (s *inspectorStub) NATInspectorTest(_ context.Context, full bool) (node.NAT
 		return node.NATInspectorStatus{State: "complete"}, nil
 	}
 	if s.status.State != "running" {
-		s.status = node.NATInspectorStatus{State: "running", RunID: "lab-owned-run"}
+		s.status = node.NATInspectorStatus{State: "running", RunID: "lab-owned-run", StartedByCaller: true}
 	}
 	return s.status, nil
 }
