@@ -135,10 +135,24 @@ Completed targeted local tests:
 env GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 ./internal/connectivitylab ./internal/tui -run '^(TestTemporaryExternalSTUNRequestCountIsAggregated|TestICECounterSummaryDoesNotPresentUnavailableCountersAsZero|TestExternalSessionDetailsPreserveICEPlannerAndDispatchEvidence|TestConnectivityLabElapsedStopsAtFinishedAt)$' -count=1 — PASS
 env GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 ./internal/node -run '^(TestExternalSTUNTotalProbeBudgetIsBounded|TestExternalSTUNSnapshotSeparatesICEGatherReservationFromProviderProbe|TestInteractiveV5ExpiryClearsCredentialsAndClosesICEEngine|TestInteractiveV5NetworkGenerationChangeClearsICEState|TestInteractiveV5ICEPlannerReportsPrerequisiteSkipReason|TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry|TestInteractivePlanner|TestInteractiveICEPlanDiagnosticSeparatesSchedulingFromPrerequisiteSkips|TestInteractiveGenesisPlanPublishesExactICESkipReason|TestInteractiveSessionICEObservabilityIsSanitized)$' -count=1 — PASS
 env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -race -p 1 ./internal/node -run '^(TestInteractiveGenesisPlanPublishesExactICESkipReason|TestInteractiveICEPlanDiagnosticSeparatesSchedulingFromPrerequisiteSkips|TestInteractiveV5ExpiryClearsCredentialsAndClosesICEEngine|TestInteractiveV5NetworkGenerationChangeClearsICEState|TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry|TestExternalSTUNSnapshotSeparatesICEGatherReservationFromProviderProbe)$' -count=1 — PASS
-python3 -B scripts/graphify_project.py --check — PASS (430 eligible inputs, 8,515,776 bytes)
-python3 -B scripts/graphify_project.py build — PASS (7,336 nodes, 298 communities)
+python3 -B scripts/graphify_project.py --check — PASS (430 eligible inputs, 8,518,029 bytes)
+python3 -B scripts/graphify_project.py build — PASS (7,337 nodes, 311 communities)
 python3 -B scripts/graphify_project.py --freshness — CURRENT
 git diff --check — PASS
 ```
 
-Standard Linux/Windows amd64 builds remain pending one final resource check and a clean production-source checkpoint. The pre-Race resource check had 6.8 GiB free disk, 1.2 GiB available RAM, 3.3 GiB free swap, and memory PSI `avg10=2.30`; the earlier peak was observed but allowed to subside without changing system state. No full suite, WAN, provider request, or NAT matrix was run.
+### Standard operator build record
+
+Production-source checkpoint: `bbe38c335fd70a951fba6e882218f42f57cbd914`. Both standard tag-free builds were run sequentially with `CGO_ENABLED=0`, `-trimpath`, `-p 1`, `GOMAXPROCS=1`, `GOMEMLIMIT=600MiB`, and a task-owned `GOTMPDIR`; both embed the exact revision and `vcs.modified=false`.
+
+```text
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=600MiB GOTMPDIR=/var/tmp/prnl-connectivity-lab-bbe38c3 go build -trimpath -p 1 -o /home/sly/Pornaul-connectivity-lab-operator-binaries/bbe38c335fd70a951fba6e882218f42f57cbd914/pornaul ./cmd/pornaul — PASS
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=600MiB GOTMPDIR=/var/tmp/prnl-connectivity-lab-bbe38c3 go build -trimpath -p 1 -o /home/sly/Pornaul-connectivity-lab-operator-binaries/bbe38c335fd70a951fba6e882218f42f57cbd914/pornaul.exe ./cmd/pornaul — PASS
+```
+
+| Target | Artifact | Verification |
+|---|---|---|
+| Linux amd64 | `/home/sly/Pornaul-connectivity-lab-operator-binaries/bbe38c335fd70a951fba6e882218f42f57cbd914/pornaul` | ELF x86-64, mode `0755`, 47,455,942 bytes; SHA-256 `46822085d9bc13d396aed75e9481885f305a640ee7ae8a48013ea3c009c46575`; `GOOS=linux`, `GOARCH=amd64`, `CGO_ENABLED=0`, exact `vcs.revision`, `vcs.modified=false`. |
+| Windows amd64 | `/home/sly/Pornaul-connectivity-lab-operator-binaries/bbe38c335fd70a951fba6e882218f42f57cbd914/pornaul.exe` | PE32+ x86-64 console, mode `0644` on Linux, 47,831,552 bytes; SHA-256 `baab8654b947a2cac7743bc084abc4f2274df42f5c3e94d42091728b2e2ccb7b`; `GOOS=windows`, `GOARCH=amd64`, `CGO_ENABLED=0`, exact `vcs.revision`, `vcs.modified=false`. Cross-build only; physical Windows runtime is NOT RUN. |
+
+At the final build check, disk free was 6.6 GiB, available RAM 1.4 GiB, free swap 3.1 GiB, and memory PSI `avg10=5.06`; builds were sequential and completed without changing system settings. The task-owned temporary build directory is removed after artifact verification; the two verified operator binaries are preserved. No full suite, WAN, provider request, or NAT matrix was run.

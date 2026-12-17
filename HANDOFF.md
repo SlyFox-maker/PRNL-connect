@@ -12,9 +12,9 @@
 
 **Targeted checks already PASS:** TUI elapsed timer; connectivitylab STUN metric formatting/aggregation and session-details tests; node external-STUN counters, ICE cleanup-vs-expiry, planner skip diagnostics, and session snapshot privacy tests. Exact commands will be recorded after final validation. No WAN, provider probe, external network, NAT matrix, full suite, or physical Windows test is authorized or needed here.
 
-**Race:** targeted `internal/node` Race PASS for planner decision/skip diagnostics, ICE credential expiry versus ordinary cleanup, and separated STUN counters using `GOMAXPROCS=1`, `GOMEMLIMIT=650MiB`, `-p 1`. Graphify rebuilt at 430 inputs / 7,336 nodes / 298 communities and freshness is CURRENT; `git diff --check` PASS.
+**Validated source checkpoint:** `bbe38c335fd70a951fba6e882218f42f57cbd914`. Targeted `connectivitylab`/TUI tests, targeted node tests, and targeted node Race all PASS. Standard Linux amd64 and Windows amd64 cross-builds PASS from this exact clean source with `vcs.modified=false`. Binaries are preserved at `/home/sly/Pornaul-connectivity-lab-operator-binaries/bbe38c335fd70a951fba6e882218f42f57cbd914/`; Linux SHA-256 `46822085d9bc13d396aed75e9481885f305a640ee7ae8a48013ea3c009c46575`, Windows SHA-256 `baab8654b947a2cac7743bc084abc4f2274df42f5c3e94d42091728b2e2ccb7b` (cross-build only). Full suite, vet, WAN, provider probes, NAT matrix, and physical Windows runtime were not run.
 
-**Next:** check resources and free space before standard Linux/Windows amd64 builds; create the local production-source checkpoint, build to a new SHA-keyed durable directory, verify binary metadata/hash/architecture/permissions, then add a documentation-only closure checkpoint with exact build results. No push/merge, WAN, release, or Freeze R3.
+Graphify check/build/freshness PASS; 430 inputs / 8,518,043 bytes, 7,337 nodes, 311 communities, freshness CURRENT. `git diff --check` PASS. Standard 5 GiB disk floor was maintained; builds used persistent caches, ran sequentially, and kept all user data and caches untouched. The empty task-owned `/var/tmp/prnl-connectivity-lab-bbe38c3` build-temp directory has been removed. The final report/HANDOFF closure is a documentation-only local checkpoint; no push/merge, WAN, release, or Freeze R3.
 
 ## Completed base task — NAT.8.5.2 External Self-Test / Autonomous WAN Diagnostics
 
