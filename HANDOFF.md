@@ -14,7 +14,7 @@
 
 **Validated source checkpoint:** `bbe38c335fd70a951fba6e882218f42f57cbd914`. Targeted `connectivitylab`/TUI tests, targeted node tests, and targeted node Race all PASS. Standard Linux amd64 and Windows amd64 cross-builds PASS from this exact clean source with `vcs.modified=false`. Binaries are preserved at `/home/sly/Pornaul-connectivity-lab-operator-binaries/bbe38c335fd70a951fba6e882218f42f57cbd914/`; Linux SHA-256 `46822085d9bc13d396aed75e9481885f305a640ee7ae8a48013ea3c009c46575`, Windows SHA-256 `baab8654b947a2cac7743bc084abc4f2274df42f5c3e94d42091728b2e2ccb7b` (cross-build only). Full suite, vet, WAN, provider probes, NAT matrix, and physical Windows runtime were not run.
 
-Graphify check/build/freshness PASS; 430 inputs / 8,518,043 bytes, 7,337 nodes, 311 communities, freshness CURRENT. `git diff --check` PASS. Standard 5 GiB disk floor was maintained; builds used persistent caches, ran sequentially, and kept all user data and caches untouched. The empty task-owned `/var/tmp/prnl-connectivity-lab-bbe38c3` build-temp directory has been removed. The final report/HANDOFF closure is a documentation-only local checkpoint; no push/merge, WAN, release, or Freeze R3.
+Graphify check/build/freshness PASS; 430 inputs, 7,337 nodes, 311 communities, freshness CURRENT. `git diff --check` PASS. Standard 5 GiB disk floor was maintained; builds used persistent caches, ran sequentially, and kept all user data and caches untouched. The empty task-owned `/var/tmp/prnl-connectivity-lab-bbe38c3` build-temp directory has been removed. The final report/HANDOFF closure is a documentation-only local checkpoint; no push/merge, WAN, release, or Freeze R3.
 
 ## Completed base task — NAT.8.5.2 External Self-Test / Autonomous WAN Diagnostics
 
