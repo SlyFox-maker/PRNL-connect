@@ -2,7 +2,7 @@
 
 ## Active task — NAT.8.5.3 bounded Connectivity Lab closure
 
-**Updated:** 2026-12-17. Worktree `/home/sly/PRNL Connect-connectivity-lab`; branch `feature/connectivity-lab`. Base/HEAD before this uncommitted deliverable: `b16fb38548f4eedb8271d200f6bcfb35c848c980`. Local and remote main both remain `1a771c2112dd745d982978d8a3e4817db3d69eaf`. Changes are local only; no push, merge, Freeze, or worktree cleanup.
+**Updated:** 2026-12-17. Worktree `/home/sly/PRNL Connect-connectivity-lab`; branch `feature/connectivity-lab`. Base `b16fb38548f4eedb8271d200f6bcfb35c848c980`; local implementation checkpoint `4b8a7ef70c015c5ec0795e099276f7f4f950403f`. Local and remote main both remain `1a771c2112dd745d982978d8a3e4817db3d69eaf`. No push, merge, Freeze, or worktree cleanup.
 
 **Objective:** finish the bounded NAT.8.5.3 follow-up for the operator-reported Windows → Android USB tether → Beeline test; separate local listener self-connection, STUN-mapped self-connection, same-socket hairpin evidence, and independent WAN reachability. Correct confirmed candidate-classification and Full Test completion issues without changing planner policy, security, freshness, budgets, or NAT behavior.
 
@@ -21,13 +21,14 @@
 - `env GOMAXPROCS=1 GOMEMLIMIT=500MiB go test -p 1 ./internal/netpolicy -count=1` — PASS.
 - `env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/node -run '^TestNATInspectorFullModeRespectsDisabledPolicyAndCanCancel$' -count=1` — PASS; creator-vs-joiner ownership and JSON omission.
 - `env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/connectivitylab -run '^(TestExternalPathAttributionRejectsLocalPrivateOrMismatchedPath|TestFullTestWaitsForItsOwnBoundedHairpinCheck|TestFullTestDoesNotWaitForPreexistingHairpinCheck|TestFullTestHairpinWaitIsBounded|TestFullTestRecognizesHairpinCheckCompletedBeforeSnapshot|TestFullTestDoesNotWaitForAnotherInspectorsHairpinCheck|TestFullTestHairpinWaitHonorsCancellation)$' -count=1` — PASS.
+- After adding the multiple-active-path ambiguity case, `env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/connectivitylab -run '^TestExternalPathAttributionRejectsLocalPrivateOrMismatchedPath$' -count=1` and `env GOMAXPROCS=1 GOMEMLIMIT=700MiB go vet -p 1 ./internal/connectivitylab` — PASS.
 - `env GOMAXPROCS=1 GOMEMLIMIT=700MiB go vet -p 1 ./internal/node ./internal/connectivitylab ./internal/netpolicy` — PASS.
 - Standard CGO-disabled Linux amd64 and Windows amd64 builds — PASS on the final source delta, sequential and task-owned outputs. Hashes: Linux `655d3209f0492cb19a48010c21d4cfbae1797f98fa85421933a49d8e68307397`; Windows `93b335136e087cb5830b90ae18ec42fb4d450541aca5623b3cff2ba6b68e7174`. Go build info: revision `b16fb38548f4eedb8271d200f6bcfb35c848c980`, `vcs.modified=true`. Scratch binaries were verified and removed.
 - Earlier Assisted WAN/no-dial targeted tests, TUI tests, rootless lab preflight and targeted Race remain as recorded in the report; no new WAN/lab Core experiment was run here. Full Go suite and full `go vet ./...` were not rerun. The operator supplied a physical Windows run; this task did not replay it or collect native packet evidence.
-- `gofmt`, targeted `go vet` for affected packages, and `git diff --check` pass. Graphify 0.9.53 check/build/freshness PASS: 433 inputs, 7,394 nodes, 308 aggregated communities, CURRENT on the preceding docs; refresh after this update.
+- `gofmt`, targeted `go vet` for affected packages, and `git diff --check` pass. Graphify 0.9.53 check/build/freshness PASS for the final closure content: 433 inputs, 7,394 nodes, 308 aggregated communities, CURRENT.
 
 **Resources:** standard 5 GiB disk guard retained. Last observed disk free 7.1 GiB, MemAvailable about 2.2 GiB, free swap about 5.3 GiB; memory PSI was low at the end of sequential package tests/builds. OOM counter observed as 1 with no attributable task event; no user processes were stopped. Build artifacts and only their empty task-owned directories were removed; Go caches and unrelated files remain untouched.
 
-**Next:** refresh Graphify `--check`, `build`, and `--freshness` after this HANDOFF update; review the final diff/ref state; then commit the complete change set locally to this feature branch. That commit is the local checkpoint. Preserve all evidence and UNKNOWN outcomes. Do not push, merge, start NAT.8.5.4, or begin Freeze R3.
+**Next:** no further implementation action until operator direction. The bounded continuation is complete; retain full suite/WAN/physical replay as unrun. Do not push, merge, start NAT.8.5.4, or begin Freeze R3.
 
 Detailed source/evidence findings and references: [`docs/reports/nat-8-5-3-assisted-wan-cold-join.md`](docs/reports/nat-8-5-3-assisted-wan-cold-join.md). Related confirmed invariants/regressions are in [`docs/REGRESSION_KNOWLEDGE_BASE.md`](docs/REGRESSION_KNOWLEDGE_BASE.md).

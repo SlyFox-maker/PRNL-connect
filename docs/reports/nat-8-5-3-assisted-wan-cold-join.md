@@ -3,6 +3,7 @@
 **Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS (bounded continuation complete; full suite and independent WAN remain unrun)
 **Branch:** `feature/connectivity-lab`
 **Base checkpoint:** `b16fb38548f4eedb8271d200f6bcfb35c848c980`
+**Local implementation checkpoint:** `4b8a7ef70c015c5ec0795e099276f7f4f950403f`
 **Previously validated production source:** `bbe38c335fd70a951fba6e882218f42f57cbd914`
 
 ## Scope and result
@@ -101,3 +102,5 @@ The follow-up ownership marker added two more checks. `env GOMAXPROCS=1 GOMEMLIM
 Standard production builds of the final modified working tree PASS sequentially with `CGO_ENABLED=0`, `-trimpath`, `-p 1`, and the persistent Go caches: Linux amd64 SHA-256 `655d3209f0492cb19a48010c21d4cfbae1797f98fa85421933a49d8e68307397`; Windows amd64 cross-build SHA-256 `93b335136e087cb5830b90ae18ec42fb4d450541aca5623b3cff2ba6b68e7174`. Both record `vcs.revision=b16fb38548f4eedb8271d200f6bcfb35c848c980` and `vcs.modified=true`, so they represent the reviewed working-tree delta atop that base rather than a clean commit. Outputs were task-owned scratch binaries and were removed after architecture/hash verification. Physical Windows runtime is NOT RUN. The full `go test ./...`, full `go vet ./...`, broad Core/NAT matrix, and WAN were not rerun; previous evidence is tied to its recorded source cohort and is not represented as a current full-suite PASS.
 
 Graphify 0.9.53 check/build/freshness PASS on the completed document/source set: 433 inputs, 7,394 nodes, 308 aggregated community nodes, and CURRENT input hashes. The build used the project-managed ignored `graphify-out/`; no Graphify artifact is committed.
+
+After the final multiple-path attribution assertion, `env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/connectivitylab -run '^TestExternalPathAttributionRejectsLocalPrivateOrMismatchedPath$' -count=1` and `env GOMAXPROCS=1 GOMEMLIMIT=700MiB go vet -p 1 ./internal/connectivitylab` — PASS. Linux and Windows builds were then repeated on that source delta; see the hashes above.
