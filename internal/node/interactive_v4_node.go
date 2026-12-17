@@ -627,6 +627,15 @@ func (n *Node) runInteractiveV4Checks(sessionID string, target peer.ID, initiato
 		return
 	}
 	if !initiator {
+		// The remote Relay candidate may belong to the Invite creator and be
+		// present only in the signed Invite snapshot. The responder/new joiner
+		// must be able to dial that fresh route too; the same worker, attempt
+		// counter, deadline, candidate validation, and cancellation still apply.
+		if connectivityPlanHas(plan, strategyInteractiveRelay) && ctx.Err() == nil && !n.Connected(target) {
+			observation, strategyStarted := n.beginInteractiveStrategyObservation(sessionID, strategyInteractiveRelay)
+			relayErr := n.dialInteractiveV4State(ctx, sessionID, target, remoteInvite, true)
+			n.finishInteractiveStrategyObservation(sessionID, observation, strategyStarted, relayErr, ctx.Err() != nil, n.Connected(target))
+		}
 		if n.Connected(target) {
 			_ = n.sendInteractiveV7FastPathAccept(ctx, sessionID, target)
 		}

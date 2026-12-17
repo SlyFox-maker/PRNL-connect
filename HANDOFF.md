@@ -1,5 +1,15 @@
 # HANDOFF
 
+## Active continuation — NAT.8.5.3 Cold Join candidate/strategy audit
+
+**Branch/worktree:** `feature/connectivity-lab` at `3783d490c7d310bb9441765ca2c4f9523cea706e`; production source remains `c8ed66d9bd8b95a18c69af87594d89a38ed64247`. **Goal:** audit v7 candidate/capability flow from both participants through signed snapshots/revisions, freshness, planner and attempts; check whether a new peer can use an inviter's existing Relay reservation; reuse existing ICE/Direct/Coordination/Recovery evidence. **Do not** run a broad NAT matrix, claim same-host diagnostics as WAN, alter freshness/security/budgets, start a new roadmap stage, push/merge/Freeze, or remove worktrees/binaries.
+
+**Initial state:** tracked worktree clean. Graphify freshness was `CURRENT` (435 inputs, 7,438 nodes, 297 aggregated communities). Initial resource check: 5.3 GiB free on `/`, MemAvailable 1.2 GiB, free swap 4.1 GiB. Current check: 5.2 GiB free, MemAvailable 1.7 GiB, free swap 3.7 GiB; keep validation targeted and sequential.
+
+**Confirmed defect and fix:** the isolated current v7 reproduction was RED before the fix: the responder had a planned fresh inviter Relay route but returned to waiting without a Relay attempt. `runInteractiveV4Checks` now invokes the existing bounded Relay-only dial path for the responder, using `remoteInvite=true`; it retains the same session worker, validated candidate state, attempt counter, deadline and cancellation. The local fixture has a real temporary reservation, but its loopback address is intentionally excluded from signed production candidate collection; the test injects that address only into the already-consented worker candidate state after the signed v7 lifecycle. It validates execution of an inviter-owned Relay candidate, not signed public-route delivery or WAN behavior.
+
+**Current validation:** `TestInteractiveV7ColdJoinResponderUsesInviterRelayFallback` passes (including actual Relayed path both ways, creator-side v7 proof, Control, bidirectional Ping/Chat); targeted Race passes. v7 Direct/Fast Path, v3 proof over Relay, and Direct-failure Relay-retention controls pass. `go vet -p 1 ./internal/node`, `gofmt`, and `git diff --check` pass. NAT.8.5.3 report and Regression KB now include the source-level mechanism audit and the test's loopback-candidate boundary. Graphify refresh and local checkpoint remain. Full suite is not repeated; no WAN or independent third peer was available. Previously built c8 operator binaries remain preserved and do not contain this source fix.
+
 ## Active task — NAT.8.5.3 ICE mismatch and Ubuntu Relay cold join
 
 **Updated:** 2026-12-17. **Worktree:** `/home/sly/PRNL Connect-connectivity-lab`; **branch:** `feature/connectivity-lab`; **base:** `6909c86f2e06ebf2d255ed2a21cbec44b1d4a0a7`. Keep changes local; no merge, Freeze, or Data Plane changes. A prior task authorization allowed a research push only if needed for a current-source WAN run; no push was made. Preserve all pre-existing operator binaries, research worktrees, caches, profiles, and unrelated processes.

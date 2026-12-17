@@ -80,6 +80,161 @@ func TestInteractiveV7CandidateAndProfileFreshnessUseLocalMonotonicTime(t *testi
 	}
 }
 
+func TestInteractiveV7ColdJoinResponderUsesInviterRelayFallback(t *testing.T) {
+	setTestConfigRootForGenesis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	relay := relayTestNode(t, Options{Relay: true, DisableHolePunching: true})
+	keyA, idA := newInteractiveNodeKey(t) // New joiner, with no known peers.
+	keyB, idB := newInteractiveNodeKey(t) // Invite creator, already reserved at C.
+	base := Options{ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, RelayDiagnostic: true,
+		PortMappingMode: "disabled", STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+		ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"}, Version: "0.5.17.5.2"}
+	joinerOptions := base
+	joinerOptions.testConnectionGater = &genesisDirectDenyGater{target: idB}
+	joiner, err := StartWithOptions(ctx, keyA, joinerOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = joiner.Close() })
+	inviterOptions := base
+	inviterOptions.ForceRelay = relay.ListenAddresses()[0]
+	inviterOptions.RelayOnlyPeer = relay.PeerID()
+	inviterOptions.testConnectionGater = &genesisDirectDenyGater{target: idA}
+	inviter, err := StartWithOptions(ctx, keyB, inviterOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inviter.Close() })
+	if len(joiner.host.Network().Peers()) != 0 {
+		t.Fatalf("new joiner unexpectedly knew peers before receiving the Invite: %v", joiner.host.Network().Peers())
+	}
+	if err := waitFor(12*time.Second, func() bool {
+		return inviter.Snapshot().Relay.ForcedAddress != "" && relay.Snapshot().Relay.Reservations > 0 &&
+			joiner.currentNetworkGeneration(joiner.wallNow()) != 0 && inviter.currentNetworkGeneration(inviter.wallNow()) != 0
+	}); err != nil {
+		t.Fatalf("inviter's actual Relay reservation or network baseline was not ready: %v; relay=%+v inviter=%+v",
+			err, relay.Snapshot().Relay, inviter.Snapshot().Relay)
+	}
+	if joiner.Connected(idB) || inviter.Connected(idA) {
+		t.Fatal("participants connected before the Invite exchange")
+	}
+
+	inviteURI, created, err := inviter.CreateInteractiveInviteV7(ctx)
+	if err != nil {
+		t.Fatalf("create current v7 Invite: %v", err)
+	}
+	acceptURI, accepted, err := joiner.ProcessInteractiveInviteV7(ctx, inviteURI, idB)
+	if err != nil || acceptURI == "" {
+		t.Fatalf("new joiner did not accept the signed v7 Invite: accept=%t err=%v", acceptURI != "", err)
+	}
+	// Keep only the final focused worker run below. This cancellation does not
+	// revoke consent or terminalize either v7 session.
+	cancelInteractiveChecksForTest(t, joiner, accepted.ID)
+	updateURI, _, err := inviter.ProcessInteractiveInviteV7(ctx, acceptURI, idA)
+	if err != nil || updateURI == "" {
+		t.Fatalf("Invite creator did not create the normal signed v7 candidate revision: update=%t err=%v", updateURI != "", err)
+	}
+	readinessURI, _, err := joiner.ProcessInteractiveInviteV7(ctx, updateURI, "")
+	if err != nil || readinessURI == "" {
+		t.Fatalf("new joiner did not create normal signed v7 readiness: ready=%t err=%v", readinessURI != "", err)
+	}
+	cancelInteractiveChecksForTest(t, joiner, accepted.ID)
+	ackURI, _, err := inviter.ProcessInteractiveInviteV7(ctx, readinessURI, "")
+	if err != nil || ackURI == "" {
+		t.Fatalf("Invite creator did not accept readiness and create its signed acknowledgement: ack=%t err=%v", ackURI != "", err)
+	}
+	if _, _, err := joiner.ProcessInteractiveInviteV7(ctx, ackURI, ""); err != nil {
+		t.Fatalf("new joiner did not accept the signed readiness acknowledgement: %v", err)
+	}
+
+	// The local test fixture's loopback reservation is deliberately excluded
+	// from user-facing signed candidate collection. Inject it only into the
+	// already-consented worker state to isolate the production role-to-planner
+	// execution boundary; this is not evidence of a public signed Relay route.
+	relayCandidate, err := ma.NewMultiaddr(inviter.Snapshot().Relay.ForcedAddress)
+	if err != nil {
+		t.Fatalf("parse inviter's confirmed test reservation: %v", err)
+	}
+	const relayObservation = "aabbccddeeff00112233445566778899"
+	joiner.interactiveMu.Lock()
+	entry := joiner.interactiveSessions[accepted.ID]
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.view.PeerID != idB.String() ||
+		entry.view.Direction != "responder" || entry.v4.proofResponseSent {
+		joiner.interactiveMu.Unlock()
+		t.Fatalf("v7 responder session was not active for the Invite creator: %+v", joiner.interactiveSession(accepted.ID))
+	}
+	remote := joiner.interactiveV4StateLocked(entry, idB.String())
+	remote.Candidates = append([]invite.InteractiveCandidateV3(nil), remote.Candidates...)
+	remote.Candidates = append(remote.Candidates, invite.InteractiveCandidateV3{ObservationID: relayObservation,
+		Multiaddr: relayCandidate.String(), Transport: "relay-v2", Family: "ipv4", Source: "relay-reservation",
+		Claim: "active-relay-unverified", NetworkGeneration: remote.NetworkGeneration,
+		FreshnessTTLMillis: uint32(20 * time.Second / time.Millisecond)})
+	entry.v4.candidateOverrides[idB.String()] = remote
+	if entry.candidateExpiryElapsed == nil {
+		entry.candidateExpiryElapsed = make(map[string]time.Duration)
+	}
+	entry.candidateExpiryElapsed[interactiveV4CandidateDeadlineKey(idB.String(), relayObservation)] = joiner.monotonicElapsed() + 20*time.Second
+	entry.v5.v7Phase = "connecting"
+	entry.v5.v6AttemptActive = false
+	entry.v4.checkDeadlineElapsed = joiner.monotonicElapsed() + 20*time.Second
+	entry.v4.checkDeadlineSet = true
+	entry.v5.v6AttemptDeadline = entry.v4.checkDeadlineElapsed
+	joiner.interactiveMu.Unlock()
+
+	if err := joiner.startInteractiveV4Checks(accepted.ID); err != nil {
+		t.Fatalf("start bounded responder Genesis worker with the fresh inviter Relay candidate: %v", err)
+	}
+	if err := waitFor(15*time.Second, func() bool {
+		return joiner.connectionType(idB) == "Relayed" && inviter.connectionType(idA) == "Relayed" &&
+			inviter.interactiveSession(created.ID).State == "session authenticated"
+	}); err != nil {
+		t.Fatalf("new responder did not use inviter's Relay reservation and complete v7 proof: %v; joiner=%+v inviter=%+v",
+			err, joiner.interactiveSession(accepted.ID), inviter.interactiveSession(created.ID))
+	}
+	joinerStrategies := joiner.interactiveSession(accepted.ID).ConnectivityStrategyTrace
+	if !strings.Contains(joinerStrategies, string(strategyInteractiveRelay)+"|connected|") {
+		t.Fatalf("authenticated Relay path was not attributed to the responder Relay strategy: %q", joinerStrategies)
+	}
+	if err := joiner.verifyControlAndPing(ctx, idB); err != nil {
+		t.Fatalf("Control/Ping over the authenticated v7 Relay path: %v", err)
+	}
+	if err := inviter.verifyControlAndPing(ctx, idA); err != nil {
+		t.Fatalf("reverse Control/Ping over the authenticated v7 Relay path: %v", err)
+	}
+	for _, pair := range []struct {
+		from *Node
+		to   peer.ID
+	}{{joiner, idB}, {inviter, idA}} {
+		message, err := pair.from.SendChat(ctx, pair.to, "v7 cold-join Relay check")
+		if err != nil || message.Status != "delivered" {
+			t.Fatalf("bidirectional Chat over Relay: status=%q err=%v", message.Status, err)
+		}
+	}
+}
+
+func cancelInteractiveChecksForTest(t *testing.T, n *Node, sessionID string) {
+	t.Helper()
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	if entry == nil || entry.v4 == nil || !entry.v4.checksRunning {
+		n.interactiveMu.Unlock()
+		return
+	}
+	cancel, done := entry.cancel, entry.v4.checksDone
+	n.interactiveMu.Unlock()
+	if cancel == nil || done == nil {
+		t.Fatal("active v7 checks did not retain cancellable worker state")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("v7 test worker did not stop after bounded cancellation")
+	}
+}
+
 func TestInteractiveV7RemoteSnapshotInstallsOnlyRemainingMonotonicFreshness(t *testing.T) {
 	_, target := newInteractiveNodeKey(t)
 	source := networkclock.NewManualSource(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC))
