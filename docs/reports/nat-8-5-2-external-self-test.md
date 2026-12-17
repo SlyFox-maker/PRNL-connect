@@ -56,7 +56,7 @@ Validation is being recorded for the exact final local checkpoint below. Externa
 | Full Go suite | PASS: `env GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 ./... -count=1`; `internal/connectivitylab` 121.825 s, `internal/node` 347.816 s |
 | Go vet | PASS: `env GOMAXPROCS=1 GOMEMLIMIT=850MiB go vet -p 1 ./...` |
 | Platform builds | PASS on clean source checkpoint `22a0f74cd0561f006041ee47e406d56ad03764d7`; standard tag-free Linux amd64 build and Windows amd64 cross-build |
-| Graphify check/build/freshness | PASS; 430 inputs, graph 7,315 nodes / 307 communities, freshness CURRENT |
+| Graphify check/build/freshness | PASS; 430 inputs, graph 7,316 nodes / 303 communities, freshness CURRENT |
 | Standard binaries | PASS; preserved at the durable task-owned paths below; both embed the exact source SHA and `vcs.modified=false` |
 
 Exact focused commands:
