@@ -108,3 +108,16 @@ func connectivityPlanHas(plan []connectivityStrategy, wanted connectivityStrateg
 	}
 	return false
 }
+
+func interactiveICEPlanDiagnostic(plan []connectivityStrategy, ready bool, skipReason string) (decision, reason string) {
+	if connectivityPlanHas(plan, strategyInteractiveICE) {
+		return "scheduled", ""
+	}
+	if ready {
+		return "skipped", "planner-not-selected"
+	}
+	if skipReason == "" {
+		skipReason = "insufficient-evidence"
+	}
+	return "skipped", skipReason
+}

@@ -814,8 +814,10 @@ func (n *Node) expireInteractiveV5ICEState(sessionID, reason string, preserveFre
 		state.status = "completed · ICE credentials cleared"
 	} else if entry.view.ICENominated {
 		state.status = "completed · nominated path retained"
-	} else {
+	} else if preserveFreshV7Predictions {
 		state.status = "expired · v4 fallback"
+	} else {
+		state.status = "cleared · v4 fallback"
 	}
 	entry.view.ICEStatus = state.status
 	entry.view.ICECandidateCount = 0

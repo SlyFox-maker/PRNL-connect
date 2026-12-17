@@ -65,6 +65,19 @@ func TestConnectivityLabDoesNotShowCompleteBeforeFinalReport(t *testing.T) {
 	}
 }
 
+func TestConnectivityLabElapsedStopsAtFinishedAt(t *testing.T) {
+	m := newModel(context.Background(), &fakeCore{events: make(chan node.Event)}, "test")
+	started := time.Now().Add(-time.Minute).Round(time.Second)
+	m.labReport = connectivitylab.NewReport(started)
+	m.labReport.Outcome = "INCONCLUSIVE"
+	m.labReport.FinishedAt = started.Add(7 * time.Second)
+	m.labRunning = false
+	view := strings.Join(m.renderConnectivityLab(120), "\n")
+	if !strings.Contains(view, "elapsed 7s") || !strings.Contains(view, "Finished in 7s") {
+		t.Fatalf("finished test elapsed continued past its recorded completion:\n%s", view)
+	}
+}
+
 func TestConnectivityLabTabRemainsVisibleOnNarrowAndWideLayouts(t *testing.T) {
 	m := newModel(context.Background(), &fakeCore{events: make(chan node.Event)}, "test")
 	m.activeTab = tabConnectivityLab

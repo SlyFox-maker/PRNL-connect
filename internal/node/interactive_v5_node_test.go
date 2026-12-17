@@ -420,6 +420,9 @@ func TestInteractiveV5ExpiryClearsCredentialsAndClosesICEEngine(t *testing.T) {
 	if !cleared {
 		t.Fatal("v5 ICE state retained credentials after expiry cleanup")
 	}
+	if got := n.interactiveSession(session.ID).ICEStatus; got != "cleared · v4 fallback" {
+		t.Fatalf("ordinary ICE cleanup was labeled as credential expiry: %q", got)
+	}
 }
 
 func TestInteractiveV5NetworkGenerationChangeClearsICEState(t *testing.T) {
@@ -445,7 +448,7 @@ func TestInteractiveV5NetworkGenerationChangeClearsICEState(t *testing.T) {
 	n.interactiveMu.Lock()
 	cleared := entry.v5.engine == nil && entry.v5.localICE.Password == "" && entry.v5.localICE.UsernameFragment == ""
 	n.interactiveMu.Unlock()
-	if !cleared || view.State != "waiting for fresh candidates" || view.ICEStatus != "expired · v4 fallback" {
+	if !cleared || view.State != "waiting for fresh candidates" || view.ICEStatus != "cleared · v4 fallback" {
 		t.Fatalf("network generation change retained stale v5 ICE state: cleared=%t view=%+v", cleared, view)
 	}
 }

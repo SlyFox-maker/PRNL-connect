@@ -544,6 +544,24 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Validation:** targeted node test and targeted Race set PASS on exact source checkpoint `95cc23fc9dee580c126bcfee31dd3fe6c0680181`. Standard-binary three-Core v7 Relay fallback with real participant reservations, verified Coordination v2 grant, failed Direct/DCUtR, and authenticated Relay passed A→B on `95cc23f`; B→A Relay passed on the immediately preceding source. Current-source network-generation Recovery after task-namespace UDP blocking restored Direct TCP, Control, bidirectional Ping/Chat, and cleanup. Exact commands and evidence boundaries are in [`nat-8-3-final-connectivity-improvements.md`](reports/nat-8-3-final-connectivity-improvements.md#current-source-relay-recovery-and-lifecycle-validation).
 - **Evidence boundary:** the targeted lifecycle test does not create an actual late Relay reservation. Current v7 can carry a valid responder Relay candidate in Readiness when an initiator revision causes current candidate collection; there is no automatic reservation-event trigger or responder-owned CandidateRevision. CandidateRevision/Readiness cannot add coordinator entries to the initial signed Invite. A coordinator discovered after that snapshot requires a separately reviewed, versioned protocol path. No private-to-private WAN or physical Windows runtime result is implied.
 
+### PRNL-REG-NAT852-TUI-ELAPSED-AFTER-FINISH-001 — completed Connectivity Lab elapsed timer kept advancing
+
+- **Symptoms:** the completed Full Connectivity Test showed a final duration (for example, `Finished in 7s`) while the headline elapsed value continued increasing as the TUI rendered.
+- **Reproduction conditions:** render a report with `FinishedAt` set in the past and `StartedAt` exactly seven seconds earlier; the prior renderer calculated the headline from `time.Since(StartedAt)` even after completion.
+- **Root cause:** the running and terminal screens shared the live elapsed expression; the terminal path ignored the immutable report finish timestamp.
+- **Fix:** the renderer uses `FinishedAt` when present and the current clock only while the report is still active. Negative wall-clock deltas clamp to zero.
+- **Regression test:** `TestConnectivityLabElapsedStopsAtFinishedAt` asserts that both the headline and `Finished in` remain seven seconds after a simulated one-minute delay.
+- **Validation status:** focused local TUI test; no connectivity behavior changed.
+
+### PRNL-REG-NAT852-ICE-CLEANUP-MISLABELED-EXPIRED-001 — ordinary Genesis cleanup reported ICE credential expiry
+
+- **Symptoms:** `expired · v4 fallback` could appear in the final session snapshot even when ICE credentials had not reached their TTL; pair counters could also display default `0/0` without available-counter evidence.
+- **Reproduction conditions:** complete or invalidate a Genesis worker before the 60-second ICE credential TTL, then execute its unconditional cleanup defer; separately inspect a session where Pion did not return successful nomination.
+- **Root cause:** generic ICE cleanup and the actual ICE-credential timer shared the same terminal status, and the Connectivity Lab formatted zero-valued counters without checking `ICEPairCountersAvailable`. The ordinary strategy trace and planner skip reason were not included in the External Self details.
+- **Fix:** generic cleanup reports `cleared · v4 fallback`; the TTL-expiry path still reports `expired`. Session snapshots now retain the planner's scheduled/skipped decision and bounded skip reason. External Self details display dispatched strategy trace and label counters unavailable unless the Core marks them available. External STUN operation totals are split into provider probe attempts and ICE gather reservations while preserving the aggregate field.
+- **Regression coverage:** `TestInteractiveV5ExpiryClearsCredentialsAndClosesICEEngine`, `TestInteractiveV5NetworkGenerationChangeClearsICEState`, `TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry`, `TestInteractiveICEPlanDiagnosticSeparatesSchedulingFromPrerequisiteSkips`, `TestInteractiveGenesisPlanPublishesExactICESkipReason`, and Connectivity Lab counter/session detail tests.
+- **Evidence boundary:** this corrects lifecycle diagnostics and does not establish a transport/connectivity defect. The operator's 7-second run summary does not contain the initial planner decision or Pion stats; its exact orientation-specific ICE reason remains UNKNOWN.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

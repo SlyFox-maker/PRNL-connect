@@ -1,6 +1,22 @@
 # HANDOFF
 
-## Current task — NAT.8.5.2 External Self-Test / Autonomous WAN Diagnostics
+## Current continuation — Physical Arch operator evidence and diagnostics
+
+**Updated:** 2026-12-17. Worktree `/home/sly/PRNL Connect-connectivity-lab`; branch `feature/connectivity-lab`; starting checkpoint `24cf07c9202b7381915130e658516913771c29cf`; main/origin main remain `1a771c2112dd745d982978d8a3e4817db3d69eaf`. Production baseline before this continuation is `22a0f74cd0561f006041ee47e406d56ad03764d7`. User supplied only a summary of a 7-second physical Arch Full Connectivity Test, not the report ZIP/session traces. Treat details as operator-reported; exact cause of orientation asymmetry remains UNKNOWN.
+
+**Objective:** explain asymmetric Invite orientation and ICE `expired/0/0` evidence without asserting an unsupported network defect; separate public-endpoint self-connection, active-profile hairpin observation, and independent WAN reachability; clarify the aggregate STUN counter and existing main-Core observation reuse; fix the completed-test elapsed clock.
+
+**Confirmed source findings:** each orientation starts two fresh temporary Cores, identities, sockets and candidate snapshots. External STUN's legacy `Requests` counter combines per-target provider Probe calls with Pion ICE gathering reservations; it is an operation count, not packet count, and the old summary lost its category split. ICE planner readiness requires more than a candidate string: local engine/credentials, confirmed target, remote credentials, signed profile/candidate freshness, and current generations. Failed ICE checks do not persist pair counters unless Pion returns a nominated result. Generic worker cleanup previously marked ICE `expired` even if the 60-second credential TTL had not elapsed; the 7-second test makes that final label consistent with cleanup, not observed expiration. The main Core's own fresh External STUN observations may already feed the ordinary Advanced Invite collector as a last-resort candidate under its age/socket/network-generation checks; disposable test observations are never imported.
+
+**Changes in progress:** fixed elapsed rendering to stop at `FinishedAt`; generic ICE cleanup now says `cleared · v4 fallback` and actual credential TTL expiry retains `expired`; session diagnostics preserve planner ICE decision/skip reason and executed strategy trace; ICE counters render unavailable unless marked available; External STUN metrics split provider probe attempts from ICE gather reservations while preserving the aggregate field. No connectivity policy, freshness, budgets, transport ordering, endpoint policy, or security behavior changed.
+
+**Targeted checks already PASS:** TUI elapsed timer; connectivitylab STUN metric formatting/aggregation and session-details tests; node external-STUN counters, ICE cleanup-vs-expiry, planner skip diagnostics, and session snapshot privacy tests. Exact commands will be recorded after final validation. No WAN, provider probe, external network, NAT matrix, full suite, or physical Windows test is authorized or needed here.
+
+**Race:** targeted `internal/node` Race PASS for planner decision/skip diagnostics, ICE credential expiry versus ordinary cleanup, and separated STUN counters using `GOMAXPROCS=1`, `GOMEMLIMIT=650MiB`, `-p 1`. Graphify rebuilt at 430 inputs / 7,336 nodes / 298 communities and freshness is CURRENT; `git diff --check` PASS.
+
+**Next:** check resources and free space before standard Linux/Windows amd64 builds; create the local production-source checkpoint, build to a new SHA-keyed durable directory, verify binary metadata/hash/architecture/permissions, then add a documentation-only closure checkpoint with exact build results. No push/merge, WAN, release, or Freeze R3.
+
+## Completed base task — NAT.8.5.2 External Self-Test / Autonomous WAN Diagnostics
 
 **Updated:** 2026-12-16. Worktree `/home/sly/PRNL Connect-connectivity-lab`; branch `feature/connectivity-lab`; base/checkpoint `bbd456cd36df2adf5314b9e129b5a4d132013a33`. `main` and `origin/main` remain at `1a771c2112dd745d982978d8a3e4817db3d69eaf`. Worktree was clean at start. Graphify freshness was CURRENT. Disk free 7.7 GiB; MemAvailable 1.3 GiB, free swap 5.2 GiB; use sequential bounded Go work and keep standard 5 GiB disk floor.
 

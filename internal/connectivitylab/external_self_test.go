@@ -198,8 +198,48 @@ func TestCanceledExternalOrientationAfterCoreStartupCleansTemporaryCores(t *test
 }
 
 func TestTemporaryExternalSTUNRequestCountIsAggregated(t *testing.T) {
-	got := totalExternalSTUNRequests([]externalOrientationEvidence{{stunRequests: 2}, {}, {stunRequests: 3}})
-	if got != 5 {
-		t.Fatalf("temporary External STUN request count = %d, want 5", got)
+	orientations := []externalOrientationEvidence{
+		{stunRequests: 3, stunProviderProbes: 2, stunICEGatherReservations: 1},
+		{},
+		{stunRequests: 5, stunProviderProbes: 3, stunICEGatherReservations: 2},
+	}
+	got := totalExternalSTUNRequests(orientations)
+	if got != 8 {
+		t.Fatalf("temporary External STUN aggregate operation count = %d, want 8", got)
+	}
+	if got := totalExternalSTUNProviderProbes(orientations); got != 5 {
+		t.Fatalf("provider probe attempts = %d, want 5", got)
+	}
+	if got := totalExternalSTUNICEReservations(orientations); got != 3 {
+		t.Fatalf("ICE gathering reservations = %d, want 3", got)
+	}
+}
+
+func TestICECounterSummaryDoesNotPresentUnavailableCountersAsZero(t *testing.T) {
+	if got := iceCounterSummary(invite.InteractiveSession{}); got != "unavailable (no counters captured)" {
+		t.Fatalf("unavailable ICE counters were rendered as %q", got)
+	}
+	if got := iceCounterSummary(invite.InteractiveSession{ICEPairCountersAvailable: true, ICEPairRequestsSent: 2, ICEPairRequestsReceived: 3}); got != "2/3" {
+		t.Fatalf("available ICE counters rendered as %q", got)
+	}
+}
+
+func TestExternalSessionDetailsPreserveICEPlannerAndDispatchEvidence(t *testing.T) {
+	creator := node.Snapshot{InteractiveSessions: []invite.InteractiveSession{{
+		ID: "creator-session", State: "connected", ICEStatus: "cleared · v4 fallback",
+		ICEPlanDecision: "skipped", ICEPlanSkipReason: "remote-ice-unavailable",
+	}}}
+	recipient := node.Snapshot{InteractiveSessions: []invite.InteractiveSession{{
+		ID: "recipient-session", State: "connected", ICEStatus: "cleared · v4 fallback",
+		ICEPlanDecision: "scheduled", ConnectivityStrategyTrace: "interactive-direct|connected|7",
+	}}}
+	var details []string
+	appendExternalSessionDetails(&details, creator, recipient, "creator-session", "recipient-session")
+	joined := strings.Join(details, "\n")
+	for _, want := range []string{"decision=skipped skip=remote-ice-unavailable checks=unavailable (no counters captured)",
+		"decision=scheduled skip=unknown", "creator=not captured; recipient=interactive-direct|connected|7"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("external session diagnostic omitted %q:\n%s", want, joined)
+		}
 	}
 }

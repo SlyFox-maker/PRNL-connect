@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -47,6 +48,8 @@ type externalOrientationEvidence struct {
 	summary                   string
 	details                   []string
 	stunRequests              uint64
+	stunProviderProbes        uint64
+	stunICEGatherReservations uint64
 	freshExternalObservations int
 	stunICECompared           int
 	stunICEMatched            int
@@ -140,8 +143,10 @@ func runExternalSelfTest(parent context.Context, current node.Snapshot, emit Pro
 	stage.Details = append(stage.Details,
 		"Only signed, fresh, globally routable candidate endpoints are eligible for the external-path attribution check. The normal Invite v7 planner decides its candidate and transport order; each peer's network/socket generations are validated against that peer's own signed snapshot.",
 		"An authenticated connection between two processes on this host may use NAT hairpinning or another same-host path. It is not a WAN or general peer-to-peer reachability result.",
-		fmt.Sprintf("External STUN policy=%s; temporary-Core STUN requests=%d; fresh external observations=%d; STUN-to-ICE mapping comparisons=%d/%d matched.", policy.Mode,
-			totalExternalSTUNRequests(evidence.orientations), evidence.freshExternalObservations, evidence.stunICEMatched, evidence.stunICECompared))
+		"Evidence scope: public-endpoint self-connection is the temporary Core pair's observed signed-endpoint match; hairpin is a separate active-profile observation; independent WAN reachability is NOT RUN without a peer on another network.",
+		"A STUN-to-ICE comparison count of 0/0 means no eligible same-generation comparison pair was recorded, not that the mapping differed. External observations and ICE credentials have separate freshness and eligibility checks.",
+		fmt.Sprintf("External STUN policy=%s; temporary-Core activity=%d operations (%d provider probe attempts + %d ICE gathering reservations; not UDP datagrams); fresh external observations=%d; STUN-to-ICE mapping comparisons=%d/%d matched.", policy.Mode,
+			totalExternalSTUNRequests(evidence.orientations), totalExternalSTUNProviderProbes(evidence.orientations), totalExternalSTUNICEReservations(evidence.orientations), evidence.freshExternalObservations, evidence.stunICEMatched, evidence.stunICECompared))
 	stage = completeStage(stage, time.Now())
 	if emit != nil {
 		emit(cloneStage(stage))
@@ -164,7 +169,12 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 		for i := len(testNodes) - 1; i >= 0; i-- {
 			snapshot := testNodes[i].Snapshot()
 			result.stunRequests += snapshot.ExternalSTUN.Requests
+			result.stunProviderProbes += snapshot.ExternalSTUN.ProviderProbeAttempts
+			result.stunICEGatherReservations += snapshot.ExternalSTUN.ICEGatherReservations
 			cleanupErr = errors.Join(cleanupErr, testNodes[i].Close())
+		}
+		if result.stunRequests > 0 {
+			result.details = append(result.details, fmt.Sprintf("This orientation's temporary-Core External STUN activity was %d operations (%d provider probe attempts + %d ICE gathering reservations); these are bounded operation counts, not UDP datagram counts.", result.stunRequests, result.stunProviderProbes, result.stunICEGatherReservations))
 		}
 		cleanupErr = errors.Join(cleanupErr, os.RemoveAll(tempDir))
 		result.cleanupOK = cleanupErr == nil
@@ -379,9 +389,10 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 		fmt.Sprintf("Globally routable signed endpoint families: creator IPv4=%d/IPv6=%d; recipient IPv4=%d/IPv6=%d.",
 			creatorEvidence.ipv4CandidateCount, creatorEvidence.ipv6CandidateCount, recipientEvidence.ipv4CandidateCount, recipientEvidence.ipv6CandidateCount),
 		fmt.Sprintf("Session proof: creator=%s; recipient=%s. Control and bidirectional Ping/Chat passed.", safeText(leftSession.ProofState), safeText(rightSession.ProofState)),
-		fmt.Sprintf("Planner/ICE: creator attempts=%d, ICE=%s, nominated=%t, checks sent/received=%d/%d, QUIC path matched=%t; recipient attempts=%d, ICE=%s, nominated=%t, checks sent/received=%d/%d, QUIC path matched=%t.",
-			leftSession.Attempts, safeText(leftSession.ICEStatus), leftSession.ICENominated, leftSession.ICEPairRequestsSent, leftSession.ICEPairRequestsReceived, leftSession.ICEQUICPathMatched,
-			rightSession.Attempts, safeText(rightSession.ICEStatus), rightSession.ICENominated, rightSession.ICEPairRequestsSent, rightSession.ICEPairRequestsReceived, rightSession.ICEQUICPathMatched),
+		fmt.Sprintf("Planner/ICE: creator attempts=%d, decision=%s, skip=%s, ICE=%s, nominated=%t, checks sent/received=%s, QUIC path matched=%t; recipient attempts=%d, decision=%s, skip=%s, ICE=%s, nominated=%t, checks sent/received=%s, QUIC path matched=%t.",
+			leftSession.Attempts, nonempty(leftSession.ICEPlanDecision), nonempty(leftSession.ICEPlanSkipReason), nonempty(leftSession.ICEStatus), leftSession.ICENominated, iceCounterSummary(leftSession), leftSession.ICEQUICPathMatched,
+			rightSession.Attempts, nonempty(rightSession.ICEPlanDecision), nonempty(rightSession.ICEPlanSkipReason), nonempty(rightSession.ICEStatus), rightSession.ICENominated, iceCounterSummary(rightSession), rightSession.ICEQUICPathMatched),
+		fmt.Sprintf("Dispatched strategy trace: creator=%s; recipient=%s.", strategyTraceSummary(leftSession), strategyTraceSummary(rightSession)),
 		fmt.Sprintf("Actual predictor attribution: creator=%s attempts=%d; recipient=%s attempts=%d.", predictorLabel(leftSession.ICESelectedPredictionModel), leftSession.Attempts, predictorLabel(rightSession.ICESelectedPredictionModel), rightSession.Attempts),
 		"Both peers were created on one device. A matched public endpoint may reflect NAT hairpinning or another local topology; only an independent remote observer or separate remote peer can establish that packets crossed the external network boundary.",
 	}
@@ -394,6 +405,36 @@ func totalExternalSTUNRequests(orientations []externalOrientationEvidence) uint6
 		total += orientation.stunRequests
 	}
 	return total
+}
+
+func totalExternalSTUNProviderProbes(orientations []externalOrientationEvidence) uint64 {
+	var total uint64
+	for _, orientation := range orientations {
+		total += orientation.stunProviderProbes
+	}
+	return total
+}
+
+func totalExternalSTUNICEReservations(orientations []externalOrientationEvidence) uint64 {
+	var total uint64
+	for _, orientation := range orientations {
+		total += orientation.stunICEGatherReservations
+	}
+	return total
+}
+
+func iceCounterSummary(session invite.InteractiveSession) string {
+	if !session.ICEPairCountersAvailable {
+		return "unavailable (no counters captured)"
+	}
+	return fmt.Sprintf("%d/%d", session.ICEPairRequestsSent, session.ICEPairRequestsReceived)
+}
+
+func strategyTraceSummary(session invite.InteractiveSession) string {
+	if strings.TrimSpace(session.ConnectivityStrategyTrace) == "" {
+		return "not captured"
+	}
+	return safeText(session.ConnectivityStrategyTrace)
 }
 
 func signedInviteEvidence(owner peer.ID, sessionID string, state invite.InteractiveCandidateStateV3,
@@ -731,9 +772,10 @@ func runPathStabilityStage(current node.Snapshot, evidence externalSelfEvidence,
 
 func appendExternalSessionDetails(details *[]string, creator, recipient node.Snapshot, creatorID, recipientID string) {
 	left, right := sessionByID(creator.InteractiveSessions, creatorID), sessionByID(recipient.InteractiveSessions, recipientID)
-	*details = append(*details, fmt.Sprintf("Local session states: creator=%s proof=%s attempts=%d ICE=%s; recipient=%s proof=%s attempts=%d ICE=%s.",
-		safeText(left.State), safeText(left.ProofState), left.Attempts, safeText(left.ICEStatus),
-		safeText(right.State), safeText(right.ProofState), right.Attempts, safeText(right.ICEStatus)))
+	*details = append(*details, fmt.Sprintf("Local session states: creator=%s proof=%s attempts=%d ICE=%s decision=%s skip=%s checks=%s; recipient=%s proof=%s attempts=%d ICE=%s decision=%s skip=%s checks=%s.",
+		safeText(left.State), safeText(left.ProofState), left.Attempts, nonempty(left.ICEStatus), nonempty(left.ICEPlanDecision), nonempty(left.ICEPlanSkipReason), iceCounterSummary(left),
+		safeText(right.State), safeText(right.ProofState), right.Attempts, nonempty(right.ICEStatus), nonempty(right.ICEPlanDecision), nonempty(right.ICEPlanSkipReason), iceCounterSummary(right)))
+	*details = append(*details, fmt.Sprintf("Dispatched strategy trace: creator=%s; recipient=%s.", strategyTraceSummary(left), strategyTraceSummary(right)))
 }
 
 func externalSelfDisposition(authenticated, proof, application, matchedSignedPublicDirect, independentObserver bool) Status {

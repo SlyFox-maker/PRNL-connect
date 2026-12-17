@@ -55,14 +55,16 @@ type ExternalSTUNObservation struct {
 }
 
 type ExternalSTUNSnapshot struct {
-	Policy        ExternalSTUNPolicy
-	Observations  []ExternalSTUNObservation
-	LastResult    string
-	LastError     string
-	LastAt        time.Time
-	Requests      uint64
-	FallbackCause string
-	InFlight      bool
+	Policy                ExternalSTUNPolicy
+	Observations          []ExternalSTUNObservation
+	LastResult            string
+	LastError             string
+	LastAt                time.Time
+	Requests              uint64 // Aggregate operation count retained for compatibility.
+	ProviderProbeAttempts uint64 // Calls to Probe, not a UDP datagram/retransmission count.
+	ICEGatherReservations uint64 // Policy reservations for Pion gathering, not a packet count.
+	FallbackCause         string
+	InFlight              bool
 }
 
 type ExternalSTUNProviderGroup string
@@ -110,20 +112,22 @@ type externalSTUNProvider struct {
 }
 
 type externalSTUNState struct {
-	mu             sync.Mutex
-	policy         ExternalSTUNPolicy
-	observations   map[string]ExternalSTUNObservation
-	providerNext   map[string]time.Time
-	providerOK     map[string]time.Time
-	nextAttempt    time.Time
-	iceNextAttempt time.Time
-	lastResult     string
-	lastError      string
-	lastAt         time.Time
-	requests       uint64
-	fallbackCause  string
-	inFlight       chan struct{}
-	cancel         context.CancelFunc
+	mu              sync.Mutex
+	policy          ExternalSTUNPolicy
+	observations    map[string]ExternalSTUNObservation
+	providerNext    map[string]time.Time
+	providerOK      map[string]time.Time
+	nextAttempt     time.Time
+	iceNextAttempt  time.Time
+	lastResult      string
+	lastError       string
+	lastAt          time.Time
+	requests        uint64
+	providerProbes  uint64
+	iceReservations uint64
+	fallbackCause   string
+	inFlight        chan struct{}
+	cancel          context.CancelFunc
 }
 
 func newExternalSTUNState(policy ExternalSTUNPolicy) (*externalSTUNState, error) {
@@ -192,6 +196,7 @@ func (s *externalSTUNState) snapshot(now time.Time, generation uint64) ExternalS
 	result := ExternalSTUNSnapshot{
 		Policy:     ExternalSTUNPolicy{Mode: s.policy.Mode, AllowRussian: s.policy.AllowRussian, DenyRussian: s.policy.DenyRussian, CustomServers: slices.Clone(s.policy.CustomServers), ProviderOnly: s.policy.ProviderOnly},
 		LastResult: s.lastResult, LastError: s.lastError, LastAt: s.lastAt, Requests: s.requests,
+		ProviderProbeAttempts: s.providerProbes, ICEGatherReservations: s.iceReservations,
 		FallbackCause: s.fallbackCause, InFlight: s.inFlight != nil,
 	}
 	for _, observation := range s.observations {
@@ -260,6 +265,7 @@ func (s *externalSTUNState) reserveICEGather(now time.Time) bool {
 	}
 	s.iceNextAttempt = now.Add(externalSTUNBackoff)
 	s.requests++
+	s.iceReservations++
 	return true
 }
 
@@ -569,6 +575,7 @@ func (n *Node) performExternalSTUNWithProviderOptions(ctx context.Context, polic
 			probes++
 			n.externalSTUN.mu.Lock()
 			n.externalSTUN.requests++
+			n.externalSTUN.providerProbes++
 			n.externalSTUN.mu.Unlock()
 			probeCtx, cancel := context.WithTimeout(ctx, externalSTUNProviderTimeout)
 			mapped, rtt, probeErr := n.stun.Probe(probeCtx, socketIndex, target)

@@ -169,6 +169,8 @@ type InteractiveSession struct {
 	UpdatedAt                  time.Time `json:"updated_at"`
 	Transport                  string    `json:"transport,omitempty"`
 	ICEStatus                  string    `json:"ice_status,omitempty"`
+	ICEPlanDecision            string    `json:"ice_plan_decision,omitempty"`
+	ICEPlanSkipReason          string    `json:"ice_plan_skip_reason,omitempty"`
 	ICECandidateCount          int       `json:"ice_candidate_count,omitempty"`
 	ICENominated               bool      `json:"ice_nominated,omitempty"`
 	ICEPairLocalType           string    `json:"ice_pair_local_type,omitempty"`

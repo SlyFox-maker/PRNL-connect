@@ -343,7 +343,14 @@ func (m *model) renderConnectivityLab(width int) []string {
 		if m.labRunning && total > 0 && completed == total {
 			completed--
 		}
-		elapsed := time.Since(m.labReport.StartedAt).Round(time.Second)
+		elapsedUntil := time.Now()
+		if !m.labReport.FinishedAt.IsZero() {
+			elapsedUntil = m.labReport.FinishedAt
+		}
+		elapsed := elapsedUntil.Sub(m.labReport.StartedAt).Round(time.Second)
+		if elapsed < 0 {
+			elapsed = 0
+		}
 		lines = append(lines, fmt.Sprintf("%s · elapsed %s · stages %d/%d", m.labReport.Outcome, elapsed, completed, total))
 		if running {
 			lines = append(lines, renderLabProgress(completed, total, width))

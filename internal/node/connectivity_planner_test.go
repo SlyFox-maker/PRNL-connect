@@ -1,6 +1,10 @@
 package node
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/pornaul/pornaul/internal/invite"
+)
 
 func TestInteractivePlannerUsesRecentDirectEvidenceBeforeICE(t *testing.T) {
 	plan := planInteractiveGenesis(interactivePlanFacts{
@@ -86,6 +90,48 @@ func TestInteractivePlannerSkipsUnavailableStrategies(t *testing.T) {
 	}
 	if got := planInteractiveGenesis(interactivePlanFacts{}); len(got) != 0 {
 		t.Fatalf("unavailable strategies were scheduled: %v", got)
+	}
+}
+
+func TestInteractiveICEPlanDiagnosticSeparatesSchedulingFromPrerequisiteSkips(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		plan   []connectivityStrategy
+		ready  bool
+		reason string
+		wantD  string
+		wantR  string
+	}{
+		{name: "scheduled", plan: []connectivityStrategy{strategyInteractiveICE}, ready: true, wantD: "scheduled"},
+		{name: "prerequisite skip", plan: []connectivityStrategy{strategyInteractiveDirect}, reason: "remote-ice-unavailable", wantD: "skipped", wantR: "remote-ice-unavailable"},
+		{name: "planner skip", plan: []connectivityStrategy{strategyInteractiveDirect}, ready: true, wantD: "skipped", wantR: "planner-not-selected"},
+		{name: "missing reason remains explicit", plan: nil, wantD: "skipped", wantR: "insufficient-evidence"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotDecision, gotReason := interactiveICEPlanDiagnostic(tc.plan, tc.ready, tc.reason)
+			if gotDecision != tc.wantD || gotReason != tc.wantR {
+				t.Fatalf("diagnostic=(%q,%q), want (%q,%q)", gotDecision, gotReason, tc.wantD, tc.wantR)
+			}
+		})
+	}
+}
+
+func TestInteractiveGenesisPlanPublishesExactICESkipReason(t *testing.T) {
+	_, target := newInteractiveNodeKey(t)
+	const sessionID = "00112233445566778899aabbccddeeff"
+	entry := &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: sessionID, Direction: "initiator"},
+		v4: &interactiveV4Session{
+			invite: &invite.InteractiveInviteV4{Initiator: "other-peer"},
+			accept: &invite.InteractiveAcceptV4{Responder: target.String()},
+		},
+		v5: &interactiveV5Session{iceGatherSkipReason: "no-ice-candidate-matches-signed-endpoint"},
+	}
+	n := &Node{interactiveSessions: map[string]*interactiveSessionEntry{sessionID: entry}}
+	n.interactiveGenesisPlan(sessionID, target, false)
+	view := n.interactiveSession(sessionID)
+	if view.ICEPlanDecision != "skipped" || view.ICEPlanSkipReason != "no-ice-candidate-matches-signed-endpoint" {
+		t.Fatalf("planner did not preserve its ICE skip decision: %+v", view)
 	}
 }
 

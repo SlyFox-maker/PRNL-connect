@@ -755,9 +755,13 @@ func (n *Node) interactiveGenesisPlan(sessionID string, target peer.ID, remoteIn
 		PreviousDirectPath:        n.hasFreshAuthenticatedDirectPath(target),
 	}
 	plan := planInteractiveGenesis(facts)
+	iceDecision, iceDecisionReason := interactiveICEPlanDiagnostic(plan, iceReady, iceSkipReason)
 	n.interactiveMu.Lock()
 	if entry := n.interactiveSessions[sessionID]; entry != nil && entry.v4 != nil {
 		entry.v4.connectivityPlan = append([]connectivityStrategy(nil), plan...)
+		entry.view.ICEPlanDecision = iceDecision
+		entry.view.ICEPlanSkipReason = iceDecisionReason
+		entry.view.UpdatedAt = n.wallNow()
 	}
 	n.interactiveMu.Unlock()
 	n.recordInteractiveGenesisPlan(sessionID, plan, directCandidates, predictedDirectCandidates, predictedDirectSkipReason, relayCandidates,

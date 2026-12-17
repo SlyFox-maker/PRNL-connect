@@ -49,13 +49,14 @@ func TestInteractiveSessionICEObservabilityIsSanitized(t *testing.T) {
 		ICEPairResponsesSent: 1, ICEPairResponsesReceived: 2,
 		ICEElapsedMillis: 42, ICESelectedCandidateOrigin: "predicted",
 		ICESelectedPredictionModel: "n_plus_1", ConnectivityStrategyTrace: "interactive-ice|connected|42",
+		ICEPlanDecision: "skipped", ICEPlanSkipReason: "remote-ice-unavailable",
 	}
 	data, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
 	}
 	serialized := string(data)
-	for _, want := range []string{`"ice_pair_state":"succeeded"`, `"ice_pair_stats_available":true`, `"ice_pair_requests_sent":2`, `"ice_elapsed_ms":42`, `"ice_selected_prediction_model":"n_plus_1"`, `"connectivity_strategy_trace":"interactive-ice|connected|42"`} {
+	for _, want := range []string{`"ice_pair_state":"succeeded"`, `"ice_pair_stats_available":true`, `"ice_pair_requests_sent":2`, `"ice_elapsed_ms":42`, `"ice_selected_prediction_model":"n_plus_1"`, `"connectivity_strategy_trace":"interactive-ice|connected|42"`, `"ice_plan_decision":"skipped"`, `"ice_plan_skip_reason":"remote-ice-unavailable"`} {
 		if !strings.Contains(serialized, want) {
 			t.Fatalf("ICE diagnostic field %q missing from %s", want, serialized)
 		}

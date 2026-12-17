@@ -297,6 +297,9 @@ func TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry(t *testing.T) 
 	profileDeadline := entry.v5.remoteProfileDeadline
 	a.interactiveMu.Unlock()
 	a.expireInteractiveV5ICECredentials(sessionID, "test ICE credential expiry")
+	if got := a.interactiveSession(sessionID).ICEStatus; got != "expired · v4 fallback" {
+		t.Fatalf("actual ICE credential expiry was not distinguished from ordinary cleanup: %q", got)
+	}
 	if entry.v5.localICE.Available || entry.v5.remoteICE.Available || entry.v5.engine != nil {
 		t.Fatal("ICE credential expiry retained ICE-only state")
 	}

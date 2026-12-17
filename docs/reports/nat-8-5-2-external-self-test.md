@@ -88,3 +88,57 @@ Launch the Linux build with the absolute path above (or `./pornaul` from its dir
 - A signed v7 envelope exposes owner socket/network generations where available, not a private socket ID that would prove physical socket equality across the remote peer.
 - External checks remain unavailable when the user's existing External STUN policy is disabled. Failures/timeouts remain non-classifying regarding NAT, firewall, Android, or carrier.
 - Android and Beeline behavior, physical Windows runtime, WAN, and private-to-private reachability remain unmeasured.
+
+## Operator evidence follow-up — physical Arch report
+
+**Evidence source:** operator-provided summary of a physical Arch Full Connectivity Test (7 seconds). The individual report/ZIP and per-orientation session JSON were not supplied in this follow-up, so the reported values are preserved as user-reported evidence and cannot be independently re-parsed.
+
+### Reported facts and scope
+
+- The active profile reported a hairpin observation and three active port mappings. Those are observations from that running Core; they are not automatically facts about either disposable Core's socket or path.
+- The disposable External Self-Test reported four fresh external observations. In one Invite orientation, authenticated Direct QUIC opened on both sides with the actual remote endpoints matching fresh signed external-STUN candidates; session proof, Control, and bidirectional Ping/Chat were reported PASS.
+- The opposite Invite orientation did not establish the same reported endpoint/path confirmation. Each orientation uses two newly created temporary Cores with new identities, sockets, and random ports, so it is not a reversal over the same mappings or candidate snapshots. Candidate filtering, per-side ICE/profile readiness, actual dial scheduling, and path behavior can therefore differ. The summary does not include the per-side planner decision, strategy trace, signed snapshot details, or actual path for the unsuccessful orientation; its precise cause remains UNKNOWN.
+- The successful public-candidate self-connection proves that those two temporary peers completed the authenticated application path and that the observed remote endpoints matched the signed public endpoint set. Because both processes ran on one physical Arch host, this does not prove packets crossed an external NAT. The active profile's separate `hairpin observed` result is not the same measurement as the disposable pair's path. Independent WAN reachability remains **NOT RUN**; it requires a consenting peer or observer on a different network.
+
+### ICE lifecycle and the reported `expired` / `0/0`
+
+The current v7 path gathers ICE on the existing shared QUIC UDP socket, checks current network/socket generation and endpoint policy, and includes any eligible gathered candidate in the signed v7 snapshot before signing. The responder performs its own bounded preparation before signing Accept. The peer must then supply usable ICE credentials and a fresh signed profile/candidates. The planner requires a confirmed target, a live local engine/credentials, remote credentials, current profile/candidate deadlines and matching active generations. A candidate appearing in a signed snapshot by itself does not satisfy those ICE prerequisites. If the planner selects ICE, `interactive-ice` appears in the per-session strategy trace; if prerequisites fail, ICE is omitted and the existing Direct/fallback plan continues.
+
+The old report's `expired · v4 fallback` string was not a reliable statement that ICE TTL elapsed at planner start. `runInteractiveV4Checks` always called generic ICE cleanup when its worker completed, and that cleanup used the same `expired` label as the actual ICE-credential timer. The physical test finished in 7 seconds while newly created temporary Core ICE credentials have a 60-second maximum TTL; under this lifecycle the terminal label is consistent with ordinary worker cleanup, not observed TTL expiry. The summary alone still cannot establish whether ICE was scheduled before cleanup.
+
+The old `checks sent/received=0/0` is also inconclusive. The Core records candidate-pair counters only when Pion returns a successful nomination; failed ICE runs may leave default zero values without counters marked available. Conversely, a planner skip occurs before Pion and sends no connectivity checks. The summary omitted both the planner decision/skip reason and the strategy trace, so it cannot distinguish those cases. RFC 8445 describes checks as STUN request/response transactions over candidate pairs after gathering and exchange; candidates are not evidence that checks were dispatched ([RFC 8445](https://www.rfc-editor.org/info/rfc8445/)).
+
+The reported `STUN/ICE comparisons=0/0` likewise means no eligible comparison pair was counted, not that a mapping mismatch was found. Comparison requires fresh external observations and available ICE parameters/candidates on the same owner socket and network generation at the measured time. Four external observations and zero eligible ICE pairs can coexist.
+
+### STUN operation count and observation reuse
+
+At the old source, `ExternalSTUN.Requests` aggregated the temporary Cores' operation counters across both orientations: each provider `Probe` call/target incremented the counter once, and each policy-approved ICE gathering reservation incremented it once before Pion gathering. Thus the reported 25 was not a packet-capture count of 25 UDP datagrams and cannot establish duplicate wire traffic. Each orientation intentionally has independent Core/socket state; provider target de-duplication is within an operation, while repeated observations from distinct temporary sockets are not duplicates of the same socket evidence. The old aggregate discarded the category breakdown, so the exact historical split is unavailable.
+
+The running Core's own STUN observations are not copied into the temporary Cores. They can already be reused by the standard Advanced Invite collector as a last-resort signed candidate when eligible local and peer-assisted candidates are absent, subject to fresh observed status, age, socket generation, and network generation checks. Temporary Core observations remain report-only and are discarded at cleanup; no freshness is extended.
+
+### Corrective diagnostic changes
+
+- Finished Connectivity Lab elapsed time now stops at `FinishedAt`, matching the final-duration line.
+- Ordinary ICE engine cleanup after Genesis is now shown as `cleared · v4 fallback`; the `expired` state is retained for the actual credential-expiry path.
+- Session diagnostics now retain the planner's ICE `scheduled`/`skipped` decision and bounded skip reason. External Self details include those fields and the executed-strategy trace for each side.
+- ICE counts render as unavailable unless the Core marked their counters available; genuine available counts retain their values.
+- External STUN activity is split into provider probe attempts and ICE gathering reservations. The legacy aggregate counter remains for compatibility. Reports identify these as operation counters, not datagram counts.
+- No connectivity policy, candidate freshness, retry/deadline budget, transport order, or security rule changed. No production network defect is established by the supplied summary.
+
+Targeted validation for these changes is recorded in the final checkpoint/HANDOFF. No WAN, physical-network experiment, NAT matrix, or full Go suite was repeated. The supplied run's orientation-specific planner reason remains UNKNOWN because its individual technical report was not available.
+
+### Corrective patch validation record
+
+Completed targeted local tests:
+
+```text
+env GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 ./internal/connectivitylab ./internal/tui -run '^(TestTemporaryExternalSTUNRequestCountIsAggregated|TestICECounterSummaryDoesNotPresentUnavailableCountersAsZero|TestExternalSessionDetailsPreserveICEPlannerAndDispatchEvidence|TestConnectivityLabElapsedStopsAtFinishedAt)$' -count=1 — PASS
+env GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 ./internal/node -run '^(TestExternalSTUNTotalProbeBudgetIsBounded|TestExternalSTUNSnapshotSeparatesICEGatherReservationFromProviderProbe|TestInteractiveV5ExpiryClearsCredentialsAndClosesICEEngine|TestInteractiveV5NetworkGenerationChangeClearsICEState|TestInteractiveV5ICEPlannerReportsPrerequisiteSkipReason|TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry|TestInteractivePlanner|TestInteractiveICEPlanDiagnosticSeparatesSchedulingFromPrerequisiteSkips|TestInteractiveGenesisPlanPublishesExactICESkipReason|TestInteractiveSessionICEObservabilityIsSanitized)$' -count=1 — PASS
+env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -race -p 1 ./internal/node -run '^(TestInteractiveGenesisPlanPublishesExactICESkipReason|TestInteractiveICEPlanDiagnosticSeparatesSchedulingFromPrerequisiteSkips|TestInteractiveV5ExpiryClearsCredentialsAndClosesICEEngine|TestInteractiveV5NetworkGenerationChangeClearsICEState|TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry|TestExternalSTUNSnapshotSeparatesICEGatherReservationFromProviderProbe)$' -count=1 — PASS
+python3 -B scripts/graphify_project.py --check — PASS (430 eligible inputs, 8,515,776 bytes)
+python3 -B scripts/graphify_project.py build — PASS (7,336 nodes, 298 communities)
+python3 -B scripts/graphify_project.py --freshness — CURRENT
+git diff --check — PASS
+```
+
+Standard Linux/Windows amd64 builds remain pending one final resource check and a clean production-source checkpoint. The pre-Race resource check had 6.8 GiB free disk, 1.2 GiB available RAM, 3.3 GiB free swap, and memory PSI `avg10=2.30`; the earlier peak was observed but allowed to subside without changing system state. No full suite, WAN, provider request, or NAT matrix was run.

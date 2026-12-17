@@ -219,8 +219,23 @@ func TestExternalSTUNTotalProbeBudgetIsBounded(t *testing.T) {
 	for _, responder := range responders {
 		total += int(responder.requests.Load())
 	}
-	if got := n.Snapshot().ExternalSTUN.Requests; got != externalSTUNMaxProbes || total != externalSTUNMaxProbes {
-		t.Fatalf("requests=%d observed by providers=%d; want bounded budget %d", got, total, externalSTUNMaxProbes)
+	snapshot := n.Snapshot().ExternalSTUN
+	if snapshot.Requests != externalSTUNMaxProbes || snapshot.ProviderProbeAttempts != externalSTUNMaxProbes || snapshot.ICEGatherReservations != 0 || total != externalSTUNMaxProbes {
+		t.Fatalf("snapshot=%+v observed by providers=%d; want %d provider probes and no ICE reservations", snapshot, total, externalSTUNMaxProbes)
+	}
+}
+
+func TestExternalSTUNSnapshotSeparatesICEGatherReservationFromProviderProbe(t *testing.T) {
+	state, err := newExternalSTUNState(ExternalSTUNPolicy{Mode: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.reserveICEGather(time.Now()) {
+		t.Fatal("eligible ICE gathering reservation was rejected")
+	}
+	snapshot := state.snapshot(time.Now(), 1)
+	if snapshot.Requests != 1 || snapshot.ProviderProbeAttempts != 0 || snapshot.ICEGatherReservations != 1 {
+		t.Fatalf("ICE reservation was misclassified as a provider probe: %+v", snapshot)
 	}
 }
 
