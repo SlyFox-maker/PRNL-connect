@@ -75,7 +75,7 @@ func TestExternalPathAttributionRejectsLocalPrivateOrMismatchedPath(t *testing.T
 	}
 	endpoint, ok := publicEndpointFromMultiaddr("/ip4/8.8.8.8/udp/4101/quic-v1", "quic-v1", "external-stun")
 	if !ok {
-		t.Fatal("globally routable endpoint was rejected")
+		t.Fatal("endpoint accepted by the public-address candidate policy was rejected")
 	}
 	opened := time.Now()
 	endpoint.issuedAt = opened.Add(-time.Second)
@@ -94,6 +94,24 @@ func TestExternalPathAttributionRejectsLocalPrivateOrMismatchedPath(t *testing.T
 	if remaining != time.Minute-time.Second {
 		t.Fatalf("remaining signed candidate freshness = %s", remaining)
 	}
+	listenerEndpoint := endpoint
+	listenerEndpoint.source = "listener"
+	_, _, source, _, _ = matchedSignedDirectPath(snapshot, id, []publicEndpoint{listenerEndpoint, endpoint})
+	if source != "ambiguous:external-stun+listener" {
+		t.Fatalf("same active tuple with two signed provenances = %q, want explicit ambiguity", source)
+	}
+	if got := selfPathSourceCategory(source); !strings.Contains(got, "ambiguous") && !strings.Contains(got, "non-listener") {
+		t.Fatalf("ambiguous candidate source category = %q", got)
+	}
+	snapshot.KnownPeers[0].ActiveConnections = append(snapshot.KnownPeers[0].ActiveConnections, node.PeerConnectionSummary{
+		ConnectionType: "Direct", Transport: "libp2p-quic-v1", Direction: "inbound",
+		RemoteAddress: "/ip4/8.8.8.8/udp/4101/quic-v1", Opened: opened.Add(time.Second),
+	})
+	transport, direction, source, _, _ = matchedSignedDirectPath(snapshot, id, []publicEndpoint{endpoint})
+	if transport != "" || direction != "unknown" || !strings.HasPrefix(source, "ambiguous:") {
+		t.Fatalf("multiple active matching paths were arbitrarily attributed: transport=%q direction=%q source=%q", transport, direction, source)
+	}
+	snapshot.KnownPeers[0].ActiveConnections = snapshot.KnownPeers[0].ActiveConnections[:1]
 	snapshot.KnownPeers[0].ActiveConnections[0].RemoteAddress = "/ip4/192.168.1.20/udp/4101/quic-v1"
 	if transport, _, _, _, _ := matchedSignedDirectPath(snapshot, id, []publicEndpoint{endpoint}); transport != "" {
 		t.Fatalf("private local fallback matched public signed candidate: %q", transport)

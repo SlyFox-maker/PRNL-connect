@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/connectivitylab"
 	"github.com/pornaul/pornaul/internal/control"
@@ -73,6 +74,7 @@ func (m *model) applyConnectivityLabStage(stage connectivitylab.Stage) {
 			return
 		}
 	}
+	m.labReport.Stages = append(m.labReport.Stages, stage)
 }
 
 func (m *model) stopConnectivityLabAndWait() {
@@ -86,6 +88,17 @@ func (m *model) stopConnectivityLabAndWait() {
 
 func (m *model) handleConnectivityLabKey(key tea.Key) (bool, tea.Cmd) {
 	text := strings.ToLower(topologyKeyText(key))
+	if m.labAssistedPrompt {
+		switch {
+		case key.Code == tea.KeyEscape || text == "n":
+			m.labAssistedPrompt = false
+			m.setLabAssistedResult(connectivitylab.Stage{ID: "remote-wan", Name: "Assisted WAN · existing authenticated v7 path", Status: connectivitylab.NotRun, Summary: "The local operator declined the assisted WAN check."})
+		case text == "y":
+			m.labAssistedPrompt = false
+			return true, m.startAssistedWANCheck()
+		}
+		return true, nil
+	}
 	if m.labPeerPicker {
 		switch {
 		case key.Code == tea.KeyEscape:
@@ -151,6 +164,8 @@ func (m *model) handleConnectivityLabKey(key tea.Key) (bool, tea.Cmd) {
 		return true, nil
 	case text == "t" && m.labSelectedPeer != "":
 		return true, m.testSelectedLabPeer()
+	case text == "a":
+		return true, m.requestAssistedWANConsent()
 	case key.Code == tea.KeyUp:
 		m.moveSelection(-1)
 		return true, nil
@@ -159,6 +174,67 @@ func (m *model) handleConnectivityLabKey(key tea.Key) (bool, tea.Cmd) {
 		return true, nil
 	}
 	return false, nil
+}
+
+func (m *model) requestAssistedWANConsent() tea.Cmd {
+	if m.labRunning {
+		m.addOutput(warningStyle.Render("Wait for the current Connectivity Lab stage to finish or cancel it first."))
+		return nil
+	}
+	if m.labSelectedPeer == "" {
+		m.setLabAssistedResult(connectivitylab.Stage{ID: "remote-wan", Name: "Assisted WAN · existing authenticated v7 path", Status: connectivitylab.NotRun, Summary: "No participant is selected. Choose a connected peer with P or import and connect to a signed Invite with I."})
+		return nil
+	}
+	current, ok := m.core.(connectivitylab.AssistedWANCore)
+	if !ok {
+		m.setLabAssistedResult(connectivitylab.Stage{ID: "remote-wan", Name: "Assisted WAN · existing authenticated v7 path", Status: connectivitylab.NotRun, Summary: "The running Core does not expose bounded Chat, Control, Ping, and session diagnostics."})
+		return nil
+	}
+	_, ready, reason := connectivitylab.AssistedWANPrerequisite(current.Snapshot(), m.labSelectedPeer, time.Now())
+	if !ready {
+		m.setLabAssistedResult(connectivitylab.Stage{ID: "remote-wan", Name: "Assisted WAN · existing authenticated v7 path", Status: connectivitylab.NotRun, Summary: reason})
+		return nil
+	}
+	m.labAssistedPrompt = true
+	return nil
+}
+
+func (m *model) startAssistedWANCheck() tea.Cmd {
+	if m.labRunning {
+		return nil
+	}
+	current, ok := m.core.(connectivitylab.AssistedWANCore)
+	if !ok {
+		m.setLabAssistedResult(connectivitylab.Stage{ID: "remote-wan", Name: "Assisted WAN · existing authenticated v7 path", Status: connectivitylab.NotRun, Summary: "The running Core does not expose the required bounded diagnostics."})
+		return nil
+	}
+	target := m.labSelectedPeer
+	if _, ready, reason := connectivitylab.AssistedWANPrerequisite(current.Snapshot(), target, time.Now()); !ready {
+		m.setLabAssistedResult(connectivitylab.Stage{ID: "remote-wan", Name: "Assisted WAN · existing authenticated v7 path", Status: connectivitylab.NotRun, Summary: reason})
+		return nil
+	}
+	if m.labReport.StartedAt.IsZero() {
+		m.labReport = newAssistedWANReport(time.Now())
+	}
+	started := time.Now()
+	reportStartedAt := m.labReport.StartedAt
+	stage := connectivitylab.Stage{ID: "remote-wan", Name: "Assisted WAN · existing authenticated v7 path", Status: connectivitylab.Running,
+		Summary: "Sending a one-time Chat consent request over the existing connection; no connectivity probes run until the selected peer replies.", StartedElapsed: started.Sub(reportStartedAt).Milliseconds()}
+	m.applyConnectivityLabStage(stage)
+	m.labReport.FinishedAt = time.Time{}
+	m.labReport.Outcome = "ASSISTED WAN CHECK RUNNING · WAITING FOR REMOTE OPERATOR CONSENT"
+	m.labRunning = true
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.labCancel = cancel
+	done := make(chan struct{})
+	m.labWorkerDone = done
+	return func() tea.Msg {
+		defer close(done)
+		defer cancel()
+		result := connectivitylab.RunAssistedWAN(ctx, current, target, true)
+		result.StartedElapsed = started.Sub(reportStartedAt).Milliseconds()
+		return labPeerResultMsg{stage: result}
+	}
 }
 
 func (m *model) testSelectedLabPeer() tea.Cmd {
@@ -205,6 +281,7 @@ func (m *model) testSelectedLabPeer() tea.Cmd {
 				return labPeerResultMsg{stage: stage}
 			}
 			controlCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			controlCtx = network.WithNoDial(controlCtx, "Connectivity Lab peer checks use the current authenticated connection only")
 			_, err := state.ControlState(controlCtx, id)
 			cancel()
 			if err != nil {
@@ -217,6 +294,7 @@ func (m *model) testSelectedLabPeer() tea.Cmd {
 				return finish()
 			} else {
 				pingCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+				pingCtx = network.WithNoDial(pingCtx, "Connectivity Lab peer checks use the current authenticated connection only")
 				_, err = m.core.Ping(pingCtx, id)
 				stop()
 				if err != nil {
@@ -309,6 +387,39 @@ func (m *model) setLabPeerResult(status connectivitylab.Status, summary string, 
 			m.labReport.Outcome = "LOCAL CHECKS COMPLETE · EXISTING PEER CHECK · " + string(status)
 		}
 	}
+}
+
+func (m *model) setLabAssistedResult(stage connectivitylab.Stage) {
+	if stage.ID == "" {
+		stage.ID = "remote-wan"
+	}
+	if stage.Name == "" {
+		stage.Name = "Assisted WAN · existing authenticated v7 path"
+	}
+	if m.labReport.StartedAt.IsZero() {
+		m.labReport = newAssistedWANReport(time.Now())
+	}
+	if m.labReport.Scope == "" || m.labReport.Scope == "LOCAL" {
+		m.labReport.Scope = "LOCAL + ASSISTED WAN"
+	} else if !strings.Contains(m.labReport.Scope, "ASSISTED WAN") {
+		m.labReport.Scope += " + ASSISTED WAN"
+	}
+	m.applyConnectivityLabStage(stage)
+	m.labReport.FinishedAt = time.Now()
+	switch stage.Status {
+	case connectivitylab.Pass:
+		m.labReport.Outcome = "ASSISTED EXISTING-PATH CHECK PASS · REVERSE DIAL AND COLD JOIN NOT PROVEN"
+	case connectivitylab.Fail:
+		m.labReport.Outcome = "ASSISTED EXISTING-PATH CHECK FOUND AN ISSUE"
+	case connectivitylab.Inconclusive:
+		m.labReport.Outcome = "ASSISTED EXISTING-PATH CHECK · INCONCLUSIVE"
+	default:
+		m.labReport.Outcome = "ASSISTED EXISTING-PATH CHECK · " + string(stage.Status)
+	}
+}
+
+func newAssistedWANReport(now time.Time) connectivitylab.Report {
+	return connectivitylab.Report{SchemaVersion: connectivitylab.SchemaVersion, Scope: "ASSISTED WAN", Outcome: "RUNNING", StartedAt: now}
 }
 
 func newExistingPeerReport(now time.Time) connectivitylab.Report {
@@ -417,7 +528,21 @@ func (m *model) renderConnectivityLab(width int) []string {
 			}
 		}
 	}
-	lines = append(lines, "", mutedStyle.Render("S Start Full Test · C Cancel · ↑/↓ select · Enter/D Details · P peer · T peer check · I Invite · Y copy · X Export ZIP"))
+	lines = append(lines, "", mutedStyle.Render("S Start Full Test · C Cancel · ↑/↓ select · Enter/D Details · P peer · T peer check · A Assisted WAN · I Invite · Y copy · X Export ZIP"))
+	if m.labAssistedPrompt {
+		lines = append(lines, "", headingStyle.Render("ASSISTED WAN CONSENT"),
+			warningStyle.Render("Continue only if the selected peer is on an independent network and its operator explicitly agreed to this test."),
+			"Y sends one ordinary Chat consent request on the already connected Invite v7 session. Control/Ping/Chat checks start only after an exact one-time reply from that authenticated peer.",
+			"No new dial, candidate refresh, Recovery action, or connection change is performed. N/Esc declines.")
+		if summary, ok := m.peers[m.labSelectedPeer]; ok {
+			connection := "path unknown"
+			if len(summary.ActiveConnections) > 0 {
+				active := summary.ActiveConnections[0]
+				connection = fmt.Sprintf("%s %s · %s", nonempty(active.ConnectionType), nonempty(active.Transport), nonempty(active.Direction))
+			}
+			lines = append(lines, warningStyle.Render(fmt.Sprintf("Selected peer %s · current path %s", shortID(m.labSelectedPeer), connection)))
+		}
+	}
 	if len(m.status.InteractiveSessions) > 0 {
 		lines = append(lines, "", headingStyle.Render("LIVE INVITE SESSION OBSERVATIONS"))
 		for _, session := range m.status.InteractiveSessions {
@@ -481,6 +606,8 @@ func styleForLabStatus(status connectivitylab.Status) lipgloss.Style {
 		return connectedStyle
 	case connectivitylab.Fail:
 		return errorStyle
+	case connectivitylab.Inconclusive:
+		return warningStyle
 	case connectivitylab.Running:
 		return warningStyle
 	case connectivitylab.Skipped, connectivitylab.NotRun, connectivitylab.Pending:

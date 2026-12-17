@@ -513,6 +513,7 @@ type model struct {
 	labExportPrompt             bool
 	labPeerPicker               bool
 	labSelectedPeer             peer.ID
+	labAssistedPrompt           bool
 }
 
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
@@ -726,7 +727,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.labRunning = false
 		m.labCancel = nil
 		m.labWorkerDone = nil
-		m.setLabPeerResult(msg.stage.Status, msg.stage.Summary, msg.stage.Details)
+		if msg.stage.ID == "remote-wan" {
+			m.setLabAssistedResult(msg.stage)
+		} else {
+			m.setLabPeerResult(msg.stage.Status, msg.stage.Summary, msg.stage.Details)
+		}
 		return m, nil
 	case connectivityLabCopyMsg:
 		if msg.err != nil {

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -141,9 +142,9 @@ func runExternalSelfTest(parent context.Context, current node.Snapshot, emit Pro
 		stage.Details = append(stage.Details, "The second Invite orientation was not run because the Full Test was canceled.")
 	}
 	stage.Details = append(stage.Details,
-		"Only signed, fresh, globally routable candidate endpoints are eligible for the external-path attribution check. The normal Invite v7 planner decides its candidate and transport order; each peer's network/socket generations are validated against that peer's own signed snapshot.",
+		"Only signed, fresh endpoints accepted by the public-address candidate policy are eligible for external-path attribution. This classification does not prove global routing or reachability. The normal Invite v7 planner decides its candidate and transport order; each peer's network/socket generations are validated against that peer's own signed snapshot.",
 		"An authenticated connection between two processes on this host may use NAT hairpinning or another same-host path. It is not a WAN or general peer-to-peer reachability result.",
-		"Evidence scope: public-endpoint self-connection is the temporary Core pair's observed signed-endpoint match; hairpin is a separate active-profile observation; independent WAN reachability is NOT RUN without a peer on another network.",
+		"Evidence scope: listener-endpoint and STUN-mapped-endpoint self-connections are attributed separately from signed provenance; hairpin is a separate active-profile packet-return observation; independent WAN reachability is NOT RUN without a peer on another network.",
 		"A STUN-to-ICE comparison count of 0/0 means no eligible same-generation comparison pair was recorded, not that the mapping differed. External observations and ICE credentials have separate freshness and eligibility checks.",
 		fmt.Sprintf("External STUN policy=%s; temporary-Core activity=%d operations (%d provider probe attempts + %d ICE gathering reservations; not UDP datagrams); fresh external observations=%d; STUN-to-ICE mapping comparisons=%d/%d matched.", policy.Mode,
 			totalExternalSTUNRequests(evidence.orientations), totalExternalSTUNProviderProbes(evidence.orientations), totalExternalSTUNICEReservations(evidence.orientations), evidence.freshExternalObservations, evidence.stunICEMatched, evidence.stunICECompared))
@@ -386,8 +387,10 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 			creatorEvidence.publicCandidateCount, creatorEvidence.candidateCount, creatorEvidence.externalCandidateCount, creatorEvidence.iceCandidateCount, creatorEvidence.predictedCandidateCount, creatorEvidence.webRTCCandidateCount,
 			recipientEvidence.publicCandidateCount, recipientEvidence.candidateCount, recipientEvidence.externalCandidateCount, recipientEvidence.iceCandidateCount, recipientEvidence.predictedCandidateCount, recipientEvidence.webRTCCandidateCount),
 		fmt.Sprintf("Fresh external observations at signed snapshot time=%d; same-generation STUN/ICE mapped endpoint matches=%d/%d.", result.freshExternalObservations, result.stunICEMatched, result.stunICECompared),
-		fmt.Sprintf("Globally routable signed endpoint families: creator IPv4=%d/IPv6=%d; recipient IPv4=%d/IPv6=%d.",
+		fmt.Sprintf("Public-address-policy-eligible signed endpoint families (not reachability proof): creator IPv4=%d/IPv6=%d; recipient IPv4=%d/IPv6=%d.",
 			creatorEvidence.ipv4CandidateCount, creatorEvidence.ipv6CandidateCount, recipientEvidence.ipv4CandidateCount, recipientEvidence.ipv6CandidateCount),
+		fmt.Sprintf("Self-path source category: creator=%s; recipient=%s. Listener-source matches do not prove packets left this host; STUN-source matches do not by themselves prove traversal through an external NAT.",
+			selfPathSourceCategory(creatorSource), selfPathSourceCategory(recipientSource)),
 		fmt.Sprintf("Session proof: creator=%s; recipient=%s. Control and bidirectional Ping/Chat passed.", safeText(leftSession.ProofState), safeText(rightSession.ProofState)),
 		fmt.Sprintf("Planner/ICE: creator attempts=%d, decision=%s, skip=%s, ICE=%s, nominated=%t, checks sent/received=%s, QUIC path matched=%t; recipient attempts=%d, decision=%s, skip=%s, ICE=%s, nominated=%t, checks sent/received=%s, QUIC path matched=%t.",
 			leftSession.Attempts, nonempty(leftSession.ICEPlanDecision), nonempty(leftSession.ICEPlanSkipReason), nonempty(leftSession.ICEStatus), leftSession.ICENominated, iceCounterSummary(leftSession), leftSession.ICEQUICPathMatched,
@@ -550,7 +553,7 @@ func signedInviteEvidence(owner peer.ID, sessionID string, state invite.Interact
 		}
 	}
 	if len(result.endpoints) == 0 {
-		return result, errors.New("no fresh globally routable signed candidate is available")
+		return result, errors.New("no fresh public-policy-eligible signed candidate is available")
 	}
 	return result, nil
 }
@@ -625,6 +628,11 @@ func endpointIPIsPublic(ip netip.Addr) bool {
 }
 
 func matchedSignedDirectPath(snapshot node.Snapshot, id peer.ID, signed []publicEndpoint) (transport, direction, source string, opened time.Time, freshness time.Duration) {
+	sources := make(map[string]struct{})
+	matchedConnections := 0
+	var selectedTransport, selectedDirection string
+	var selectedOpened time.Time
+	var selectedFreshness time.Duration
 	for _, summary := range snapshot.KnownPeers {
 		if summary.PeerID != id || !summary.Connected || summary.ConnectionType != "Direct" {
 			continue
@@ -637,16 +645,54 @@ func matchedSignedDirectPath(snapshot node.Snapshot, id peer.ID, signed []public
 			if !ok {
 				continue
 			}
+			connectionMatched := false
 			for _, endpoint := range signed {
 				if actual.address == endpoint.address && actual.port == endpoint.port && actual.transport == endpoint.transport &&
 					!endpoint.issuedAt.IsZero() && !endpoint.expiresAt.IsZero() &&
 					!conn.Opened.Before(endpoint.issuedAt) && conn.Opened.Before(endpoint.expiresAt) {
-					return actual.transport, conn.Direction, endpoint.source, conn.Opened, endpoint.expiresAt.Sub(conn.Opened)
+					connectionMatched = true
+					if endpoint.source != "" {
+						sources[endpoint.source] = struct{}{}
+					}
+					if selectedOpened.IsZero() {
+						selectedTransport, selectedDirection = actual.transport, conn.Direction
+						selectedOpened, selectedFreshness = conn.Opened, endpoint.expiresAt.Sub(conn.Opened)
+					}
 				}
+			}
+			if connectionMatched {
+				matchedConnections++
 			}
 		}
 	}
-	return "", "unknown", "unknown", time.Time{}, 0
+	if matchedConnections == 0 {
+		return "", "unknown", "unknown", time.Time{}, 0
+	}
+	matchedSources := make([]string, 0, len(sources))
+	for source := range sources {
+		matchedSources = append(matchedSources, source)
+	}
+	sort.Strings(matchedSources)
+	if matchedConnections != 1 {
+		return "", "unknown", "ambiguous:" + strings.Join(matchedSources, "+"), time.Time{}, 0
+	}
+	if len(matchedSources) != 1 {
+		return selectedTransport, selectedDirection, "ambiguous:" + strings.Join(matchedSources, "+"), selectedOpened, selectedFreshness
+	}
+	return selectedTransport, selectedDirection, matchedSources[0], selectedOpened, selectedFreshness
+}
+
+func selfPathSourceCategory(source string) string {
+	switch source {
+	case "listener":
+		return "listener candidate matched; same-host routing versus NAT hairpin is UNKNOWN"
+	case "external-stun":
+		return "STUN-derived endpoint matched; external NAT traversal is still unproven"
+	case "", "unknown":
+		return "no signed public candidate matched"
+	default:
+		return "candidate source ambiguous or non-listener: " + safeText(source)
+	}
 }
 
 func maxTime(a, b time.Time) time.Time {

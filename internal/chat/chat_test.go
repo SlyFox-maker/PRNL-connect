@@ -11,6 +11,7 @@ import (
 
 	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
@@ -167,6 +168,44 @@ func TestDirectAuthenticatedChatAndAcknowledgement(t *testing.T) {
 	}
 	if got := serviceA.History(b.ID()); len(got) != 2 || got[1].Payload != "Ответ recibido" {
 		t.Fatalf("reply was not received: %+v", got)
+	}
+}
+
+func TestSendNoDialDoesNotInvokeConnectorForDisconnectedPeer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a, err := libp2p.New(libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := libp2p.New(libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	connectCalls := 0
+	service, err := New(ctx, a, func(context.Context, peer.ID) error {
+		connectCalls++
+		return errors.New("unexpected dial")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	noDialCtx := network.WithNoDial(ctx, "test must use an existing connection")
+	if _, err := service.Send(noDialCtx, b.ID(), "bounded no-dial test"); err == nil {
+		t.Fatal("Chat send unexpectedly succeeded without a connection")
+	}
+	if connectCalls != 0 {
+		t.Fatalf("no-dial Chat invoked the Core connector %d times", connectCalls)
+	}
+	if got := service.History(b.ID()); len(got) != 0 {
+		t.Fatalf("no-dial Chat recorded an unsent user message: %+v", got)
+	}
+	if got := a.Network().Connectedness(b.ID()); got == network.Connected || got == network.Limited {
+		t.Fatal("no-dial Chat unexpectedly established a connection")
 	}
 }
 

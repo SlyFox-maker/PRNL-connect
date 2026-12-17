@@ -27,11 +27,12 @@ import (
 )
 
 const (
-	SchemaVersion  = 1
-	maxReportBytes = 1 << 20
-	maxBundleBytes = 6 << 20
-	localSetupWait = 15 * time.Second
-	recoveryWait   = invite.InteractiveV7ConnectWindow
+	SchemaVersion         = 1
+	maxReportBytes        = 1 << 20
+	maxBundleBytes        = 6 << 20
+	localSetupWait        = 15 * time.Second
+	recoveryWait          = invite.InteractiveV7ConnectWindow
+	ownedHairpinWaitLimit = 2100 * time.Millisecond
 )
 
 var (
@@ -47,13 +48,14 @@ var (
 type Status string
 
 const (
-	Pending Status = "PENDING"
-	Running Status = "RUNNING"
-	Pass    Status = "PASS"
-	Fail    Status = "FAIL"
-	Skipped Status = "SKIPPED"
-	Unknown Status = "UNKNOWN"
-	NotRun  Status = "NOT RUN"
+	Pending      Status = "PENDING"
+	Running      Status = "RUNNING"
+	Pass         Status = "PASS"
+	Fail         Status = "FAIL"
+	Skipped      Status = "SKIPPED"
+	Unknown      Status = "UNKNOWN"
+	NotRun       Status = "NOT RUN"
+	Inconclusive Status = "INCONCLUSIVE"
 )
 
 type Stage struct {
@@ -1005,7 +1007,7 @@ func runNATStage(ctx context.Context, current InspectorCore, emit ProgressFunc) 
 		return
 	}
 	stage.Details = inspectorDetails(quick.Report)
-	previous := current.NATInspectorStatus()
+	beforeActive := current.Snapshot()
 	full, err := current.NATInspectorTest(ctx, true)
 	if err != nil {
 		stage.Status, stage.Summary = Unknown, "Active discovery could not start under the existing policy: "+errorCode(err)
@@ -1014,6 +1016,7 @@ func runNATStage(ctx context.Context, current InspectorCore, emit ProgressFunc) 
 		emit(stage)
 		return
 	}
+	ownedInspectorRun := full.StartedByCaller
 	started := time.Now()
 	for full.State == "running" {
 		stage.Status, stage.Summary = Running, "Bounded external observations are running under the existing STUN policy; reachability is not inferred from a response."
@@ -1023,8 +1026,7 @@ func runNATStage(ctx context.Context, current InspectorCore, emit ProgressFunc) 
 		case <-ctx.Done():
 			partial := current.NATInspectorStatus()
 			stage.Details = inspectorDetails(partial.Report)
-			ownedRun := full.RunID != "" && (previous.State != "running" || previous.RunID != full.RunID)
-			if ownedRun {
+			if ownedInspectorRun {
 				cancelAccepted := current.CancelNATInspector()
 				if !cancelAccepted || waitNATInspectorStop(current, full.RunID) {
 					stage.Status, stage.Summary = Unknown, "This test canceled its own active discovery; partial local observations are retained and the Inspector worker stopped."
@@ -1041,7 +1043,37 @@ func runNATStage(ctx context.Context, current InspectorCore, emit ProgressFunc) 
 		}
 		full = current.NATInspectorStatus()
 	}
+	hairpin, hairpinOwned, hairpinFinished, hairpinWaited := awaitFullTestHairpinResult(
+		ctx, ownedInspectorRun, beforeActive, current.Snapshot, ownedHairpinWaitLimit,
+		func(elapsed time.Duration) {
+			stage.Status = Running
+			stage.Summary = "Waiting for the bounded hairpin check started by this Full Test's own observation; no reachability is inferred."
+			stage.ElapsedMillis = time.Since(started).Milliseconds()
+			stage.Details = []string{fmt.Sprintf("Hairpin result wait: %s of the existing bounded check window.", elapsed.Round(100*time.Millisecond))}
+			emit(stage)
+		})
+	if hairpinOwned && !hairpinFinished {
+		stage.Status = Unknown
+		if ctx.Err() != nil {
+			stage.Summary = "Full Test was canceled while waiting for its own bounded hairpin result; partial diagnostics are retained."
+		} else {
+			stage.Summary = "The Full Test's bounded hairpin worker did not publish a terminal result within its expected limit; support remains UNKNOWN."
+		}
+		stage.Details = append(inspectorDetails(current.NATInspectorStatus().Report),
+			"Own-mapping hairpin check remains in progress after the bounded wait. The Full Test does not classify that as unsupported.")
+		stage = completeStage(stage, time.Now())
+		emit(stage)
+		return
+	}
+	if hairpinOwned {
+		full = current.NATInspectorStatus()
+	}
 	stage.Details = inspectorDetails(full.Report)
+	if hairpinOwned {
+		stage.Details = append(stage.Details, fmt.Sprintf("Hairpin check started during this Full Test: status=%s, confidence=%s, same network generation=%t; %s; waited=%s.",
+			nonempty(hairpin.Status), nonempty(hairpin.Confidence), hairpin.NetworkGeneration == beforeActive.Network.Generation,
+			safeText(nonempty(hairpin.Reason)), hairpinWaited.Round(100*time.Millisecond)))
+	}
 	switch full.State {
 	case "complete":
 		stage.Status, stage.Summary = Pass, "NAT diagnostics completed. External observation does not prove inbound reachability or target-specific mapping."
@@ -1054,6 +1086,77 @@ func runNATStage(ctx context.Context, current InspectorCore, emit ProgressFunc) 
 	}
 	stage = completeStage(stage, time.Now())
 	emit(stage)
+}
+
+func awaitFullTestHairpinResult(ctx context.Context, ownsInspectorRun bool, before node.Snapshot, read func() node.Snapshot,
+	maxWait time.Duration, progress func(time.Duration)) (fact node.NATDiscoveryFact, owned, finished bool, waited time.Duration) {
+	snapshot := read()
+	fact = snapshot.NATDiscovery.Hairpin
+	if !ownsInspectorRun || !fullTestOwnsHairpinCheck(before, snapshot) {
+		return fact, false, true, 0
+	}
+	owned = true
+	generation := snapshot.Network.Generation
+	if fact.Status != "checking" || fact.NetworkGeneration != generation {
+		return fact, owned, true, 0
+	}
+	if ctx == nil {
+		return fact, owned, false, 0
+	}
+	if maxWait <= 0 {
+		return fact, owned, false, 0
+	}
+	startedWait := time.Now()
+	deadline := time.NewTimer(maxWait)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer deadline.Stop()
+	defer ticker.Stop()
+	for fact.Status == "checking" && fact.NetworkGeneration == generation {
+		select {
+		case <-ctx.Done():
+			return fact, owned, false, time.Since(startedWait)
+		case <-deadline.C:
+			snapshot = read()
+			fact = snapshot.NATDiscovery.Hairpin
+			return fact, owned, fact.Status != "checking" || fact.NetworkGeneration != generation || snapshot.Network.Generation != generation, time.Since(startedWait)
+		case <-ticker.C:
+			snapshot = read()
+			fact = snapshot.NATDiscovery.Hairpin
+			if progress != nil {
+				progress(time.Since(startedWait))
+			}
+		}
+	}
+	return fact, owned, true, time.Since(startedWait)
+}
+
+func fullTestOwnsHairpinCheck(before, after node.Snapshot) bool {
+	fact := after.NATDiscovery.Hairpin
+	if before.Network.Generation == 0 || after.Network.Generation != before.Network.Generation ||
+		fact.Status == "" || fact.Provenance != "shared-socket-self-nonce" ||
+		fact.NetworkGeneration != after.Network.Generation || fact.SocketGeneration == 0 || fact.ObservedAt.IsZero() {
+		return false
+	}
+	for _, observation := range after.ExternalSTUN.Observations {
+		if observation.Status != "observed · unverified" || observation.Checked.IsZero() ||
+			!observation.Checked.Equal(fact.ObservedAt) || observation.NetworkGeneration != fact.NetworkGeneration ||
+			observation.SocketGeneration != fact.SocketGeneration || observation.SocketID == "" {
+			continue
+		}
+		foundBefore := false
+		for _, previous := range before.ExternalSTUN.Observations {
+			if previous.SocketID == observation.SocketID && previous.SocketGeneration == observation.SocketGeneration &&
+				previous.NetworkGeneration == observation.NetworkGeneration && previous.Checked.Equal(observation.Checked) &&
+				previous.Endpoint == observation.Endpoint {
+				foundBefore = true
+				break
+			}
+		}
+		if !foundBefore {
+			return true
+		}
+	}
+	return false
 }
 
 func waitNATInspectorStop(current InspectorCore, runID string) bool {

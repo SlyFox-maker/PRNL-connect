@@ -175,6 +175,10 @@ func (s *Service) Send(ctx context.Context, id peer.ID, payload string) (Message
 	if ctx == nil {
 		return Message{}, errors.New("chat send context is required")
 	}
+	connectedness := s.host.Network().Connectedness(id)
+	if noDial, _ := network.GetNoDial(ctx); noDial && connectedness != network.Connected && connectedness != network.Limited {
+		return Message{}, errors.New("peer is not connected; the caller prohibited dialing")
+	}
 	if !s.begin() {
 		return Message{}, ErrClosed
 	}
@@ -194,8 +198,10 @@ func (s *Service) Send(ctx context.Context, id peer.ID, payload string) (Message
 		s.emit(Event{PeerID: id.String(), MessageID: message.ID, Direction: "outgoing", Status: "failed", At: time.Now().UTC()})
 		return message, err
 	}
-	connectedness := s.host.Network().Connectedness(id)
 	if connectedness != network.Connected && connectedness != network.Limited {
+		if noDial, _ := network.GetNoDial(ctx); noDial {
+			return fail(errors.New("peer disconnected before the stream opened; the caller prohibited dialing"))
+		}
 		if s.connect == nil {
 			return fail(errors.New("peer is not connected and no Core dialer is available"))
 		}

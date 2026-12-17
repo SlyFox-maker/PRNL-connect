@@ -1559,6 +1559,12 @@ func (n *Node) Ping(ctx context.Context, id peer.ID) (time.Duration, error) {
 		return 0, fmt.Errorf("ping context is required")
 	}
 	if !n.Connected(id) {
+		if noDial, reason := network.GetNoDial(ctx); noDial {
+			if reason == "" {
+				reason = "no-dial context"
+			}
+			return 0, fmt.Errorf("cannot ping disconnected peer without dialing: %s", reason)
+		}
 		if err := n.Connect(ctx, id); err != nil {
 			return 0, fmt.Errorf("cannot ping disconnected peer: %w", err)
 		}

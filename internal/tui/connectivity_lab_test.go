@@ -11,8 +11,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/libp2p/go-libp2p/core/peer"
+	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/connectivitylab"
 	"github.com/pornaul/pornaul/internal/control"
+	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -199,6 +201,125 @@ func TestExistingPeerReportUsesExplicitScope(t *testing.T) {
 	text := connectivitylab.TextReport(m.labReport)
 	if !strings.Contains(text, "EXISTING PEER") || !strings.Contains(text, "does not prove cold private-to-private Genesis") {
 		t.Fatalf("peer-only report lacks scope boundaries: %s", text)
+	}
+}
+
+type assistedConsentFakeCore struct {
+	*fakeCore
+	target      peer.ID
+	chatPayload []string
+	controlCall int
+	pingCall    int
+	history     []p2pchat.Message
+}
+
+func (c *assistedConsentFakeCore) ControlState(context.Context, peer.ID) (control.State, error) {
+	c.controlCall++
+	return control.State{PeerID: c.target.String()}, nil
+}
+
+func (c *assistedConsentFakeCore) Ping(context.Context, peer.ID) (time.Duration, error) {
+	c.pingCall++
+	return 4 * time.Millisecond, nil
+}
+
+func (c *assistedConsentFakeCore) SendChat(_ context.Context, id peer.ID, payload string) (p2pchat.Message, error) {
+	c.chatPayload = append(c.chatPayload, payload)
+	message := p2pchat.Message{PeerID: id.String(), Direction: "outgoing", Payload: payload, Timestamp: time.Now(), Status: "delivered"}
+	if strings.Contains(payload, "participation request") {
+		start := strings.Index(payload, "reply exactly \"") + len("reply exactly \"")
+		end := strings.Index(payload[start:], "\"")
+		if start >= len("reply exactly \"") && end >= 0 {
+			c.history = append(c.history, p2pchat.Message{PeerID: id.String(), Direction: "incoming", Payload: payload[start : start+end], Timestamp: time.Now().Add(time.Millisecond), Status: "received"})
+		}
+	}
+	return message, nil
+}
+
+func (c *assistedConsentFakeCore) ChatHistory(peer.ID) []p2pchat.Message {
+	return append([]p2pchat.Message(nil), c.history...)
+}
+
+func TestConnectivityLabAssistedWANRequiresConsentBeforeAnyChat(t *testing.T) {
+	id := peer.ID("12D3KooWJ7bVwP6ZXkvm9B1EG1gZgqSx9F6y8Qw4rT2u3a5b6c7d")
+	core := &assistedConsentFakeCore{fakeCore: &fakeCore{events: make(chan node.Event)}, target: id}
+	now := time.Now()
+	core.snapshot = validTUIAssistedSnapshot(id, now)
+	m := newModel(context.Background(), core, "test")
+	m.activeTab = tabConnectivityLab
+	m.labSelectedPeer = id
+	m.peers[id] = node.PeerSummary{PeerID: id, Connected: true, ActiveConnections: []node.PeerConnectionSummary{{ConnectionType: "Direct", Transport: "QUIC", Direction: "outbound"}}}
+	updated, _ := m.Update(press('a', "a"))
+	m = updated.(model)
+	if !m.labAssistedPrompt || m.labRunning || len(core.chatPayload) != 0 || core.controlCall != 0 || core.pingCall != 0 {
+		t.Fatal("Assisted WAN prompt initiated traffic before local consent")
+	}
+	view := strings.Join(m.renderConnectivityLab(120), "\n")
+	for _, text := range []string{"independent network", "explicitly agreed", "exact one-time reply", "No new dial", "current path Direct QUIC · outbound"} {
+		if !strings.Contains(view, text) {
+			t.Fatalf("assisted consent prompt omitted %q:\n%s", text, view)
+		}
+	}
+	updated, _ = m.Update(press('n', "n"))
+	m = updated.(model)
+	if m.labAssistedPrompt || m.labRunning || len(core.chatPayload) != 0 {
+		t.Fatal("declining the consent prompt did not stop before network activity")
+	}
+	stage := connectivityLabStage(&m.labReport, "remote-wan")
+	if stage == nil || stage.Status != connectivitylab.NotRun {
+		t.Fatalf("declined assisted run was not preserved as NOT RUN: %+v", m.labReport)
+	}
+}
+
+func TestConnectivityLabAssistedWANResumesAfterFullTestWithoutRerunningIt(t *testing.T) {
+	id := peer.ID("12D3KooWJ7bVwP6ZXkvm9B1EG1gZgqSx9F6y8Qw4rT2u3a5b6c7d")
+	core := &assistedConsentFakeCore{fakeCore: &fakeCore{events: make(chan node.Event)}, target: id}
+	now := time.Now()
+	core.snapshot = validTUIAssistedSnapshot(id, now)
+	m := newModel(context.Background(), core, "test")
+	m.activeTab = tabConnectivityLab
+	m.labSelectedPeer = id
+	m.labReport = connectivitylab.NewReport(now.Add(-time.Minute))
+	m.labReport.Scope = "LOCAL + EXTERNAL SELF"
+	m.labReport.Stages[0] = connectivitylab.Stage{ID: "local-core", Name: "Local Core and listeners", Status: connectivitylab.Pass}
+	m.labReport.FinishedAt = now
+	m.labReport.Outcome = "LOCAL CHECKS COMPLETE"
+	updated, _ := m.Update(press('a', "a"))
+	m = updated.(model)
+	if !m.labAssistedPrompt {
+		t.Fatal("a current authenticated v7 peer did not open the assisted consent prompt")
+	}
+	updated, cmd := m.Update(press('y', "y"))
+	m = updated.(model)
+	if cmd == nil || !m.labRunning || m.labReport.FinishedAt.IsZero() == false {
+		t.Fatal("consent did not resume the report with an active assisted stage")
+	}
+	result := cmd()
+	updated, _ = m.Update(result)
+	m = updated.(model)
+	if m.labRunning || core.controlCall != 1 || core.pingCall != 1 || len(core.chatPayload) != 2 {
+		t.Fatalf("resumed assisted run did not perform its bounded checks: running=%t control=%d ping=%d chats=%d", m.labRunning, core.controlCall, core.pingCall, len(core.chatPayload))
+	}
+	if len(m.labReport.Stages) < 2 || m.labReport.Stages[0].ID != "local-core" {
+		t.Fatalf("assisted check replaced prior Full Test evidence: %+v", m.labReport.Stages)
+	}
+	stage := connectivityLabStage(&m.labReport, "remote-wan")
+	if stage == nil || stage.Status != connectivitylab.Pass || !strings.Contains(m.labReport.Outcome, "REVERSE DIAL AND COLD JOIN NOT PROVEN") {
+		t.Fatalf("assisted result overstated or lost its limitation: stage=%+v report=%+v", stage, m.labReport)
+	}
+}
+
+func validTUIAssistedSnapshot(id peer.ID, now time.Time) node.Snapshot {
+	return node.Snapshot{
+		Network: node.NetworkStatus{Generation: 3},
+		KnownPeers: []node.PeerSummary{{PeerID: id, Connected: true, ActiveConnections: []node.PeerConnectionSummary{{
+			ConnectionType: "Direct", Transport: "QUIC", Direction: "outbound", Opened: now.Add(-time.Minute),
+		}}}},
+		InteractiveSessions: []invite.InteractiveSession{{
+			ID: "tui-v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, PeerID: id.String(), Direction: "initiator",
+			AuthorizationState: "responder Peer ID confirmed locally", ProofState: "response verified locally",
+			ExpiresAt: now.Add(time.Minute), CandidateFreshUntil: now.Add(time.Second),
+		}},
 	}
 }
 

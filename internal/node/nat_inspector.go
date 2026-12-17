@@ -78,12 +78,13 @@ type NATInspectorSTUN struct {
 }
 
 type NATInspectorStatus struct {
-	State     string                      `json:"state"`
-	RunID     string                      `json:"run_id,omitempty"`
-	StartedMS int64                       `json:"started_elapsed_ms,omitempty"`
-	UpdatedAt time.Time                   `json:"updated_at,omitempty"`
-	Report    NATInspectorReport          `json:"report"`
-	Recording natinspector.RecorderStatus `json:"recording"`
+	State           string                      `json:"state"`
+	RunID           string                      `json:"run_id,omitempty"`
+	StartedMS       int64                       `json:"started_elapsed_ms,omitempty"`
+	UpdatedAt       time.Time                   `json:"updated_at,omitempty"`
+	Report          NATInspectorReport          `json:"report"`
+	Recording       natinspector.RecorderStatus `json:"recording"`
+	StartedByCaller bool                        `json:"-"`
 }
 
 type natInspectorRuntime struct {
@@ -142,6 +143,7 @@ func (n *Node) NATInspectorTest(ctx context.Context, full bool) (NATInspectorSta
 	inspector.report = n.natInspectorReport("full", "running")
 	n.workers.Add(1)
 	status := n.natInspectorStatusLocked(inspector)
+	status.StartedByCaller = true
 	inspector.mu.Unlock()
 	go func() {
 		defer n.workers.Done()

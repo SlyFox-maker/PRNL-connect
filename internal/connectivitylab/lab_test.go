@@ -97,6 +97,107 @@ func TestCanceledRunMarksPartialAndDoesNotStartNetworkWorkers(t *testing.T) {
 	}
 }
 
+func TestFullTestWaitsForItsOwnBoundedHairpinCheck(t *testing.T) {
+	checkStarted := time.Now()
+	before := hairpinTestSnapshot(7, node.NATDiscoveryFact{Status: "unknown", NetworkGeneration: 7}, false)
+	checkingFact := node.NATDiscoveryFact{Status: "checking", Confidence: "pending", Provenance: "shared-socket-self-nonce",
+		ObservedAt: checkStarted, NetworkGeneration: 7, SocketGeneration: 3}
+	terminalFact := checkingFact
+	terminalFact.Status, terminalFact.Confidence, terminalFact.Value = "observed", "packet-returned", "returned-to-own-socket"
+	checking := hairpinTestSnapshot(7, checkingFact, true)
+	terminal := hairpinTestSnapshot(7, terminalFact, true)
+	readStarted := time.Now()
+	fact, owned, finished, waited := awaitFullTestHairpinResult(context.Background(), true, before, func() node.Snapshot {
+		if time.Since(readStarted) < 70*time.Millisecond {
+			return checking
+		}
+		return terminal
+	}, 250*time.Millisecond, nil)
+	if !owned || !finished || fact.Status != "observed" || waited < 50*time.Millisecond {
+		t.Fatalf("hairpin result = %+v owned=%t finished=%t waited=%s", fact, owned, finished, waited)
+	}
+}
+
+func TestFullTestDoesNotWaitForPreexistingHairpinCheck(t *testing.T) {
+	checked := time.Now().Add(-time.Second)
+	prior := node.NATDiscoveryFact{Status: "checking", Confidence: "pending", Provenance: "shared-socket-self-nonce",
+		ObservedAt: checked, NetworkGeneration: 7, SocketGeneration: 3}
+	priorSnapshot := hairpinTestSnapshot(7, prior, true)
+	calls := 0
+	fact, owned, finished, waited := awaitFullTestHairpinResult(context.Background(), true, priorSnapshot, func() node.Snapshot {
+		calls++
+		return priorSnapshot
+	}, 250*time.Millisecond, nil)
+	if owned || !finished || waited != 0 || calls != 1 || fact.Status != "checking" {
+		t.Fatalf("preexisting check was treated as test-owned: fact=%+v owned=%t finished=%t waited=%s reads=%d", fact, owned, finished, waited, calls)
+	}
+}
+
+func TestFullTestHairpinWaitIsBounded(t *testing.T) {
+	checked := time.Now()
+	before := hairpinTestSnapshot(7, node.NATDiscoveryFact{Status: "unknown", NetworkGeneration: 7}, false)
+	checking := node.NATDiscoveryFact{Status: "checking", Confidence: "pending", Provenance: "shared-socket-self-nonce",
+		ObservedAt: checked, NetworkGeneration: 7, SocketGeneration: 3}
+	checkingSnapshot := hairpinTestSnapshot(7, checking, true)
+	fact, owned, finished, waited := awaitFullTestHairpinResult(context.Background(), true, before,
+		func() node.Snapshot { return checkingSnapshot }, 40*time.Millisecond, nil)
+	if !owned || finished || fact.Status != "checking" || waited < 30*time.Millisecond || waited > 150*time.Millisecond {
+		t.Fatalf("still-running check result=%+v owned=%t finished=%t waited=%s", fact, owned, finished, waited)
+	}
+}
+
+func TestFullTestRecognizesHairpinCheckCompletedBeforeSnapshot(t *testing.T) {
+	checked := time.Now()
+	before := hairpinTestSnapshot(7, node.NATDiscoveryFact{Status: "unknown", NetworkGeneration: 7}, false)
+	terminal := node.NATDiscoveryFact{Status: "observed", Confidence: "packet-returned", Provenance: "shared-socket-self-nonce",
+		Value: "returned-to-own-socket", ObservedAt: checked, NetworkGeneration: 7, SocketGeneration: 3}
+	fact, owned, finished, waited := awaitFullTestHairpinResult(context.Background(), true, before,
+		func() node.Snapshot { return hairpinTestSnapshot(7, terminal, true) }, 40*time.Millisecond, nil)
+	if !owned || !finished || fact.Status != "observed" || waited != 0 {
+		t.Fatalf("completed hairpin result = %+v owned=%t finished=%t waited=%s", fact, owned, finished, waited)
+	}
+}
+
+func TestFullTestDoesNotWaitForAnotherInspectorsHairpinCheck(t *testing.T) {
+	checked := time.Now()
+	fact := node.NATDiscoveryFact{Status: "checking", Confidence: "pending", Provenance: "shared-socket-self-nonce",
+		ObservedAt: checked, NetworkGeneration: 7, SocketGeneration: 3}
+	before := hairpinTestSnapshot(7, node.NATDiscoveryFact{Status: "unknown", NetworkGeneration: 7}, false)
+	readCalls := 0
+	_, owned, finished, waited := awaitFullTestHairpinResult(context.Background(), false, before, func() node.Snapshot {
+		readCalls++
+		return hairpinTestSnapshot(7, fact, true)
+	}, 250*time.Millisecond, nil)
+	if owned || !finished || waited != 0 || readCalls != 1 {
+		t.Fatalf("another run's check was treated as test-owned: owned=%t finished=%t waited=%s reads=%d", owned, finished, waited, readCalls)
+	}
+}
+
+func TestFullTestHairpinWaitHonorsCancellation(t *testing.T) {
+	checked := time.Now()
+	fact := node.NATDiscoveryFact{Status: "checking", Confidence: "pending", Provenance: "shared-socket-self-nonce",
+		ObservedAt: checked, NetworkGeneration: 7, SocketGeneration: 3}
+	before := hairpinTestSnapshot(7, node.NATDiscoveryFact{Status: "unknown", NetworkGeneration: 7}, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, owned, finished, _ := awaitFullTestHairpinResult(ctx, true, before,
+		func() node.Snapshot { return hairpinTestSnapshot(7, fact, true) }, 250*time.Millisecond, nil)
+	if !owned || finished {
+		t.Fatalf("canceled hairpin wait = owned %t, finished %t; want owned and unfinished", owned, finished)
+	}
+}
+
+func hairpinTestSnapshot(generation uint64, fact node.NATDiscoveryFact, hasObservation bool) node.Snapshot {
+	snapshot := node.Snapshot{Network: node.NetworkStatus{Generation: generation}, NATDiscovery: node.NATSelfDiscoveryReport{Hairpin: fact}}
+	if hasObservation {
+		snapshot.ExternalSTUN.Observations = []node.ExternalSTUNObservation{{
+			Endpoint: "198.51.100.7:4000", SocketID: "test-socket", SocketGeneration: fact.SocketGeneration,
+			NetworkGeneration: fact.NetworkGeneration, Checked: fact.ObservedAt, Status: "observed · unverified",
+		}}
+	}
+	return snapshot
+}
+
 func TestFullConnectivityStagesAreUniqueAndFollowExecutionPhases(t *testing.T) {
 	report := NewReport(time.Now())
 	positions := make(map[string]int, len(report.Stages))

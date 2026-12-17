@@ -141,6 +141,23 @@ func TestNATInspectorFullModeRespectsDisabledPolicyAndCanCancel(t *testing.T) {
 	if status.State != "running" || status.RunID == "" {
 		t.Fatalf("full diagnostic did not enter its bounded running state: %+v", status)
 	}
+	if !status.StartedByCaller {
+		t.Fatal("newly created full Inspector run was not attributed to this caller")
+	}
+	encoded, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "StartedByCaller") || strings.Contains(string(encoded), "started_by_caller") {
+		t.Fatalf("internal run ownership marker leaked through the status JSON: %s", encoded)
+	}
+	joined, err := n.NATInspectorTest(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if joined.StartedByCaller || joined.RunID != status.RunID {
+		t.Fatalf("second caller was incorrectly marked as run owner: first=%+v second=%+v", status, joined)
+	}
 	if !n.CancelNATInspector() {
 		t.Fatal("full diagnostic was not cancellable")
 	}

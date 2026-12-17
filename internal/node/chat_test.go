@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/chat"
 )
@@ -136,6 +138,38 @@ func TestChatIdentitySurvivesCoreRestartAndRecovery(t *testing.T) {
 	}
 	if a.host.ID() != peer.ID(aID) {
 		t.Fatal("local identity changed unexpectedly")
+	}
+}
+
+func TestPingNoDialRefusesDisconnectedPeerWithoutStartingConnection(t *testing.T) {
+	localKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteID, err := peer.IDFromPrivateKey(remoteKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := StartWithOptions(context.Background(), localKey, Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/tcp/0"}, STUNMode: "disabled", RelayMode: "disabled", DisableHolePunching: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = local.Ping(network.WithNoDial(ctx, "Connectivity Lab test"), remoteID)
+	if err == nil || !strings.Contains(err.Error(), "without dialing") {
+		t.Fatalf("Ping without a live connection was not rejected by the no-dial guard: %v", err)
+	}
+	if local.Connected(remoteID) {
+		t.Fatal("no-dial Ping established a new connection")
 	}
 }
 

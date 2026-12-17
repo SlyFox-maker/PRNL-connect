@@ -11,9 +11,33 @@ import (
 
 var ipv6GlobalUnicast = netip.MustParsePrefix("2000::/3")
 
-// IPv6 prefixes reserved for non-host, transition, documentation, or other
-// special-purpose uses. This bounded list follows the IANA IPv6 Special-Purpose
-// Address Registry (last audited 2025-10-09). It is not a reachability test.
+// IANA special-purpose ranges are excluded from ordinary peer endpoint
+// candidates, including globally reachable anycast/service ranges that are not
+// normal host addresses. This bounded list was audited against the IANA IPv4
+// and IPv6 Special-Purpose Address Registries on 2026-12-17. It is not a
+// reachability test.
+var ipv4SpecialPurpose = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.31.196.0/24"),
+	netip.MustParsePrefix("192.52.193.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("192.175.48.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+}
+
 var ipv6SpecialPurpose = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
@@ -44,12 +68,35 @@ func IsPublicIPv6(ip netip.Addr) bool {
 	return true
 }
 
-// IsPublicMultiaddr applies libp2p's public-address policy and additionally
-// rejects IPv6 special-purpose literals that its generic classifier may treat
-// as globally allocated. DNS and IPv4 behavior remains delegated to libp2p.
+// IsPublicIPv4 reports whether ip is an ordinary public host address suitable
+// as a peer endpoint candidate. Special-purpose and anycast service ranges are
+// excluded even where a registry entry is globally reachable. A true result
+// does not prove that the endpoint is reachable.
+func IsPublicIPv4(ip netip.Addr) bool {
+	if !ip.IsValid() || !ip.Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, prefix := range ipv4SpecialPurpose {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsPublicMultiaddr applies libp2p's address policy plus the project's
+// conservative IPv4/IPv6 special-purpose endpoint policy. DNS classification
+// remains delegated to libp2p. A true result means only that the literal is an
+// eligible public-looking candidate, not that it is externally reachable.
 func IsPublicMultiaddr(address multiaddr.Multiaddr) bool {
 	if address == nil || !manet.IsPublicAddr(address) {
 		return false
+	}
+	raw4, err := address.ValueForProtocol(multiaddr.P_IP4)
+	if err == nil {
+		ip, parseErr := netip.ParseAddr(raw4)
+		return parseErr == nil && IsPublicIPv4(ip)
 	}
 	raw, err := address.ValueForProtocol(multiaddr.P_IP6)
 	if err != nil {
