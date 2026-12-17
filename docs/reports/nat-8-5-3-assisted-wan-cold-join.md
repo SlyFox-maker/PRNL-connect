@@ -1,10 +1,11 @@
 # NAT.8.5.3 — Assisted WAN and Cold Join Diagnostics
 
-**Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS (STUN-only local scenarios and two exact-source Arch↔Ubuntu WAN Invite orientations validated; full Go suite incomplete; third-peer assistance NOT RUN)
+**Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS (STUN-only local scenarios and two prior Arch↔Ubuntu WAN orientations passed; the direction-isolated Ubuntu→Arch Direct attempt timed out; full Go suite incomplete; third-peer Relay/Coordination NOT RUN)
 **Branch:** `feature/connectivity-lab`
 **Base checkpoint:** `b16fb38548f4eedb8271d200f6bcfb35c848c980`
 **Local implementation checkpoint:** `4b8a7ef70c015c5ec0795e099276f7f4f950403f`
-**Final WAN source/test checkpoint:** `5496169c4b2fea8b3588f514139c42a0cf0e37ff`
+**Prior successful WAN source/test checkpoint:** `5496169c4b2fea8b3588f514139c42a0cf0e37ff`
+**Directional diagnostic source checkpoint:** `1aba0bec91335a7098292dbc8d3a42e09f4d5a29`
 **Previously validated production source:** `bbe38c335fd70a951fba6e882218f42f57cbd914`
 
 ## Scope and result
@@ -188,3 +189,74 @@ Implementation checkpoint `7b4364b64174d2af0b0294ee2d243a8c8daae79b` adds the ST
 Resource observation explains why the full invocation stopped: `/home` and `/var/tmp` remained above the standard 5 GiB reserve, but after the long `internal/node` run the host had roughly 0.8–1.0 GiB `MemAvailable`, swap under 1 GiB free, and sustained high memory PSI. Only the task-owned `go test` was interrupted; no user process, system setting, or persistent cache was touched. The tmpfs `disk quota exceeded` retries were test setup failures, not network failures. Before any remaining build/suite retry, recheck both `/home` free space and current RAM/swap/PSI; use the existing disk-backed task temporary roots so test-created profiles do not consume `/tmp` quota.
 
 The full Go suite remains `INCOMPLETE`, not PASS or FAIL. The first corrected-tree retry encountered `/tmp` per-user tmpfs quota errors; the disk-backed retry passed packages through `internal/networkclock` and was interrupted during the long `internal/node` tests after sustained memory PSI rose. No package failure preceded interruption. No duplicate suite is running, and it was not restarted. Two corrected orchestration/setup errors were contained before connectivity conclusions: an initial local CLI call omitted the task XDG path and reached no IPC socket; a remote shell quoting/order error happened before the affected step. Both were corrected, and the WAN evidence above came only from successful operations on verified running Cores. The exact-source WAN control and standard operator builds are complete, but do not cover physical Windows runtime, the operator's Android USB-tether/Beeline topology, independent outbound dialing from Ubuntu, or third-peer Relay/Coordination. The current resource guard remains the standard 5 GiB; no user process or persistent cache was changed.
+
+## Directional Cold Join WAN attempt — 2026-12-17
+
+### Direction control and exact binaries
+
+To separate Invite role from the dial race, one fresh standard v7 session was run with Ubuntu as Invite creator and Arch as recipient. Arch used only the opt-in local diagnostic gate `-relay-diagnostic -relay-block-outbound-direct <Ubuntu Peer ID>`. The gate blocks that task profile's outbound non-Relay dial to the selected peer; it leaves inbound Direct and Relay circuit connections allowed. Its local real-Host regression test verifies that the selected outbound Direct is denied while the reverse inbound Direct remains accepted. This flag is diagnostic-only, requires explicit diagnostic mode, and does not alter ordinary policy. Diagnostic mode omits ordinary Relay candidates, so this run is not evidence for Relay fallback.
+
+Both binaries were built natively from source `1aba0bec91335a7098292dbc8d3a42e09f4d5a29` with `vcs.modified=false`. Arch Go `1.27.3-X:nodwarf5`, Linux amd64 SHA-256 `4dd0844ac60ce3186f7b847eafb91d27a81c4ab9b84d35bfc96ea76af3d22adf`; Ubuntu Go `1.27.4`, Linux amd64 SHA-256 `324f1cef9472a34394ad1577c3766044230e671bfc85afaa2e8de1f3e33a9f58`. The toolchains differ, so binary hashes differ despite identical source and clean VCS metadata. The Windows amd64 operator binary from the same source remains at `/home/sly/Pornaul-connectivity-lab-operator-binaries/1aba0bec91335a7098292dbc8d3a42e09f4d5a29/pornaul.exe`, SHA-256 `06a1a5b6b69ac5fdd3d0eeebdd0a4e6ab7609ff345cce8405abc7ffc9c9d3cee`; it was not run physically.
+
+Fresh task-owned profiles and short XDG roots were used. Initial status on both reported Control readiness, network generation 1, three active automatic mappings, unknown reachability, zero connected/known peers, Relay policy `auto`, Relay service `disabled`, and zero reservations. The Invite and Accept were signed through the ordinary CLI v7 flow and both expected Peer IDs were independently checked before confirmation. Candidate revision/readiness values were exchanged over the approved out-of-band research channel. No main/user profile was used.
+
+### Result
+
+| Check | Result |
+|---|---|
+| Invite roles | Ubuntu creator/initiator; Arch recipient/responder. |
+| Direction enforcement | Arch's outbound Direct to Ubuntu was denied by the selected local diagnostic gate; the gate did not block inbound Direct. |
+| Ubuntu outbound Direct | The v7 initiator recorded five bounded connectivity attempts; the strategy trace was `interactive-direct|failed` followed by `interactive-direct-retry|failed`. This proves Core-level dial attempts, not that packets reached the WAN interface. |
+| Arch state | Five bounded attempt slots; remained `waiting for v4 initiator`; no target connection appeared. |
+| Authenticated path / proof | **TIMEOUT.** `connections` showed zero connected peers on both sides. Arch had local Invite consent but was awaiting a peer proof request; no authenticated target path or completed session proof was established. |
+| Control / Ping / Chat | **SKIPPED** because no authenticated connection existed. Core `control_ready=true` is local service readiness, not remote session Control proof. |
+| ICE | No nomination. Ubuntu skip reason: `no-ice-candidate-matches-signed-endpoint`; Arch: `remote-ice-unavailable`; both reported v4 fallback. |
+| Coordination / Relay | No eligible coordinator entry/grant, no signed Relay candidate, and no reservation. No coordinator or Relay attempt was made. |
+| Cleanup | Both `daemon stop` calls succeeded; both task-owned Core processes exited; logs contained no panic/fatal marker; only the temporary profiles and their diagnostic dumps were removed. |
+
+The failure is not attributed to Beeline, NAT type, UDP filtering, Android, or a Pornaul production defect. The Core recorded bounded outbound attempts, but no packet capture or target-side inbound event proves whether a packet left Ubuntu, reached Arch, or which filtering/mapping decision prevented a QUIC connection. Both profiles had active port mappings, but those local counters do not prove peer-specific reachability. The tested code's known ICE skip reasons explain why ICE did not run; they do not explain the failed ordinary Direct dials. This result is a directional WAN **TIMEOUT**, not a successful Ubuntu→Arch Direct connection.
+
+The prior exact-source WAN checkpoint `5496169...` had passed two Invite orientations, but Arch originated the successful outbound dial in both. The current run changes the source only with the opt-in direction-isolation diagnostic and uses fresh state. It closes the question “can the test make Ubuntu be the only allowed outbound Direct dialer?” at the Core-attempt level, but does not establish a successful reverse path or a wire-level cause.
+
+### Candidate, coordinator, and Relay findings
+
+The captured v7 session snapshots contained three candidates per side. Ubuntu's candidate-selection events reported `port-mapping` provenance; Arch's local session candidate view showed `external-stun` and `port-mapping`. There was no `relay-reservation` source. The task-owned profiles began with an empty peer set; event streams had no coordinator entry/grant, and both final Relay reservation counters were zero. A bounded full `diagnostics` response from Ubuntu exceeded the existing CLI response-size limit, so no raw diagnostic export was retained; the bounded session/event summaries above were sufficient for this finding.
+
+For this run, candidate-based skip explanations are consistent with the signed snapshot: an empty starting peer set supplied no eligible connected coordinator entry or grant, and no confirmed reservation supplied a Relay candidate. This explains why no coordinator/Relay attempt appeared. It does **not** explain the failed Direct attempts or establish that a possible Relay endpoint would be reachable. “Missing candidate” / “Relay unavailable” are accurate descriptions of the observed candidate set, not proof that a third peer is intrinsically unusable.
+
+Current source and [`circuit-relay.md`](../circuit-relay.md) establish the following lifecycle:
+
+- Relay service policy defaults to `auto`. TUI **Settings → Relay** cycles Auto/Enabled/Disabled; headless/startup configuration accepts `-relay-mode enabled`. Explicit Enabled starts the Relay v2 service and advertises the local `relay` role on the existing authenticated Control state. Auto is conservative: it requires current confirmed public reachability, a usable public address, at least one connected peer, resource headroom, and its positive-check/cooldown policy. `active · unverified` or a listening socket alone is not reservation evidence.
+- A client offers recent, directly authenticated Registry peers that advertise Relay and have a usable fresh direct address to libp2p AutoRelay. AutoRelay checks Relay v2 support, connects and requests/refreshes the reservation. On this build the default reservation lifetime is one hour. Service status/readiness, reservations served by a Relay, and a client's own `UsedRelays` are distinct state.
+- The v7 candidate collector includes a Relay path only when it is present in the current Host addresses and `relayAddressConfirmed` confirms the active reservation. It signs that candidate as `relay-reservation` / `active-relay-unverified` with a maximum two-minute Invite-candidate freshness, then the receiver revalidates the signed destination Peer ID, address policy, freshness and generation. A connected third peer or a Relay role claim alone is insufficient.
+- Genesis can use only the fresh Relay candidate actually present in the signed candidate set and allowed by the session's shared budget/eligibility. Direct may be attempted first; Relay fallback is retained when an eligible candidate exists. No candidate means no Relay dial. Direct upgrade/DCUtR is separate and is not required to keep an authenticated Relayed session working.
+- A clean recipient with zero known peers can dial a Relay path already supplied in the other participant's signed Invite/Accept, because the signed multiaddress identifies both the Relay and target. It cannot discover an unrelated, previously unknown Relay from nothing: some existing signed contact route, authenticated Registry/DHT result, or peer-assisted route must introduce that Relay. This preserves optional, decentralized Relay rather than creating a mandatory directory.
+
+No independent third PRNL participant was available for this continuation. A three-node A/B/C WAN reservation, signed-candidate, authenticated Relayed-path, Control/Ping/Chat, and DCUtR check remains **NOT RUN**. Two profiles on one machine are not treated as independent WAN peers. The failed two-node directional run neither passes nor fails the Relay mechanism.
+
+### Operator procedure for a real three-node validation
+
+Use the same clean standard build on Arch A, Ubuntu C, and Windows B; keep all three identities/profiles separate. No firewall or router changes are part of this procedure.
+
+1. On Ubuntu C, use the existing TUI **Settings → Relay → Enabled**. For a stopped, task-owned/headless profile, the supported startup option is `-profile <name> -relay-mode enabled`; do not start a second process for an already running profile. Keep C online. Verify its local Relay mode and actual service/reservation state in Overview or `status`/`status summary`; Auto mode remaining inactive or zero reservations is not a usable Relay result. Do not infer public reachability from `Enabled`.
+2. B must first establish a consent-reviewed, authenticated v7 connection to C over a currently available direct/contact path. C's authenticated Control declaration must advertise role `relay`, and C must have usable fresh direct addresses. B's AutoRelay then performs the protocol check and reservation automatically; there is no manual reservation command. Confirm a real reservation/`relay-reservation-established` event and B's advertised `UsedRelays` state before testing A↔B.
+3. Have B create the ordinary default v7 Invite for A and complete the signed Accept/confirmation flow. In the TUI event stream, **Invite candidates selected · relay-reservation** confirms that this source was selected into that signed snapshot. If it is absent, record the reason and do not call a later connection a Relay test. A fresh candidate is short-lived; if it expires during manual exchange, use only the existing signed revision/readiness flow and report its new candidate sequence/freshness.
+4. After A↔B connects, inspect both sides' `connections` or the TUI connection details. `ConnectionType=relayed` with transport `libp2p-relay-v2` is a Relayed path; `direct` plus QUIC/TCP is Direct. Verify expected Peer ID, local proof state, Control and bidirectional Ping/Chat. Record DCUtR separately; an unsuccessful upgrade does not negate the authenticated Relay session. If Direct naturally succeeds first, report it as Direct and do not force a Relay claim.
+5. For sanitized evidence, use Connectivity Lab **Export ZIP**, or start/stop the existing recorder with `nat record start` / `nat record stop`, then `nat export <new-file-path>`. Review and share only that sanitized export. Do not send raw diagnostics JSON, Peer IDs, full addresses, Invite/Accept values, or credentials.
+
+This procedure uses C as an optional helper, not an architectural requirement. A public research Ubuntu host can validate the implementation but does not prove that every ordinary peer can serve a reachable Relay.
+
+### Validation for the direction gate and closure state
+
+On source `1aba0bec91335a7098292dbc8d3a42e09f4d5a29`:
+
+- Targeted config parsing, Node diagnostic-gater integration, and inbound-preservation tests — **PASS** (`TestRelayDiagnosticRequiresExplicitOptIn`, `TestRelayDiagnosticBlocksOnlySelectedOutboundDirect`, `TestRelayDiagnosticOutboundBlockPreservesInboundDirect`, `TestDiagnosticGaterAndRecoveryError`).
+- The two direction-gater Node tests under `-race -p 1` — **PASS**.
+- `go vet -p 1 ./internal/config ./internal/node ./cmd/pornaul` — **PASS**.
+- Standard Linux amd64 and Windows amd64 builds — **PASS**, with clean VCS metadata; hashes above. Ubuntu native Linux build — **PASS**, exact same source SHA and clean metadata.
+- Full Go suite remains **INCOMPLETE** for the previously documented tmpfs quota/memory-PSI reasons; it was not rerun for this diagnostic-only checkpoint. No production connectivity policy changed.
+- The one direction-isolated WAN run — **TIMEOUT**; no application or Relay PASS is claimed.
+- Exact targeted commands: `env GOMAXPROCS=1 GOMEMLIMIT=450MiB TMPDIR=/var/tmp go test -p 1 ./internal/config -run '^TestRelayDiagnosticRequiresExplicitOptIn$' -count=1`; `env GOMAXPROCS=1 GOMEMLIMIT=500MiB TMPDIR=/var/tmp go test -p 1 ./internal/node -run '^(TestRelayDiagnosticBlocksOnlySelectedOutboundDirect|TestRelayDiagnosticOutboundBlockPreservesInboundDirect|TestDiagnosticGaterAndRecoveryError)$' -count=1`; `env GOMAXPROCS=1 GOMEMLIMIT=450MiB TMPDIR=/var/tmp go test -race -p 1 ./internal/node -run '^(TestRelayDiagnosticBlocksOnlySelectedOutboundDirect|TestRelayDiagnosticOutboundBlockPreservesInboundDirect)$' -count=1`; and `env GOMAXPROCS=1 GOMEMLIMIT=500MiB TMPDIR=/var/tmp go vet -p 1 ./internal/config ./internal/node ./cmd/pornaul` — all **PASS**.
+- `git diff --check` — **PASS**. Graphify `0.9.53` rebuild/freshness — **CURRENT**, 435 inputs and 7,425 nodes; generated files remain ignored.
+
+No confirmed production defect or production traversal improvement was found. This diagnostic addition provides a safe way to isolate outbound direction in later authorized tests; it does not change the ordinary Genesis planner. The previous confirmed local test-only behaviour and all prior operator binaries remain preserved.
