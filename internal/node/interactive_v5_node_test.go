@@ -32,6 +32,26 @@ func TestInteractiveV5ICEGatherFailureDiagnosticCodesAreBounded(t *testing.T) {
 	}
 }
 
+func TestInteractiveICEGatherDiagnosticReasonRequiresObservedEndpointMismatch(t *testing.T) {
+	cases := []struct {
+		name    string
+		summary interactiveICEGatherSummary
+		want    string
+	}{
+		{name: "candidate type was filtered before matching", summary: interactiveICEGatherSummary{gathered: 3, typeRejections: 3}, want: "no-eligible-ice-candidate"},
+		{name: "endpoint mismatch was measured", summary: interactiveICEGatherSummary{gathered: 1, srflx: 1, endpointMismatches: 1}, want: "endpoint-mismatch-rejected"},
+		{name: "address policy rejected candidate", summary: interactiveICEGatherSummary{gathered: 1, srflx: 1, policyRejections: 1}, want: "candidate-policy-rejected"},
+		{name: "STUN-only source filter rejected host candidate", summary: interactiveICEGatherSummary{gathered: 1, sourceRejections: 1}, want: "ice-source-filtered"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := interactiveICEGatherReason(test.summary); got != test.want {
+				t.Fatalf("gather reason = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestInteractiveV5ICERejectsGatheredCandidateOutsideCandidateStateEndpointSet(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()

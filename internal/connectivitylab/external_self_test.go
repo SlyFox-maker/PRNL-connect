@@ -13,6 +13,7 @@ import (
 	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/natinspector"
 	"github.com/pornaul/pornaul/internal/node"
 )
 
@@ -301,6 +302,37 @@ func TestExternalSessionDetailsPreserveICEPlannerAndDispatchEvidence(t *testing.
 		"decision=scheduled skip=unknown", "creator=not captured; recipient=interactive-direct|connected|7"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("external session diagnostic omitted %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestTemporaryICEGatherDiagnosticsExposeOnlyBoundedCounts(t *testing.T) {
+	events := []natinspector.Event{{
+		ElapsedMillis: 37, Session: "session-0123456789abcdef", Peer: "peer-0123456789abcdef",
+		Component: "ice", Type: "candidate-gathering", Outcome: "candidate-filtered",
+		ReasonCode: "endpoint-mismatch-rejected", Attributes: map[string]any{
+			"invite_role": "invite-creator", "network_generation": uint64(4), "socket_generation": uint64(1),
+			"ice_gathered_candidates": 4, "ice_host_candidates": 2, "ice_srflx_candidates": 2,
+			"ice_endpoint_matches": 0, "ice_endpoint_mismatches": 2, "ice_policy_rejections": 1,
+			"ice_type_rejections": 3, "ice_source_rejections": 1,
+			"ice_snapshot_candidate_additions": 0, "ice_candidate_freshness_remaining_ms": int64(41_000),
+			"raw_address": "198.51.100.12:46000", "credential": "do-not-report",
+		},
+	}}
+	lines := temporaryICEGatherDiagnostics(events)
+	if len(lines) != 1 {
+		t.Fatalf("diagnostic lines=%v", lines)
+	}
+	line := lines[0]
+	for _, want := range []string{"role=creator", "gathered=4 (host=2, srflx=2)", "matches=0 mismatches=2",
+		"type:3 STUN-source:1", "candidate-policy:1", "pending-snapshot additions=0", "network=4 socket=1", "41000ms", "elapsed=37ms"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("diagnostic omitted %q: %s", want, line)
+		}
+	}
+	for _, secret := range []string{"198.51.100.12", "46000", "do-not-report", "session-", "peer-"} {
+		if strings.Contains(line, secret) {
+			t.Fatalf("diagnostic leaked %q: %s", secret, line)
 		}
 	}
 }

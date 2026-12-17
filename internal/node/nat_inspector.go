@@ -581,6 +581,9 @@ func (n *Node) recordInteractiveICEGather(sessionID string, summary interactiveI
 		ICEGatheredCandidates: summary.gathered, ICEHostCandidates: summary.host,
 		ICEServerReflexiveCandidates: summary.srflx, ICEEndpointMatches: summary.endpointMatches,
 		ICEEndpointMismatches: summary.endpointMismatches, ICEPolicyRejections: summary.policyRejections,
+		ICEParseRejections: summary.parseRejections, ICETransportRejections: summary.transportRejections,
+		ICEComponentRejections: summary.componentRejections, ICETypeRejections: summary.typeRejections,
+		ICESourceRejections: summary.sourceRejections, ICEAddressRejections: summary.addressRejections,
 		ICESnapshotCandidateAdditions:    summary.snapshotAdditions,
 		ICECandidateFreshnessRemainingMS: summary.minimumFreshnessMS,
 		Confidence:                       "local-gathering-boundary"}, time.Now())
@@ -589,6 +592,7 @@ func (n *Node) recordInteractiveICEGather(sessionID string, summary interactiveI
 func safeICEGatherReason(value string) string {
 	switch value {
 	case "endpoint-mismatch-rejected", "endpoint-mismatch-not-added", "fresh-candidate-added", "endpoint-match",
+		"candidate-policy-rejected", "ice-source-filtered", "no-eligible-ice-candidate",
 		"network-generation-changed", "ice-gather-deadline", "shared-udp-socket-unavailable", "ice-gather-failed":
 		return value
 	default:

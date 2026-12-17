@@ -37,6 +37,8 @@ var allowedAttributes = map[string]struct{}{
 	"socket_generation": {}, "attempts": {}, "attempt_index": {}, "candidates": {}, "ice_checks": {},
 	"ice_gathered_candidates": {}, "ice_host_candidates": {}, "ice_srflx_candidates": {},
 	"ice_endpoint_matches": {}, "ice_endpoint_mismatches": {}, "ice_policy_rejections": {},
+	"ice_parse_rejections": {}, "ice_transport_rejections": {}, "ice_component_rejections": {},
+	"ice_type_rejections": {}, "ice_source_rejections": {}, "ice_address_rejections": {},
 	"ice_snapshot_candidate_additions": {}, "ice_candidate_freshness_remaining_ms": {},
 	"strategy_index": {}, "strategy_elapsed_ms": {}, "candidate_sequence": {}, "control_validated": {},
 	"ice_nominated": {}, "ping_rtt_ms": {},
@@ -111,6 +113,12 @@ type Observation struct {
 	ICEEndpointMatches               int
 	ICEEndpointMismatches            int
 	ICEPolicyRejections              int
+	ICEParseRejections               int
+	ICETransportRejections           int
+	ICEComponentRejections           int
+	ICETypeRejections                int
+	ICESourceRejections              int
+	ICEAddressRejections             int
 	ICESnapshotCandidateAdditions    int
 	ICECandidateFreshnessRemainingMS int64
 	Capability                       string
@@ -314,6 +322,12 @@ func (r *Recorder) Record(input Observation, now time.Time) {
 		event.Attributes["ice_endpoint_matches"] = boundedCount(input.ICEEndpointMatches)
 		event.Attributes["ice_endpoint_mismatches"] = boundedCount(input.ICEEndpointMismatches)
 		event.Attributes["ice_policy_rejections"] = boundedCount(input.ICEPolicyRejections)
+		event.Attributes["ice_parse_rejections"] = boundedCount(input.ICEParseRejections)
+		event.Attributes["ice_transport_rejections"] = boundedCount(input.ICETransportRejections)
+		event.Attributes["ice_component_rejections"] = boundedCount(input.ICEComponentRejections)
+		event.Attributes["ice_type_rejections"] = boundedCount(input.ICETypeRejections)
+		event.Attributes["ice_source_rejections"] = boundedCount(input.ICESourceRejections)
+		event.Attributes["ice_address_rejections"] = boundedCount(input.ICEAddressRejections)
 		event.Attributes["ice_snapshot_candidate_additions"] = boundedCount(input.ICESnapshotCandidateAdditions)
 		if input.ICECandidateFreshnessRemainingMS > 0 {
 			event.Attributes["ice_candidate_freshness_remaining_ms"] = input.ICECandidateFreshnessRemainingMS

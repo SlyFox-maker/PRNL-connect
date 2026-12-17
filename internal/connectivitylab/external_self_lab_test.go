@@ -4,6 +4,7 @@ package connectivitylab
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/pornaul/pornaul/internal/node"
@@ -28,6 +29,17 @@ func TestExternalSelfPublicAndSTUNOnlyModesBothInviteOrientations(t *testing.T) 
 		t.Logf("%s / %s: %s — %s; cleanup=%t", result.mode, result.orientation, result.status, result.summary, result.cleanupOK)
 		for _, detail := range result.details {
 			t.Logf("evidence: %s", detail)
+		}
+		details := strings.Join(result.details, "\n")
+		if strings.Count(details, "Temporary-Core recorder coverage:") != 2 ||
+			strings.Count(details, "Temporary-Core ICE gathering ·") < 2 || strings.Contains(details, "role=unknown") {
+			t.Fatalf("temporary Core ICE gathering evidence was not retained for both peers in %s / %s:\n%s",
+				result.mode, result.orientation, details)
+		}
+		for _, line := range strings.Split(details, "\n") {
+			if strings.Contains(line, "Temporary-Core ICE gathering · reason=endpoint-mismatch-rejected") && strings.Contains(line, "mismatches=0") {
+				t.Fatalf("gather was labeled endpoint-mismatch without an observed mismatch in %s / %s:\n%s", result.mode, result.orientation, line)
+			}
 		}
 		if !result.cleanupOK {
 			t.Fatalf("temporary resources failed cleanup for %s / %s", result.mode, result.orientation)

@@ -95,7 +95,10 @@ func TestRecorderKeepsICEGatherMetricsOptInBoundedAndSanitized(t *testing.T) {
 	input := Observation{SessionID: "ice-session-private", PeerID: "12D3KooW-private-peer", Component: "ice", Type: "candidate-gathering",
 		Outcome: "candidate-filtered", ReasonCode: "endpoint-mismatch-rejected", NetworkGeneration: 17, SocketGeneration: 1,
 		ICEGatherMetricsKnown: true, ICEGatheredCandidates: 100, ICEHostCandidates: 2, ICEServerReflexiveCandidates: 3,
-		ICEEndpointMatches: 0, ICEEndpointMismatches: 5, ICEPolicyRejections: 80, ICESnapshotCandidateAdditions: 1,
+		ICEEndpointMatches: 0, ICEEndpointMismatches: 5, ICEPolicyRejections: 80,
+		ICEParseRejections: 1, ICETransportRejections: 2, ICEComponentRejections: 3,
+		ICETypeRejections: 40, ICESourceRejections: 5, ICEAddressRejections: 6,
+		ICESnapshotCandidateAdditions:    1,
 		ICECandidateFreshnessRemainingMS: 42123}
 	r.Record(input, started)
 	if status := r.Status(started); status.EventCount != 0 || status.Enabled {
@@ -112,6 +115,8 @@ func TestRecorderKeepsICEGatherMetricsOptInBoundedAndSanitized(t *testing.T) {
 	attrs := events[0].Attributes
 	if attrs["ice_gathered_candidates"] != 16 || attrs["ice_host_candidates"] != 2 || attrs["ice_srflx_candidates"] != 3 ||
 		attrs["ice_endpoint_mismatches"] != 5 || attrs["ice_policy_rejections"] != 16 || attrs["ice_snapshot_candidate_additions"] != 1 ||
+		attrs["ice_parse_rejections"] != 1 || attrs["ice_transport_rejections"] != 2 || attrs["ice_component_rejections"] != 3 ||
+		attrs["ice_type_rejections"] != 16 || attrs["ice_source_rejections"] != 5 || attrs["ice_address_rejections"] != 6 ||
 		attrs["ice_candidate_freshness_remaining_ms"] != int64(42123) || attrs["network_generation"] != uint64(17) {
 		t.Fatalf("ICE gather metrics were missing, unbounded, or changed type: %+v", attrs)
 	}

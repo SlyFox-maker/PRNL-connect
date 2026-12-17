@@ -583,6 +583,18 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 - **Regression coverage:** `TestInteractiveV5ExpiryClearsCredentialsAndClosesICEEngine`, `TestInteractiveV5NetworkGenerationChangeClearsICEState`, `TestInteractiveV7SignedPredictionSurvivesICECredentialExpiry`, `TestInteractiveICEPlanDiagnosticSeparatesSchedulingFromPrerequisiteSkips`, `TestInteractiveGenesisPlanPublishesExactICESkipReason`, and Connectivity Lab counter/session detail tests.
 - **Evidence boundary:** this corrects lifecycle diagnostics and does not establish a transport/connectivity defect. The operator's 7-second run summary does not contain the initial planner decision or Pion stats; its exact orientation-specific ICE reason remains UNKNOWN.
 
+### PRNL-REG-NAT853-ICE-GATHER-REASON-MISCLASSIFIED-001 — empty ICE gather was labeled endpoint mismatch without a comparison
+
+- **Symptoms:** a gathering event could report `endpoint-mismatch-rejected` even when gathered candidates had all been removed by earlier candidate-type/source filtering and no signed-endpoint comparison had happened.
+- **Reproduction conditions:** an empty post-filter candidate list; for example, gathered candidates are all rejected before address normalization/matching. The pre-fix empty-list branch assigned `endpoint-mismatch-rejected` unconditionally.
+- **Root cause:** the diagnostic fallback treated “no ICE candidate remains” as synonymous with “an endpoint was compared and did not match.” Those are distinct facts.
+- **Affected components:** ICE gather diagnostic reason selection, bounded NAT recorder attributes, and temporary-Core Connectivity Lab evidence rendering.
+- **Fix:** select `endpoint-mismatch-rejected` only when at least one mismatch counter was actually incremented. Otherwise report a measured address-policy rejection, STUN-source filtering, or `no-eligible-ice-candidate`. Add bounded parse, transport, component, type, source and address rejection counts. No endpoint or connectivity policy changed.
+- **Invariant:** a reason code must describe an observed decision boundary. Do not turn absent comparison evidence into a network diagnosis; continue to bind ICE to the signed endpoint set, current shared socket/network generation, freshness and existing budgets.
+- **Regression coverage:** `TestInteractiveICEGatherDiagnosticReasonRequiresObservedEndpointMismatch`, `TestRecorderKeepsICEGatherMetricsOptInBoundedAndSanitized`, `TestTemporaryICEGatherDiagnosticsExposeOnlyBoundedCounts`, and the tagged `TestExternalSelfPublicAndSTUNOnlyModesBothInviteOrientations` check that the rendered reason agrees with the recorded mismatch count and that temporary-Core recorder output remains sanitized.
+- **Validation:** focused node/recorder/connectivity-lab tests, recorder Race test and targeted `go vet` pass on the NAT.8.5.3 continuation working tree. The tagged same-device test completed public and STUN-derived-only modes in both Invite orientations; it is local evidence, not WAN evidence.
+- **Evidence boundary:** this is a diagnostic defect only. It is not established as the cause of the physical Windows/Android/Beeline STUN-only timeout or the previous Ubuntu→Arch timeout; those reports omit exact build identity and sufficient correlated candidate/path evidence.
+
 ## Update procedure
 
 Add a unique `PRNL-REG-*` entry in the same corrective change set for every newly confirmed defect. Include reproduction evidence, exact code revision, regression tests, and whether validation was local, isolated-lab, or field. Keep unresolved hypotheses separate and label them `HYPOTHESIS` or `UNRESOLVED`.

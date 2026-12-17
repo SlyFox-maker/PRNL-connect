@@ -16,6 +16,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	ice "github.com/pion/ice/v4"
 	"github.com/pornaul/pornaul/internal/invite"
+	"github.com/pornaul/pornaul/internal/natinspector"
 	"github.com/pornaul/pornaul/internal/netpolicy"
 	"github.com/pornaul/pornaul/internal/node"
 )
@@ -186,6 +187,7 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 	orientation string, stunOnly bool, update func(int, string)) (result externalOrientationEvidence) {
 	ctx := parent
 	var testNodes []*node.Node
+	recording := make(map[*node.Node]bool, 2)
 	tempDir, err := os.MkdirTemp("", "pornaul-connectivity-lab-external-")
 	if err != nil {
 		result.status, result.summary = Unknown, "temporary test setup failed"
@@ -195,6 +197,11 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 	defer func() {
 		var cleanupErr error
 		for i := len(testNodes) - 1; i >= 0; i-- {
+			if recording[testNodes[i]] {
+				status := testNodes[i].StopNATDiagnosticRecording()
+				result.details = append(result.details, temporaryICEGatherDiagnostics(testNodes[i].NATDiagnosticEvents())...)
+				result.details = append(result.details, fmt.Sprintf("Temporary-Core recorder coverage: events=%d dropped=%d.", status.EventCount, status.DroppedEvents))
+			}
 			snapshot := testNodes[i].Snapshot()
 			result.stunRequests += snapshot.ExternalSTUN.Requests
 			result.stunProviderProbes += snapshot.ExternalSTUN.ProviderProbeAttempts
@@ -259,6 +266,13 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 		return result
 	}
 	testNodes = append(testNodes, b)
+	for _, core := range testNodes {
+		if err := core.StartNATDiagnosticRecording(); err != nil {
+			result.details = append(result.details, "Temporary-Core ICE gathering recorder unavailable; candidate-count attribution will be incomplete.")
+			continue
+		}
+		recording[core] = true
+	}
 	if update != nil {
 		update(1, "temporary Core pair is starting with fresh identities and random TCP/QUIC ports")
 	}
@@ -469,6 +483,88 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 		result.details = append(result.details, "This is the ordinary public-endpoint baseline; candidate selection and transport order use the unmodified production v7 planner.")
 	}
 	return result
+}
+
+// temporaryICEGatherDiagnostics copies only bounded scalar fields from each
+// disposable Core's sanitized recorder. Pseudonyms and unrecognized
+// attributes are intentionally dropped from the user-facing test report.
+func temporaryICEGatherDiagnostics(events []natinspector.Event) []string {
+	var details []string
+	for _, event := range events {
+		if event.Component != "ice" || event.Type != "candidate-gathering" {
+			continue
+		}
+		attributes := event.Attributes
+		get := func(key string) int64 { return diagnosticInteger(attributes[key]) }
+		role := "unknown"
+		if value, ok := attributes["invite_role"].(string); ok {
+			switch value {
+			case "invite-creator":
+				role = "creator"
+			case "invite-recipient":
+				role = "recipient"
+			}
+		}
+		reason := "unknown"
+		switch event.ReasonCode {
+		case "endpoint-mismatch-rejected", "endpoint-mismatch-not-added", "fresh-candidate-added", "endpoint-match",
+			"candidate-policy-rejected", "ice-source-filtered", "no-eligible-ice-candidate",
+			"network-generation-changed", "ice-gather-deadline", "shared-udp-socket-unavailable", "ice-gather-failed":
+			reason = event.ReasonCode
+		}
+		outcome := "unknown"
+		switch event.Outcome {
+		case "candidate-available", "candidate-filtered":
+			outcome = event.Outcome
+		}
+		freshness := get("ice_candidate_freshness_remaining_ms")
+		freshnessLabel := "unavailable"
+		if freshness > 0 {
+			freshnessLabel = fmt.Sprintf("%dms", freshness)
+		}
+		details = append(details, fmt.Sprintf("Temporary-Core ICE gathering · role=%s · outcome=%s · reason=%s · gathered=%d (host=%d, srflx=%d) · signed-endpoint matches=%d mismatches=%d · filters before match=parse:%d transport:%d component:%d type:%d STUN-source:%d address:%d; candidate-policy:%d · pending-snapshot additions=%d · candidate freshness remaining=%s · owner generations network=%d socket=%d · elapsed=%dms.",
+			role, outcome, reason, diagnosticCount(get("ice_gathered_candidates")), diagnosticCount(get("ice_host_candidates")),
+			diagnosticCount(get("ice_srflx_candidates")), diagnosticCount(get("ice_endpoint_matches")), diagnosticCount(get("ice_endpoint_mismatches")),
+			diagnosticCount(get("ice_parse_rejections")), diagnosticCount(get("ice_transport_rejections")), diagnosticCount(get("ice_component_rejections")),
+			diagnosticCount(get("ice_type_rejections")), diagnosticCount(get("ice_source_rejections")), diagnosticCount(get("ice_address_rejections")),
+			diagnosticCount(get("ice_policy_rejections")), diagnosticCount(get("ice_snapshot_candidate_additions")), freshnessLabel,
+			max(int64(0), get("network_generation")), max(int64(0), get("socket_generation")), max(int64(0), event.ElapsedMillis)))
+	}
+	if len(details) == 0 {
+		return []string{"Temporary-Core ICE gathering metrics: no sanitized gathering event was recorded; gathering may not have been reached."}
+	}
+	if len(details) > 4 {
+		details = append(details[:4], "Additional ICE gathering events omitted at the per-orientation report bound.")
+	}
+	return details
+}
+
+func diagnosticInteger(value any) int64 {
+	switch number := value.(type) {
+	case int:
+		return int64(number)
+	case int64:
+		return number
+	case uint64:
+		if number <= uint64(^uint64(0)>>1) {
+			return int64(number)
+		}
+	case float64:
+		if number >= 0 && number <= float64(^uint64(0)>>1) {
+			return int64(number)
+		}
+	}
+	return 0
+}
+
+func diagnosticCount(value int64) int64 {
+	if value < 0 {
+		return 0
+	}
+	if value > 10_000 {
+		return 10_000
+	}
+	return value
 }
 
 func validateSTUNOnlySignedEnvelope(candidates []invite.InteractiveCandidateV3,

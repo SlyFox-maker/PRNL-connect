@@ -405,9 +405,10 @@ type interactiveV7ICEGatheredCandidate struct {
 }
 
 type interactiveICEGatherSummary struct {
-	gathered, host, srflx, endpointMatches, endpointMismatches, policyRejections, snapshotAdditions int
-	minimumFreshnessMS                                                                              int64
-	reasonCode                                                                                      string
+	gathered, host, srflx, endpointMatches, endpointMismatches, policyRejections, snapshotAdditions                int
+	parseRejections, transportRejections, componentRejections, typeRejections, sourceRejections, addressRejections int
+	minimumFreshnessMS                                                                                             int64
+	reasonCode                                                                                                     string
 }
 
 func (n *Node) gatherInteractiveV5ICE(ctx context.Context, sessionID, role string, coreState invite.InteractiveCandidateStateV3) (invite.InteractiveICEParametersV5, *iceconnectivity.Session, int, string, uint64, uint64, error) {
@@ -553,11 +554,20 @@ func (n *Node) gatherInteractiveICE(ctx context.Context, sessionID, role string,
 	}
 	for _, encoded := range params.Candidates {
 		candidate, err := ice.UnmarshalCandidate(encoded)
-		if err != nil || candidate == nil || !candidate.NetworkType().IsUDP() || candidate.Component() != 1 ||
-			(candidate.Type() != ice.CandidateTypeHost && candidate.Type() != ice.CandidateTypeServerReflexive) {
+		if err != nil || candidate == nil {
+			summary.parseRejections++
 			continue
 		}
-		if n.externalSelfSTUNOnly && candidate.Type() != ice.CandidateTypeServerReflexive {
+		if !candidate.NetworkType().IsUDP() {
+			summary.transportRejections++
+			continue
+		}
+		if candidate.Component() != 1 {
+			summary.componentRejections++
+			continue
+		}
+		if candidate.Type() != ice.CandidateTypeHost && candidate.Type() != ice.CandidateTypeServerReflexive {
+			summary.typeRejections++
 			continue
 		}
 		if candidate.Type() == ice.CandidateTypeHost {
@@ -565,8 +575,13 @@ func (n *Node) gatherInteractiveICE(ctx context.Context, sessionID, role string,
 		} else {
 			summary.srflx++
 		}
+		if n.externalSelfSTUNOnly && candidate.Type() != ice.CandidateTypeServerReflexive {
+			summary.sourceRejections++
+			continue
+		}
 		address, err := interactiveV5CandidateAddress(candidate)
 		if err != nil {
+			summary.addressRejections++
 			continue
 		}
 		_, endpointMatches := allowed[stripInteractiveV5Transport(address).String()]
@@ -644,7 +659,7 @@ func (n *Node) gatherInteractiveICE(ctx context.Context, sessionID, role string,
 	}
 	if len(filtered) == 0 {
 		_ = engine.Close()
-		summary.reasonCode = "endpoint-mismatch-rejected"
+		summary.reasonCode = interactiveICEGatherReason(summary)
 		minimumFreshness := n.interactiveV7GatherFreshnessRemaining(sessionID, coreState)
 		summary.minimumFreshnessMS = minimumFreshness.Milliseconds()
 		n.recordInteractiveICEGather(sessionID, summary, generation, 1)
@@ -666,6 +681,19 @@ func (n *Node) gatherInteractiveICE(ctx context.Context, sessionID, role string,
 		Candidates: filtered, Role: role, NetworkGeneration: generation, SocketGeneration: 1,
 		TTLMillis: uint32(invite.InteractiveSessionV5ICEMaxTTL / time.Millisecond)}
 	return local, engine, index, n.stunSocketID(index), 1, generation, additions, summary, nil
+}
+
+func interactiveICEGatherReason(summary interactiveICEGatherSummary) string {
+	switch {
+	case summary.endpointMismatches > 0:
+		return "endpoint-mismatch-rejected"
+	case summary.policyRejections > 0:
+		return "candidate-policy-rejected"
+	case summary.sourceRejections > 0:
+		return "ice-source-filtered"
+	default:
+		return "no-eligible-ice-candidate"
+	}
 }
 
 func (n *Node) interactiveV7UnanchorGatheredCandidates(sessionID, owner string, candidates []interactiveV7ICEGatheredCandidate) {
