@@ -7,6 +7,7 @@
 **Prior successful WAN source/test checkpoint:** `5496169c4b2fea8b3588f514139c42a0cf0e37ff`
 **Directional diagnostic source checkpoint:** `1aba0bec91335a7098292dbc8d3a42e09f4d5a29`
 **Previously validated production source:** `bbe38c335fd70a951fba6e882218f42f57cbd914`
+**Latest ICE-diagnostics source checkpoint:** `c8ed66d9bd8b95a18c69af87594d89a38ed64247`
 
 ## Scope and result
 
@@ -321,3 +322,14 @@ No production connectivity defect was confirmed. Full Go suite remains historica
 Targeted Race validation after the recorder lifecycle addition also passed:
 
 `env GOMAXPROCS=1 GOMEMLIMIT=600MiB TMPDIR=/var/tmp go test -race -p 1 -tags=connectivity_lab_external ./internal/connectivitylab -run '^TestExternalSelfPublicAndSTUNOnlyModesBothInviteOrientations$' -count=1` — **PASS** in 10.000 seconds. The full Go suite was not run; prior attempts remain `INCOMPLETE` for the recorded tmpfs quota/memory-pressure reasons.
+
+### Standard operator binaries for the updated diagnostic source
+
+With the working tree clean at `c8ed66d9bd8b95a18c69af87594d89a38ed64247`, standard non-lab builds were completed sequentially with the persistent Go cache, `GOMAXPROCS=1`, `GOMEMLIMIT=650MiB`, `CGO_ENABLED=0`, `-trimpath`, and `-p 1`:
+
+| Artifact | Path | SHA-256 | Build metadata |
+|---|---|---|---|
+| Linux amd64 | `/home/sly/Pornaul-connectivity-lab-operator-binaries/c8ed66d9bd8b95a18c69af87594d89a38ed64247/pornaul` | `05c701afe576ac4399bb7de6a49e85096a0db6ad165c6a284f484b32f3160e77` | ELF x86-64; executable mode 755; `GOOS=linux`, `GOARCH=amd64`, `vcs.revision=c8ed66d9bd8b95a18c69af87594d89a38ed64247`, `vcs.modified=false` |
+| Windows amd64 | `/home/sly/Pornaul-connectivity-lab-operator-binaries/c8ed66d9bd8b95a18c69af87594d89a38ed64247/pornaul.exe` | `722fd56a8cdb9aa64716f63e78b34da2ea7bea9b9ca8c10d6a8840ca7de47256` | PE32+ x86-64; `GOOS=windows`, `GOARCH=amd64`, `vcs.revision=c8ed66d9bd8b95a18c69af87594d89a38ed64247`, `vcs.modified=false` |
+
+These are standard production binaries with diagnostic counters/reason-code correction; no lab build tag is present. Cross-compilation is not physical Windows runtime validation. The binaries are preserved for a future sanitized reproduction. Existing source-keyed operator binaries were not overwritten or removed.
