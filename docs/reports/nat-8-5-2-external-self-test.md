@@ -55,9 +55,9 @@ Validation is being recorded for the exact final local checkpoint below. Externa
 | Targeted Race | PASS: temporary-Core cancellation/cleanup, local authenticated v7 and Recovery progress, recorder/cancel and TUI cancellation lifecycle |
 | Full Go suite | PASS: `env GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 ./... -count=1`; `internal/connectivitylab` 121.825 s, `internal/node` 347.816 s |
 | Go vet | PASS: `env GOMAXPROCS=1 GOMEMLIMIT=850MiB go vet -p 1 ./...` |
-| Platform builds | Pending final clean source checkpoint |
+| Platform builds | PASS on clean source checkpoint `22a0f74cd0561f006041ee47e406d56ad03764d7`; standard tag-free Linux amd64 build and Windows amd64 cross-build |
 | Graphify check/build/freshness | PASS; 430 inputs, graph 7,315 nodes / 307 communities, freshness CURRENT |
-| Standard binaries | Pending final clean source checkpoint; preserve in a durable task-owned output path |
+| Standard binaries | PASS; preserved at the durable task-owned paths below; both embed the exact source SHA and `vcs.modified=false` |
 
 Exact focused commands:
 
@@ -68,6 +68,17 @@ env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/connectivitylab -run 
 env GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -race -p 1 ./internal/connectivitylab ./internal/tui -run '^(TestCanceledExternalOrientationAfterCoreStartupCleansTemporaryCores|TestCanceledExternalOrientationRemovesItsTemporaryDirectory|TestTemporaryExternalSTUNRequestCountIsAggregated|TestLocalInviteTransportProofApplicationAndRecovery|TestFinalCleanupProgressFollowsOwnedRecorderStop|TestPreCanceledFullTestDoesNotStartRecorderOrNATInspector|TestCancelAfterLocalSnapshotStopsBeforeActiveDiscoveryAndClosesOwnedRecording|TestCancellationDuringLocalSetupCleansTemporaryState|TestCanceledLocalSetupRemovesTemporaryState|TestCanceledLabDoesNotCancelExistingNATInspectorRun|TestConnectivityLabCancelAndDetailsKeys)$' -count=1 — PASS
 env GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 ./internal/connectivitylab ./internal/tui -count=1 — PASS
 ```
+
+## Operator binaries
+
+Both standard binaries were built sequentially from the clean local source commit `22a0f74cd0561f006041ee47e406d56ad03764d7` with `CGO_ENABLED=0`, `-trimpath`, and Go build VCS metadata enabled. `go version -m` confirms the full `vcs.revision` and `vcs.modified=false` on each file. Linux is ELF x86-64, mode `0755`; Windows is PE32+ AMD64, mode `0644` on this Linux filesystem (cross-build only).
+
+| Target | Path | SHA-256 |
+|---|---|---|
+| Linux amd64 | `/home/sly/Pornaul-connectivity-lab-operator-binaries/22a0f74cd0561f006041ee47e406d56ad03764d7/pornaul` | `7bb660af35718b529e3b308c7c4563ef95fd2c742d783b8473526aaea20ae179` |
+| Windows amd64 | `/home/sly/Pornaul-connectivity-lab-operator-binaries/22a0f74cd0561f006041ee47e406d56ad03764d7/pornaul.exe` | `bf1510d3472d8b29e2d5ac56577f5b61646b87d7630774b8973767408d762ffc` |
+
+Launch the Linux build with the absolute path above (or `./pornaul` from its directory); launch the Windows build as `pornaul.exe`. In the TUI, open Connectivity Lab and press `S` for Full Connectivity Test. The Windows file is only cross-compiled and has not been run on a physical Windows host.
 
 ## Remaining limits
 
