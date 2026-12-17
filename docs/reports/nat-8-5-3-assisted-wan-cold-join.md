@@ -368,7 +368,7 @@ The RED test established an active current v7 responder session where B had a re
 
 After the minimal fix, the same bounded test established an actual `Relayed` libp2p path at both endpoints, recorded the responder's `interactive-relay|connected|` outcome, completed creator-side v7 session proof, and passed Control, Ping in both directions and Chat in both directions. This confirms a local Cold Join improvement once an eligible inviter-owned Relay candidate is present at the responder planner. It does not confirm that a remote user can receive a public Relay candidate from this fixture or that any WAN Relay circuit succeeds.
 
-Validation on the corrected working source:
+Validation on the corrected production source/test checkpoint `efa0f59aa049e17ce9771bc68ce2846fb99046e`:
 
 - `env GOMAXPROCS=1 GOMEMLIMIT=600MiB TMPDIR=/var/tmp go test -p 1 ./internal/node -run '^TestInteractiveV7ColdJoinResponderUsesInviterRelayFallback$' -count=1 -v` — **PASS** (about 0.62 s).
 - `env GOMAXPROCS=1 GOMEMLIMIT=600MiB TMPDIR=/var/tmp go test -race -p 1 ./internal/node -run '^TestInteractiveV7ColdJoinResponderUsesInviterRelayFallback$' -count=1 -v` — **PASS** (about 2.22 s).
