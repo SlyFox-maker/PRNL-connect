@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pswarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
@@ -363,7 +364,7 @@ func TestInteractiveV3DirectBudgetFallsBackToRelay(t *testing.T) {
 	if len(directAddresses) != 1 || len(relayAddresses) != 1 {
 		t.Fatalf("worker fixture has %d direct and %d Relay routes, want one each", len(directAddresses), len(relayAddresses))
 	}
-	if b.testGate == nil || b.testGate.allow(idA, directAddresses[0]) || !b.testGate.allow(idA, relayAddresses[0]) {
+	if b.testGate == nil || b.testGate.allow(idA, directAddresses[0], network.DirOutbound) || !b.testGate.allow(idA, relayAddresses[0], network.DirOutbound) {
 		t.Fatal("test gate does not reject direct routes while allowing the local Relay circuit")
 	}
 	drainNodeEvents(b)

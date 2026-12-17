@@ -62,27 +62,28 @@ const (
 
 // Options configures one Pornaul node.
 type Options struct {
-	ListenAddresses     []string
-	WSSTLSCertFile      string
-	WSSTLSKeyFile       string
-	PortMappingMode     string
-	STUNDiagnostic      bool
-	Bootstrap           bool
-	BootstrapPeer       string
-	EntryPoints         []string
-	Version             string
-	RegistryPath        string
-	Relay               bool
-	RelayMode           string
-	RelayLimits         RelayLimits
-	RelayDiagnostic     bool
-	ForceRelay          string
-	BlockDirectPeer     string
-	RelayOnlyPeer       string
-	DisableHolePunching bool
-	HolePunchLocalTest  bool
-	STUNMode            string
-	ExternalSTUN        ExternalSTUNPolicy
+	ListenAddresses         []string
+	WSSTLSCertFile          string
+	WSSTLSKeyFile           string
+	PortMappingMode         string
+	STUNDiagnostic          bool
+	Bootstrap               bool
+	BootstrapPeer           string
+	EntryPoints             []string
+	Version                 string
+	RegistryPath            string
+	Relay                   bool
+	RelayMode               string
+	RelayLimits             RelayLimits
+	RelayDiagnostic         bool
+	ForceRelay              string
+	BlockDirectPeer         string
+	BlockOutboundDirectPeer string
+	RelayOnlyPeer           string
+	DisableHolePunching     bool
+	HolePunchLocalTest      bool
+	STUNMode                string
+	ExternalSTUN            ExternalSTUNPolicy
 	// ExternalSelfSTUNOnly restricts signed invitation candidates to this
 	// disposable Connectivity Lab Core's fresh External STUN observations.
 	// It is diagnostic input collection only; the Genesis planner is unchanged.
@@ -471,7 +472,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		}
 	}
 
-	if !options.RelayDiagnostic && (options.ForceRelay != "" || options.BlockDirectPeer != "" || options.RelayOnlyPeer != "") {
+	if !options.RelayDiagnostic && (options.ForceRelay != "" || options.BlockDirectPeer != "" || options.BlockOutboundDirectPeer != "" || options.RelayOnlyPeer != "") {
 		return nil, fmt.Errorf("relay test options require diagnostic mode")
 	}
 	if options.HolePunchLocalTest && (!options.RelayDiagnostic || options.ForceRelay == "" || options.RelayOnlyPeer == "" || options.DisableHolePunching) {
@@ -508,6 +509,14 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 			return nil, fmt.Errorf("invalid blocked peer ID: %w", err)
 		}
 		blocked = decoded
+	}
+	var blockedOutboundDirect peer.ID
+	if options.BlockOutboundDirectPeer != "" {
+		decoded, err := peer.Decode(options.BlockOutboundDirectPeer)
+		if err != nil {
+			return nil, fmt.Errorf("invalid outbound-direct-blocked peer ID: %w", err)
+		}
+		blockedOutboundDirect = decoded
 	}
 	var only peer.ID
 	if options.RelayOnlyPeer != "" {
@@ -578,8 +587,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		}))
 	}
 	var testGate *relayTestGater
-	if blocked != "" || only != "" {
-		testGate = &relayTestGater{blocked: blocked, only: only}
+	if blocked != "" || blockedOutboundDirect != "" || only != "" {
+		testGate = &relayTestGater{blocked: blocked, blockedOutboundDirect: blockedOutboundDirect, only: only}
 	}
 	var addressGater connmgr.ConnectionGater = recoveryPolicy
 	if testGate != nil {

@@ -217,11 +217,11 @@ func TestDiagnosticGaterAndRecoveryError(t *testing.T) {
 	}
 	a.testGate.setCoordination(info.ID, true)
 	loopback := multiaddr.StringCast("/ip4/127.0.0.1/udp/42001/quic-v1")
-	if !a.testGate.allow(info.ID, loopback) {
+	if !a.testGate.allow(info.ID, loopback, network.DirOutbound) {
 		t.Fatal("coordination diagnostic did not allow the intended loopback dial")
 	}
 	private := multiaddr.StringCast("/ip4/192.168.1.5/udp/42001/quic-v1")
-	if a.testGate.allow(info.ID, private) {
+	if a.testGate.allow(info.ID, private, network.DirOutbound) {
 		t.Fatal("coordination diagnostic allowed a private non-loopback dial")
 	}
 	a.testGate.setCoordination(info.ID, false)

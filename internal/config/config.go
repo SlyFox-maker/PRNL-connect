@@ -44,6 +44,7 @@ type Config struct {
 	RelayDiagnostic             bool
 	ForceRelay                  string
 	BlockDirectPeer             string
+	BlockOutboundDirectPeer     string
 	RelayOnlyPeer               string
 	DisableHolePunching         bool
 	HolePunchLocalTest          bool
@@ -117,6 +118,7 @@ func Parse(args []string) (Config, error) {
 	relayDiagnostic := flags.Bool("relay-diagnostic", false, "enable explicit local Circuit Relay diagnostics")
 	forceRelay := flags.String("relay-force", "", "diagnostic: reserve on this relay /p2p/<peer-id> multiaddress")
 	blockDirect := flags.String("relay-block-direct", "", "diagnostic: block direct connections to this Peer ID")
+	blockOutboundDirect := flags.String("relay-block-outbound-direct", "", "diagnostic: block outbound direct connections to this Peer ID; inbound and relay connections remain allowed")
 	relayOnly := flags.String("relay-only", "", "diagnostic: allow direct connections only to this relay Peer ID")
 	disableHolePunching := flags.Bool("no-hole-punch", false, "disable libp2p DCUtR hole punching")
 	holePunchLocalTest := flags.Bool("hole-punch-local-test", false, "diagnostic: exercise DCUtR on loopback after a relay connection")
@@ -202,7 +204,7 @@ func Parse(args []string) (Config, error) {
 	if *relay {
 		*relayMode = "enabled"
 	}
-	if !*relayDiagnostic && (*forceRelay != "" || *blockDirect != "" || *relayOnly != "") {
+	if !*relayDiagnostic && (*forceRelay != "" || *blockDirect != "" || *blockOutboundDirect != "" || *relayOnly != "") {
 		return Config{}, errors.New("relay diagnostic options require -relay-diagnostic")
 	}
 	if *holePunchLocalTest && (!*relayDiagnostic || *forceRelay == "" || *relayOnly == "" || *disableHolePunching) {
@@ -234,7 +236,7 @@ func Parse(args []string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid -external-stun-only-provider: %w", err)
 		}
 	}
-	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, WSSTLSCertFile: strings.TrimSpace(*wssTLSCertFile), WSSTLSKeyFile: strings.TrimSpace(*wssTLSKeyFile), RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders), ExternalSTUNOnlyProvider: *externalSTUNOnlyProvider, EnableLANDiscovery: *lanDiscovery, CoordinationService: *coordinationService}
+	cfg := Config{ListenAddresses: addresses, PortMappingMode: *portMappingMode, PreferredUDPListenAddresses: preferredUDPListenAddresses, IdentityPath: *identity, Bootstrap: *bootstrap, BootstrapPeer: strings.TrimSpace(*bootstrapPeer), NetworkID: NetworkID, NetworkFile: strings.TrimSpace(*networkFile), Headless: *headless, Profile: *profile, Relay: *relay, RelayMode: *relayMode, RelayMaxReservations: *relayReservations, RelayMaxCircuits: *relayCircuits, RelayCircuitsPerPeer: *relayCircuitsPerPeer, RelayReservationTTL: *relayReservationTTL, RelayCircuitDuration: *relayDuration, RelayCircuitBytes: *relayBytes, WSSTLSCertFile: strings.TrimSpace(*wssTLSCertFile), WSSTLSKeyFile: strings.TrimSpace(*wssTLSKeyFile), RelayDiagnostic: *relayDiagnostic, ForceRelay: strings.TrimSpace(*forceRelay), BlockDirectPeer: strings.TrimSpace(*blockDirect), BlockOutboundDirectPeer: strings.TrimSpace(*blockOutboundDirect), RelayOnlyPeer: strings.TrimSpace(*relayOnly), DisableHolePunching: *disableHolePunching, HolePunchLocalTest: *holePunchLocalTest, STUNMode: *stunMode, STUNDiagnostic: *stunDiagnostic, ExternalSTUNMode: *externalSTUNMode, ExternalSTUNAllowRussian: *externalSTUNAllowRussian, ExternalSTUNDenyRussian: *externalSTUNDenyRussian, ExternalSTUNProviders: slices.Clone(externalSTUNProviders), ExternalSTUNOnlyProvider: *externalSTUNOnlyProvider, LabSTUNProvider: strings.TrimSpace(labFlags.localSTUNProvider), EnableLANDiscovery: *lanDiscovery, CoordinationService: *coordinationService}
 	if *profile != "" {
 		var explicitExternalMode, explicitRussianAllow, explicitRussianDeny, explicitExternalProviders bool
 		flags.Visit(func(f *flag.Flag) {

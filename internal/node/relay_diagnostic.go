@@ -20,28 +20,29 @@ import (
 // relayTestGater rejects a specified peer's direct connections in diagnostic mode.
 // The relay remains reachable; authenticated circuit connections are permitted.
 type relayTestGater struct {
-	blocked      peer.ID
-	only         peer.ID
-	mu           sync.RWMutex
-	punch        map[peer.ID]time.Time
-	coordination map[peer.ID]time.Time
+	blocked               peer.ID
+	blockedOutboundDirect peer.ID
+	only                  peer.ID
+	mu                    sync.RWMutex
+	punch                 map[peer.ID]time.Time
+	coordination          map[peer.ID]time.Time
 }
 
 var _ connmgr.ConnectionGater = (*relayTestGater)(nil)
 
 func (*relayTestGater) InterceptPeerDial(peer.ID) bool { return true }
 func (g *relayTestGater) InterceptAddrDial(id peer.ID, addr multiaddr.Multiaddr) bool {
-	return g.allow(id, addr)
+	return g.allow(id, addr, network.DirOutbound)
 }
 func (*relayTestGater) InterceptAccept(network.ConnMultiaddrs) bool { return true }
-func (g *relayTestGater) InterceptSecured(_ network.Direction, id peer.ID, addrs network.ConnMultiaddrs) bool {
-	return g.allow(id, addrs.RemoteMultiaddr())
+func (g *relayTestGater) InterceptSecured(direction network.Direction, id peer.ID, addrs network.ConnMultiaddrs) bool {
+	return g.allow(id, addrs.RemoteMultiaddr(), direction)
 }
 func (g *relayTestGater) InterceptUpgraded(conn network.Conn) (bool, libp2pcontrol.DisconnectReason) {
-	return g.allow(conn.RemotePeer(), conn.RemoteMultiaddr()), 0
+	return g.allow(conn.RemotePeer(), conn.RemoteMultiaddr(), conn.Stat().Direction), 0
 }
 
-func (g *relayTestGater) allow(id peer.ID, address multiaddr.Multiaddr) bool {
+func (g *relayTestGater) allow(id peer.ID, address multiaddr.Multiaddr, direction network.Direction) bool {
 	if transportFor(address) == "libp2p-relay-v2" {
 		return true
 	}
@@ -49,7 +50,9 @@ func (g *relayTestGater) allow(id peer.ID, address multiaddr.Multiaddr) bool {
 	allowedPunch := time.Now().Before(g.punch[id])
 	allowedCoordination := time.Now().Before(g.coordination[id]) && isLoopbackAddress(address)
 	g.mu.RUnlock()
-	return (g.only == "" || id == g.only || allowedPunch || allowedCoordination) && (id != g.blocked || allowedCoordination)
+	return (g.only == "" || id == g.only || allowedPunch || allowedCoordination) &&
+		(id != g.blocked || allowedCoordination) &&
+		(id != g.blockedOutboundDirect || direction != network.DirOutbound)
 }
 
 func isLoopbackAddress(address multiaddr.Multiaddr) bool {

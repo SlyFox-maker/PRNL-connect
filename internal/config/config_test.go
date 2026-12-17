@@ -396,9 +396,16 @@ func TestRelayDiagnosticRequiresExplicitOptIn(t *testing.T) {
 	if _, err := Parse([]string{"-relay-only", "not-an-id"}); err == nil {
 		t.Fatal("relay-only accepted without diagnostic mode")
 	}
+	if _, err := Parse([]string{"-relay-block-outbound-direct", "peer-id"}); err == nil {
+		t.Fatal("outbound-only direct gate accepted without diagnostic mode")
+	}
 	cfg, err := Parse([]string{"-relay-diagnostic", "-relay-force", "/ip4/127.0.0.1/tcp/4001/p2p/test", "-relay-only", "test"})
 	if err != nil || !cfg.RelayDiagnostic || cfg.ForceRelay == "" || cfg.RelayOnlyPeer != "test" {
 		t.Fatalf("diagnostic flags were lost: %+v, %v", cfg, err)
+	}
+	cfg, err = Parse([]string{"-relay-diagnostic", "-relay-block-outbound-direct", "peer-id"})
+	if err != nil || cfg.BlockOutboundDirectPeer != "peer-id" {
+		t.Fatalf("outbound-only direct gate was not parsed: %+v, %v", cfg, err)
 	}
 }
 

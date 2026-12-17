@@ -145,6 +145,7 @@ Diagnostics (local testing only):
   -relay-diagnostic                  enable explicit local relay diagnostics
   -relay-force <multiaddr>           reserve on a selected relay
   -relay-block-direct <peer-id>      block direct connections to a peer
+  -relay-block-outbound-direct <peer-id> block outbound direct only; inbound and relay paths remain allowed
   -relay-only <peer-id>              allow direct connections only to a relay
   -stun-diagnostic                   allow one-shot peer STUN probes
   -hole-punch-local-test             exercise DCUtR on loopback after Relay
@@ -438,30 +439,31 @@ func startConfiguredOnce(ctx context.Context, cfg config.Config) error {
 	}
 	startNode := func(listenAddresses []string) (*node.Node, error) {
 		return node.StartWithOptions(nodeCtx, key, node.Options{
-			ListenAddresses:     listenAddresses,
-			WSSTLSCertFile:      cfg.WSSTLSCertFile,
-			WSSTLSKeyFile:       cfg.WSSTLSKeyFile,
-			PortMappingMode:     cfg.PortMappingMode,
-			Bootstrap:           cfg.Bootstrap,
-			BootstrapPeer:       cfg.BootstrapPeer,
-			EntryPoints:         cfg.EntryPoints,
-			Version:             version,
-			STUNMode:            cfg.STUNMode,
-			ExternalSTUN:        node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders, ProviderOnly: cfg.ExternalSTUNOnlyProvider},
-			LabSTUNProvider:     cfg.LabSTUNProvider,
-			EnableLANDiscovery:  cfg.EnableLANDiscovery,
-			CoordinationService: cfg.CoordinationService,
-			STUNDiagnostic:      cfg.STUNDiagnostic,
-			RegistryPath:        registryPath,
-			Relay:               cfg.Relay,
-			RelayMode:           cfg.RelayMode,
-			RelayLimits:         node.RelayLimits{MaxReservations: cfg.RelayMaxReservations, MaxCircuits: cfg.RelayMaxCircuits, MaxCircuitsPerPeer: cfg.RelayCircuitsPerPeer, ReservationTTL: cfg.RelayReservationTTL, CircuitDuration: cfg.RelayCircuitDuration, CircuitBytes: cfg.RelayCircuitBytes},
-			RelayDiagnostic:     cfg.RelayDiagnostic,
-			ForceRelay:          cfg.ForceRelay,
-			BlockDirectPeer:     cfg.BlockDirectPeer,
-			RelayOnlyPeer:       cfg.RelayOnlyPeer,
-			DisableHolePunching: cfg.DisableHolePunching,
-			HolePunchLocalTest:  cfg.HolePunchLocalTest,
+			ListenAddresses:         listenAddresses,
+			WSSTLSCertFile:          cfg.WSSTLSCertFile,
+			WSSTLSKeyFile:           cfg.WSSTLSKeyFile,
+			PortMappingMode:         cfg.PortMappingMode,
+			Bootstrap:               cfg.Bootstrap,
+			BootstrapPeer:           cfg.BootstrapPeer,
+			EntryPoints:             cfg.EntryPoints,
+			Version:                 version,
+			STUNMode:                cfg.STUNMode,
+			ExternalSTUN:            node.ExternalSTUNPolicy{Mode: cfg.ExternalSTUNMode, AllowRussian: cfg.ExternalSTUNAllowRussian, DenyRussian: cfg.ExternalSTUNDenyRussian, CustomServers: cfg.ExternalSTUNProviders, ProviderOnly: cfg.ExternalSTUNOnlyProvider},
+			LabSTUNProvider:         cfg.LabSTUNProvider,
+			EnableLANDiscovery:      cfg.EnableLANDiscovery,
+			CoordinationService:     cfg.CoordinationService,
+			STUNDiagnostic:          cfg.STUNDiagnostic,
+			RegistryPath:            registryPath,
+			Relay:                   cfg.Relay,
+			RelayMode:               cfg.RelayMode,
+			RelayLimits:             node.RelayLimits{MaxReservations: cfg.RelayMaxReservations, MaxCircuits: cfg.RelayMaxCircuits, MaxCircuitsPerPeer: cfg.RelayCircuitsPerPeer, ReservationTTL: cfg.RelayReservationTTL, CircuitDuration: cfg.RelayCircuitDuration, CircuitBytes: cfg.RelayCircuitBytes},
+			RelayDiagnostic:         cfg.RelayDiagnostic,
+			ForceRelay:              cfg.ForceRelay,
+			BlockDirectPeer:         cfg.BlockDirectPeer,
+			BlockOutboundDirectPeer: cfg.BlockOutboundDirectPeer,
+			RelayOnlyPeer:           cfg.RelayOnlyPeer,
+			DisableHolePunching:     cfg.DisableHolePunching,
+			HolePunchLocalTest:      cfg.HolePunchLocalTest,
 		})
 	}
 	preferredListen, preferredPortUsed := config.ApplyPreferredUDPListenAddresses(cfg.ListenAddresses, cfg.PreferredUDPListenAddresses)
