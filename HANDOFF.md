@@ -1,8 +1,16 @@
 # HANDOFF
 
-## Active task — NAT.8.5.3 bounded Connectivity Lab closure
+## Active task — NAT.8.5.3 final closure
 
-**Updated:** 2026-12-17. Worktree `/home/sly/PRNL Connect-connectivity-lab`; branch `feature/connectivity-lab`. Base `b16fb38548f4eedb8271d200f6bcfb35c848c980`; local implementation checkpoint `4b8a7ef70c015c5ec0795e099276f7f4f950403f`. Local and remote main both remain `1a771c2112dd745d982978d8a3e4817db3d69eaf`. No push, merge, Freeze, or worktree cleanup.
+**Updated:** 2026-12-17. Worktree `/home/sly/PRNL Connect-connectivity-lab`; branch `feature/connectivity-lab`; resumed at local checkpoint `a4b4f2beeed01bb9aaf507c075467cad02557611`. Local/remote main baseline `1a771c2112dd745d982978d8a3e4817db3d69eaf`. Worktree initially clean. No push, merge, Freeze, NAT.8.5.4, or worktree cleanup.
+
+**Objective:** finish only the requested practical NAT.8.5.3 items: a separate temporary-Core STUN-derived endpoint-only External Self-Test (both Invite orientations, signed candidates constrained before signing, no listener/private/loopback fallback); bounded same-source Arch↔Ubuntu WAN validation if Git-native deployment is available without push; audit existing path reuse and record a minimal NAT.8.5.4 plan; run requested full Go/vet/targeted Race gates; produce a clean production source checkpoint and persistent standard Linux/Windows amd64 operator binaries under `~/Pornaul-connectivity-lab-operator-binaries/<source-sha>/` with `vcs.modified=false`.
+
+**Exclusions/invariants:** do not change production Genesis Planner policy, connectivity/security/consent/freshness/shared budgets, or NAT behavior; do not infer Android/Beeline behavior from a same-host test; do not start a broad NAT matrix; do not push, merge, Freeze, or begin NAT.8.5.4. Retain binaries after verifying SHA-256 and embedded build metadata. WAN must use the approved research access and Git-native exact-SHA build; if exact source cannot be made available remotely under the no-push instruction, record the blocker and do not transfer a binary.
+
+**Expected result:** separate listener self-connection, STUN-mapped self-connection, same-socket hairpin observation, and independent WAN reachability; report actual path/proof/Control/Ping/Chat for both self-test modes and both orientations. Treat third-peer help as NOT RUN unless an authorized reachable third PRNL peer with relevant capability/reservation is actually available. Preserve current Windows operator evidence as reported, not independently verified.
+
+**Minimum checks:** targeted source tests for test-only candidate-source restriction/signing and External Self report attribution; focused affected packages; full `go test -p 1 ./... -count=1`, `go vet -p 1 ./...`, targeted Race; Graphify check/build/freshness; final clean-tree checkpoint; Linux/Windows amd64 standard builds from that clean source SHA. Check disk/RAM/PSI before heavy operations, run sequentially, keep the standard 5 GiB disk reserve.
 
 **Objective:** finish the bounded NAT.8.5.3 follow-up for the operator-reported Windows → Android USB tether → Beeline test; separate local listener self-connection, STUN-mapped self-connection, same-socket hairpin evidence, and independent WAN reachability. Correct confirmed candidate-classification and Full Test completion issues without changing planner policy, security, freshness, budgets, or NAT behavior.
 
@@ -29,6 +37,20 @@
 
 **Resources:** standard 5 GiB disk guard retained. Last observed disk free 7.1 GiB, MemAvailable about 2.2 GiB, free swap about 5.3 GiB; memory PSI was low at the end of sequential package tests/builds. OOM counter observed as 1 with no attributable task event; no user processes were stopped. Build artifacts and only their empty task-owned directories were removed; Go caches and unrelated files remain untouched.
 
-**Next:** no further implementation action until operator direction. The bounded continuation is complete; retain full suite/WAN/physical replay as unrun. Do not push, merge, start NAT.8.5.4, or begin Freeze R3.
+**Resource snapshot at resume:** 7.1 GiB free on `/home` and `/var/tmp`; MemAvailable about 1.0 GiB; 4.6 GiB free swap; memory PSI `avg10=0.04`, `avg60=1.32`, `avg300=1.71`. Recheck before full suite/builds and stop task-owned work if pressure becomes critical. Standard 5 GiB disk guard applies.
+
+**Completed after resume:** implemented a disposable-Core `ExternalSelfSTUNOnly` option guarded to `Version == connectivity-lab-external`; Advanced Invite candidates are restricted before signing to fresh External-STUN QUIC candidates, ICE host candidates/predictors/WebRTC candidates are omitted, and the signed-envelope validator rejects other sources before planner dispatch. Standard planner policy and ordinary profiles are unchanged. Targeted node and connectivitylab tests PASS. The opt-in `connectivity_lab_external` run passed in 7.24s: both Invite orientations passed same-device Direct QUIC, proof, Control, Ping and Chat for both ordinary and STUN-only modes; the STUN-only signed source scope was verified. All four outcomes remain WAN UNKNOWN. Exact trace is in the stage report. Source-shape counters: standard mode 14 bounded STUN operations/orientation; STUN-only 4/orientation; overall 28 provider attempts + 8 ICE reservations. No mapping mismatch inferred from the 0/0 same-generation comparison.
+
+**WAN/third peer:** `git ls-remote origin` showed only `main`; no current feature ref is published. Exact current source cannot be fetched for Git-native Ubuntu build while this task forbids push and binary transfer. WAN and live third-peer assistance are therefore NOT RUN due to publication/participant availability, not network failure.
+
+**Targeted validation after the change:**
+
+- `env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/node -run '^(TestExternalSelfSTUNOnlySignsOnlyFreshExternalSTUNCandidates|TestExternalSelfSTUNOnlyCannotBeEnabledOutsideConnectivityLab)$' -count=1` — PASS.
+- `env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/connectivitylab -run '^(TestFullTestStagePlan|TestSTUNOnlySignedEnvelopeAllowsOnlyPublicSTUNDerivedCandidates|TestSTUNOnlyPathAttributionAcceptsOnlySTUNProvenance|TestExternalSelfSameDeviceEvidenceCannotBecomeWANPass|TestDisabledExternalPolicySkipsWithoutStartingExternalSelfTest|TestCanceledExternalOrientationRemovesItsTemporaryDirectory|TestCanceledExternalOrientationAfterCoreStartupCleansTemporaryCores)$' -count=1` — PASS.
+- `env GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 ./internal/tui -run '^TestExternalSelfScopeIsPreservedAndExplainsItsLimit$' -count=1` — PASS.
+- External-only targeted experiment repeated after the provenance attribution correction — PASS, 7.24s; both modes and both orientations, see report.
+- Graphify `--check` / build completed: version 0.9.53, 434 inputs, 7,409 nodes, 307 aggregated communities, CURRENT at build time. The final HANDOFF update makes it stale until final refresh.
+
+**Next:** create a local source checkpoint with the implementation and evidence available so far, then run full Go suite, full vet, targeted Race, and standard Linux/Windows builds sequentially under the 5 GiB guard. Preserve operator binaries under the requested SHA directory. Record the final validation results and source/build hashes, refresh Graphify after the final documentation update, and create a final local documentation checkpoint. No push/merge/Freeze/NAT.8.5.4.
 
 Detailed source/evidence findings and references: [`docs/reports/nat-8-5-3-assisted-wan-cold-join.md`](docs/reports/nat-8-5-3-assisted-wan-cold-join.md). Related confirmed invariants/regressions are in [`docs/REGRESSION_KNOWLEDGE_BASE.md`](docs/REGRESSION_KNOWLEDGE_BASE.md).

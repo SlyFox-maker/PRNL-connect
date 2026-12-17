@@ -78,7 +78,7 @@ func (n *Node) CreateInteractiveInviteV6(ctx context.Context) (string, invite.In
 // probes while another peer is connected, and never bypasses the standard
 // provider catalog or its request/cooldown limits.
 func (n *Node) prepareInteractiveV6PredictiveEvidence(ctx context.Context) error {
-	if n == nil || n.externalSTUN == nil || n.stun == nil || n.natProfiler == nil || ctx == nil {
+	if n == nil || n.externalSelfSTUNOnly || n.externalSTUN == nil || n.stun == nil || n.natProfiler == nil || ctx == nil {
 		return nil
 	}
 	if err := n.waitForInitialNetworkBaseline(ctx); err != nil {
@@ -424,7 +424,7 @@ func (n *Node) interactiveV6ConnectivityProfile(sessionID, transcriptDigest stri
 }
 
 func (n *Node) localInteractiveV6WebRTCCandidates(now time.Time) []invite.WebRTCDirectCandidateV61 {
-	if n == nil || n.host == nil || now.IsZero() {
+	if n == nil || n.externalSelfSTUNOnly || n.host == nil || now.IsZero() {
 		return nil
 	}
 	generation := n.currentNetworkGeneration(now)
@@ -909,7 +909,7 @@ func (n *Node) interactiveV6PredictionsWithBudget(sessionID string, budget int) 
 }
 
 func (n *Node) interactiveV6PredictionsWithPortfolio(sessionID string, budget int, portfolio natprediction.Portfolio) []invite.PredictedCandidateV6 {
-	if n == nil || n.natProfiler == nil || n.stun == nil {
+	if n == nil || n.externalSelfSTUNOnly || n.natProfiler == nil || n.stun == nil {
 		return nil
 	}
 	n.interactiveMu.Lock()

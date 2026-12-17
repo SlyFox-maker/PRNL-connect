@@ -69,7 +69,7 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 	now := time.Now()
 	reachability := n.reachability.snapshot(now)
 	networkGeneration := reachability.NetworkGeneration
-	candidates := n.collectInternalAdvancedInviteCandidates(now, reachability, false)
+	candidates := n.filterAdvancedInviteCandidates(n.collectInternalAdvancedInviteCandidates(now, reachability, false))
 	if len(candidates) == 0 {
 		if allowPeerAssisted && len(n.host.Network().Peers()) > 0 {
 			ctx, cancel := context.WithTimeout(parent, peerObservationTotalLimit)
@@ -86,7 +86,7 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 	// already-connected Direct peer first, and use cached external data only if
 	// the local and peer-assisted mechanisms still have no eligible candidate.
 	if len(candidates) == 0 {
-		candidates = n.collectInternalAdvancedInviteCandidates(now, reachability, true)
+		candidates = n.filterAdvancedInviteCandidates(n.collectInternalAdvancedInviteCandidates(now, reachability, true))
 	}
 	if len(candidates) == 0 {
 		if allowExternal && n.externalSTUN != nil {
@@ -312,7 +312,23 @@ func (n *Node) hasFreshInternalAdvancedInviteCandidate() bool {
 	}
 	now := time.Now()
 	reachability := n.reachability.snapshot(now)
-	return len(n.collectInternalAdvancedInviteCandidates(now, reachability, false)) > 0
+	return len(n.filterAdvancedInviteCandidates(n.collectInternalAdvancedInviteCandidates(now, reachability, false))) > 0
+}
+
+// filterAdvancedInviteCandidates applies only the explicit temporary-Core
+// External Self diagnostic scope. It runs before callers sign Invite/Accept
+// snapshots; ordinary Core instances retain the complete production set.
+func (n *Node) filterAdvancedInviteCandidates(candidates []invite.InviteCandidate) []invite.InviteCandidate {
+	if n == nil || !n.externalSelfSTUNOnly {
+		return candidates
+	}
+	filtered := make([]invite.InviteCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.Source == "external-stun" && candidate.Transport == "quic-v1" {
+			filtered = append(filtered, candidate)
+		}
+	}
+	return filtered
 }
 
 // refreshPeerAssistedObservations asks only a small deterministic set of

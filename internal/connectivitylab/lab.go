@@ -107,7 +107,7 @@ var fullStages = []stageDef{
 	{"direct-tcp", "Local v7 Direct · TCP"},
 	{"recovery", "Isolated Recovery"},
 	{"nat-discovery", "NAT discovery and observations"},
-	{"external-self-test", "External candidate self-test · two temporary identities"},
+	{"external-self-test", "External endpoint self-tests · public baseline + STUN-derived-only"},
 	{"path-stability", "Candidate, socket, and path consistency"},
 	{"relay-fallback", "Authenticated Relay fallback"},
 	{"v7-relay-candidate", "Invite v7 Relay candidate eligibility"},
@@ -1618,7 +1618,7 @@ func TextReport(report Report) string {
 			fmt.Fprintf(&b, "  - %s\n", safeText(detail))
 		}
 	}
-	b.WriteString("\nScope note: LOCAL loopback results do not establish WAN or NAT traversal. External Self-Test uses two temporary identities on this device; without an independent observer it cannot prove that packets crossed an external NAT. An existing-peer check uses only an already authenticated connection and does not prove cold private-to-private Genesis. Export omits peer IDs, endpoint addresses, Invite values, and credentials.\n")
+	b.WriteString("\nScope note: LOCAL loopback results do not establish WAN or NAT traversal. External Self-Test runs separate public-endpoint baseline and STUN-derived-only checks with temporary identities on this device; without an independent peer it cannot prove that packets crossed an external NAT. An existing-peer check uses only an already authenticated connection and does not prove cold private-to-private Genesis. Export omits peer IDs, endpoint addresses, Invite values, and credentials.\n")
 	return b.String()
 }
 

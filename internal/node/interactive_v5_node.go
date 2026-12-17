@@ -557,6 +557,9 @@ func (n *Node) gatherInteractiveICE(ctx context.Context, sessionID, role string,
 			(candidate.Type() != ice.CandidateTypeHost && candidate.Type() != ice.CandidateTypeServerReflexive) {
 			continue
 		}
+		if n.externalSelfSTUNOnly && candidate.Type() != ice.CandidateTypeServerReflexive {
+			continue
+		}
 		if candidate.Type() == ice.CandidateTypeHost {
 			summary.host++
 		} else {

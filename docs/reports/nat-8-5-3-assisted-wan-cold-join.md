@@ -83,7 +83,7 @@ Source review found that the pinned libp2p/multiaddr classifier's IPv4 exclusion
 
 `matchedSignedDirectPath` now collects every signed provenance that matches the actual Direct remote tuple and candidate lifetime. If the same tuple is present as both `listener` and `external-stun`, it reports explicit sorted source ambiguity rather than depending on candidate order. If multiple Direct paths match, it clears transport/direction attribution and reports ambiguity instead of exposing whichever path happened to be first. This does not change candidate selection or planner policy. The result presentation distinguishes listener-source match, STUN-source match, ambiguous/no match, same-socket hairpin observation, and independent-peer WAN evidence.
 
-The existing External Self Test uses the standard v7 candidate collector and planner, so it cannot execute a genuine “STUN-derived candidates only” run while guaranteeing that a listener candidate is unavailable. A post hoc source filter can refuse to call a run STUN-attributed when the actual tuple does not uniquely match a fresh signed STUN record, but it cannot prevent listener fallback. A true STUN-only experiment is technically feasible with a test-only candidate-source allowlist applied to the disposable Cores before the Invite/Accept snapshots are signed; it must filter both peers, retain normal endpoint validation and signatures, and leave the standard planner untouched. That restricted execution was not run in this block; no new candidate override or production planner policy was added.
+At the time of the original report, the External Self Test used the standard v7 candidate collector and had not yet run a true “STUN-derived candidates only” scenario. The final closure continuation below adds a diagnostic-only source allowlist to disposable Cores before Invite/Accept signing, retains standard validation/signatures, and leaves the planner untouched.
 
 ### STUN counters, mapping, gateway and hairpin interpretation
 
@@ -104,3 +104,49 @@ Standard production builds of the final modified working tree PASS sequentially 
 Graphify 0.9.53 check/build/freshness PASS on the completed document/source set: 433 inputs, 7,394 nodes, 308 aggregated community nodes, and CURRENT input hashes. The build used the project-managed ignored `graphify-out/`; no Graphify artifact is committed.
 
 After the final multiple-path attribution assertion, `env GOMAXPROCS=1 GOMEMLIMIT=650MiB go test -p 1 ./internal/connectivitylab -run '^TestExternalPathAttributionRejectsLocalPrivateOrMismatchedPath$' -count=1` and `env GOMAXPROCS=1 GOMEMLIMIT=700MiB go vet -p 1 ./internal/connectivitylab` — PASS. Linux and Windows builds were then repeated on that source delta; see the hashes above.
+
+## Final closure continuation — STUN-derived-only self-test and path reuse
+
+The External Self stage now runs two explicitly separate disposable-Core modes, each in both Invite orientations:
+
+1. **Public-endpoint baseline** uses the ordinary candidate collector and production v7 planner.
+2. **STUN-derived endpoint-only** sets a diagnostic-only option on both disposable Cores. Before signing, their Advanced Invite candidate snapshots retain only fresh `external-stun` QUIC candidates; Pion ICE host candidates are excluded and only public server-reflexive ICE candidates may be signed. Predictive, WebRTC-direct, listener, private/loopback, coordinator, and Relay candidates are excluded. The option is accepted only with the exact disposable Connectivity Lab Core version. No production planner or transport policy changes.
+
+Both Invite roles use the ordinary signed Invite v7 API, signature/transcript validation, freshness and generation checks, expected-peer authentication, session proof, and normal Direct planner. A post-signature invariant check rejects a contaminated snapshot before any connection attempt. The diagnostic does not fall back to listener candidates if External STUN produces no fresh candidate; that orientation is `UNKNOWN`/`NOT RUN`, with cleanup still required.
+
+### Bounded local test result
+
+Command: `env GOMAXPROCS=1 GOMEMLIMIT=600MiB go test -p 1 -tags=connectivity_lab_external ./internal/connectivitylab -run '^TestExternalSelfPublicAndSTUNOnlyModesBothInviteOrientations$' -count=1 -v` — **PASS**, 7.24 s; all four temporary Core pairs cleaned up. The command uses the reviewed automatic External STUN catalog with Russian providers denied. This is same-device evidence only.
+
+| Mode | Invite orientation | Authenticated path and proof | Application checks | Evidence status |
+|---|---|---|---|---|
+| Public-endpoint baseline | Creator → recipient | Direct QUIC both sides; local Invite proof complete | Control, bidirectional Ping/Chat PASS | Local self-connection observed; WAN `UNKNOWN` |
+| Public-endpoint baseline | Recipient → creator | Direct QUIC both sides; local Invite proof complete | Control, bidirectional Ping/Chat PASS | Local self-connection observed; WAN `UNKNOWN` |
+| STUN-derived endpoint-only | Creator → recipient | Direct QUIC both sides; local Invite proof complete; signed source allowlist verified | Control, bidirectional Ping/Chat PASS | STUN-derived same-device self-connection observed; WAN `UNKNOWN` |
+| STUN-derived endpoint-only | Recipient → creator | Direct QUIC both sides; local Invite proof complete; signed source allowlist verified | Control, bidirectional Ping/Chat PASS | STUN-derived same-device self-connection observed; WAN `UNKNOWN` |
+
+For all four runs, the matched signed provenance was `ambiguous:external-stun+ice`: the same remote tuple was present in the fresh External STUN endpoint and ICE server-reflexive set. Both sources are STUN-derived; the report does not claim which STUN observation alone carried the successful path. ICE nomination did not occur: the creator reported `no-ice-candidate-matches-signed-endpoint` and v4 fallback, the recipient had ICE scheduled then v4 fallback, checks were unavailable, and nomination was false. This is not a failure of the Direct QUIC self-connection. The temporary session's STUN↔ICE mapping comparison was 0/0; this means no eligible comparison pair was captured, not a mapping mismatch.
+
+Across the four runs, External STUN instrumentation recorded 36 bounded operations: 28 provider-probe attempts plus 8 ICE-gather reservations. These are operation counters, not UDP datagram totals. The public-endpoint baseline used 14 operations per orientation; STUN-only used 4 per orientation. The latter signed only the permitted candidate sources. Same-device endpoint self-connection does not prove packets crossed the host's NAT, does not confirm hairpinning, and does not establish independent WAN reachability. Hairpin remains a separate result from the active Core's NAT Inspector stage; this isolated experiment did not measure it. Independent WAN reachability is `NOT RUN`.
+
+### Assisted WAN and third-peer capability audit
+
+The existing **A — Assisted WAN** action is a consent-gated check on an already authenticated, locally authorized v7 session. It sends no-dial Control/Ping/Chat checks on the existing path. It does not create a cold session, perform an inbound/reverse dial, or establish a third-party signaling path. Full Test's Coordination stage remains `NOT RUN` unless an operator selects a participant and explicit consent/eligibility evidence exists. Relay requires an actual eligible reservation and a path available to both target participants; a peer's unrelated connection to a third peer is not such evidence.
+
+No authorized live third participant or confirmed reservation was available for this closure. The requested Arch↔Ubuntu WAN run is `NOT RUN`: the exact current feature checkpoint is local-only (`git ls-remote origin` advertises `main` but no `feature/connectivity-lab` ref), while this task forbids push and compiled-binary transfer. The approved remote workflow requires a Git-native build of the exact source SHA; deploying an older published SHA would not be same-source validation. No SSH deployment or WAN attempt was made. This is a publication constraint, not a network result.
+
+### Path reuse audit and minimal NAT.8.5.4 plan
+
+The existing path is verified in source and the earlier audit above remains current:
+
+- There is no general production `ConnectivityCache` that imports temporary diagnostics into Cold Join. Temporary self-test identities, sockets, observations, path evidence and reservations are destroyed after each run.
+- Active-Core candidate evidence is the safe Cold Join input: `CreateAdvancedInviteContext` waits for the current network baseline, filters by existing provenance/freshness/address/socket-generation rules, uses bounded peer assistance where eligible, and signs current candidates. Approved External STUN remains the existing last resort when the eligible set is insufficient.
+- Fast Path consumes fresh signed v7 state. Expired/insufficient candidates can use the existing signed revision/readiness Interactive Fallback within the existing parent lifetime, active window and shared budget. This diagnostic does not feed results into Fast Path or extend candidate freshness.
+- Peer-specific authenticated path history is bounded and can rank Recovery candidates only when the same peer, exact endpoint, transport/family, and socket/network generations match. Registry successes remain dial hints, not current reachability.
+- Recovery already refreshes stale route candidates and retries Direct within bounded worker/backoff rules while retaining Relay fallback. A result from a temporary test socket cannot satisfy these ownership/generation checks.
+
+Minimal plan for the already planned NAT.8.5.4: use one pre-Invite readiness projection from the active Core's existing observations; when its signed initial candidate set is insufficient, invoke only the existing bounded refresh paths, then sign the resulting current-generation candidate snapshot. For a previously seen peer, optionally rank only an exact fresh peer-specific path match ahead of equal eligible candidates without removing other strategies or changing budgets. Never import temporary-Core endpoints or infer target mapping from a local NAT profile. Measure cold join with matched before/after runs using unchanged conditions, reporting candidate source, freshness, attempt order, path, proof and application results separately. Do not create another cache or planner override unless evidence in that stage demonstrates a specific gap.
+
+### Remaining validation and artifact gates
+
+The full Go suite, full vet, targeted Race, clean-source operator builds and final Graphify refresh are still pending this addendum. Their exact results and source SHA will be recorded after the corresponding gates; no earlier validation result is promoted to a new run.

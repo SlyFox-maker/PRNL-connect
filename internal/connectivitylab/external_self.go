@@ -45,6 +45,8 @@ type signedEndpointEvidence struct {
 }
 
 type externalOrientationEvidence struct {
+	mode                      string
+	orientation               string
 	status                    Status
 	summary                   string
 	details                   []string
@@ -67,8 +69,8 @@ type externalSelfEvidence struct {
 }
 
 func runExternalSelfTest(parent context.Context, current node.Snapshot, emit ProgressFunc) externalSelfEvidence {
-	stage := beginStage("external-self-test", "External candidate self-test · two temporary identities", time.Now())
-	stage.ProgressKnown, stage.ProgressTotal = true, 32
+	stage := beginStage("external-self-test", "External endpoint self-tests · public baseline + STUN-derived-only", time.Now())
+	stage.ProgressKnown, stage.ProgressTotal = true, 64
 	policy := current.ExternalSTUN.Policy
 	if policy.Mode == "" {
 		policy.Mode = "disabled"
@@ -93,53 +95,78 @@ func runExternalSelfTest(parent context.Context, current node.Snapshot, emit Pro
 		return evidence
 	}
 	evidence.attempted = true
-	stage.Status, stage.Summary = Running, "Starting a fresh temporary Core pair for Invite creator → recipient; no profile contacts or saved routes are copied."
+	stage.Status, stage.Summary = Running, "Starting disposable Core pairs for the standard public-endpoint check and the STUN-derived-only check; no profile contacts or saved routes are copied."
 	if emit != nil {
 		emit(cloneStage(stage))
 	}
 	progress := 0
-	for index, orientation := range []string{"Invite creator → recipient", "Invite recipient → creator"} {
-		if parent.Err() != nil {
-			break
-		}
-		base := progress
-		lastDone := 0
-		result := runExternalSelfOrientation(parent, current, policy, orientation, func(done int, summary string) {
-			lastDone = max(lastDone, min(done, 15))
-			stage.Status = Running
-			stage.ProgressDone = min(base+lastDone, stage.ProgressTotal)
-			stage.Summary = fmt.Sprintf("Orientation %d/2 · %s", index+1, summary)
-			stage.ElapsedMillis = time.Since(stage.startedAt).Milliseconds()
+	modes := []struct {
+		name     string
+		stunOnly bool
+	}{
+		{name: "public-endpoint baseline"},
+		{name: "STUN-derived endpoint-only", stunOnly: true},
+	}
+	orientations := []string{"Invite creator → recipient", "Invite recipient → creator"}
+	for _, mode := range modes {
+		for index, orientation := range orientations {
+			if parent.Err() != nil {
+				break
+			}
+			base := progress
+			lastDone := 0
+			result := runExternalSelfOrientation(parent, current, policy, orientation, mode.stunOnly, func(done int, summary string) {
+				lastDone = max(lastDone, min(done, 15))
+				stage.Status = Running
+				stage.ProgressDone = min(base+lastDone, stage.ProgressTotal)
+				stage.Summary = fmt.Sprintf("%s · orientation %d/2 · %s", mode.name, index+1, summary)
+				stage.ElapsedMillis = time.Since(stage.startedAt).Milliseconds()
+				if emit != nil {
+					emit(cloneStage(stage))
+				}
+			})
+			result.mode, result.orientation = mode.name, orientation
+			evidence.orientations = append(evidence.orientations, result)
+			progress = min(base+lastDone+1, stage.ProgressTotal) // completed cleanup is the final operation
+			stage.ProgressDone = progress
+			stage.Summary = fmt.Sprintf("%s · orientation %d/2 finished; temporary identities, listeners, and registry files are released.", mode.name, index+1)
 			if emit != nil {
 				emit(cloneStage(stage))
 			}
-		})
-		evidence.orientations = append(evidence.orientations, result)
-		progress = min(base+lastDone+1, stage.ProgressTotal) // final operation for this orientation is completed cleanup
-		stage.ProgressDone = progress
-		stage.Summary = fmt.Sprintf("Orientation %d/2 finished; its temporary identities, listeners, and registry files are released.", index+1)
-		if emit != nil {
-			emit(cloneStage(stage))
+			evidence.freshExternalObservations += result.freshExternalObservations
+			evidence.stunICECompared += result.stunICECompared
+			evidence.stunICEMatched += result.stunICEMatched
 		}
-		evidence.freshExternalObservations += result.freshExternalObservations
-		evidence.stunICECompared += result.stunICECompared
-		evidence.stunICEMatched += result.stunICEMatched
 	}
 	stage.Status = Unknown
 	if parent.Err() != nil {
 		stage.Summary = "External Self-Test stopped safely on cancellation; completed local evidence is retained. Same-device success would still not prove WAN reachability."
 	} else {
-		stage.Summary = "External candidates were tested only between temporary identities on this device; an independent observer is required to prove packets crossed the external NAT."
+		stage.Summary = "Public-endpoint and STUN-derived-only candidates were tested between disposable identities on this device; an independent peer is required to prove WAN reachability."
 	}
-	for i, orientation := range evidence.orientations {
-		if orientation.status == Fail {
-			stage.Status = Fail
+	expectedRuns := []struct{ mode, orientation string }{
+		{"public-endpoint baseline", "Invite creator → recipient"},
+		{"public-endpoint baseline", "Invite recipient → creator"},
+		{"STUN-derived endpoint-only", "Invite creator → recipient"},
+		{"STUN-derived endpoint-only", "Invite recipient → creator"},
+	}
+	for _, expected := range expectedRuns {
+		found := false
+		for _, orientation := range evidence.orientations {
+			if orientation.mode != expected.mode || orientation.orientation != expected.orientation {
+				continue
+			}
+			found = true
+			if orientation.status == Fail {
+				stage.Status = Fail
+			}
+			stage.Details = append(stage.Details, fmt.Sprintf("%s · %s: %s — %s.", orientation.mode, orientation.orientation, orientation.status, safeText(orientation.summary)))
+			stage.Details = append(stage.Details, orientation.details...)
+			break
 		}
-		stage.Details = append(stage.Details, fmt.Sprintf("%s: %s.", []string{"Invite creator → recipient", "Invite recipient → creator"}[i], safeText(orientation.summary)))
-		stage.Details = append(stage.Details, orientation.details...)
-	}
-	if len(evidence.orientations) < 2 {
-		stage.Details = append(stage.Details, "The second Invite orientation was not run because the Full Test was canceled.")
+		if !found {
+			stage.Details = append(stage.Details, fmt.Sprintf("%s · %s: NOT RUN — Full Test was canceled before this independent temporary-Core run started.", expected.mode, expected.orientation))
+		}
 	}
 	stage.Details = append(stage.Details,
 		"Only signed, fresh endpoints accepted by the public-address candidate policy are eligible for external-path attribution. This classification does not prove global routing or reachability. The normal Invite v7 planner decides its candidate and transport order; each peer's network/socket generations are validated against that peer's own signed snapshot.",
@@ -156,7 +183,7 @@ func runExternalSelfTest(parent context.Context, current node.Snapshot, emit Pro
 }
 
 func runExternalSelfOrientation(parent context.Context, current node.Snapshot, policy node.ExternalSTUNPolicy,
-	orientation string, update func(int, string)) (result externalOrientationEvidence) {
+	orientation string, stunOnly bool, update func(int, string)) (result externalOrientationEvidence) {
 	ctx := parent
 	var testNodes []*node.Node
 	tempDir, err := os.MkdirTemp("", "pornaul-connectivity-lab-external-")
@@ -215,7 +242,7 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 	}
 	policy.CustomServers = append([]string(nil), policy.CustomServers...)
 	options := node.Options{ListenAddresses: listen, PortMappingMode: portMapping, RelayMode: "disabled",
-		STUNMode: stunMode, ExternalSTUN: policy, Version: "connectivity-lab-external"}
+		STUNMode: stunMode, ExternalSTUN: policy, Version: "connectivity-lab-external", ExternalSelfSTUNOnly: stunOnly}
 	options.RegistryPath = filepath.Join(tempDir, "creator-registry.json")
 	a, err := node.StartWithOptions(ctx, keyA, options)
 	if err != nil {
@@ -281,6 +308,14 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 		result.details = []string{"Invite signature/transcript category: signed-v7-invite-validation-failed."}
 		return result
 	}
+	if stunOnly {
+		if err := validateSTUNOnlySignedEnvelope(signedInvite.Core.State.Candidates, signedInvite.ICE,
+			signedInvite.Predictions, signedInvite.Profile, signedInvite.Core.Coordinators); err != nil {
+			result.status, result.summary = Fail, "the signed Invite included a candidate outside the STUN-only diagnostic scope"
+			result.details = []string{"Candidate-source invariant: " + safeText(err.Error()) + "."}
+			return result
+		}
+	}
 	result.freshExternalObservations += freshExternalObservationCount(creator.Snapshot().ExternalSTUN.Observations, time.Now())
 	creatorEvidence, err := signedInviteEvidence(creatorID, signedInvite.Core.SessionID, signedInvite.Core.State,
 		signedInvite.ICE, signedInvite.Predictions, signedInvite.Profile, time.Now())
@@ -303,6 +338,14 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 		result.status, result.summary = Fail, "the signed Accept identity or Invite binding could not be verified"
 		result.details = []string{"Accept signature/transcript category: signed-v7-accept-validation-failed."}
 		return result
+	}
+	if stunOnly {
+		if err := validateSTUNOnlySignedEnvelope(signedAccept.Core.State.Candidates, signedAccept.ICE,
+			signedAccept.Predictions, signedAccept.Profile, nil); err != nil {
+			result.status, result.summary = Fail, "the signed Accept included a candidate outside the STUN-only diagnostic scope"
+			result.details = []string{"Candidate-source invariant: " + safeText(err.Error()) + "."}
+			return result
+		}
 	}
 	result.freshExternalObservations += freshExternalObservationCount(recipient.Snapshot().ExternalSTUN.Observations, time.Now())
 	recipientEvidence, err := signedInviteEvidence(recipientID, signedAccept.Core.SessionID, signedAccept.Core.State,
@@ -351,7 +394,27 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 	if creatorPath == "" || recipientPath == "" || creatorPath != recipientPath ||
 		peerConnectionType(creatorSnapshot, recipientID) != "Direct" || peerConnectionType(recipientSnapshot, creatorID) != "Direct" {
 		result.status, result.summary = Unknown, "authenticated connectivity did not match a two-sided Direct path to a fresh signed public endpoint"
-		result.details = []string{"Path attribution category: no exact public signed candidate matched both active remote endpoints; no local/private path is counted as External Self success."}
+		result.details = []string{
+			"Path attribution category: no exact public signed candidate matched both active remote endpoints; no local/private path is counted as External Self success.",
+			fmt.Sprintf("Actual authenticated path snapshot: creator=%s; recipient=%s.", actualPeerConnectionSummary(creatorSnapshot, recipientID), actualPeerConnectionSummary(recipientSnapshot, creatorID)),
+			fmt.Sprintf("Session proof state: creator=%s; recipient=%s.", safeText(leftSession.ProofState), safeText(rightSession.ProofState)),
+		}
+		if peerConnectionType(creatorSnapshot, recipientID) == "Direct" && peerConnectionType(recipientSnapshot, creatorID) == "Direct" {
+			if appErr := validateApplicationPairProgress(ctx, []*node.Node{creator, recipient}, []peer.ID{recipientID, creatorID}, "Direct", nil); appErr != nil {
+				result.status, result.summary = Fail, "authenticated Direct existed but its Control/Ping/Chat checks failed"
+				result.details = append(result.details, "Application check category: "+errorCode(appErr)+".")
+			} else {
+				result.details = append(result.details, "Control, bidirectional Ping, and Chat passed over the authenticated Direct path; endpoint provenance remains unattributed.")
+			}
+		} else {
+			result.details = append(result.details, "Control/Ping/Chat were NOT RUN because a two-sided Direct path was not present for this self-test result.")
+		}
+		appendExternalSessionDetails(&result.details, creatorSnapshot, recipientSnapshot, creatorSession.ID, responderSession.ID)
+		return result
+	}
+	if stunOnly && (!stunDerivedPathSource(creatorSource) || !stunDerivedPathSource(recipientSource)) {
+		result.status, result.summary = Unknown, "a Direct path was established but its signed endpoint provenance was not attributable to a STUN-derived candidate"
+		result.details = []string{"Path attribution category: endpoint provenance is ambiguous or unavailable; this is not counted as STUN-derived self-connection evidence."}
 		return result
 	}
 	if update != nil {
@@ -399,7 +462,91 @@ func runExternalSelfOrientation(parent context.Context, current node.Snapshot, p
 		fmt.Sprintf("Actual predictor attribution: creator=%s attempts=%d; recipient=%s attempts=%d.", predictorLabel(leftSession.ICESelectedPredictionModel), leftSession.Attempts, predictorLabel(rightSession.ICESelectedPredictionModel), rightSession.Attempts),
 		"Both peers were created on one device. A matched public endpoint may reflect NAT hairpinning or another local topology; only an independent remote observer or separate remote peer can establish that packets crossed the external network boundary.",
 	}
+	if stunOnly {
+		result.details = append(result.details, fmt.Sprintf("STUN-only path attribution: creator=%s; recipient=%s. Any ambiguity is between allowed External-STUN and ICE server-reflexive candidates; this remains same-device evidence and does not prove traversal of a NAT.", safeText(creatorSource), safeText(recipientSource)))
+		result.details = append(result.details, "Signed source scope was enforced before Invite and Accept signing: only fresh External-STUN QUIC candidates and public ICE server-reflexive candidates; no listener, private/loopback, predictive, WebRTC-direct, coordinator, or Relay candidates. The ordinary Genesis planner and its policy were unchanged.")
+	} else {
+		result.details = append(result.details, "This is the ordinary public-endpoint baseline; candidate selection and transport order use the unmodified production v7 planner.")
+	}
 	return result
+}
+
+func validateSTUNOnlySignedEnvelope(candidates []invite.InteractiveCandidateV3,
+	iceParameters invite.InteractiveICEParametersV5, predictions []invite.PredictedCandidateV6,
+	profile invite.ConnectivityProfileV61, coordinators []invite.InteractiveCoordinatorEntryV4) error {
+	if len(candidates) == 0 {
+		return errors.New("signed candidate set is empty")
+	}
+	for _, candidate := range candidates {
+		if candidate.Source != "external-stun" || candidate.Transport != "quic-v1" {
+			return errors.New("signed candidate set contains a non-External-STUN source")
+		}
+		if _, ok := publicEndpointFromMultiaddr(candidate.Multiaddr, candidate.Transport, candidate.Source); !ok {
+			return errors.New("signed External-STUN candidate is not public-policy-eligible")
+		}
+	}
+	if iceParameters.Available {
+		if len(iceParameters.Candidates) == 0 {
+			return errors.New("available ICE envelope has no candidates")
+		}
+		for _, raw := range iceParameters.Candidates {
+			candidate, err := ice.UnmarshalCandidate(raw)
+			if err != nil || candidate == nil || candidate.Type() != ice.CandidateTypeServerReflexive {
+				return errors.New("ICE envelope contains a non-server-reflexive candidate")
+			}
+			if _, ok := publicEndpointFromICE(candidate, "ice"); !ok {
+				return errors.New("ICE server-reflexive candidate is not public-policy-eligible")
+			}
+		}
+	}
+	if len(predictions) != 0 {
+		return errors.New("signed envelope contains predictive candidates")
+	}
+	if len(profile.WebRTCDirectCandidates) != 0 {
+		return errors.New("signed profile contains WebRTC direct candidates")
+	}
+	if len(coordinators) != 0 {
+		return errors.New("signed Invite contains coordinator candidates")
+	}
+	return nil
+}
+
+func stunDerivedPathSource(source string) bool {
+	if source == "external-stun" || source == "ice" {
+		return true
+	}
+	if !strings.HasPrefix(source, "ambiguous:") || strings.TrimPrefix(source, "ambiguous:") == "" {
+		return false
+	}
+	for _, candidateSource := range strings.Split(strings.TrimPrefix(source, "ambiguous:"), "+") {
+		if candidateSource != "external-stun" && candidateSource != "ice" {
+			return false
+		}
+	}
+	return true
+}
+
+func actualPeerConnectionSummary(snapshot node.Snapshot, id peer.ID) string {
+	for _, known := range snapshot.KnownPeers {
+		if known.PeerID != id || !known.Connected {
+			continue
+		}
+		if len(known.ActiveConnections) == 0 {
+			return nonempty(known.ConnectionType) + " · transport/direction unavailable"
+		}
+		paths := make([]string, 0, len(known.ActiveConnections))
+		for _, connection := range known.ActiveConnections {
+			if connection.Transport == "" {
+				continue
+			}
+			paths = append(paths, safeText(connection.ConnectionType)+" "+safeText(canonicalTransport(connection.Transport))+" "+safeText(nonempty(connection.Direction)))
+		}
+		if len(paths) == 0 {
+			return nonempty(known.ConnectionType) + " · transport/direction unavailable"
+		}
+		return strings.Join(paths, ", ")
+	}
+	return "no active authenticated connection observed"
 }
 
 func totalExternalSTUNRequests(orientations []externalOrientationEvidence) uint64 {

@@ -65,6 +65,74 @@ func TestAdvancedInviteCollectorDoesNotExportPrivateListeners(t *testing.T) {
 	}
 }
 
+func TestExternalSelfSTUNOnlySignsOnlyFreshExternalSTUNCandidates(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := StartWithOptions(context.Background(), key, Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		STUNMode:        "disabled", ExternalSTUN: ExternalSTUNPolicy{Mode: "manual"}, RelayMode: "disabled",
+		DisableHolePunching: true, Version: "connectivity-lab-external", ExternalSelfSTUNOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := n.waitForInitialNetworkBaseline(ctx); err != nil {
+		cancel()
+		t.Fatalf("initial network baseline: %v", err)
+	}
+	cancel()
+	if len(n.stunLocalSockets) == 0 {
+		t.Fatal("test Core has no shared QUIC UDP socket")
+	}
+	now := time.Now()
+	generation := n.currentNetworkGeneration(now)
+	socketID := n.stunSocketID(0)
+	n.externalSTUN.mu.Lock()
+	n.externalSTUN.observations[socketID] = ExternalSTUNObservation{
+		Endpoint: "/ip4/8.8.8.8/udp/41001/quic-v1", SocketID: socketID,
+		SocketGeneration: 1, NetworkGeneration: generation, Checked: now,
+		ExpiresAt: now.Add(externalSTUNCandidateTTL), Status: "observed · unverified",
+	}
+	n.externalSTUN.mu.Unlock()
+
+	advanced, err := n.CreateAdvancedInviteContext(context.Background())
+	if err != nil {
+		t.Fatalf("create restricted signed candidate snapshot: %v", err)
+	}
+	uri, err := invite.FormatAdvancedInviteURI(advanced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := invite.ParseAdvancedInviteURI(uri, time.Now())
+	if err != nil {
+		t.Fatalf("verify signed restricted snapshot: %v", err)
+	}
+	if len(parsed.Candidates) != 1 || parsed.Candidates[0].Source != "external-stun" || parsed.Candidates[0].Transport != "quic-v1" {
+		t.Fatalf("signed diagnostic candidate set = %+v; want exactly one External-STUN QUIC endpoint", parsed.Candidates)
+	}
+	filtered := n.filterAdvancedInviteCandidates([]invite.InviteCandidate{{Source: "listener"}, {Source: "distributed-stun"}})
+	if len(filtered) != 0 {
+		t.Fatalf("non-External-STUN candidate survived diagnostic filter: %+v", filtered)
+	}
+}
+
+func TestExternalSelfSTUNOnlyCannotBeEnabledOutsideConnectivityLab(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = StartWithOptions(context.Background(), key, Options{
+		ListenAddresses: []string{"/ip4/127.0.0.1/udp/0/quic-v1"}, ExternalSelfSTUNOnly: true, Version: "production",
+	})
+	if err == nil || !strings.Contains(err.Error(), "disposable Connectivity Lab Cores") {
+		t.Fatalf("diagnostic-only scope outside lab Core = %v", err)
+	}
+}
+
 func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGeneration(t *testing.T) {
 	key, _, err := crypto.GenerateEd25519Key(nil)
 	if err != nil {

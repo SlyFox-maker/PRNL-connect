@@ -83,10 +83,14 @@ type Options struct {
 	HolePunchLocalTest  bool
 	STUNMode            string
 	ExternalSTUN        ExternalSTUNPolicy
-	LabSTUNProvider     string
-	EnableLANDiscovery  bool
-	CoordinationService bool
-	ClockSource         networkclock.Source
+	// ExternalSelfSTUNOnly restricts signed invitation candidates to this
+	// disposable Connectivity Lab Core's fresh External STUN observations.
+	// It is diagnostic input collection only; the Genesis planner is unchanged.
+	ExternalSelfSTUNOnly bool
+	LabSTUNProvider      string
+	EnableLANDiscovery   bool
+	CoordinationService  bool
+	ClockSource          networkclock.Source
 	// testConnectionGater adds restrictions for package-local integration tests.
 	testConnectionGater connmgr.ConnectionGater
 }
@@ -266,6 +270,7 @@ type Node struct {
 	dht                   *dht.IpfsDHT
 	registry              *registry
 	registryPath          string
+	externalSelfSTUNOnly  bool
 	registryLoadErr       error
 	registrySave          chan struct{}
 	syncQueue             chan syncRequest
@@ -370,6 +375,9 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	}
 	if key == nil {
 		return nil, fmt.Errorf("identity key is required")
+	}
+	if options.ExternalSelfSTUNOnly && options.Version != "connectivity-lab-external" {
+		return nil, errors.New("External Self STUN-only candidate scope is restricted to disposable Connectivity Lab Cores")
 	}
 	if len(options.ListenAddresses) == 0 {
 		return nil, fmt.Errorf("at least one listen address is required")
@@ -618,6 +626,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 
 	n := &Node{
 		host:                  h,
+		externalSelfSTUNOnly:  options.ExternalSelfSTUNOnly,
 		configuredListen:      slices.Clone(options.ListenAddresses),
 		dht:                   pornaulDHT,
 		ctx:                   ctx,

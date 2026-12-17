@@ -162,6 +162,49 @@ func TestExternalSelfSameDeviceEvidenceCannotBecomeWANPass(t *testing.T) {
 	}
 }
 
+func TestSTUNOnlySignedEnvelopeAllowsOnlyPublicSTUNDerivedCandidates(t *testing.T) {
+	valid := invite.InteractiveCandidateV3{Multiaddr: "/ip4/8.8.8.8/udp/41001/quic-v1", Transport: "quic-v1", Source: "external-stun"}
+	if err := validateSTUNOnlySignedEnvelope([]invite.InteractiveCandidateV3{valid}, invite.InteractiveICEParametersV5{}, nil,
+		invite.ConnectivityProfileV61{}, nil); err != nil {
+		t.Fatalf("valid External-STUN-only envelope rejected: %v", err)
+	}
+	tests := []struct {
+		name         string
+		candidates   []invite.InteractiveCandidateV3
+		ice          invite.InteractiveICEParametersV5
+		predictions  []invite.PredictedCandidateV6
+		profile      invite.ConnectivityProfileV61
+		coordinators []invite.InteractiveCoordinatorEntryV4
+	}{
+		{name: "listener source", candidates: []invite.InteractiveCandidateV3{{Multiaddr: valid.Multiaddr, Transport: valid.Transport, Source: "listener"}}},
+		{name: "private endpoint", candidates: []invite.InteractiveCandidateV3{{Multiaddr: "/ip4/10.0.0.2/udp/41001/quic-v1", Transport: valid.Transport, Source: "external-stun"}}},
+		{name: "ICE host candidate", candidates: []invite.InteractiveCandidateV3{valid}, ice: invite.InteractiveICEParametersV5{Available: true, Candidates: []string{"candidate:1 1 UDP 2130706431 10.0.0.2 5000 typ host"}}},
+		{name: "predicted candidate", candidates: []invite.InteractiveCandidateV3{valid}, predictions: []invite.PredictedCandidateV6{{Model: "n_plus_1"}}},
+		{name: "WebRTC candidate", candidates: []invite.InteractiveCandidateV3{valid}, profile: invite.ConnectivityProfileV61{WebRTCDirectCandidates: []invite.WebRTCDirectCandidateV61{{Address: "/ip4/8.8.8.8/udp/41001/webrtc-direct"}}}},
+		{name: "coordinator entry", candidates: []invite.InteractiveCandidateV3{valid}, coordinators: []invite.InteractiveCoordinatorEntryV4{{}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := validateSTUNOnlySignedEnvelope(test.candidates, test.ice, test.predictions, test.profile, test.coordinators); err == nil {
+				t.Fatal("out-of-scope signed candidate source was accepted")
+			}
+		})
+	}
+}
+
+func TestSTUNOnlyPathAttributionAcceptsOnlySTUNProvenance(t *testing.T) {
+	for _, source := range []string{"external-stun", "ice", "ambiguous:external-stun+ice", "ambiguous:ice+external-stun"} {
+		if !stunDerivedPathSource(source) {
+			t.Errorf("STUN-derived source %q was rejected", source)
+		}
+	}
+	for _, source := range []string{"listener", "ambiguous:external-stun+listener", "ambiguous:unknown+ice", "unknown"} {
+		if stunDerivedPathSource(source) {
+			t.Errorf("non-STUN source %q was accepted", source)
+		}
+	}
+}
+
 func TestDisabledExternalPolicySkipsWithoutStartingExternalSelfTest(t *testing.T) {
 	var terminal Stage
 	evidence := runExternalSelfTest(context.Background(), node.Snapshot{ExternalSTUN: node.ExternalSTUNSnapshot{Policy: node.ExternalSTUNPolicy{Mode: "disabled"}}},
@@ -182,7 +225,7 @@ func TestCanceledExternalOrientationRemovesItsTemporaryDirectory(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result := runExternalSelfOrientation(ctx, node.Snapshot{}, node.ExternalSTUNPolicy{Mode: "manual"}, "Invite creator → recipient", nil)
+	result := runExternalSelfOrientation(ctx, node.Snapshot{}, node.ExternalSTUNPolicy{Mode: "manual"}, "Invite creator → recipient", false, nil)
 	after, err := filepath.Glob(filepath.Join(os.TempDir(), "pornaul-connectivity-lab-external-*"))
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +243,7 @@ func TestCanceledExternalOrientationAfterCoreStartupCleansTemporaryCores(t *test
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var canceled bool
-	result := runExternalSelfOrientation(ctx, node.Snapshot{}, node.ExternalSTUNPolicy{Mode: "disabled"}, "Invite creator → recipient", func(done int, _ string) {
+	result := runExternalSelfOrientation(ctx, node.Snapshot{}, node.ExternalSTUNPolicy{Mode: "disabled"}, "Invite creator → recipient", false, func(done int, _ string) {
 		if done == 2 && !canceled {
 			canceled = true
 			cancel()
