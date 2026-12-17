@@ -2505,12 +2505,12 @@ func TestTabsUseCompactNavigationWhenStripWouldClip(t *testing.T) {
 	m.activeTab = tabTopology
 
 	compact := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTabs(78), "\n"), "")
-	if !strings.Contains(compact, "Topology") || !strings.Contains(compact, "7/8") {
+	if !strings.Contains(compact, "Topology") || !strings.Contains(compact, "7/9") {
 		t.Fatalf("narrow tab strip should identify the active tab and position:\n%s", compact)
 	}
 
 	wide := ansiEscapePattern.ReplaceAllString(strings.Join(m.renderTabs(98), "\n"), "")
-	if !strings.Contains(wide, "Settings") || strings.Contains(wide, "7/8") {
+	if !strings.Contains(wide, "Settings") || strings.Contains(wide, "7/9") {
 		t.Fatalf("wide tab strip should show all tabs:\n%s", wide)
 	}
 }
@@ -2882,10 +2882,14 @@ func TestTabsWrapAndListsScrollAcrossResize(t *testing.T) {
 	core := testCore(testPeerID(t))
 	m := newModel(context.Background(), core, "0.2.2")
 	m.setTab(tabOverview - 1)
-	if m.activeTab != tabSettings {
-		t.Fatalf("previous tab wrapped to %v, want Settings", m.activeTab)
+	if m.activeTab != tabConnectivityLab {
+		t.Fatalf("previous tab wrapped to %v, want Connectivity Lab", m.activeTab)
 	}
 	m.setTab(tabSettings + 1)
+	if m.activeTab != tabConnectivityLab {
+		t.Fatalf("next tab from Settings = %v, want Connectivity Lab", m.activeTab)
+	}
+	m.setTab(tabConnectivityLab + 1)
 	if m.activeTab != tabOverview {
 		t.Fatalf("next tab wrapped to %v, want Overview", m.activeTab)
 	}

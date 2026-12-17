@@ -1,0 +1,547 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/pornaul/pornaul/internal/connectivitylab"
+	"github.com/pornaul/pornaul/internal/control"
+)
+
+func (m *model) startConnectivityLab() tea.Cmd {
+	if m.labRunning {
+		return nil
+	}
+	runCtx, cancel := context.WithCancel(m.ctx)
+	m.labCancel = cancel
+	m.labRunning = true
+	m.labDetails = false
+	m.labReport = connectivitylab.NewReport(time.Now())
+	messages := make(chan connectivityLabMsg, 24)
+	m.labMessages = messages
+	done := make(chan struct{})
+	m.labWorkerDone = done
+	current, _ := m.core.(connectivitylab.InspectorCore)
+	recorder, _ := m.core.(connectivitylab.Recorder)
+	go func() {
+		defer close(done)
+		defer close(messages)
+		report := connectivitylab.Run(runCtx, current, recorder, func(stage connectivitylab.Stage) {
+			if len(messages) < cap(messages)-1 {
+				select {
+				case messages <- connectivityLabStageMsg{stage: stage}:
+				default:
+				}
+			}
+		})
+		messages <- connectivityLabDoneMsg{report: report}
+	}()
+	return waitConnectivityLabMessage(m.ctx, m.labMessages)
+}
+
+func waitConnectivityLabMessage(ctx context.Context, messages <-chan connectivityLabMsg) tea.Cmd {
+	if messages == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		select {
+		case <-ctx.Done():
+			return nil
+		case msg, ok := <-messages:
+			if !ok {
+				return nil
+			}
+			return msg
+		}
+	}
+}
+
+func (m *model) applyConnectivityLabStage(stage connectivitylab.Stage) {
+	for i := range m.labReport.Stages {
+		if m.labReport.Stages[i].ID == stage.ID {
+			m.labReport.Stages[i] = stage
+			return
+		}
+	}
+}
+
+func (m *model) stopConnectivityLabAndWait() {
+	if m.labCancel != nil {
+		m.labCancel()
+	}
+	if m.labWorkerDone != nil {
+		<-m.labWorkerDone
+	}
+}
+
+func (m *model) handleConnectivityLabKey(key tea.Key) (bool, tea.Cmd) {
+	text := strings.ToLower(topologyKeyText(key))
+	if m.labPeerPicker {
+		switch {
+		case key.Code == tea.KeyEscape:
+			m.labPeerPicker = false
+		case key.Code == tea.KeyUp:
+			m.moveSelection(-1)
+		case key.Code == tea.KeyDown:
+			m.moveSelection(1)
+		case text == "t":
+			m.labPeerPicker = false
+			return true, m.testSelectedLabPeer()
+		case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
+			m.labPeerPicker = false
+		}
+		return true, nil
+	}
+	switch {
+	case key.Code == tea.KeyEscape && m.labDetails:
+		m.labDetails = false
+		return true, nil
+	case key.Code == tea.KeyEscape && m.labRunning:
+		if m.labCancel != nil {
+			m.labCancel()
+		}
+		return true, nil
+	case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
+		m.labDetails = !m.labDetails
+		return true, nil
+	case text == "s":
+		return true, m.startConnectivityLab()
+	case text == "c" && m.labRunning:
+		if m.labCancel != nil {
+			m.labCancel()
+		}
+		return true, nil
+	case text == "d":
+		m.labDetails = !m.labDetails
+		return true, nil
+	case text == "y":
+		return true, m.copyConnectivityLabReport()
+	case text == "x":
+		if m.labReport.StartedAt.IsZero() {
+			m.addOutput(warningStyle.Render("Run Full Connectivity Test before exporting a report."))
+			return true, nil
+		}
+		m.commandMode, m.labExportPrompt = true, true
+		m.input.Set(filepath.Join(os.TempDir(), fmt.Sprintf("pornaul-connectivity-%s.zip", time.Now().Format("20060102-150405"))))
+		return true, nil
+	case text == "i":
+		m.commandMode = true
+		m.input.Set("connect ")
+		m.addOutput("Paste an Invite/Accept value or use the terminal paste shortcut. Enter continues through the existing Invite v7 signature, peer-review, consent, and connectivity lifecycle.")
+		return true, nil
+	case text == "p":
+		if len(m.peerIDs) == 0 {
+			m.addOutput(warningStyle.Render("No known peers are available to select. Import a signed Invite with I."))
+			return true, nil
+		}
+		if m.labSelectedPeer == "" {
+			m.labSelectedPeer = m.peerIDs[0]
+		}
+		m.labPeerPicker = true
+		return true, nil
+	case text == "t" && m.labSelectedPeer != "":
+		return true, m.testSelectedLabPeer()
+	case key.Code == tea.KeyUp:
+		m.moveSelection(-1)
+		return true, nil
+	case key.Code == tea.KeyDown:
+		m.moveSelection(1)
+		return true, nil
+	}
+	return false, nil
+}
+
+func (m *model) testSelectedLabPeer() tea.Cmd {
+	if m.labRunning {
+		m.addOutput(warningStyle.Render("Wait for the current Full Connectivity Test to finish or cancel it first."))
+		return nil
+	}
+	id := m.labSelectedPeer
+	if id == "" {
+		m.addOutput(warningStyle.Render("Select a peer with P before starting a peer check."))
+		return nil
+	}
+	peerStatus, exists := m.peers[id]
+	if !exists || !peerStatus.Connected {
+		m.setLabPeerResult(connectivitylab.NotRun, "The selected peer has no current authenticated connection. Import a signed Invite to use the standard consent-reviewed lifecycle.", nil)
+		return nil
+	}
+	if state, ok := m.core.(interface {
+		ControlState(context.Context, peer.ID) (control.State, error)
+	}); ok {
+		m.labRunning = true
+		if m.labReport.StartedAt.IsZero() {
+			m.labReport = newExistingPeerReport(time.Now())
+		}
+		started := time.Now()
+		startedElapsed := started.Sub(m.labReport.StartedAt).Milliseconds()
+		peerDetails := m.labPeerDetails(id)
+		m.applyConnectivityLabStage(connectivitylab.Stage{ID: "remote-peer", Name: "Selected authenticated peer", Status: connectivitylab.Running,
+			Summary:        "Checking the existing authenticated path; this does not create or replace a connection.",
+			StartedElapsed: startedElapsed})
+		ctx, cancel := context.WithCancel(m.ctx)
+		m.labCancel = cancel
+		done := make(chan struct{})
+		m.labWorkerDone = done
+		return func() tea.Msg {
+			defer close(done)
+			defer cancel()
+			stage := connectivitylab.Stage{ID: "remote-peer", Name: "Selected authenticated peer", Status: connectivitylab.Running, Summary: "Checking the existing authenticated path; this does not create or replace a connection."}
+			stage.StartedElapsed = startedElapsed
+			finish := func() tea.Msg {
+				stage.ElapsedMillis = time.Since(started).Milliseconds()
+				stage.Details = append(stage.Details, peerDetails...)
+				stage.Details = append(stage.Details, "No existing connection was closed or replaced.")
+				return labPeerResultMsg{stage: stage}
+			}
+			controlCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err := state.ControlState(controlCtx, id)
+			cancel()
+			if err != nil {
+				stage.Details = append(stage.Details, "Control diagnostic: "+connectivitylab.SanitizeText(err.Error()))
+				if ctx.Err() != nil {
+					stage.Status, stage.Summary = connectivitylab.Unknown, "Existing-peer diagnostic canceled; the connection was left intact."
+				} else {
+					stage.Status, stage.Summary = connectivitylab.Fail, "Control check failed on the existing peer connection."
+				}
+				return finish()
+			} else {
+				pingCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+				_, err = m.core.Ping(pingCtx, id)
+				stop()
+				if err != nil {
+					stage.Details = append(stage.Details, "Ping diagnostic: "+connectivitylab.SanitizeText(err.Error()))
+					if ctx.Err() != nil {
+						stage.Status, stage.Summary = connectivitylab.Unknown, "Existing-peer diagnostic canceled; the connection was left intact."
+					} else {
+						stage.Status, stage.Summary = connectivitylab.Fail, "Ping failed on the existing authenticated peer connection."
+					}
+				} else {
+					stage.Status, stage.Summary = connectivitylab.Pass, "Control and outbound Ping passed on the existing authenticated connection."
+					stage.Details = append(stage.Details, "Inbound Ping and Chat are not run: the remote peer has not separately consented to a diagnostic message exchange.")
+				}
+			}
+			return finish()
+		}
+	}
+	m.setLabPeerResult(connectivitylab.Unknown, "The running Core does not expose Control state diagnostics.", nil)
+	return nil
+}
+
+func (m *model) labPeerDetails(id peer.ID) []string {
+	details := []string{}
+	if summary, ok := m.peers[id]; ok {
+		if len(summary.ActiveConnections) == 0 {
+			details = append(details, "Authenticated connection direction: unknown; no active connection record is available.")
+		}
+		for _, connection := range summary.ActiveConnections {
+			details = append(details, fmt.Sprintf("Actual connection: %s %s, %s.", nonempty(connection.ConnectionType), nonempty(connection.Transport), nonempty(connection.Direction)))
+		}
+	}
+	found := false
+	for _, session := range m.status.InteractiveSessions {
+		if session.PeerID != id.String() {
+			continue
+		}
+		found = true
+		details = append(details, fmt.Sprintf("Invite v%d role=%s; local state=%s; authorization=%s; proof=%s.", session.ProtocolVersion, nonempty(session.Direction), nonempty(session.State), nonempty(session.AuthorizationState), nonempty(session.ProofState)))
+		if session.ProtocolVersion == 7 {
+			details = append(details, fmt.Sprintf("v7 candidates=%d, attempts=%d, ICE=%s, nominated=%t, selected predictor=%s.", session.CandidateCount, session.Attempts, nonempty(session.ICEStatus), session.ICENominated, nonempty(session.ICESelectedPredictionModel)))
+		}
+	}
+	if !found {
+		details = append(details, "Invite role and session proof: UNKNOWN; no matching local Invite session is present in the current Core snapshot.")
+	}
+	return details
+}
+
+type labPeerResultMsg struct{ stage connectivitylab.Stage }
+
+func (m *model) setLabPeerResult(status connectivitylab.Status, summary string, details []string) {
+	stage := connectivitylab.Stage{ID: "remote-peer", Name: "Selected authenticated peer", Status: status, Summary: summary, Details: details}
+	if m.labReport.StartedAt.IsZero() {
+		m.labReport = newExistingPeerReport(time.Now())
+	} else {
+		for _, existing := range m.labReport.Stages {
+			if existing.ID != "remote-peer" && existing.Status != connectivitylab.Pending {
+				m.labReport.Scope = "LOCAL + EXISTING PEER"
+				break
+			}
+		}
+		if m.labReport.Scope == "" || m.labReport.Scope == "LOCAL" {
+			m.labReport.Scope = "EXISTING PEER"
+		}
+	}
+	m.applyConnectivityLabStage(stage)
+	peerOnlyReport := m.labReport.Scope == "EXISTING PEER" && len(m.labReport.Stages) == 1 && m.labReport.Stages[0].ID == "remote-peer"
+	if peerOnlyReport {
+		m.labReport.FinishedAt = time.Now()
+		switch status {
+		case connectivitylab.Pass:
+			m.labReport.Outcome = "EXISTING PEER CHECK COMPLETE"
+		case connectivitylab.Fail:
+			m.labReport.Outcome = "EXISTING PEER CHECK FOUND AN ISSUE"
+		default:
+			m.labReport.Outcome = "EXISTING PEER CHECK · " + string(status)
+		}
+	} else if m.labReport.Scope == "LOCAL + EXISTING PEER" {
+		m.labReport.FinishedAt = time.Now()
+		switch status {
+		case connectivitylab.Pass:
+			m.labReport.Outcome = "LOCAL CHECKS COMPLETE · EXISTING PEER HEALTH PASS · COLD/WAN STILL UNPROVEN"
+		case connectivitylab.Fail:
+			m.labReport.Outcome = "LOCAL CHECKS COMPLETE · EXISTING PEER ISSUE FOUND"
+		default:
+			m.labReport.Outcome = "LOCAL CHECKS COMPLETE · EXISTING PEER CHECK · " + string(status)
+		}
+	}
+}
+
+func newExistingPeerReport(now time.Time) connectivitylab.Report {
+	report := connectivitylab.NewReport(now)
+	report.Scope = "EXISTING PEER"
+	report.Stages = []connectivitylab.Stage{{ID: "remote-peer", Name: "Selected authenticated peer", Status: connectivitylab.Pending}}
+	return report
+}
+
+func (m *model) renderConnectivityLab(width int) []string {
+	lines := []string{headingStyle.Render("FULL CONNECTIVITY TEST"),
+		"A complete local diagnostic uses temporary identities and random listeners. Existing profile connections remain untouched.",
+		"LOCAL loopback success is not WAN or NAT traversal evidence.", ""}
+	if m.labReport.StartedAt.IsZero() {
+		lines = append(lines, connectedStyle.Render("Ready · press S to start the full test."),
+			"The test reads the current Core, runs NAT Inspector under its existing policy, validates isolated v7 direct transports, then runs separate Relay/DCUtR and Recovery checks.",
+			"A remote peer is optional. Import one with I; the standard Invite v7 consent and identity review still applies.",
+			warningStyle.Render("If the profile allows External STUN, Full Test may contact its approved provider. That operator sees your public source IP/UDP endpoint and request timing; no Peer ID or PRNL payload is sent in the Binding request."), "")
+	} else {
+		completed, total, running := 0, len(m.labReport.Stages), false
+		for _, stage := range m.labReport.Stages {
+			if stage.Status == connectivitylab.Running {
+				running = true
+			}
+			if stage.Status != connectivitylab.Pending && stage.Status != connectivitylab.Running {
+				completed++
+			}
+		}
+		elapsed := time.Since(m.labReport.StartedAt).Round(time.Second)
+		lines = append(lines, fmt.Sprintf("%s · elapsed %s · stages %d/%d", m.labReport.Outcome, elapsed, completed, total))
+		if running {
+			lines = append(lines, renderLabProgress(completed, total, width))
+			lines = append(lines, "Estimated remaining: "+estimateLabRemaining(m.labReport, completed, total))
+			if m.labRunning {
+				lines = append(lines, warningStyle.Render("Full test is running; C cancels and waits for temporary workers to clean up."))
+			}
+		} else if !m.labReport.FinishedAt.IsZero() {
+			lines = append(lines, fmt.Sprintf("Finished in %s. Remote/WAN claims require a separate consented participant.", m.labReport.FinishedAt.Sub(m.labReport.StartedAt).Round(time.Second)))
+		}
+		lines = append(lines, "")
+		for i, stage := range m.labReport.Stages {
+			prefix := "  "
+			if i == m.labSelectedStage && !m.labPeerPicker {
+				prefix = "> "
+			}
+			style := styleForLabStatus(stage.Status)
+			line := fmt.Sprintf("%s%-9s %-39s", prefix, stage.Status, stage.Name)
+			if stage.Status == connectivitylab.Running && stage.ProgressKnown && stage.ProgressTotal > 0 {
+				line += fmt.Sprintf(" %d/%d", stage.ProgressDone, stage.ProgressTotal)
+			}
+			if stage.Status == connectivitylab.Running {
+				age := time.Since(m.labReport.StartedAt) - time.Duration(stage.StartedElapsed)*time.Millisecond
+				if age > 0 {
+					line += fmt.Sprintf(" · %s", age.Round(time.Second))
+				}
+			}
+			if stage.Summary != "" {
+				line += " · " + stage.Summary
+			}
+			lines = append(lines, truncateStyled(style.Render(line), width))
+		}
+		if m.labDetails && len(m.labReport.Stages) > 0 {
+			stage := m.labReport.Stages[clamp(m.labSelectedStage, 0, len(m.labReport.Stages)-1)]
+			lines = append(lines, "", headingStyle.Render("DETAILS · "+stage.Name))
+			if stage.Summary != "" {
+				lines = append(lines, stage.Summary)
+			}
+			for _, detail := range stage.Details {
+				lines = append(lines, "  "+detail)
+			}
+			if stage.ProgressKnown && stage.ProgressTotal > 0 {
+				lines = append(lines, fmt.Sprintf("Stage work completed: %d/%d known steps.", stage.ProgressDone, stage.ProgressTotal))
+			} else if stage.Status == connectivitylab.Running {
+				lines = append(lines, "Stage progress: indeterminate; this operation does not expose safe substep counts.")
+			}
+		}
+	}
+	if m.labPeerPicker {
+		lines = append(lines, "", headingStyle.Render("SELECT EXISTING PEER · ↑/↓ then T"))
+		for i, id := range m.peerIDs {
+			p := m.peers[id]
+			marker := "  "
+			if id == m.labSelectedPeer {
+				marker = "> "
+			}
+			state := "not connected"
+			if p.Connected {
+				state = p.ConnectionType
+			}
+			lines = append(lines, fmt.Sprintf("%s%s · %s", marker, shortID(id), nonempty(state)))
+			if i >= 7 {
+				break
+			}
+		}
+	}
+	lines = append(lines, "", mutedStyle.Render("S Start Full Test · C Cancel · ↑/↓ select · Enter/D Details · P peer · T peer check · I Invite · Y copy · X Export ZIP"))
+	if len(m.status.InteractiveSessions) > 0 {
+		lines = append(lines, "", headingStyle.Render("LIVE INVITE SESSION OBSERVATIONS"))
+		for _, session := range m.status.InteractiveSessions {
+			if session.ProtocolVersion != 7 {
+				continue
+			}
+			direction := "unknown"
+			if id, err := peer.Decode(session.PeerID); err == nil {
+				if p, ok := m.peers[id]; ok && len(p.ActiveConnections) > 0 {
+					direction = p.ActiveConnections[0].Direction
+				}
+			}
+			lines = append(lines, fmt.Sprintf("v7 · role %s · path %s · dial %s · proof %s · attempts %d", session.Direction, nonempty(session.Transport), direction, nonempty(session.ProofState), session.Attempts))
+		}
+	}
+	return lines
+}
+
+func renderLabProgress(done, total, width int) string {
+	if total <= 0 {
+		return mutedStyle.Render("Progress: indeterminate")
+	}
+	blocks := max(1, min(30, width-24))
+	filled := blocks * done / total
+	return fmt.Sprintf("Progress  [%s%s] %d/%d stages complete", strings.Repeat("█", filled), strings.Repeat("░", blocks-filled), done, total)
+}
+
+func estimateLabRemaining(report connectivitylab.Report, completed, total int) string {
+	if completed < 2 || total <= completed {
+		return "indeterminate"
+	}
+	var elapsed int64
+	var samples int64
+	for _, stage := range report.Stages {
+		if stage.Status != connectivitylab.Pending && stage.Status != connectivitylab.Running && stage.ElapsedMillis > 0 {
+			elapsed += stage.ElapsedMillis
+			samples++
+		}
+	}
+	if samples < 2 {
+		return "indeterminate"
+	}
+	average := time.Duration(elapsed/samples) * time.Millisecond
+	remaining := average * time.Duration(total-completed)
+	for _, stage := range report.Stages {
+		if stage.Status == connectivitylab.Running {
+			age := time.Since(report.StartedAt) - time.Duration(stage.StartedElapsed)*time.Millisecond
+			remaining -= min(age, average)
+			break
+		}
+	}
+	if remaining < 0 {
+		remaining = 0
+	}
+	return "about " + remaining.Round(time.Second).String() + " (based on completed local stages)"
+}
+
+func styleForLabStatus(status connectivitylab.Status) lipgloss.Style {
+	switch status {
+	case connectivitylab.Pass:
+		return connectedStyle
+	case connectivitylab.Fail:
+		return errorStyle
+	case connectivitylab.Running:
+		return warningStyle
+	case connectivitylab.Skipped, connectivitylab.NotRun, connectivitylab.Pending:
+		return mutedStyle
+	default:
+		return warningStyle
+	}
+}
+
+func (m *model) copyConnectivityLabReport() tea.Cmd {
+	if m.labReport.StartedAt.IsZero() {
+		m.addOutput(warningStyle.Render("No Connectivity Lab report is available yet."))
+		return nil
+	}
+	value := connectivitylab.TextReport(m.labReport)
+	ctx, clipboard := m.ctx, m.clipboard
+	return func() tea.Msg {
+		c, cancel := context.WithTimeout(ctx, clipboardTimeout)
+		defer cancel()
+		method, err := clipboard.Copy(c, value)
+		return connectivityLabCopyMsg{method: method, err: err}
+	}
+}
+
+type connectivityLabCopyMsg struct {
+	method string
+	err    error
+}
+
+func (m *model) exportConnectivityLab(path string) tea.Cmd {
+	if strings.TrimSpace(path) == "" {
+		m.addOutput(warningStyle.Render("Export canceled: enter a destination path."))
+		return nil
+	}
+	report := m.labReport
+	core := m.core
+	return func() tea.Msg {
+		var bundle []byte
+		recorderStatus := "The running Core does not expose NAT Inspector recorder export."
+		if exporter, ok := core.(interface{ ExportNATDiagnostics(string, string) error }); ok {
+			temp, err := os.CreateTemp("", "pornaul-connectivity-recorder-*.zip")
+			if err == nil {
+				tempPath := temp.Name()
+				defer os.Remove(tempPath)
+				if closeErr := temp.Close(); closeErr != nil {
+					recorderStatus = "Could not prepare a temporary recorder archive."
+				} else if removeErr := os.Remove(tempPath); removeErr != nil {
+					recorderStatus = "Could not prepare a new temporary recorder archive."
+				} else {
+					if err = exporter.ExportNATDiagnostics(tempPath, "unknown"); err == nil {
+						bundle, err = connectivitylab.ReadBounded(tempPath)
+						if err != nil {
+							recorderStatus = "NAT Inspector recorder archive could not be read within the export size limit."
+						} else if len(bundle) > 0 {
+							recorderStatus = "Included the existing sanitized NAT Inspector recorder archive."
+						} else {
+							recorderStatus = "NAT Inspector returned an empty recorder archive."
+						}
+					} else {
+						recorderStatus = "NAT Inspector recorder export failed."
+					}
+				}
+			} else {
+				recorderStatus = "Could not create a temporary recorder archive."
+			}
+		}
+		err := connectivitylab.ExportZIPWithRecorderStatus(path, report, bundle, recorderStatus)
+		return connectivityLabExportMsg{path: path, err: err}
+	}
+}
+
+func (m *model) runInviteFromConnectivityLab() tea.Cmd {
+	m.commandMode = true
+	m.input.Set("connect ")
+	return nil
+}
+
+func (m *model) peerSummary(id peer.ID) (string, bool) {
+	p, ok := m.peers[id]
+	if !ok {
+		return "unknown", false
+	}
+	return p.ConnectionType, p.Connected
+}

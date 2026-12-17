@@ -192,12 +192,14 @@ Research builds currently enable finite automatic router port mapping by default
 
 ## Dashboard navigation
 
-- `←` / `→` — switch Overview, Peers, Routes, DHT, Events, Topology, and Settings tabs
+- `←` / `→` — switch Overview, Peers, Chat, Routes, DHT, Events, Topology, Settings, and Connectivity Lab tabs
 - `↑` / `↓` — move through the current list; Page Up/Down moves by a page
 - `Tab` / `Shift+Tab` — switch focus between the tab strip and page content
 - `Enter` — open peer or route details; toggle the selected implemented role in Settings
 - `P` — ping the selected participant with libp2p Ping
 - `A` — ping all connected participants
+
+In **Connectivity Lab**, press `S` for the bounded Full Connectivity Test, `C` to cancel, Enter or `D` for stage evidence, `P` to select an existing authenticated peer, `I` to import an Invite through the standard consent-reviewed `connect <URL>` flow, `Y` to copy the sanitized report, or `X` to export a private, non-overwriting ZIP. The report keeps local tests separate from WAN evidence and marks mechanisms `NOT RUN` or `UNKNOWN` when a participant, signed candidate, or controlled topology is missing. See [Connectivity Lab](docs/connectivity-lab.md) for its stages and evidence limits.
 - `C` — connect to the selected participant; on `YOU` open the invitation input
 - `Y` — copy the selected Overview address or a Topology Connect Link
 - `Esc` — return from details/help or leave tab focus

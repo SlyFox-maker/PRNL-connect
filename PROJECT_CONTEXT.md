@@ -31,6 +31,8 @@ The primary connectivity target is two ordinary peers behind NAT, potentially CG
 
 Reuse the existing Host, DHT, Recovery worker, Control protocol, libp2p address/transport scheduler, Coordination, Relay, and DCUtR tracer. Do not create a parallel Host or worker. Preserve existing Direct, Relay, Recovery, and entry-point paths when adding behavior. Lab-only APIs remain compile-time isolated in `pornaul-lab`; standard `pornaul` must not activate them through flags, environment, or configuration.
 
+The TUI Connectivity Lab is a diagnostics-only layer over the running Core and NAT Inspector. Its local self-tests use separate temporary Core instances with fresh in-memory identities, private temporary registry paths, random listeners, disabled external discovery/mapping, and deterministic cleanup; they never reuse the profile identity or close its live connections. Local loopback Direct, Relay, and DCUtR controls are reported as `LOCAL`, not WAN/NAT evidence. The TUI uses existing Invite v7 proof, Control, Ping, Chat, NAT Inspector, recorder, Relay, DCUtR, and Recovery paths; unavailable signed endpoints or missing consenting participants are `NOT RUN`/`UNKNOWN` with reasons. See [`docs/connectivity-lab.md`](docs/connectivity-lab.md) for stage boundaries, progress, cancellation, export, and limits.
+
 ## 2. Key decision history
 
 ### Connectivity Core Freeze R2

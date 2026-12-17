@@ -1,5 +1,40 @@
 # HANDOFF
 
+## Current task — TUI Connectivity Lab
+
+**Updated:** 2026-12-16. Feature branch `feature/connectivity-lab`, worktree `/home/sly/PRNL Connect-connectivity-lab`, based on NAT.8.3 checkpoint `0a08a44106449917be197b7d48f7b6b1f2aa6bd0` (production Core source `95cc23fc9dee580c126bcfee31dd3fe6c0680181`). The primary `/home/sly/PRNL Connect` remains on `main` with user `.vscode/` and `docs.zip` untouched.
+
+**Objective:** implement a responsive keyboard-driven TUI Connectivity Lab with a truthful, cancellable staged Full Connectivity Test; safe local self-test using temporary identities/hosts only; remote peer/Invite flow through existing consent and Automation CLI/Core; NAT Inspector/recorder evidence; technical details; sanitized copy/ZIP export; and explicit PASS/FAIL/SKIPPED/UNKNOWN/NOT RUN statuses. Run all independently applicable local checks; remote/WAN-dependent stages wait for a consenting peer and otherwise report a reason and continue.
+
+**Invariants:** no alternate production connectivity core; no use or mutation of the main profile identity; no disruption of existing connections; use ordinary Invite v7/authentication/proof/Control/Ping/Chat and existing Relay/Recovery policy; preserve consent, endpoint/freshness validation, generations, monotonic deadlines, shared budgets, and resource caps. No external probe except existing policy/consent; LOCAL results never imply WAN/NAT traversal. Cancel must stop and join only task-owned workers; partial report survives. Do not emit secrets, raw Invite values, addresses or credentials in logs/export.
+
+**Checks:** architecture/source inventory first; TUI reducer/render tests; lifecycle/API tests for progress, timeout, cancellation, cleanup, main-profile isolation, report sanitization/ZIP limits, and no mutation of live connections; targeted Race for worker/report concurrency; Linux tests and Windows amd64 build/available runtime checks; `git diff --check`; docs and Graphify workflow. Resource guard remains standard (5 GiB disk; evaluate RAM/swap/PSI/OOM). No WAN, merge, push, Freeze, or changes to `.vscode/`.
+
+**Completion:** implemented UI and backend integration through supported production APIs; all applicable local checks run; unavailable remote stages have honest NOT RUN reasons; docs, Regression KB if needed, Graphify freshness, and local checkpoint updated. Do not leave a placeholder tab or stop after the architecture audit.
+
+### Implementation and validation result
+
+The new TUI tab and documentation are implemented. Full Test reads the active Core/NAT Inspector, then runs separate temporary-identity v7 Direct sessions for eligible local TCP, QUIC, IPv6 loopback, WSS, and WebRTC endpoints, an isolated authenticated Relay transport control, signed-v7 Relay-candidate eligibility inspection, DCUtR, and TCP Recovery. It does not modify the active identity or connections. Missing signed endpoints/participants and unmeasurable mapping/generation checks remain explicit `NOT RUN`/`UNKNOWN`; no WAN or physical Windows runtime was performed. Local Relay transport PASS is not v7 signed-Relay planner evidence; current diagnostic `ForceRelay` addresses are excluded from the signed endpoint set. See `docs/connectivity-lab.md` for each scope boundary.
+
+Exact checks on the final source tree before this handoff update:
+
+```text
+env GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 ./internal/connectivitylab ./internal/tui -count=1 — PASS
+env GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -race -p 1 ./internal/connectivitylab ./internal/tui -run '^(TestCanceledLabDoesNotCancelExistingNATInspectorRun|TestPreCanceledFullTestDoesNotStartRecorderOrNATInspector|TestCancelAfterLocalSnapshotStopsBeforeActiveDiscoveryAndClosesOwnedRecording|TestCancellationDuringLocalSetupCleansTemporaryState|TestCanceledLocalSetupRemovesTemporaryState|TestConnectivityLabSelectedPeerCheckCancelsAndJoins|TestConnectivityLabCancelAndDetailsKeys)$' -count=1 — PASS
+env GOMAXPROCS=1 GOMEMLIMIT=850MiB go test -p 1 ./... -count=1 — PASS (`internal/node` 346.526 s)
+env GOMAXPROCS=1 GOMEMLIMIT=850MiB go vet -p 1 ./... — PASS
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=650MiB GOTMPDIR=/var/tmp/prnl-connectivity-lab-validation-95cc23f-20261216/go-tmp go build -trimpath -p 1 -o /var/tmp/prnl-connectivity-lab-validation-95cc23f-20261216/pornaul-linux-amd64 ./cmd/pornaul — PASS
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOMAXPROCS=1 GOMEMLIMIT=650MiB GOTMPDIR=/var/tmp/prnl-connectivity-lab-validation-95cc23f-20261216/go-tmp go build -trimpath -p 1 -o /var/tmp/prnl-connectivity-lab-validation-95cc23f-20261216/pornaul-windows-amd64.exe ./cmd/pornaul — PASS
+python -B scripts/graphify_project.py --check — PASS
+python -B scripts/graphify_project.py build — PASS, 7,264 nodes, 310 communities
+python -B scripts/graphify_project.py --freshness — CURRENT
+git diff --check — PASS
+```
+
+Builds are standard tag-free `CGO_ENABLED=0` binaries at `vcs.revision=0a08a44106449917be197b7d48f7b6b1f2aa6bd0`, `vcs.modified=true` (uncommitted feature changes). Linux is ELF x86-64, executable mode 0755, 47,327,671 bytes, SHA-256 `736ee009a12acf991bbf0ec842fca1ce3f58d68651cfb3991dad52db4c96c87b`. Windows is PE32+ AMD64 console, 47,656,448 bytes, SHA-256 `d5b316774a5815b6210a386f3ffd3f17d724b968e0c4e183d8ac8ae41ec273c7`; this is cross-build evidence only. Both task-owned binaries and the empty temporary build directory were removed after verification; persistent Go caches were preserved.
+
+Resource guard stayed at 5 GiB free disk; Go work was sequential and bounded. The full suite completed with OOM counter zero; memory PSI rose after the suite, so vet/builds were delayed until short-window PSI subsided. Do not rerun these gates without a source change or a concrete regression hypothesis. Graphify was rebuilt after the final documentation update and freshness was confirmed; only final diff/status review and one local checkpoint remain. No push, merge, WAN, or Freeze is authorized.
+
 ## Current continuation — Android USB tethering assessment complete
 
 **Updated:** 2026-12-16. Worktree `/home/sly/PRNL Connect-nat83`, branch `feature/nat-8-3-final-improvements`, starting documentation checkpoint `7da46dc2643a416725375ecca51d16c315ff5055`; production source `95cc23fc9dee580c126bcfee31dd3fe6c0680181` is unchanged. This bounded investigation is complete; report addendum is in `docs/reports/nat-8-3-final-connectivity-improvements.md`.

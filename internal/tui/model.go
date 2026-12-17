@@ -19,6 +19,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	p2pchat "github.com/pornaul/pornaul/internal/chat"
 	"github.com/pornaul/pornaul/internal/config"
+	"github.com/pornaul/pornaul/internal/connectivitylab"
 	"github.com/pornaul/pornaul/internal/coordination"
 	"github.com/pornaul/pornaul/internal/invite"
 	"github.com/pornaul/pornaul/internal/natinspector"
@@ -219,6 +220,13 @@ type inviteCreateResultMsg struct {
 	err       error
 }
 type externalSTUNResultMsg struct{ err error }
+type connectivityLabMsg interface{}
+type connectivityLabStageMsg struct{ stage connectivitylab.Stage }
+type connectivityLabDoneMsg struct{ report connectivitylab.Report }
+type connectivityLabExportMsg struct {
+	path string
+	err  error
+}
 
 type interactiveConfirmReview struct {
 	raw     string
@@ -412,10 +420,11 @@ const (
 	tabEvents
 	tabTopology
 	tabSettings
+	tabConnectivityLab
 	tabCount
 )
 
-var tabNames = [...]string{"Overview", "Peers", "Chat", "Routes", "DHT", "Events", "Topology", "Settings"}
+var tabNames = [...]string{"Overview", "Peers", "Chat", "Routes", "DHT", "Events", "Topology", "Settings", "Connectivity Lab"}
 
 type peerRow struct {
 	info  node.PeerSummary
@@ -494,6 +503,16 @@ type model struct {
 	showClipboardActions        bool
 	clipboardActionValue        string
 	clipboardActionInvitation   bool
+	labReport                   connectivitylab.Report
+	labSelectedStage            int
+	labRunning                  bool
+	labCancel                   context.CancelFunc
+	labWorkerDone               <-chan struct{}
+	labMessages                 <-chan connectivityLabMsg
+	labDetails                  bool
+	labExportPrompt             bool
+	labPeerPicker               bool
+	labSelectedPeer             peer.ID
 }
 
 // ErrReturnToWizard signals that a running node was stopped and the startup wizard should reopen.
@@ -513,6 +532,12 @@ func Run(ctx context.Context, networkCore core, version string, settings ...conf
 	m := newModel(modelCtx, networkCore, version, settings...)
 	p := tea.NewProgram(m, tea.WithContext(modelCtx))
 	final, err := p.Run()
+	switch value := final.(type) {
+	case model:
+		value.stopConnectivityLabAndWait()
+	case *model:
+		value.stopConnectivityLabAndWait()
+	}
 	if err == nil {
 		switch value := final.(type) {
 		case model:
@@ -689,6 +714,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.refresh()
 		return m, tea.Batch(refreshAfter(refreshInterval), m.topologyTickCmd())
+	case connectivityLabStageMsg:
+		m.applyConnectivityLabStage(msg.stage)
+		return m, waitConnectivityLabMessage(m.ctx, m.labMessages)
+	case connectivityLabDoneMsg:
+		m.labReport = msg.report
+		m.labRunning = false
+		m.labCancel = nil
+		return m, nil
+	case labPeerResultMsg:
+		m.labRunning = false
+		m.labCancel = nil
+		m.labWorkerDone = nil
+		m.setLabPeerResult(msg.stage.Status, msg.stage.Summary, msg.stage.Details)
+		return m, nil
+	case connectivityLabCopyMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Connectivity Lab copy failed: " + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render("Sanitized Connectivity Lab report copied via " + msg.method + "."))
+		}
+		return m, nil
+	case connectivityLabExportMsg:
+		if msg.err != nil {
+			m.addOutput(errorStyle.Render("Connectivity Lab export failed: " + msg.err.Error()))
+		} else {
+			m.addOutput(connectedStyle.Render("Sanitized Connectivity Lab ZIP exported to " + msg.path))
+		}
+		return m, nil
 	case topologyTickMsg:
 		m.topologyTickPending = false
 		if m.activeTab == tabTopology && m.topologyAnimations && !m.topologyPaused {
@@ -1039,6 +1092,8 @@ func (m model) View() tea.View {
 			lines = append(lines, m.renderTopology(width)...)
 		case tabSettings:
 			lines = append(lines, visibleDetail(m.renderSettings(width), m.settingsScroll, max(1, m.height-10))...)
+		case tabConnectivityLab:
+			lines = append(lines, visibleDetail(m.renderConnectivityLab(width), 0, max(1, m.height-9))...)
 		}
 	}
 	if !m.showInvitationToken && m.activeTab != tabOverview && m.activeTab != tabChat {
@@ -1268,9 +1323,17 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch {
 		case key.Code == tea.KeyEscape:
 			m.commandMode = false
+			m.labExportPrompt = false
 			m.pasteRequestID++
 			m.input.Set("")
 		case key.Code == tea.KeyEnter || key.Code == tea.KeyReturn:
+			if m.labExportPrompt {
+				path := strings.TrimSpace(m.input.String())
+				m.commandMode = false
+				m.labExportPrompt = false
+				m.pasteRequestID++
+				return *m, m.exportConnectivityLab(path)
+			}
 			cmd := m.submit()
 			m.commandMode = false
 			m.pasteRequestID++
@@ -1282,6 +1345,11 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.activeTab == tabChat {
 		return m.handleChatKey(key)
+	}
+	if m.activeTab == tabConnectivityLab {
+		if handled, cmd := m.handleConnectivityLabKey(key); handled {
+			return *m, cmd
+		}
 	}
 	switch {
 	case key.Mod.Contains(tea.ModCtrl) && (key.Code == 'c' || key.Code == 'd'):
@@ -1849,6 +1917,16 @@ func (m *model) moveSelection(delta int) {
 		}
 	case tabSettings:
 		m.selectedSetting = clamp(m.selectedSetting+delta, 0, 8)
+	case tabConnectivityLab:
+		if m.labPeerPicker {
+			if len(m.peerIDs) == 0 {
+				return
+			}
+			index := m.peerIndex(m.labSelectedPeer)
+			m.labSelectedPeer = m.peerIDs[clamp(index+delta, 0, len(m.peerIDs)-1)]
+		} else if len(m.labReport.Stages) > 0 {
+			m.labSelectedStage = clamp(m.labSelectedStage+delta, 0, len(m.labReport.Stages)-1)
+		}
 	case tabTopology:
 		m.moveTopologySelection(delta)
 	case tabChat:
@@ -4290,7 +4368,33 @@ func (m model) renderTabs(width int) []string {
 		}
 		items = append(items, style.Render(" "+name+" "))
 	}
-	return []string{truncateStyled(strings.Join(items, "  "), width), mutedStyle.Render(strings.Repeat("─", max(1, width-1)))}
+	formatWindow := func(start, end int) string {
+		visible := make([]string, 0, end-start+2)
+		if start > 0 {
+			visible = append(visible, mutedStyle.Render("…"))
+		}
+		visible = append(visible, items[start:end]...)
+		if end < len(items) {
+			visible = append(visible, mutedStyle.Render("…"))
+		}
+		return strings.Join(visible, "  ")
+	}
+	start, end := int(m.activeTab), int(m.activeTab)+1
+	for {
+		changed := false
+		if start > 0 && lipgloss.Width(formatWindow(start-1, end)) <= width {
+			start--
+			changed = true
+		}
+		if end < len(items) && lipgloss.Width(formatWindow(start, end+1)) <= width {
+			end++
+			changed = true
+		}
+		if !changed {
+			break
+		}
+	}
+	return []string{truncateStyled(formatWindow(start, end), width), mutedStyle.Render(strings.Repeat("─", max(1, width-1)))}
 }
 
 func (m model) renderOverview(width int) []string {
@@ -5047,6 +5151,13 @@ func (m model) renderFooter(width int) string {
 		if width < 72 {
 			hints = "↑↓ select · Enter open/write · ←→ tabs · Q quit · ? help"
 		}
+	} else if m.activeTab == tabConnectivityLab && m.labExportPrompt {
+		hints = "Enter export ZIP · Esc cancel · existing files are never overwritten"
+	} else if m.activeTab == tabConnectivityLab {
+		hints = "S Full Test · C cancel · Enter details · P peer · T check · I Invite · Y copy · X export · arrows navigate"
+		if width < 72 {
+			hints = "S start · C cancel · Enter details · I Invite · Y copy · X ZIP"
+		}
 	} else if m.commandMode {
 		hints = "Enter run · Esc cancel · ←/→ cursor · Backspace/Delete edit · Ctrl+Shift+V or Ctrl+V paste"
 		if width < 72 {
@@ -5355,7 +5466,11 @@ func (m model) renderOutputEntries(width int, entries []string) []string {
 }
 
 func (m model) renderInput(width int) string {
-	prompt := lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Render("pornaul › ")
+	promptText := "pornaul › "
+	if m.activeTab == tabConnectivityLab && m.labExportPrompt {
+		promptText = "Export ZIP to (new path) › "
+	}
+	prompt := lipgloss.NewStyle().Bold(true).Foreground(colorAccent).Render(promptText)
 	return prompt + m.input.View(max(1, width-lipgloss.Width(prompt)-4))
 }
 
