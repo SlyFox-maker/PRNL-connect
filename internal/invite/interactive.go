@@ -193,6 +193,11 @@ type InteractiveSession struct {
 	ControlValidated           bool      `json:"control_validated,omitempty"`
 	PingRTTMillis              int64     `json:"ping_rtt_ms,omitempty"`
 	LastError                  string    `json:"last_error,omitempty"`
+
+	// SignedInviteRelayCandidateCount is the number of fresh Relay reservation
+	// candidates in this node's exact signed v7 Invite snapshot. It is local
+	// session diagnostics only and is not part of any signed wire message.
+	SignedInviteRelayCandidateCount int `json:"signed_invite_relay_candidate_count"`
 }
 
 // NewInteractiveInvite wraps candidates from the existing Advanced Invite v2

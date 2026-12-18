@@ -790,6 +790,15 @@ def candidate_summary_for_protocol(path: Path, protocol: str) -> dict[str, Any]:
     return token_candidate_summary(path)
 
 
+def signed_v7_relay_candidate_count(create_result: dict[str, Any]) -> int | None:
+    """Read the Core-reported count from the exact signed snapshot, never parse v7 wire data."""
+    session = field(field(create_result, "data", {}), "session", {}) or {}
+    value = field(session, "signed_invite_relay_candidate_count")
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 16:
+        return None
+    return value
+
+
 def bounded_prediction_models(summary: dict[str, Any]) -> list[str] | None:
     """Keep unavailable compact-v7 model metadata unknown in generic result records."""
     models = summary.get("prediction_models")
@@ -3628,6 +3637,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 warm_fast_path: bool = False, warm_fast_path_delay_ms: int = 0,
                 invite_accept_delay_ms: int = 0,
                 invite_accept_delay_seconds: int = 0,
+                relay_invite_without_reservation_wait: bool = False,
                 pcp_gateway_mode: str = "disabled",
                 pcp_gateway_side: str = "both",
                 pcp_gateway_layer: str = "edge") -> dict[str, Any]:
@@ -3666,6 +3676,11 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                                     or direction != "b-to-a" or not h.nat_recording_enabled):
         raise HarnessError("measured-private AutoNAT requires one recorded v7 B-to-A WSS Relay run",
                            "private_autonat_fixture_invalid")
+    if relay_invite_without_reservation_wait and (
+            protocol != "v7" or not relay_fixture or not wss_relay or not h.nat_recording_enabled
+            or coordinator_direct_control):
+        raise HarnessError("reservation-timing control requires one recorded v7 WSS Relay run",
+                           "relay_invite_timing_fixture_invalid")
     if coordinator_direct_control and not relay_fixture:
         raise HarnessError("direct coordinator control requires the three-Core coordinator fixture",
                            "coordinator_fixture_invalid")
@@ -3816,9 +3831,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                                          for path in coordinator_paths):
                     raise HarnessError("participant did not authenticate its coordinator over WSS",
                                        "wss_coordinator_path_missing")
-                reservations = (wait_relay_reservation(h, profile)
-                                if relay_reservations_required and profile in reservation_profiles else snapshot)
-                if relay_reservations_required and profile in reservation_profiles and relay_reservation_count(reservations) < 1:
+                wait_for_reservation = (relay_reservations_required and profile in reservation_profiles
+                                        and not relay_invite_without_reservation_wait)
+                reservations = wait_relay_reservation(h, profile) if wait_for_reservation else snapshot
+                if wait_for_reservation and relay_reservation_count(reservations) < 1:
                     raise HarnessError("participant did not reserve the local coordinator Relay",
                                        "relay_reservation_missing")
                 relay_before[profile] = relay_reservation_count(reservations)
@@ -3846,7 +3862,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                        "b": participant_reachability_before_reservation.get(b, {})},
                    private_autonat_gate_b=private_autonat_by_profile.get(initiator),
                    relay_reservations_required=relay_reservations_required,
-                   relay_reservations_verified=(True if relay_reservations_required else None),
+                   relay_reservations_verified=(True if relay_reservations_required
+                                                and not relay_invite_without_reservation_wait else None),
+                   reservation_wait_bypassed_for_timing_diagnostic=relay_invite_without_reservation_wait,
+                   reservation_count_before_invite=relay_before.get(initiator) if relay_invite_without_reservation_wait else None,
                    coordinator_service=coordinator_service if relay_fixture else None,
                    wss_underlay_verified=(all(any(path["transport"].casefold() in {"wss", "libp2p-wss"}
                                                        for path in coordinator_paths_by_profile.get(profile, []))
@@ -3900,6 +3919,8 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         invite_meta = validate_token_file(invite_path, f"prnlconnect://session/{wire_protocol}/invite/")
         invite_candidates = candidate_summary_for_protocol(invite_path, protocol)
         invite_session = field(field(created, "data", {}), "session", {}) or {}
+        signed_relay_count = (signed_v7_relay_candidate_count(created) if protocol == "v7"
+                              else invite_candidates["candidate_sources"].get("relay-reservation", 0))
         session_id = str(field(invite_session, "id", ""))
         if not session_id or field(invite_session, "peer_id", ""):
             raise HarnessError(f"{stage} Invite did not create an unpinned local session", f"{stage}_invite_contract_invalid")
@@ -3924,7 +3945,21 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                initial_parent_invite_remaining_seconds=bounded_deadline_remaining_seconds(
                    field(invite_session, "expires_at")),
                coordinator_count=invite_candidates["coordinator_count"],
+               relay_reservation_count_before_invite=(relay_before.get(initiator)
+                                                      if relay_invite_without_reservation_wait else None),
+               signed_relay_candidate_count=signed_relay_count,
+               signed_relay_candidate_count_source=(
+                   ("core-signed-snapshot" if signed_relay_count is not None else "core-session-field-unavailable")
+                   if protocol == "v7" else "bounded-token-summary"),
                recipient_preselected=False, invite_values_and_peer_ids_redacted=True)
+
+        if relay_invite_without_reservation_wait:
+            current = field(h.cli(initiator, ["status"], timeout=5), "data", {}) or {}
+            h.emit(f"{scenario}.{stage}.reservation-after-signed-invite", "CAPTURED", started,
+                   reservation_count_after_signing=relay_reservation_count(current),
+                   signed_invite_relay_candidate_count=signed_relay_count,
+                   current_status_is_not_used_to_rewrite_signed_invite=True,
+                   raw_candidates_and_peer_ids_redacted=True)
 
         if invite_accept_delay_ms:
             time.sleep(invite_accept_delay_ms / 1000.0)
@@ -4322,6 +4357,12 @@ def local_v4_suite(args: argparse.Namespace) -> int:
             or not args.wss_relay or args.direction != "b-to-a" or not args.nat_inspector_record):
         raise HarnessError("measured-private AutoNAT requires one recorded v7 B-to-A WSS three-Core lab run",
                            "private_autonat_fixture_invalid")
+    if getattr(args, "relay_invite_without_reservation_wait", False) and (
+            protocol != "v7" or args.core_mode != "lab" or not args.three_core_relay
+            or not args.wss_relay or not args.direction or not args.nat_inspector_record
+            or args.coordinator_direct_control):
+        raise HarnessError("reservation-timing control requires one recorded directional v7 WSS three-Core lab run",
+                           "relay_invite_timing_fixture_invalid")
     if protocol == "v6" and predictive_method != "none" and args.core_mode != "lab":
         raise HarnessError("test-only predictive inputs require the isolated Core build",
                            "lab_mode_required")
@@ -4491,6 +4532,8 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             warm_fast_path_delay_ms=warm_fast_path_delay_ms,
                                             invite_accept_delay_ms=getattr(args, "invite_accept_delay_ms", 0),
                                             invite_accept_delay_seconds=accept_delay_seconds,
+                                            relay_invite_without_reservation_wait=getattr(
+                                                args, "relay_invite_without_reservation_wait", False),
                                             pcp_gateway_mode=getattr(args, "pcp_gateway_mode", "disabled"),
                                             pcp_gateway_side=getattr(args, "pcp_gateway_side", "both"),
                                             pcp_gateway_layer=getattr(args, "pcp_gateway_layer", "edge")))
@@ -6787,6 +6830,8 @@ def main() -> int:
                           help="record and analyze bounded per-Core NAT Inspector bundles")
     local_v4.add_argument("--require-private-autonat", action="store_true",
                           help="wait for a fresh production AutoNAT-v1 private observation before v7 Relay signing")
+    local_v4.add_argument("--relay-invite-without-reservation-wait", action="store_true",
+                          help="diagnostic only: skip the harness pre-wait and call ordinary v7 Invite after helper role is observed")
     local_v4.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
                           default="disabled",
                           help="enable port mapping against an isolated test-only PCP gateway")

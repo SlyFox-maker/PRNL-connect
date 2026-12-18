@@ -919,6 +919,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			stage := strings.TrimPrefix(msg.operation, "interactive-v7-")
 			if stage == "created" {
 				m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v7 created · %d candidate(s) · session expires in %s", msg.session.CandidateCount, remainingDuration(msg.session.ExpiresAt))))
+				if msg.session.SignedInviteRelayCandidateCount > 0 {
+					m.addOutput(warningStyle.Render(fmt.Sprintf("Signed Invite includes %d fresh Relay reservation candidate(s); inclusion does not prove reachability.", msg.session.SignedInviteRelayCandidateCount)))
+				} else {
+					m.addOutput(warningStyle.Render("Signed Invite includes no fresh Relay reservation candidate. A helper's Relay role alone does not mean this Core has an active reservation."))
+				}
 				m.addOutput("Share this compact Invite. The recipient uses `connect <URL>`, reviews the full signer Peer ID, and explicitly accepts.")
 			} else {
 				m.addOutput(connectedStyle.Render(fmt.Sprintf("Interactive Invite v7 %s · session %s · %s", stage, msg.session.ID, msg.session.State)))

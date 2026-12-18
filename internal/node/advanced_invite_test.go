@@ -227,6 +227,98 @@ func TestAdvancedInviteCollectorUsesFreshIdentifyEvidenceAndInvalidatesOldGenera
 	}
 }
 
+func TestInteractiveV7SnapshotRejectsStaleSocketAndOtherPeerObservations(t *testing.T) {
+	key, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observerKey, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observerID, err := peer.IDFromPrivateKey(observerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := StartWithOptions(context.Background(), key, Options{
+		ListenAddresses: []string{"/ip4/0.0.0.0/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"},
+		STUNMode:        "disabled", ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"},
+		RelayMode: "disabled", DisableHolePunching: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	baselineCtx, baselineCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := n.waitForInitialNetworkBaseline(baselineCtx); err != nil {
+		baselineCancel()
+		t.Fatalf("initial network baseline was not ready: %v", err)
+	}
+	baselineCancel()
+	now := time.Now()
+	generation := n.currentNetworkGeneration(now)
+	if generation == 0 {
+		t.Fatal("network generation is unavailable")
+	}
+	var tcpListener multiaddr.Multiaddr
+	for _, address := range n.host.Network().ListenAddresses() {
+		if transportFor(address) == "libp2p-tcp" {
+			tcpListener = address
+			break
+		}
+	}
+	if tcpListener == nil {
+		t.Fatal("test Core has no TCP listener")
+	}
+	socketID, socketGeneration := n.identifyTCPSocket(tcpListener)
+	if socketID == "" || socketGeneration == 0 {
+		t.Fatal("test TCP listener has no socket provenance")
+	}
+	validAddress := multiaddr.StringCast("/ip4/8.8.4.4/tcp/4101")
+	if !n.reachability.observeOnSocket(validAddress, observerID, tcpTransport, socketID, socketGeneration, now) {
+		t.Fatal("fresh observation on the active TCP listener was not recorded")
+	}
+	staleSocketAddress := multiaddr.StringCast("/ip4/9.9.9.9/tcp/4102")
+	if !n.reachability.observeOnSocket(staleSocketAddress, observerID, tcpTransport, socketID+"-stale", socketGeneration, now) {
+		t.Fatal("fresh observation from the obsolete TCP listener was not recorded")
+	}
+	otherPeerAddress := multiaddr.StringCast("/ip4/1.1.1.1/tcp/4103/p2p/" + observerID.String())
+	if !n.reachability.observeOnSocket(otherPeerAddress, observerID, tcpTransport, socketID, socketGeneration, now) {
+		t.Fatal("other-peer address observation was not recorded")
+	}
+	expiredAddress := multiaddr.StringCast("/ip4/208.67.222.222/tcp/4104")
+	if !n.reachability.observeOnSocket(expiredAddress, observerID, tcpTransport, socketID, socketGeneration,
+		now.Add(-inviteObservedCandidateTTL-time.Second)) {
+		t.Fatal("expired observation was not recorded")
+	}
+
+	uri, session, err := n.CreateInteractiveInviteV7(context.Background())
+	if err != nil {
+		t.Fatalf("create current production v7 Invite from fresh active-socket evidence: %v", err)
+	}
+	if session.ID == "" || session.PeerID != "" {
+		t.Fatalf("v7 Invite session was not left unpinned: %+v", session)
+	}
+	signed, err := invite.ParseInteractiveInviteV7URI(uri)
+	if err != nil {
+		t.Fatalf("verify final signed v7 Invite: %v", err)
+	}
+	if len(signed.Core.State.Candidates) != 1 {
+		t.Fatalf("signed candidate set has %d entries, want only the current active-socket observation: %+v",
+			len(signed.Core.State.Candidates), signed.Core.State.Candidates)
+	}
+	candidate := signed.Core.State.Candidates[0]
+	if candidate.Source != "identify" || candidate.NetworkGeneration != generation || candidate.SocketGeneration != socketGeneration ||
+		candidate.Multiaddr != validAddress.Encapsulate(multiaddr.StringCast("/p2p/"+n.PeerID())).String() {
+		t.Fatalf("signed v7 candidate did not preserve current local observation provenance: %+v", candidate)
+	}
+	if session.SignedInviteRelayCandidateCount != interactiveV7SignedRelayCandidateCount(signed.Core.State) {
+		t.Fatalf("local operator Relay status %d differs from exact signed snapshot count %d", session.SignedInviteRelayCandidateCount,
+			interactiveV7SignedRelayCandidateCount(signed.Core.State))
+	}
+}
+
 func TestAdvancedInviteCandidateRankingIsDeterministicAndDiverse(t *testing.T) {
 	candidates := make([]invite.InviteCandidate, 0, 20)
 	for index := 0; index < 20; index++ {

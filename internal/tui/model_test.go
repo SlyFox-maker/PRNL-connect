@@ -1882,7 +1882,7 @@ func TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle(t *testing.T) {
 	readyURI := "prnlconnect://session/v7/ready/Q0Q"
 	core := &interactiveInviteV7FakeCore{
 		fakeCore: testCore(testPeerID(t)), inviteURI: inviteURI, acceptURI: acceptURI, updateURI: updateURI, readyURI: readyURI,
-		created:  invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, Direction: "initiator", State: "waiting for acceptance", ExpiresAt: time.Now().Add(invite.InteractiveV7ParentLifetime)},
+		created:  invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, Direction: "initiator", State: "waiting for acceptance", ExpiresAt: time.Now().Add(invite.InteractiveV7ParentLifetime), SignedInviteRelayCandidateCount: 1},
 		response: invite.InteractiveSession{ID: "v7-session", ProtocolVersion: invite.InteractiveSessionV7Schema, State: "waiting for peer readiness"},
 	}
 	for _, command := range []string{"invite", "invite create"} {
@@ -1895,6 +1895,21 @@ func TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle(t *testing.T) {
 		if !ok || created.err != nil || created.operation != "interactive-v7-created" || created.token != inviteURI {
 			t.Fatalf("ordinary %q did not create the current signed Invite v7: %#v", command, created)
 		}
+		updated, _ := creator.Update(created)
+		if rendered, ok := updated.(model); !ok || !strings.Contains(strings.Join(rendered.output, "\n"), "Signed Invite includes 1 fresh Relay reservation candidate") {
+			t.Fatalf("ordinary %q did not report Relay inclusion from the signed Invite session: %v", command, updated)
+		}
+	}
+	core.created.SignedInviteRelayCandidateCount = 0
+	noRelayCreator := newModel(context.Background(), core, "test")
+	noRelayCmd := issueCommandForTUI(t, &noRelayCreator, "invite")
+	noRelayCreated, ok := noRelayCmd().(inviteCreateResultMsg)
+	if !ok || noRelayCreated.err != nil {
+		t.Fatalf("ordinary Invite without a ready Relay reservation failed: %#v", noRelayCreated)
+	}
+	noRelayUpdate, _ := noRelayCreator.Update(noRelayCreated)
+	if rendered, ok := noRelayUpdate.(model); !ok || !strings.Contains(strings.Join(rendered.output, "\n"), "Signed Invite includes no fresh Relay reservation candidate") {
+		t.Fatalf("ordinary Invite did not explain that no Relay candidate was signed: %v", noRelayUpdate)
 	}
 
 	responder := newModel(context.Background(), core, "test")
@@ -1929,9 +1944,9 @@ func TestInteractiveInviteV7IsDefaultAndUsesOneConnectLifecycle(t *testing.T) {
 		t.Fatal("v7 Accept review did not show the complete responder Peer ID")
 	}
 	connectCmd := sendKey(&initiator, press('y', "y"))
-	updated, ok := connectCmd().(inviteCreateResultMsg)
-	if !ok || updated.err != nil || updated.operation != "interactive-v7-accept" || updated.token != updateURI {
-		t.Fatalf("v7 confirmed Accept did not produce a fresh revision: %#v", updated)
+	connectResult, ok := connectCmd().(inviteCreateResultMsg)
+	if !ok || connectResult.err != nil || connectResult.operation != "interactive-v7-accept" || connectResult.token != updateURI {
+		t.Fatalf("v7 confirmed Accept did not produce a fresh revision: %#v", connectResult)
 	}
 	if len(core.confirmed) != 2 || core.confirmed[1] != responderID {
 		t.Fatalf("v7 responder identity was not confirmed exactly: %v", core.confirmed)

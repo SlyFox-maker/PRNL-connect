@@ -67,7 +67,7 @@ func (n *Node) createAdvancedInvite(parent context.Context, allowPeerAssisted, a
 		return invite.AdvancedInvite{}, fmt.Errorf("wait for initial network baseline: %w", err)
 	}
 	now := time.Now()
-	reachability := n.reachability.snapshot(now)
+	reachability := n.reachability.snapshot(now, n.currentSocketGenerations())
 	networkGeneration := reachability.NetworkGeneration
 	candidates := n.filterAdvancedInviteCandidates(n.collectInternalAdvancedInviteCandidates(now, reachability, false))
 	if len(candidates) == 0 {
@@ -329,7 +329,7 @@ func (n *Node) hasFreshInternalAdvancedInviteCandidate() bool {
 		return false
 	}
 	now := time.Now()
-	reachability := n.reachability.snapshot(now)
+	reachability := n.reachability.snapshot(now, n.currentSocketGenerations())
 	return len(n.filterAdvancedInviteCandidates(n.collectInternalAdvancedInviteCandidates(now, reachability, false))) > 0
 }
 

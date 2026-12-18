@@ -908,6 +908,7 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  pcp_gateway_layer: str = "edge",
                  nat_inspector_record: bool = False,
                  require_private_autonat: bool = False,
+                 relay_invite_without_reservation_wait: bool = False,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5", "v6", "v7"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
@@ -916,6 +917,11 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
             or direction != "b-to-a" or not nat_inspector_record):
         raise LabError("measured-private AutoNAT requires one recorded v7 B-to-A WSS Relay run",
                        "private_autonat_fixture_invalid")
+    if relay_invite_without_reservation_wait and (
+            invite_protocol != "v7" or not coordinator_relay or not wss_relay or not direction
+            or not nat_inspector_record or coordinator_direct_control):
+        raise LabError("reservation-timing control requires one recorded directional v7 WSS Relay run",
+                       "relay_invite_timing_fixture_invalid")
     if warm_fast_path and (invite_protocol != "v7" or direction not in {"a-to-b", "b-to-a"}
                            or coordinator_relay or coordinator_direct_control
                            or coordinator_remove_before_recovery or wss_relay or tcp_only
@@ -1012,6 +1018,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.append("--nat-inspector-record")
     if require_private_autonat:
         command.append("--require-private-autonat")
+    if relay_invite_without_reservation_wait:
+        command.append("--relay-invite-without-reservation-wait")
     if work_dir is not None:
         command.extend(["--work-dir", str(work_dir)])
     if coordinator_relay:
@@ -1805,6 +1813,8 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                   pcp_gateway_layer=args.pcp_gateway_layer,
                                                   nat_inspector_record=args.nat_inspector_record,
                                                   require_private_autonat=args.require_private_autonat,
+                                                  relay_invite_without_reservation_wait=(
+                                                      args.relay_invite_without_reservation_wait),
                                                   require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
                                                                           and not args.fixed_listener_ports),
                                                   require_preinstalled_stable_mapping=(
@@ -2777,6 +2787,8 @@ def main() -> int:
                      help="run a three-Core NAT-NAT Relay case or public-public direct coordinator control")
     run.add_argument("--require-private-autonat", action="store_true",
                      help="require B's fresh production AutoNAT-v1 private state before signing a v7 Relay Invite")
+    run.add_argument("--relay-invite-without-reservation-wait", action="store_true",
+                     help="lab diagnostic: exercise ordinary v7 Invite immediately after helper role, without the runner waiting for AutoRelay reservation")
     run.add_argument("--coordinator-direct-control", action="store_true",
                      help="for NAT-NAT with --coordinator-relay, require Direct target paths and no participant Relay reservations")
     run.add_argument("--coordinator-remove-before-recovery", action="store_true",
@@ -3056,6 +3068,11 @@ def main() -> int:
             or not args.wss_relay or args.direction != "b-to-a" or not args.capture_packets
             or not args.nat_inspector_record):
         parser.error("--require-private-autonat requires recorded v7 B-to-A NAT-NAT with WSS Relay and packet capture")
+    if args.command == "run" and args.relay_invite_without_reservation_wait and (
+            args.topology != "nat-nat" or not args.coordinator_relay or args.invite_protocol != "v7"
+            or not args.wss_relay or not args.direction or not args.nat_inspector_record
+            or not args.capture_packets or args.coordinator_direct_control):
+        parser.error("--relay-invite-without-reservation-wait requires one recorded directional v7 NAT-NAT WSS Relay run")
     if args.command == "run" and args.coordinator_remove_before_recovery and (
             args.topology != "nat-nat" or not args.coordinator_relay or not args.coordinator_direct_control
             or args.invite_protocol not in {"v4", "v5", "v7"} or args.wss_relay):

@@ -809,6 +809,15 @@ class HarnessHelpersTest(unittest.TestCase):
         self.assertIsNone(harness.sanitize_nat_relay_lifecycle_event(
             {"type": "unreviewed-event", "outcome": "succeeded"}))
 
+    def test_signed_v7_relay_candidate_count_uses_core_session_metadata(self):
+        result = {"data": {"session": {"signed_invite_relay_candidate_count": 2}}}
+        self.assertEqual(harness.signed_v7_relay_candidate_count(result), 2)
+        self.assertIsNone(harness.signed_v7_relay_candidate_count(
+            {"data": {"session": {}}}))
+        for invalid in (True, -1, 17, "2", None):
+            self.assertIsNone(harness.signed_v7_relay_candidate_count(
+                {"data": {"session": {"signed_invite_relay_candidate_count": invalid}}}))
+
     def test_event_kind_summary_redacts_peer_and_invite_fields(self):
         secret_uri = "prnlconnect://session/v4/invite/private-token"
         class Stub:

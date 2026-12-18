@@ -40,6 +40,18 @@ func TestInteractiveV7SnapshotIssueTimeUsesCollectedProfileTimestamp(t *testing.
 	}
 }
 
+func TestInteractiveV7SignedRelayCandidateCountExcludesStaleAndNonReservationHints(t *testing.T) {
+	state := invite.InteractiveCandidateStateV3{Candidates: []invite.InteractiveCandidateV3{
+		{Transport: "relay-v2", Source: "relay-reservation", Claim: "active-relay-unverified", FreshnessTTLMillis: 1000},
+		{Transport: "relay-v2", Source: "relay-reservation", Claim: "active-relay-unverified"},
+		{Transport: "relay-v2", Source: "identify", Claim: "observed-unverified", FreshnessTTLMillis: 1000},
+		{Transport: "quic-v1", Source: "relay-reservation", Claim: "active-relay-unverified", FreshnessTTLMillis: 1000},
+	}}
+	if got := interactiveV7SignedRelayCandidateCount(state); got != 1 {
+		t.Fatalf("signed Relay reservation candidate count = %d, want exactly one current relay-v2 reservation", got)
+	}
+}
+
 func TestInteractiveV7CandidateAndProfileFreshnessUseLocalMonotonicTime(t *testing.T) {
 	key, target := newInteractiveNodeKey(t)
 	_ = key

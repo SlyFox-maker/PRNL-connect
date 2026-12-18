@@ -15,6 +15,17 @@ import (
 	"github.com/pornaul/pornaul/internal/natprediction"
 )
 
+func interactiveV7SignedRelayCandidateCount(state invite.InteractiveCandidateStateV3) int {
+	count := 0
+	for _, candidate := range state.Candidates {
+		if candidate.Transport == "relay-v2" && candidate.Source == "relay-reservation" &&
+			candidate.Claim == "active-relay-unverified" && candidate.FreshnessTTLMillis > 0 {
+			count++
+		}
+	}
+	return count
+}
+
 // CreateInteractiveInviteV7 creates the current self-contained compact Invite
 // while retaining v4's candidate, coordinator, consent, and proof semantics.
 func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.InteractiveSession, error) {
@@ -99,6 +110,7 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 	entry.v5.inviteV6Protocol = invite.InteractiveSessionV7ProtocolID
 	entry.v5.v7InviteURI = uri
 	entry.v5.v7Phase = "waiting for acceptance"
+	entry.view.SignedInviteRelayCandidateCount = interactiveV7SignedRelayCandidateCount(value.Core.State)
 	entry.v4.candidateOverrides = map[string]invite.InteractiveCandidateStateV3{core.Initiator: core.State}
 	entry.view.ProtocolVersion = invite.InteractiveSessionV7Schema
 	entry.view.UpdatedAt = issued

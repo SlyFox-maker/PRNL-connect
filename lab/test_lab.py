@@ -2505,6 +2505,31 @@ class ExperimentModelTests(unittest.TestCase):
                                  invite_protocol="v7", wss_relay=True,
                                  nat_inspector_record=True, require_private_autonat=True)
 
+    def test_relay_reservation_timing_control_is_forwarded_only_for_recorded_v7_wss_fixture(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("/unused/pornaul"), Path("/unused/result.jsonl"),
+                                 "76fd5c1c72df41b8d5fff7510a50d40ab09c918d",
+                                 "0123456789abcdef0123", Path("/unused/map.json"), 45,
+                                 direction="b-to-a", coordinator_relay=True,
+                                 invite_protocol="v7", wss_relay=True,
+                                 nat_inspector_record=True,
+                                 relay_invite_without_reservation_wait=True)
+        command = popen.call_args.args[0]
+        self.assertIn("--relay-invite-without-reservation-wait", command)
+        self.assertIn("--nat-inspector-record", command)
+
+        with self.assertRaisesRegex(LabError, "reservation-timing control"):
+            lab_cli._harness_run(Path("/unused/pornaul"), Path("/unused/result.jsonl"),
+                                 "76fd5c1c72df41b8d5fff7510a50d40ab09c918d",
+                                 "0123456789abcdef0123", Path("/unused/map.json"), 45,
+                                 direction="b-to-a", coordinator_relay=True,
+                                 invite_protocol="v7", wss_relay=True,
+                                 relay_invite_without_reservation_wait=True)
+
     def test_v4_harness_can_request_coordinator_removal_and_warm_recovery(self):
         process = mock.Mock()
         process.communicate.return_value = (b"", b"")
