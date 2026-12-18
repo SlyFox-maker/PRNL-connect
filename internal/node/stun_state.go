@@ -126,6 +126,13 @@ func publicUDPAddress(address multiaddr.Multiaddr) bool {
 	if address == nil {
 		return false
 	}
+	// STUN advertisements name the shared UDP socket, not a transport layered
+	// over another UDP listener (for example WebRTC Direct with a certificate).
+	// Keep sender collection consistent with Control's bare IP/UDP validation.
+	protocols := address.Protocols()
+	if len(protocols) != 2 || (protocols[0].Code != multiaddr.P_IP4 && protocols[0].Code != multiaddr.P_IP6) || protocols[1].Code != multiaddr.P_UDP {
+		return false
+	}
 	if _, err := address.ValueForProtocol(multiaddr.P_UDP); err != nil {
 		return false
 	}
