@@ -1,5 +1,9 @@
 # HANDOFF
 
+## Main integration — accepted working Connectivity Lab checkpoint
+
+**Authorization:** operator requested publishing the working version to main and updating documentation/Graphify. **Production source:** `76fd5c1c72df41b8d5fff7510a50d40ab09c918d`; feature evidence checkpoint before documentation closure: `61f3b85203f21af3237b7e5cb4d8ca140b96a37a`. The documentation-only closure changes contain no production Go changes. Full Go suite (`go test -p 1 ./... -count=1 -timeout=30m`) and `go vet -p 1 ./...` both passed on a clean detached tree at the exact production source; targeted Race, Linux/Windows builds and WAN checks are reused from that unchanged source as recorded below. JSON/evidence and diff checks passed; Graphify was refreshed for the completed documentation set. **Next:** publish the verified feature checkpoint, fast-forward merge from `/home/sly/PRNL Connect`, push main, and verify local/remote refs. Keep the authorized Ubuntu profile 33 Core running. Preserve user `.vscode/`, `docs.zip`, Freeze/Data Plane refs, other worktrees, caches, evidence and operator binaries. No new stage, release, or Freeze operation.
+
 ## Completed correction — actual operator Control state repaired
 
 **Branch/source:** `feature/connectivity-lab`, corrective production `76fd5c1c72df41b8d5fff7510a50d40ab09c918d` (published only as `research/nat853-control-fix-76fd5c1`). The prior clean-profile non-reproduction is preserved below, but superseded by this actual-user diagnosis. **Confirmed cause:** real Ubuntu advertised a WebRTC Direct/certificate UDP listener as a STUN socket. An isolated authenticated production Control Fetch against the real endpoint failed `invalid STUN UDP candidate`; production framing inspection identified the exact protocol-stack error. Receiver rejection was correct. Sender `publicUDPAddress` now requires exactly public IP4/IP6 plus UDP; QUIC normalization remains, WebRTC transport is preserved.

@@ -1,6 +1,6 @@
 # NAT.8.5.3 — Assisted WAN and Cold Join Diagnostics
 
-**Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS (isolated current-v7 signed Relay cold-join passed with fresh AutoNAT-v1 `private`, a real reservation, and responder dial under the kernel-NAPT approximation; prior Arch↔Ubuntu Direct WAN controls remain path-specific; independent WAN Relay and the friend’s tethered scenario remain NOT RUN; full Go suite remains historically incomplete)
+**Status:** IMPLEMENTED / PARTIALLY VALIDATED WITH KNOWN LIMITATIONS (isolated current-v7 signed Relay cold-join passed with fresh AutoNAT-v1 `private`, a real reservation, and responder dial under the kernel-NAPT approximation; corrective source `76fd5c1` fixed and reproduced the real Control-state publication defect; final full Go suite and vet passed on that exact production source; independent WAN Relay, private-to-private proof and corrected physical Windows runtime remain unvalidated)
 **Branch:** `feature/connectivity-lab`
 **Base checkpoint:** `b16fb38548f4eedb8271d200f6bcfb35c848c980`
 **Local implementation checkpoint:** `4b8a7ef70c015c5ec0795e099276f7f4f950403f`
@@ -810,3 +810,15 @@ go vet -p 1 ./internal/node ./internal/control
 ```
 
 Rollout exports: `arch-rollout.zip` SHA-256 `bcb4c5f5c8265ead4728dbe1728406f78c0ce577e696adba26b129a4e6369bdc`, 37 events/zero drops; `ubuntu-rollout.zip` SHA-256 `485c6b31d526f22f48dd98304487564249db90a013b3a6c7ea0369d15c2e57bb`, 36 events/zero drops. JSON/ZIP privacy checks and `git diff --check` passed. Graphify refresh is CURRENT for the final input set; the stage report is included in freshness inputs, while evidence archives are excluded from extraction.
+
+## Final acceptance gates — 2026-12-18
+
+The operator accepted the working Control-state correction and authorized publication and main integration. Production code was unchanged after exact source `76fd5c1c72df41b8d5fff7510a50d40ab09c918d`; only stage/project documentation changed for closure.
+
+- `go test -p 1 ./... -count=1 -timeout=30m` — PASS on a clean detached tree at the exact production source; `internal/node` completed in 350.408s. The earlier historical incomplete suite is superseded by this exact-source run, not erased from the audit history.
+- `go vet -p 1 ./...` — PASS on the same tree, run sequentially after the suite.
+- Targeted Race, Linux/Windows amd64 builds, and authorized WAN evidence were reused from the unchanged exact source, as individually recorded above; no WAN, physical Windows runtime, or NAT matrix was repeated.
+- JSON/evidence consistency and privacy validation and `git diff --check` — PASS. Graphify was refreshed after the final documentation edits and reported CURRENT.
+- At report preparation, publication and main integration are authorized and ready after this documentation checkpoint is committed. The documentation closure SHA will be newer than the production source; the binaries continue to embed `76fd5c1c72df41b8d5fff7510a50d40ab09c918d` with `vcs.modified=false`.
+
+No Freeze tag, Data Plane ref, user `.vscode/`, `docs.zip`, worktree, persistent cache, evidence archive, operator binary, or live Core was changed or removed during validation. Remaining limitations above stand; operator manual confirmation is still needed before Freeze R3. NAT.8.5.4 was not started.
