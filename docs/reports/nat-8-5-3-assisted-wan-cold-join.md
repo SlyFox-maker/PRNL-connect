@@ -658,3 +658,69 @@ No queued event suggests inspecting whether the authenticated connection callbac
 The new lab result reproduces the **state combination** of a participant reporting `private` while connected Direct to a Relay-role helper, and it proves the current v7 flow can then use a reservation-derived signed candidate for a cold responder Relay dial. It does not explain the friend's real failure. In the supplied friend archive, the signed profile had `relay-v2 available=false` and no successful reservation event; Ubuntu's archive had no recorded served reservation; Arch's planner saw zero Relay candidates and correctly skipped with `relay-unavailable`. Those archives do not show whether AutoRelay offered Ubuntu, performed its protocol check, sent a request, or received a refusal. Their build revisions are unknown, IDs and elapsed clocks are independent, and the screenshots/exports do not provide a common session or time correlation. The lab's Linux kernel-NAPT topology is not an Android USB-tether/Beeline model. No carrier, NAT type, or production defect is inferred.
 
 **Finding:** the previously reported lab `unknown` was a point-in-time snapshot, not an established persistent reachability state. With a bounded wait, current Core reported a fresh actual `private` state and completed the real reservation → signed v7 candidate → fresh acceptance → responder Relay dial lifecycle. The operator ZIPs still localize the real user's failure only to before the signed Relay candidate/reservation became available; why that occurred remains **UNKNOWN**. No connectivity-policy fix is justified by the available real-world evidence.
+
+### Exact-source Arch ↔ Ubuntu v7 Control-state reproduction
+
+**Run date:** 2026-12-18. **Source:** `927c68c71259dfa4da8f7baa0deb4e1c2e4a861b`, branch `feature/connectivity-lab`. The standard Linux amd64 binaries were natively built from this exact clean revision with `vcs.modified=false` before launch. Arch binary SHA-256 was `8bed557646e33d51e7d385aa736d80e9bc0173c14ba358131dcfa26dca6b7a3f`; Ubuntu binary SHA-256 was `d4b1bfc7f87b80de7f25205c24bb3f1af88b53ca3e636acae58c3526db523ba1`. The Ubuntu SHA-keyed build remains at `/home/prnl-research/prnl-connectivity-research/builds/927c68c71259dfa4da8f7baa0deb4e1c2e4a861b/pornaul`. The task-owned Arch executable was run from `/var/tmp/prnl-nat853-control-state-927c/pornaul`; that temporary path no longer exists after shutdown, so no current artifact is claimed there. The pre-run metadata and hash were captured at build time.
+
+This was one ordinary two-machine Invite v7 run: Ubuntu was Invite creator; Arch was responder. Profiles and identities were task-owned, NAT recording started before Invite creation, and no third helper was present. Ubuntu Relay service was Enabled and initially reported `active · unverified`, zero served reservations. Both peers initially reported `Control ready`; the initial reachability snapshot was `unknown`. No reachability was forced and no policy or budget was changed.
+
+| Boundary | Observed result |
+|---|---|
+| Invite and actual dial | Arch accepted the signed Ubuntu Invite after expected-peer confirmation. Arch made the single observed outbound target dial; Ubuntu recorded the matching inbound connection. Both reported Direct QUIC over IPv4. Invite role and dial direction are separately recorded. |
+| Control, immediate | The target connection was established at about `09:35:37.6Z`. Each side recorded `peer-state-changed` within roughly one second. First Control Fetch succeeded with `validated-state`, Registry reported `reflected / direct-state-current`, and Sync completed. Both sides had one validated remote Control cache entry. |
+| Registry | Arch persisted Ubuntu's direct PeerRecord at revision 5 with `peer, relay` roles, Relay service/client capabilities, and Control/Coordination/Chat protocols. Ubuntu persisted Arch's direct record at revision 4 with the same declared role/capability set. Neither side remained at Revision 0. |
+| Bounded follow-up | The opt-in traces retained 35 successful Fetch/Registry-reflection/Sync cycles on Arch and 34 on Ubuntu, plus two acknowledged notifications per side. There were also two Arch Fetch failures followed by deadline-expired Sync results and three Ubuntu Fetch/Sync failures with generic `unknown` reason. Later periodic syncs succeeded; the bounded recorder dropped zero events. The sanitized reason does not establish the cause of these intermittent failures. |
+| Session proof | Ubuntu's creator waited for explicit confirmation of the signed Arch responder. The test operator supplied it about 15 minutes after the initial dial; the first 120-second checks worker had already ended at its deadline. The existing Direct connection remained up. On confirmation, Ubuntu's Fast Path verified the proof locally in under a second without another target dial. Arch recorded `proof response sent · peer receipt unknown`; that is the expected limit of local knowledge without a final acknowledgement, not proof failure. |
+| Application | Control and Ping succeeded in both directions. A bounded diagnostic Chat message was delivered in both directions. No Recovery was triggered or tested. |
+| Relay/AutoRelay | The authenticated Control records did advertise the `relay` role and `relay-service-v2`; missing Control role was not the blocker in this run. Candidate collection on the Invite creator reported zero current relay addresses/reservations, and the signed Invite and Accept contained no fresh Relay candidate. The responder's planner skipped Relay with `relay-unavailable` and succeeded via Direct instead. No reservation request, reservation served, Relay dial, or refusal was evidenced. This two-peer WAN control did not test a third-party Relay; the service being Enabled is not a reservation. |
+
+The earlier `Revision 0 / Roles none / Capabilities none` presentation was **not reproduced** on this exact source. Fetch, validation, Registry reflection and UI input data were present. TUI source maps `Snapshot.PeerRecords` into the participant detail view and renders the record's roles, capabilities and revision; the existing `TestOverviewShowsRegistryRoutesRolesAndControl` covers that projection. Both WAN Cores were headless, so an actual rendered TUI screen was not observed. Ubuntu's full status exceeded the bounded profile-local IPC response and the CLI returned its compact summary; `connections` still reported validated Control cache presence. This is the intended bounded observability fallback, not a network failure. The existing bounded-status Regression KB entry now records this exact-source WAN confirmation.
+
+**Root-cause conclusion:** this run establishes that current v7 normally exchanges and reflects Control state promptly after the authenticated Direct connection, before creator-side responder confirmation/proof. It does not identify why the earlier physical screenshots showed Revision 0, and it does not establish why the friend's separate private-network run lacked a Relay reservation. The current two-node run had no third-party Relay reservation candidate; the physical Windows/Android USB-tether/Beeline path remains untested here. No production defect was reproduced, so no Core code or behavior policy changed. Reverse Invite orientation was not run because the requested Control/Registry boundary was conclusive in the first orientation.
+
+**Sanitized evidence:**
+
+- [`arch-control-final.zip`](evidence/nat853-control-state-927c68c/arch-control-final.zip) — 398 events, zero dropped; SHA-256 `e0f0f7296d1d06235100cf13134b33c2fb4162560c2934da3276eaff59972e4d`.
+- [`ubuntu-control-final.zip`](evidence/nat853-control-state-927c68c/ubuntu-control-final.zip) — 407 events, zero dropped; SHA-256 `48fce55111b0c34ff86a672691e947481dca46a69fd06bc189e5a9fa1a53ee95`.
+
+Both exports contain the exact build revision and pseudonymized peer labels; validation found no literal Peer IDs, IPv4 addresses, multiaddresses or Invite URLs. No production Go source changed in this run. The existing targeted Control lifecycle test/Race and component vet were already PASS on unchanged source `d90a8b5` (the tested source is identical to `927c68c`; that checkpoint adds only HANDOFF preparation). They were not rerun. Full Go suite, new Race/vet, reverse Invite orientation, WAN Relay, Recovery, and physical Windows/Android/Beeline validation were not run. Both task-owned Cores were stopped through their profile-local daemon command; no unrelated process/profile, firewall, route, main, Freeze or Data Plane ref was changed.
+
+### Operator binary handoff — current Control diagnostics source
+
+All three operator binaries correspond to the same production source checkpoint `927c68c71259dfa4da8f7baa0deb4e1c2e4a861b`. Linux and Windows were freshly built from a clean detached worktree; the exact Ubuntu Linux binary from the earlier Git-native WAN build was reused after its SHA and metadata were rechecked. No test-only build tags or flags were used.
+
+| Target | Absolute path | Go build | `vcs.revision` | `vcs.modified` | SHA-256 |
+|---|---|---|---|---|---|
+| Arch Linux amd64 | `/home/sly/Pornaul-connectivity-lab-operator-binaries/927c68c71259dfa4da8f7baa0deb4e1c2e4a861b/linux-amd64/pornaul` | `go1.27.3-X:nodwarf5` | `927c68c71259dfa4da8f7baa0deb4e1c2e4a861b` | `false` | `8bed557646e33d51e7d385aa736d80e9bc0173c14ba358131dcfa26dca6b7a3f` |
+| Windows amd64 cross-build | `/home/sly/Pornaul-connectivity-lab-operator-binaries/927c68c71259dfa4da8f7baa0deb4e1c2e4a861b/windows-amd64/pornaul.exe` | `go1.27.3-X:nodwarf5` | `927c68c71259dfa4da8f7baa0deb4e1c2e4a861b` | `false` | `30b37c2a40ecc05dfc23560b01093dea0b3f3072a899358302f952ee4859c090` |
+| Ubuntu Linux amd64 (`prnl-research`) | `/home/prnl-research/prnl-connectivity-research/builds/927c68c71259dfa4da8f7baa0deb4e1c2e4a861b/pornaul` | `go1.27.4 linux/amd64` | `927c68c71259dfa4da8f7baa0deb4e1c2e4a861b` | `false` | `d4b1bfc7f87b80de7f25205c24bb3f1af88b53ca3e636acae58c3526db523ba1` |
+
+The Arch file is a statically linked x86-64 ELF with mode `0755`; the Windows file is a PE32+ x86-64 console executable. The `recordControlStateLifecycle` symbol is present in all three binaries, and the exact source includes its bounded, peer-pseudonymized Control Fetch/Registry/Sync recorder. The Windows artifact is a cross-build only; physical Windows runtime remains **NOT RUN**. Send the friend only `windows-amd64/pornaul.exe`.
+
+To enable the sanitized Control lifecycle trace, use the ordinary profile-local Automation CLI/IPC or the TUI command prompt (`:`). There is no special binary flag: start recording on both task/test profiles **before** Invite creation/acceptance, then stop and export after the session. Use a fresh output filename for each archive. The profiles must already be running and must be separate test profiles.
+
+```sh
+# On BOTH already-running test profiles, before exchanging tokens:
+pornaul --profile <test-profile> nat record start --json
+
+# Invite creator: bare `invite` creates current production v7.
+pornaul invite --profile <creator-profile> --output ./invite-v7.txt --json
+
+# Recipient: first call only displays the full signer Peer ID; it does not accept/dial.
+pornaul connect --profile <recipient-profile> --input ./invite-v7.txt --json
+# After reviewing the ID, repeat and write the signed Accept to a new file.
+pornaul connect --profile <recipient-profile> --input ./invite-v7.txt --confirm-peer <creator-full-peer-id> --output ./accept-v7.txt --json
+
+# Creator imports the Accept: review its signer, then repeat with the exact ID.
+pornaul connect --profile <creator-profile> --input ./accept-v7.txt --json
+pornaul connect --profile <creator-profile> --input ./accept-v7.txt --confirm-peer <recipient-full-peer-id> --json
+
+# On each side, inspect local session/proof and connection/Control state.
+pornaul --profile <test-profile> session status --json
+pornaul --profile <test-profile> connections --json
+pornaul --profile <test-profile> nat record stop --json
+pornaul --profile <test-profile> nat export ./nat-control.zip --json
+```
+
+The same lifecycle can be performed in TUI using `:` commands (`nat record start`, `nat record stop`, `nat export <new-file>`), the ordinary Invite action, and the explicit signed-peer review prompt. Keep each node on a separate named test profile; do not reuse an active personal profile. In Peer Details, review Roles/Capabilities/Revision; `connections --json` provides direction/transport and the validated Control-cache indicator. `session status` reports local proof state. A cached Control record is not session proof, and a local proof response does not prove remote receipt of a final response. The zipped export is sanitized and bounded; it excludes raw Peer IDs, full IP endpoints, Invite values and credentials. On Windows, use the same Automation commands with `pornaul.exe` in PowerShell; cross-build status is not physical Windows runtime validation.
