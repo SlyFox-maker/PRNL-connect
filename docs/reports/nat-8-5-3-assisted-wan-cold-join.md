@@ -811,7 +811,7 @@ go vet -p 1 ./internal/node ./internal/control
 
 Rollout exports: `arch-rollout.zip` SHA-256 `bcb4c5f5c8265ead4728dbe1728406f78c0ce577e696adba26b129a4e6369bdc`, 37 events/zero drops; `ubuntu-rollout.zip` SHA-256 `485c6b31d526f22f48dd98304487564249db90a013b3a6c7ea0369d15c2e57bb`, 36 events/zero drops. JSON/ZIP privacy checks and `git diff --check` passed. Graphify refresh is CURRENT for the final input set; the stage report is included in freshness inputs, while evidence archives are excluded from extraction.
 
-## Final acceptance gates — 2026-12-18
+## Final acceptance and main integration — 2026-12-18
 
 The operator accepted the working Control-state correction and authorized publication and main integration. Production code was unchanged after exact source `76fd5c1c72df41b8d5fff7510a50d40ab09c918d`; only stage/project documentation changed for closure.
 
@@ -819,6 +819,6 @@ The operator accepted the working Control-state correction and authorized public
 - `go vet -p 1 ./...` — PASS on the same tree, run sequentially after the suite.
 - Targeted Race, Linux/Windows amd64 builds, and authorized WAN evidence were reused from the unchanged exact source, as individually recorded above; no WAN, physical Windows runtime, or NAT matrix was repeated.
 - JSON/evidence consistency and privacy validation and `git diff --check` — PASS. Graphify was refreshed after the final documentation edits and reported CURRENT.
-- At report preparation, publication and main integration are authorized and ready after this documentation checkpoint is committed. The documentation closure SHA will be newer than the production source; the binaries continue to embed `76fd5c1c72df41b8d5fff7510a50d40ab09c918d` with `vcs.modified=false`.
+- Feature checkpoint `a8f31b8573b2ac1e299b778b7014d80f39ae9b63` was fast-forward merged from the primary worktree `/home/sly/PRNL Connect` and ordinarily pushed to `origin/main`. Local main, `origin/main`, and the remote `main` ref were confirmed equal after the push. This final report/HANDOFF update is documentation-only; the final main SHA is therefore newer than the production source, while operator binaries continue to embed `76fd5c1c72df41b8d5fff7510a50d40ab09c918d` with `vcs.modified=false`.
 
 No Freeze tag, Data Plane ref, user `.vscode/`, `docs.zip`, worktree, persistent cache, evidence archive, operator binary, or live Core was changed or removed during validation. Remaining limitations above stand; operator manual confirmation is still needed before Freeze R3. NAT.8.5.4 was not started.
