@@ -2478,6 +2478,33 @@ class ExperimentModelTests(unittest.TestCase):
         self.assertIn("--three-core-relay", command)
         self.assertEqual(command.count("--three-core-relay"), 1)
 
+    def test_measured_private_autonat_mode_is_forwarded_only_for_b_to_a_v7_relay(self):
+        process = mock.Mock()
+        process.communicate.return_value = (b"", b"")
+        process.returncode = 0
+        with mock.patch.object(lab_cli.subprocess, "Popen", return_value=process) as popen, \
+             mock.patch.object(lab_cli, "_read_harness_result", return_value=[]):
+            lab_cli._harness_run(Path("/unused/pornaul"), Path("/unused/result.jsonl"),
+                                 "0bf96e269fafa9560a0e40fac59677adff763bc6",
+                                 "0123456789abcdef0123", Path("/unused/map.json"), 120,
+                                 direction="b-to-a", coordinator_relay=True,
+                                 invite_protocol="v7", wss_relay=True,
+                                 nat_inspector_record=True, require_private_autonat=True)
+        command = popen.call_args.args[0]
+        self.assertIn("--require-private-autonat", command)
+        self.assertIn("--nat-inspector-record", command)
+        self.assertIn("--three-core-relay", command)
+        self.assertIn("--wss-relay", command)
+        self.assertEqual(command[command.index("--direction") + 1], "b-to-a")
+
+        with self.assertRaisesRegex(LabError, "measured-private AutoNAT"):
+            lab_cli._harness_run(Path("/unused/pornaul"), Path("/unused/result.jsonl"),
+                                 "0bf96e269fafa9560a0e40fac59677adff763bc6",
+                                 "0123456789abcdef0123", Path("/unused/map.json"), 120,
+                                 direction="a-to-b", coordinator_relay=True,
+                                 invite_protocol="v7", wss_relay=True,
+                                 nat_inspector_record=True, require_private_autonat=True)
+
     def test_v4_harness_can_request_coordinator_removal_and_warm_recovery(self):
         process = mock.Mock()
         process.communicate.return_value = (b"", b"")

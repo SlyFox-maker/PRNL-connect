@@ -9,6 +9,7 @@ import gzip
 import subprocess
 import tempfile
 import unittest
+from datetime import timedelta
 from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,62 @@ SPEC.loader.exec_module(harness)
 
 
 class HarnessHelpersTest(unittest.TestCase):
+    def test_private_autonat_mode_rejects_non_wss_or_non_directional_fixture(self):
+        args = SimpleNamespace(invite_protocol="v7", require_private_autonat=True,
+                               predictive_method="none", predictive_side="both", predictive_seed=0,
+                               core_mode="lab", three_core_relay=True, wss_relay=False,
+                               direction="b-to-a", nat_inspector_record=True)
+        with self.assertRaisesRegex(harness.HarnessError, "recorded v7 B-to-A WSS"):
+            harness.local_v4_suite(args)
+
+    def test_private_autonat_gate_requires_fresh_v1_private_state(self):
+        now = harness.datetime.now(harness.timezone.utc)
+        valid = {"Reachability": "private", "ReachabilitySource": "autonat-v1",
+                 "ReachabilityChecked": now.isoformat()}
+        self.assertTrue(harness.private_autonat_observation(valid, now=now)["confirmed_private"])
+        for state in (
+                {**valid, "ReachabilitySource": "none"},
+                {**valid, "ReachabilitySource": "stale"},
+                {**valid, "Reachability": "unknown"},
+                {**valid, "Reachability": "public"},
+                {**valid, "ReachabilityChecked": (now - timedelta(minutes=31)).isoformat()},
+                {**valid, "ReachabilityChecked": "not-a-timestamp"},):
+            self.assertFalse(harness.private_autonat_observation(state, now=now)["confirmed_private"])
+
+    def test_wait_private_relay_prerequisites_observes_direct_control_state(self):
+        now = harness.datetime.now(harness.timezone.utc)
+
+        def status(reachability, reservations=0):
+            return {"Reachability": reachability,
+                    "ReachabilitySource": "autonat-v1" if reachability == "private" else "none",
+                    "ReachabilityChecked": now.isoformat() if reachability == "private" else "",
+                    "KnownPeers": [{"PeerID": "peer-secret-example", "Connected": True,
+                                    "ActiveConnections": [{"ConnectionType": "Direct",
+                                                           "Transport": "wss"}]}],
+                    "PeerRecords": [{"peer_id": "peer-secret-example", "roles": ["relay"]}],
+                    "Relay": {"UsedRelays": ["reserved"] if reservations else []}}
+
+        class FakeHarness:
+            def __init__(self):
+                self.snapshots = [status("private")]
+
+            def cli(self, _profile, _args, **_kwargs):
+                return {"data": self.snapshots.pop(0)}
+
+        h = FakeHarness()
+        with mock.patch.object(harness.time, "sleep", return_value=None):
+            snapshot, evidence = harness.wait_private_relay_prerequisites(
+                h, "participant-b", "peer-secret-example", status("unknown"), timeout=1)
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(evidence["status"], "PASS")
+        self.assertEqual(evidence["reachability_state"], "private")
+        self.assertEqual(evidence["reachability_source"], "autonat-v1")
+        self.assertEqual(evidence["helper_path"], "direct")
+        self.assertTrue(evidence["authenticated_control_relay_role"])
+        self.assertEqual(evidence["reservation_count_at_private_observation"], 0)
+        self.assertEqual(evidence["reservation_order"], "no-reservation-observed-yet")
+        self.assertNotIn("peer-secret-example", repr(evidence))
+
     def test_nat_recording_summary_preserves_allowlisted_strategy_skip_reasons(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

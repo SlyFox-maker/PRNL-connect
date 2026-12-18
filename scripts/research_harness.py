@@ -51,6 +51,9 @@ SSH_CONTROL_DEADLINE_SECONDS = 45
 # polling well below that limit even when no peer connection is progressing.
 V3_IPC_POLL_INTERVAL_SECONDS = 2.0
 V7_IPC_POLL_INTERVAL_SECONDS = 4.0
+PRIVATE_AUTONAT_POLL_INTERVAL_SECONDS = 1.0
+PRIVATE_AUTONAT_WAIT_SECONDS = 45.0
+AUTONAT_REACHABILITY_FRESHNESS_SECONDS = 30 * 60
 MAX_V7_MESSAGE_BYTES = 64 * 1024
 
 NAT_RELAY_LIFECYCLE_EVENT_TYPES = {
@@ -1013,6 +1016,102 @@ def sanitized_reachability(snapshot: dict[str, Any]) -> dict[str, str]:
         value = str(field(snapshot, source, "unknown")).casefold()
         result[target] = value if value in allowed else "unknown"
     return result
+
+
+def private_autonat_observation(snapshot: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """Validate the Core's fresh AutoNAT-v1 global private observation without retaining addresses."""
+    state = str(field(snapshot, "Reachability", "unknown")).casefold()
+    source = str(field(snapshot, "ReachabilitySource", "unknown")).casefold()
+    checked = field(snapshot, "ReachabilityChecked", None)
+    checked_at: datetime | None = None
+    if isinstance(checked, str) and checked and len(checked) <= 64:
+        try:
+            checked_at = datetime.fromisoformat(checked.replace("Z", "+00:00"))
+        except ValueError:
+            checked_at = None
+    current = now or datetime.now(timezone.utc)
+    age: float | None = None
+    if (checked_at is not None and checked_at.tzinfo is not None
+            and current.tzinfo is not None):
+        age = (current - checked_at).total_seconds()
+    fresh = age is not None and -60 <= age <= AUTONAT_REACHABILITY_FRESHNESS_SECONDS
+    return {
+        "state": state if state in {"unknown", "private", "public", "disabled", "error"} else "unknown",
+        "source": source if source in {"autonat-v1", "stale", "none"} else "unknown",
+        "checked_age_seconds": max(0, min(AUTONAT_REACHABILITY_FRESHNESS_SECONDS, round(age)))
+        if age is not None else None,
+        "fresh": bool(fresh),
+        "confirmed_private": state == "private" and source == "autonat-v1" and bool(fresh),
+    }
+
+
+def wait_private_relay_prerequisites(h: "ResearchHarness", profile: str, remote: str,
+                                     initial_snapshot: dict[str, Any],
+                                     timeout: float = PRIVATE_AUTONAT_WAIT_SECONDS
+                                     ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Wait for real private AutoNAT plus a live Direct Control Relay role; never inject state."""
+    started = time.monotonic()
+    deadline = started + max(0.0, min(PRIVATE_AUTONAT_WAIT_SECONDS, timeout))
+    snapshot = initial_snapshot
+    polls = 0
+    first_private_ms: int | None = None
+    first_reservation_ms: int | None = None
+    last_observation: dict[str, Any] = {"state": "unknown", "source": "unknown",
+                                        "checked_age_seconds": None, "fresh": False,
+                                        "confirmed_private": False}
+    last_connected = False
+    last_direct = False
+    last_role = False
+    last_reservations = 0
+    while True:
+        elapsed_ms = max(0, round((time.monotonic() - started) * 1000))
+        polls += 1
+        last_observation = private_autonat_observation(snapshot)
+        last_connected = is_connected(snapshot, remote)
+        paths = active_paths(snapshot, remote)
+        last_direct = any(path["connection_type"].casefold() == "direct" for path in paths)
+        last_role = has_control_role(snapshot, remote, "relay")
+        last_reservations = relay_reservation_count(snapshot)
+        if last_observation["confirmed_private"] and first_private_ms is None:
+            first_private_ms = elapsed_ms
+        if last_reservations > 0 and first_reservation_ms is None:
+            first_reservation_ms = elapsed_ms
+        if (last_observation["confirmed_private"] and last_connected and last_direct and last_role):
+            if first_reservation_ms is None:
+                reservation_order = "no-reservation-observed-yet"
+            elif first_reservation_ms < (first_private_ms or 0):
+                reservation_order = "reservation-observed-before-private"
+            else:
+                reservation_order = "same-poll-order-unknown"
+            return snapshot, {
+                "status": "PASS", "reachability_state": "private", "reachability_source": "autonat-v1",
+                "reachability_fresh": True, "reachability_age_seconds": last_observation["checked_age_seconds"],
+                "authenticated_control_relay_role": True, "connected_to_helper": True,
+                "helper_path": "direct", "reservation_count_at_private_observation": last_reservations,
+                "reservation_order": reservation_order, "private_observed_after_ms": first_private_ms,
+                "reservation_first_observed_after_ms": first_reservation_ms,
+                "poll_count": min(128, polls), "bounded_wait_seconds": min(45, round(timeout)),
+                "raw_addresses_and_peer_ids_redacted": True,
+            }
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(min(PRIVATE_AUTONAT_POLL_INTERVAL_SECONDS, max(0.0, deadline - time.monotonic())))
+        snapshot = field(h.cli(profile, ["status"], timeout=5), "data", {}) or {}
+    return None, {
+        "status": "UNKNOWN", "reachability_state": last_observation["state"],
+        "reachability_source": last_observation["source"], "reachability_fresh": last_observation["fresh"],
+        "reachability_age_seconds": last_observation["checked_age_seconds"],
+        "authenticated_control_relay_role": last_role, "connected_to_helper": last_connected,
+        "helper_path": "direct" if last_direct else "unknown",
+        "reservation_count_at_last_observation": last_reservations,
+        "private_observed_after_ms": first_private_ms,
+        "reservation_first_observed_after_ms": first_reservation_ms,
+        "poll_count": min(128, polls), "bounded_wait_seconds": min(45, round(timeout)),
+        "reason": ("private-observation-missing" if not last_observation["confirmed_private"] else
+                   "direct-helper-path-missing" if not last_direct else
+                   "authenticated-relay-role-missing" if not last_role else "helper-connection-missing"),
+        "raw_addresses_and_peer_ids_redacted": True,
+    }
 
 
 def sanitized_relay_service(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -3522,6 +3621,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 coordinator_profile: str = "", coordinator_remove_before_recovery: bool = False,
                 bootstrap_address: str = "", coordinator_direct_control: bool = False,
                 wss_relay: bool = False, protocol: str = "v4",
+                require_private_autonat: bool = False,
                 fixed_quic_listener_ports: bool = False,
                 warm_recovery: bool = False, warm_recovery_cycles: int = 1,
                 warm_generation_change: bool = False, session_hold_seconds: int = 0,
@@ -3562,6 +3662,10 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
     if bool(coordinator_peer) != bool(bootstrap_address):
         raise HarnessError("v4 coordinator fixture requires both an identity and entry address",
                            "coordinator_fixture_invalid")
+    if require_private_autonat and (protocol != "v7" or not relay_fixture or not wss_relay
+                                    or direction != "b-to-a" or not h.nat_recording_enabled):
+        raise HarnessError("measured-private AutoNAT requires one recorded v7 B-to-A WSS Relay run",
+                           "private_autonat_fixture_invalid")
     if coordinator_direct_control and not relay_fixture:
         raise HarnessError("direct coordinator control requires the three-Core coordinator fixture",
                            "coordinator_fixture_invalid")
@@ -3681,6 +3785,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
         coordinator_paths_by_profile: dict[str, list[dict[str, str]]] = {}
         coordinator_relay_role_by_profile: dict[str, bool] = {}
         participant_reachability_before_reservation: dict[str, dict[str, str]] = {}
+        private_autonat_by_profile: dict[str, dict[str, Any]] = {}
         coordinator_profiles = ((initiator,) if protocol == "v7" else (a, b)) if relay_fixture else ()
         reservation_profiles = ((initiator,) if protocol == "v7" else (a, b)) if relay_fixture else ()
         if relay_fixture:
@@ -3688,10 +3793,25 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                 h.cli(profile, ["wait", "peer-connected", coordinator_peer], timeout=35)
                 snapshot = wait_control_capability(h, profile, coordinator_peer,
                                                    "connection-coordination-v2")
+                private_autonat_evidence: dict[str, Any] | None = None
+                if require_private_autonat and profile == initiator:
+                    private_snapshot, private_autonat_evidence = wait_private_relay_prerequisites(
+                        h, profile, coordinator_peer, snapshot)
+                    private_event = dict(private_autonat_evidence)
+                    private_status = str(private_event.pop("status", "UNKNOWN"))
+                    h.emit(f"{scenario}.{stage}.private-autonat", private_status, started, **private_event)
+                    if private_snapshot is None:
+                        raise HarnessError("fresh AutoNAT-v1 private reachability and direct Relay helper prerequisites were not observed",
+                                           "private_autonat_prerequisite_missing", private_autonat_evidence)
+                    private_autonat_by_profile[profile] = private_autonat_evidence
+                    snapshot = private_snapshot
                 coordinator_paths = active_paths(snapshot, coordinator_peer)
                 coordinator_paths_by_profile[profile] = coordinator_paths
                 coordinator_relay_role_by_profile[profile] = has_control_role(snapshot, coordinator_peer, "relay")
                 participant_reachability_before_reservation[profile] = sanitized_reachability(snapshot)
+                if require_private_autonat and profile == initiator and not coordinator_relay_role_by_profile[profile]:
+                    raise HarnessError("authenticated helper did not advertise the Relay role in Control",
+                                       "relay_control_role_missing", private_autonat_evidence or {})
                 if wss_relay and not any(path["transport"].casefold() in {"wss", "libp2p-wss"}
                                          for path in coordinator_paths):
                     raise HarnessError("participant did not authenticate its coordinator over WSS",
@@ -3724,6 +3844,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                    participant_reachability_before_reservation={
                        "a": participant_reachability_before_reservation.get(a, {}),
                        "b": participant_reachability_before_reservation.get(b, {})},
+                   private_autonat_gate_b=private_autonat_by_profile.get(initiator),
                    relay_reservations_required=relay_reservations_required,
                    relay_reservations_verified=(True if relay_reservations_required else None),
                    coordinator_service=coordinator_service if relay_fixture else None,
@@ -4183,6 +4304,7 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
 
 def local_v4_suite(args: argparse.Namespace) -> int:
     protocol = getattr(args, "invite_protocol", "v4")
+    require_private_autonat = bool(getattr(args, "require_private_autonat", False))
     if protocol not in {"v4", "v5", "v6", "v7"}:
         raise HarnessError("local interactive suite is outside the allowlist", "invalid_invite_protocol")
     predictive_method = getattr(args, "predictive_method", "none")
@@ -4195,6 +4317,11 @@ def local_v4_suite(args: argparse.Namespace) -> int:
     if protocol in {"v6", "v7"} and args.core_mode != "lab":
         raise HarnessError("Invite v6/v7 Core validation requires an isolated laboratory network",
                            "lab_mode_required")
+    if require_private_autonat and (
+            protocol != "v7" or args.core_mode != "lab" or not args.three_core_relay
+            or not args.wss_relay or args.direction != "b-to-a" or not args.nat_inspector_record):
+        raise HarnessError("measured-private AutoNAT requires one recorded v7 B-to-A WSS three-Core lab run",
+                           "private_autonat_fixture_invalid")
     if protocol == "v6" and predictive_method != "none" and args.core_mode != "lab":
         raise HarnessError("test-only predictive inputs require the isolated Core build",
                            "lab_mode_required")
@@ -4353,6 +4480,7 @@ def local_v4_suite(args: argparse.Namespace) -> int:
                                             bootstrap_address=bootstrap_address,
                                             coordinator_direct_control=args.coordinator_direct_control,
                                             wss_relay=wss_relay, protocol=protocol,
+                                            require_private_autonat=require_private_autonat,
                                             fixed_quic_listener_ports=getattr(
                                                 args, "lab_fixed_quic_listener_ports", False),
                                             warm_recovery=warm_recovery,
@@ -6657,6 +6785,8 @@ def main() -> int:
                           help="bounded test delay after default Invite v7 creation; maximum 5280 seconds")
     local_v4.add_argument("--nat-inspector-record", action="store_true",
                           help="record and analyze bounded per-Core NAT Inspector bundles")
+    local_v4.add_argument("--require-private-autonat", action="store_true",
+                          help="wait for a fresh production AutoNAT-v1 private observation before v7 Relay signing")
     local_v4.add_argument("--pcp-gateway-mode", choices=("disabled", "supported", "unsupported"),
                           default="disabled",
                           help="enable port mapping against an isolated test-only PCP gateway")

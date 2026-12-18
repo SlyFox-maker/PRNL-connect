@@ -907,9 +907,15 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
                  pcp_gateway_side: str = "both",
                  pcp_gateway_layer: str = "edge",
                  nat_inspector_record: bool = False,
+                 require_private_autonat: bool = False,
                  keep_artifacts: bool = False) -> tuple[list[dict[str, Any]], int]:
     if invite_protocol not in {"v3", "v4", "v5", "v6", "v7"}:
         raise LabError("Invite protocol is outside the lab allowlist", "invalid_invite_protocol")
+    if require_private_autonat and (
+            invite_protocol != "v7" or not coordinator_relay or not wss_relay
+            or direction != "b-to-a" or not nat_inspector_record):
+        raise LabError("measured-private AutoNAT requires one recorded v7 B-to-A WSS Relay run",
+                       "private_autonat_fixture_invalid")
     if warm_fast_path and (invite_protocol != "v7" or direction not in {"a-to-b", "b-to-a"}
                            or coordinator_relay or coordinator_direct_control
                            or coordinator_remove_before_recovery or wss_relay or tcp_only
@@ -1004,6 +1010,8 @@ def _harness_run(binary: Path, results: Path, commit: str, run_id: str,
         command.extend(["--pcp-gateway-layer", pcp_gateway_layer])
     if nat_inspector_record:
         command.append("--nat-inspector-record")
+    if require_private_autonat:
+        command.append("--require-private-autonat")
     if work_dir is not None:
         command.extend(["--work-dir", str(work_dir)])
     if coordinator_relay:
@@ -1796,6 +1804,7 @@ def _isolated_run(args: argparse.Namespace) -> int:
                                                                 "both")),
                                                   pcp_gateway_layer=args.pcp_gateway_layer,
                                                   nat_inspector_record=args.nat_inspector_record,
+                                                  require_private_autonat=args.require_private_autonat,
                                                   require_stable_mapping=(args.mapping_profile == "stable-port-preserving"
                                                                           and not args.fixed_listener_ports),
                                                   require_preinstalled_stable_mapping=(
@@ -2766,6 +2775,8 @@ def main() -> int:
     run.add_argument("--loss-percent", type=float, default=0.0)
     run.add_argument("--coordinator-relay", action="store_true",
                      help="run a three-Core NAT-NAT Relay case or public-public direct coordinator control")
+    run.add_argument("--require-private-autonat", action="store_true",
+                     help="require B's fresh production AutoNAT-v1 private state before signing a v7 Relay Invite")
     run.add_argument("--coordinator-direct-control", action="store_true",
                      help="for NAT-NAT with --coordinator-relay, require Direct target paths and no participant Relay reservations")
     run.add_argument("--coordinator-remove-before-recovery", action="store_true",
@@ -3040,6 +3051,11 @@ def main() -> int:
     if args.command == "run" and args.coordinator_direct_control and (
             not args.coordinator_relay or args.topology != "nat-nat"):
         parser.error("--coordinator-direct-control requires --coordinator-relay on nat-nat")
+    if args.command == "run" and args.require_private_autonat and (
+            args.topology != "nat-nat" or not args.coordinator_relay or args.invite_protocol != "v7"
+            or not args.wss_relay or args.direction != "b-to-a" or not args.capture_packets
+            or not args.nat_inspector_record):
+        parser.error("--require-private-autonat requires recorded v7 B-to-A NAT-NAT with WSS Relay and packet capture")
     if args.command == "run" and args.coordinator_remove_before_recovery and (
             args.topology != "nat-nat" or not args.coordinator_relay or not args.coordinator_direct_control
             or args.invite_protocol not in {"v4", "v5", "v7"} or args.wss_relay):
