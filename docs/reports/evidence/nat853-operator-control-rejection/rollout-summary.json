@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "scope": "actual-operator-session",
+  "advertiser_source": "76fd5c1c72df41b8d5fff7510a50d40ab09c918d",
+  "receiver_source": "927c68c71259dfa4da8f7baa0deb4e1c2e4a861b",
+  "identity_preserved": true,
+  "receiver_cache_count": 1,
+  "remote_state": {
+    "revision": 5,
+    "version": "0.5.15",
+    "roles": [
+      "peer",
+      "bootstrap",
+      "relay"
+    ],
+    "capabilities": [
+      "dht",
+      "ping",
+      "control",
+      "autonat-v2",
+      "relay-client-v2",
+      "relay-service-v2",
+      "pornaul-stun-binding-v1",
+      "connection-coordination-v1",
+      "p2p-chat-v1",
+      "peer-time-observation-v1"
+    ],
+    "control_protocols": [
+      "/pornaul/control/1.0.0",
+      "/pornaul/connection-coordination/1.0.0",
+      "/pornaul/chat/1.0.0"
+    ],
+    "confidence": "direct",
+    "source_is_connection": false
+  },
+  "actual_paths": [
+    "Direct · QUIC · IPv4"
+  ],
+  "session_proof_after_restart": "NOT VALIDATED"
+}
