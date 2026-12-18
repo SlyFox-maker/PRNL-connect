@@ -957,6 +957,115 @@ func TestInteractiveV7FastPathUsesAuthenticatedBootstrapAndExplicitPeerReview(t 
 	}
 }
 
+func TestInteractiveV7FastPathAutomaticallySynchronizesControlState(t *testing.T) {
+	for _, inviteDirection := range []string{"a-creates-invite", "b-creates-invite"} {
+		t.Run(inviteDirection, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			defer cancel()
+			keyA, idA := newInteractiveNodeKey(t)
+			keyB, idB := newInteractiveNodeKey(t)
+			a := startV3DiagnosticNodeOn(t, ctx, keyA, "/ip4/127.0.0.1/tcp/0")
+			b := startV3DiagnosticNodeOn(t, ctx, keyB, "/ip4/127.0.0.1/tcp/0")
+			if err := a.StartNATDiagnosticRecording(); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.StartNATDiagnosticRecording(); err != nil {
+				t.Fatal(err)
+			}
+			inviter, responder, inviterID, responderID := a, b, idA, idB
+			if inviteDirection == "b-creates-invite" {
+				inviter, responder, inviterID, responderID = b, a, idB, idA
+			}
+
+			inviteURI, inviterSession, err := inviter.CreateInteractiveInviteV7(ctx)
+			if err != nil {
+				t.Fatalf("create default v7 Invite: %v", err)
+			}
+			acceptURI, responderSession, err := responder.ProcessInteractiveInviteV7(ctx, inviteURI, inviterID)
+			if err != nil || acceptURI == "" {
+				t.Fatalf("explicitly accept v7 Invite: accept=%t err=%v", acceptURI != "", err)
+			}
+			if err := waitFor(15*time.Second, func() bool {
+				id, expectedErr := inviter.InteractiveV7ExpectedPeer(inviteURI)
+				return expectedErr == nil && id == responderID &&
+					inviter.interactiveSession(inviterSession.ID).State == "awaiting responder identity confirmation"
+			}); err != nil {
+				t.Fatalf("responder Accept was not delivered over the authenticated Fast Path: %v", err)
+			}
+			if _, _, err := inviter.ProcessInteractiveInviteV7(ctx, inviteURI, responderID); err != nil {
+				t.Fatalf("confirm responder identity through the standard v7 lifecycle: %v", err)
+			}
+			if err := waitFor(15*time.Second, func() bool {
+				return inviter.interactiveSession(inviterSession.ID).State == "session authenticated" &&
+					responder.interactiveSession(responderSession.ID).State == "proof response sent · peer receipt unknown" &&
+					inviter.Connected(responderID) && responder.Connected(inviterID)
+			}); err != nil {
+				t.Fatalf("v7 Fast Path did not reach authenticated proof: inviter=%+v responder=%+v: %v",
+					inviter.interactiveSession(inviterSession.ID), responder.interactiveSession(responderSession.ID), err)
+			}
+
+			// Do not call ControlState here: the test checks the ordinary connection
+			// notification → bounded background Fetch/Sync path used by AutoRelay.
+			if err := waitFor(8*time.Second, func() bool {
+				_, inviterKnows := inviter.CachedControlState(responderID)
+				_, responderKnows := responder.CachedControlState(inviterID)
+				return inviterKnows && responderKnows
+			}); err != nil {
+				aState, aKnown := inviter.CachedControlState(responderID)
+				bState, bKnown := responder.CachedControlState(inviterID)
+				t.Fatalf("authenticated v7 Fast Path did not automatically synchronize Control state: inviter known=%t roles=%v revision=%d; responder known=%t roles=%v revision=%d; error=%v",
+					aKnown, aState.Roles, aState.Revision, bKnown, bState.Roles, bState.Revision, err)
+			}
+			for _, side := range []struct {
+				name string
+				node *Node
+				peer peer.ID
+			}{
+				{name: "inviter", node: inviter, peer: responderID},
+				{name: "responder", node: responder, peer: inviterID},
+			} {
+				state, ok := side.node.CachedControlState(side.peer)
+				if !ok || state.PeerID != side.peer.String() || state.Revision == 0 || len(state.Roles) == 0 {
+					t.Fatalf("%s did not retain authenticated remote Control declaration: ok=%t state=%+v", side.name, ok, state)
+				}
+				found := false
+				for _, record := range side.node.RegistryPeers() {
+					if record.PeerID == side.peer.String() {
+						found = record.Confidence == "direct" && record.Revision == state.Revision &&
+							len(record.Roles) > 0 && len(record.Capabilities) > 0
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("%s Registry did not reflect authenticated Control roles/capabilities/revision", side.name)
+				}
+				var queued, started, fetched, registryReflected, synced bool
+				for _, event := range side.node.NATDiagnosticEvents() {
+					if event.Peer == side.peer.String() {
+						t.Fatalf("%s Control diagnostics retained a raw Peer ID: %+v", side.name, event)
+					}
+					switch event.Type {
+					case "control-sync-queued":
+						queued = queued || event.Outcome == "queued"
+					case "control-sync-started":
+						started = true
+					case "control-state-fetch":
+						fetched = fetched || event.Outcome == "succeeded" && event.Attributes["control_validated"] == true
+					case "control-state-registry":
+						registryReflected = registryReflected || event.Outcome == "reflected"
+					case "control-state-sync":
+						synced = synced || event.Outcome == "succeeded"
+					}
+				}
+				if !queued || !started || !fetched || !registryReflected || !synced {
+					t.Fatalf("%s sanitized Control lifecycle trace incomplete: queued=%t started=%t fetched=%t registry=%t synced=%t events=%+v",
+						side.name, queued, started, fetched, registryReflected, synced, side.node.NATDiagnosticEvents())
+				}
+			}
+		})
+	}
+}
+
 func TestInteractiveV7FastPathUsesAuthenticatedContactWithoutFreshPeerCandidates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()

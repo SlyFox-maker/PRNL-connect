@@ -389,9 +389,16 @@ func (n *Node) routeSummaries(neighbors []NeighborRecord, now time.Time) []Route
 }
 
 func (n *Node) queueSync(id peer.ID, notify bool) {
+	request := syncRequest{id: id, notify: notify}
+	requestKind := "state-exchange"
+	if notify {
+		requestKind = "state-notification"
+	}
 	select {
-	case n.syncQueue <- syncRequest{id: id, notify: notify}:
+	case n.syncQueue <- request:
+		n.recordControlStateLifecycle(id, "control-sync-queued", "queued", requestKind, false, false)
 	default:
+		n.recordControlStateLifecycle(id, "control-sync-queued", "dropped", "queue-full", false, false)
 	}
 }
 
@@ -406,14 +413,50 @@ func (n *Node) runSync() {
 			return
 		case request := <-n.syncQueue:
 			if !n.Connected(request.id) {
+				n.recordControlStateLifecycle(request.id, "control-sync-skipped", "skipped", "not-connected", false, false)
 				continue
 			}
+			requestKind := "state-exchange"
+			if request.notify {
+				requestKind = "state-notification"
+			}
+			n.recordControlStateLifecycle(request.id, "control-sync-started", "started", requestKind, false, false)
 			ctx, cancel := context.WithTimeout(n.ctx, operationTimeout)
 			if request.notify {
-				_ = n.control.Notify(ctx, request.id)
+				err := n.control.Notify(ctx, request.id)
+				outcome, reason := "succeeded", "acknowledged"
+				if err != nil {
+					outcome, reason = "failed", inspectorReason(err)
+				}
+				n.recordControlStateLifecycle(request.id, "control-state-notify", outcome, reason, false, false)
 			} else {
-				_, _ = n.control.Fetch(ctx, request.id)
-				_ = n.control.Sync(ctx, request.id)
+				state, fetchErr := n.control.Fetch(ctx, request.id)
+				cached, cacheKnown := n.control.RemoteState(request.id)
+				cacheValidated := cacheKnown && cached.PeerID == request.id.String() && cached.Revision > 0
+				cacheMatches := cacheValidated && cached.Revision == state.Revision && cached.Incarnation == state.Incarnation && fetchErr == nil
+				fetchOutcome, fetchReason := "succeeded", "validated-state"
+				if fetchErr != nil {
+					fetchOutcome, fetchReason = "failed", inspectorReason(fetchErr)
+				} else if !cacheMatches {
+					fetchOutcome, fetchReason = "not-retained", "control-cache-mismatch"
+				}
+				n.recordControlStateLifecycle(request.id, "control-state-fetch", fetchOutcome, fetchReason, cacheKnown, cacheValidated)
+				if fetchErr == nil {
+					record, found := n.registry.peerRecord(request.id.String())
+					registryMatches := found && record.Confidence == "direct" && record.Revision == state.Revision &&
+						record.Incarnation == state.Incarnation && len(record.Roles) > 0
+					registryOutcome, registryReason := "reflected", "direct-state-current"
+					if !registryMatches {
+						registryOutcome, registryReason = "not-reflected", "registry-state-mismatch"
+					}
+					n.recordControlStateLifecycle(request.id, "control-state-registry", registryOutcome, registryReason, true, cacheMatches)
+				}
+				syncErr := n.control.Sync(ctx, request.id)
+				syncOutcome, syncReason := "succeeded", "exchange-complete"
+				if syncErr != nil {
+					syncOutcome, syncReason = "failed", inspectorReason(syncErr)
+				}
+				n.recordControlStateLifecycle(request.id, "control-state-sync", syncOutcome, syncReason, cacheKnown, cacheValidated)
 			}
 			cancel()
 		case <-ticker.C:

@@ -526,6 +526,26 @@ func (n *Node) recordNATDiagnostic(event Event) {
 	n.natInspector.recorder.Record(observation, event.At)
 }
 
+// recordControlStateLifecycle adds bounded, peer-pseudonymized Control sync
+// boundaries only while the operator has explicitly enabled NAT recording.
+// It records no state payload, address, raw error, or profile/session data.
+func (n *Node) recordControlStateLifecycle(id peer.ID, eventType, outcome, reason string,
+	controlKnown, controlValidated bool) {
+	if n == nil || id == "" || n.natInspector == nil || n.natInspector.recorder == nil ||
+		!n.natInspector.recorder.Status(time.Now()).Enabled {
+		return
+	}
+	if reason == "" {
+		reason = "unknown"
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{
+		PeerID: id.String(), Component: "control", Type: safeDiagnosticToken(eventType),
+		Outcome: safeDiagnosticToken(outcome), ReasonCode: safeDiagnosticToken(reason),
+		ControlKnown: controlKnown, ControlValidated: controlValidated,
+		Attempts: -1, Candidates: -1, ICEChecks: -1, Confidence: "observed-control-lifecycle",
+	}, time.Now())
+}
+
 func (n *Node) recordInteractiveStrategyBoundary(sessionID string, strategy connectivityStrategy, index int,
 	outcome string, elapsed time.Duration, cause error) {
 	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
