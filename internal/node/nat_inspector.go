@@ -866,6 +866,123 @@ func (n *Node) recordInteractiveV7Capabilities(sessionID, actor string, profile 
 	}
 }
 
+// recordInteractiveV7RelayCandidateSnapshot records only the count of real
+// relay-reservation candidates at a signed or freshness-validated v7 boundary.
+// Candidate addresses, owner Peer IDs, and invitation values are never stored.
+func (n *Node) recordInteractiveV7RelayCandidateSnapshot(sessionID, stage, actor string,
+	state invite.InteractiveCandidateStateV3, fresh map[string]time.Duration, outcome string) {
+	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled ||
+		(actor != "local" && actor != "remote") {
+		return
+	}
+	typeName := map[string]string{
+		"invite-signed":    "relay-candidate-invite-signed",
+		"accept-signed":    "relay-candidate-accept-signed",
+		"revision-signed":  "relay-candidate-revision-signed",
+		"readiness-signed": "relay-candidate-readiness-signed",
+		"remote-accepted":  "relay-candidate-remote-accepted",
+		"remote-rejected":  "relay-candidate-remote-rejected",
+	}[stage]
+	if typeName == "" {
+		return
+	}
+	count := 0
+	for _, candidate := range state.Candidates {
+		if candidate.Transport != "relay-v2" || candidate.Source != "relay-reservation" || candidate.Claim != "active-relay-unverified" {
+			continue
+		}
+		if fresh != nil && fresh[candidate.ObservationID] <= 0 {
+			continue
+		}
+		count++
+	}
+	reason := "candidate-present"
+	if count == 0 {
+		reason = "no-fresh-candidate"
+	}
+	if stage == "remote-rejected" {
+		outcome, reason, count = "rejected", "snapshot-validation-rejected", 0
+	}
+	view := n.interactiveSession(sessionID)
+	if view.ID == "" {
+		return
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{SessionID: view.ID, PeerID: state.PeerID,
+		Component: "invite", Type: typeName, InviteRole: diagnosticInviteRole(view.Direction), Actor: actor,
+		Strategy: "signed-relay-candidate", CandidateOrigin: "relay-reservation", Candidates: count,
+		CandidateSequence: state.Revision, Outcome: outcome, ReasonCode: reason,
+		NetworkGeneration: state.NetworkGeneration, Confidence: "signed-or-freshness-validated-count"}, time.Now())
+}
+
+// recordRelayCandidateSourceDiagnostic is fed by libp2p AutoRelay's bounded
+// peer-source callback. Its recorder is inactive unless an operator explicitly
+// starts NAT diagnostics. Protocol checks and reservation request results are
+// not exposed by libp2p's public peer-source API and remain separately UNKNOWN
+// unless an active reservation event or Relay server response is observed.
+func (n *Node) recordRelayCandidateSourceDiagnostic(kind string, id peer.ID, detail string) {
+	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
+		return
+	}
+	outcome, reason, candidates := "unknown", "unknown", 0
+	switch kind {
+	case "relay-candidate-offered":
+		outcome, candidates = "offered", 1
+		switch detail {
+		case "candidate sent to libp2p AutoRelay; protocol check and reservation are owned by libp2p":
+			reason = "offered-to-libp2p"
+		}
+	case "relay-candidate-skipped":
+		outcome = "skipped"
+		switch detail {
+		case "relay role is not authenticated directly":
+			reason = "unauthenticated-role"
+		case "authenticated relay state is stale":
+			reason = "stale-role"
+		case "candidate retry backoff is active":
+			reason = "retry-backoff"
+		case "no usable direct relay address":
+			reason = "no-usable-direct-address"
+		}
+	case "relay-source-empty":
+		outcome, reason = "skipped", "no-eligible-candidate"
+	default:
+		return
+	}
+	peerID := ""
+	if id != "" {
+		peerID = id.String()
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{PeerID: peerID, Component: "relay",
+		Type: "autorelay-candidate-source", Strategy: "libp2p-autorelay", CandidateOrigin: "authenticated-control-peer",
+		Outcome: outcome, ReasonCode: reason, Candidates: candidates, Confidence: "observed-peer-source-callback"}, time.Now())
+}
+
+func (n *Node) recordAdvancedInviteRelayCollection(networkGeneration uint64, advertised, confirmed,
+	policyAccepted, included int) {
+	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
+		return
+	}
+	reason := "candidate-eligible"
+	outcome := "available"
+	switch {
+	case n.relayDiagnostic:
+		reason, outcome = "diagnostic-candidate-suppressed", "unavailable"
+	case advertised == 0:
+		reason, outcome = "no-relay-address", "unavailable"
+	case confirmed == 0:
+		reason, outcome = "reservation-unconfirmed", "unavailable"
+	case policyAccepted == 0:
+		reason, outcome = "endpoint-policy-rejected", "unavailable"
+	case included == 0:
+		reason, outcome = "candidate-rejected", "unavailable"
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{PeerID: n.host.ID().String(), Component: "invite", Type: "relay-candidate-collection",
+		Actor: "local", CandidateOrigin: "relay-reservation", Candidates: included, Outcome: outcome,
+		ReasonCode: reason, NetworkGeneration: networkGeneration, RelayCandidateMetricsKnown: true,
+		RelayAddressesAdvertised: advertised, RelayReservationsConfirmed: confirmed,
+		RelayEndpointsPolicyAccepted: policyAccepted, Confidence: "observed-local-candidate-collector"}, time.Now())
+}
+
 func diagnosticCapability(value string) bool {
 	switch value {
 	case "automatic-port-mapping", "coordination-v2", "dcutr", "direct-genesis", "distributed-stun", "external-stun",

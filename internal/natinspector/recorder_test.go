@@ -131,6 +131,35 @@ func TestRecorderKeepsICEGatherMetricsOptInBoundedAndSanitized(t *testing.T) {
 	}
 }
 
+func TestRecorderKeepsRelayCollectionCountsBoundedAndSanitized(t *testing.T) {
+	r := NewRecorder()
+	started := time.Now()
+	input := Observation{Component: "invite", Type: "relay-candidate-collection", CandidateOrigin: "relay-reservation",
+		Outcome: "unavailable", ReasonCode: "endpoint-policy-rejected", Candidates: 0,
+		RelayCandidateMetricsKnown: true, RelayAddressesAdvertised: 48,
+		RelayReservationsConfirmed: 47, RelayEndpointsPolicyAccepted: 35}
+	if err := r.Start(started); err != nil {
+		t.Fatal(err)
+	}
+	r.Record(input, started)
+	events := r.Events()
+	if len(events) != 1 || events[0].Attributes["relay_addresses_advertised"] != 16 ||
+		events[0].Attributes["relay_reservations_confirmed"] != 16 ||
+		events[0].Attributes["relay_endpoints_policy_accepted"] != 16 ||
+		events[0].ReasonCode != "endpoint-policy-rejected" {
+		t.Fatalf("Relay collection counts were not bounded or retained: %+v", events)
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"203.0.113.", "12D3KooW", "p2p-circuit", "prnlconnect://"} {
+		if bytes.Contains(encoded, []byte(secret)) {
+			t.Fatalf("Relay collection diagnostics leaked %q: %s", secret, encoded)
+		}
+	}
+}
+
 func TestRecorderConcurrentCollectionIsBounded(t *testing.T) {
 	r := NewRecorder()
 	if err := r.Start(time.Now()); err != nil {

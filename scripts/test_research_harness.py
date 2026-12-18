@@ -42,7 +42,14 @@ class HarnessHelpersTest(unittest.TestCase):
             analysis = {"schema_version": 1, "event_count": 3, "session_count": 1,
                         "strategies": [{"name": "coordination", "skipped_events": 1,
                                         "skip_reasons": {"missing-candidate": 1,
-                                                         "203.0.113.9:40000": 9}}]}
+                                                         "203.0.113.9:40000": 9}}],
+                        "capabilities": [{"name": "relay-v2", "local_profile_snapshots": 2,
+                                          "local_available_snapshots": 1,
+                                          "remote_profile_snapshots": 2,
+                                          "remote_available_snapshots": 1,
+                                          "attempts": 1, "authenticated_paths": 1,
+                                          "local_availability": "secret-address"},
+                                         {"name": "quic", "local_profile_snapshots": 99}]}
             completed = subprocess.CompletedProcess([], 0, json.dumps(analysis).encode(), b"")
             with mock.patch.object(harness.subprocess, "run", return_value=completed):
                 summary = helper.stop_and_summarize_nat_recording("task-profile", 1.0)
@@ -50,6 +57,12 @@ class HarnessHelpersTest(unittest.TestCase):
         coordination = next(item for item in summary["strategies"] if item["name"] == "coordination")
         self.assertEqual(coordination["skip_reasons"], {"missing-candidate": 1})
         self.assertNotIn("203.0.113.9", repr(summary))
+        relay = summary["relay_capabilities"]
+        self.assertEqual(len(relay), 1)
+        self.assertEqual((relay[0]["local_profile_snapshots"], relay[0]["local_available_snapshots"],
+                          relay[0]["remote_profile_snapshots"], relay[0]["remote_available_snapshots"],
+                          relay[0]["attempts"], relay[0]["authenticated_paths"]), (2, 1, 2, 1, 1, 1))
+        self.assertNotIn("secret-address", repr(summary))
 
     def test_external_stun_summary_exports_only_bounded_counts(self):
         helper = harness.ResearchHarness.__new__(harness.ResearchHarness)
@@ -699,6 +712,45 @@ class HarnessHelpersTest(unittest.TestCase):
             snapshot, "missing-peer", "connection-coordination-v2"))
         self.assertFalse(harness.has_control_capability(
             snapshot, "other-peer", "connection-coordination-v1"))
+
+    def test_control_role_and_relay_service_summaries_are_sanitized(self):
+        snapshot = {"PeerRecords": [
+            {"peer_id": "other-peer", "roles": ["relay"]},
+            {"peer_id": "expected-peer", "roles": ["relay"]},
+        ], "Reachability": "private", "IPv4Reachability": "unknown", "IPv6Reachability": "public",
+            "relay": {"ServiceStatus": "active · reservation verified", "Reservations": 3,
+                      "Circuits": 2, "ForcedAddress": "/ip4/203.0.113.7/tcp/4001"}}
+        self.assertTrue(harness.has_control_role(snapshot, "expected-peer", "relay"))
+        self.assertFalse(harness.has_control_role(snapshot, "missing-peer", "relay"))
+        self.assertEqual(harness.sanitized_reachability(snapshot),
+                         {"global": "private", "ipv4": "unknown", "ipv6": "public"})
+        relay = harness.sanitized_relay_service(snapshot)
+        self.assertEqual(relay, {"service_status": "active · reservation verified",
+                                 "served_reservations": 3, "active_circuits": 2})
+        self.assertNotIn("203.0.113.7", repr(relay))
+
+    def test_nat_relay_lifecycle_summary_keeps_allowlisted_counts_only(self):
+        event = {"type": "relay-candidate-invite-signed", "session": "private-session",
+                 "peer": "private-peer", "reason_code": "candidate-present", "outcome": "signed",
+                 "attributes": {"actor": "local", "invite_role": "invite-creator",
+                                "candidate_origin": "relay-reservation", "candidates": 2,
+                                "relay_addresses_advertised": 3, "relay_reservations_confirmed": 1,
+                                "relay_endpoints_policy_accepted": 1,
+                                "address": "/ip4/203.0.113.99/tcp/4001",
+                                "invite": "prnlconnect://private-token"}}
+        summary = harness.sanitize_nat_relay_lifecycle_event(event)
+        self.assertEqual(summary, {"type": "relay-candidate-invite-signed", "outcome": "signed",
+                                   "reason": "candidate-present", "actor": "local",
+                                   "invite_role": "invite-creator", "candidate_origin": "relay-reservation",
+                                   "candidates": 2, "relay_addresses_advertised": 3,
+                                   "relay_reservations_confirmed": 1,
+                                   "relay_endpoints_policy_accepted": 1})
+        self.assertNotIn("private-session", repr(summary))
+        self.assertNotIn("private-peer", repr(summary))
+        self.assertNotIn("203.0.113.99", repr(summary))
+        self.assertNotIn("private-token", repr(summary))
+        self.assertIsNone(harness.sanitize_nat_relay_lifecycle_event(
+            {"type": "unreviewed-event", "outcome": "succeeded"}))
 
     def test_event_kind_summary_redacts_peer_and_invite_fields(self):
         secret_uri = "prnlconnect://session/v4/invite/private-token"

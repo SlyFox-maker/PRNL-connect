@@ -358,6 +358,47 @@ func TestNATInspectorRecordsSanitizedSignedCapabilityProfiles(t *testing.T) {
 	}
 }
 
+func TestNATInspectorRecordsSignedRelayCandidateBoundariesWithoutEndpoints(t *testing.T) {
+	_, target := newInteractiveNodeKey(t)
+	const sessionID = "6123456789abcdef0123456789abcdef"
+	entry := &interactiveSessionEntry{view: invite.InteractiveSession{ID: sessionID, PeerID: target.String(), Direction: "responder"}}
+	n := &Node{natInspector: newNATInspectorRuntime(), interactiveSessions: map[string]*interactiveSessionEntry{sessionID: entry}}
+	if err := n.natInspector.recorder.Start(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	state := invite.InteractiveCandidateStateV3{PeerID: target.String(), NetworkGeneration: 7, Revision: 2,
+		Candidates: []invite.InteractiveCandidateV3{
+			{ObservationID: "fresh-private-observation-id", Multiaddr: "/ip4/203.0.113.10/tcp/4001/p2p/peer-secret/p2p-circuit/p2p/target-secret",
+				Transport: "relay-v2", Source: "relay-reservation", Claim: "active-relay-unverified"},
+			{ObservationID: "expired-private-observation-id", Multiaddr: "/ip4/203.0.113.11/tcp/4001/p2p/peer-secret/p2p-circuit/p2p/target-secret",
+				Transport: "relay-v2", Source: "relay-reservation", Claim: "active-relay-unverified"},
+		}}
+	n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "invite-signed", "local", state, nil, "signed")
+	n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "remote-accepted", "remote", state,
+		map[string]time.Duration{"fresh-private-observation-id": time.Second}, "accepted")
+	n.recordRelayCandidateSourceDiagnostic("relay-candidate-offered", target, "candidate sent to libp2p AutoRelay; protocol check and reservation are owned by libp2p")
+	events := n.NATDiagnosticEvents()
+	if len(events) != 3 {
+		t.Fatalf("signed candidate/source boundaries = %d events, want three: %+v", len(events), events)
+	}
+	if events[0].Type != "relay-candidate-invite-signed" || events[0].Attributes["candidates"] != 2 ||
+		events[1].Type != "relay-candidate-remote-accepted" || events[1].Attributes["candidates"] != 1 ||
+		events[2].Type != "autorelay-candidate-source" || events[2].Outcome != "offered" ||
+		events[2].ReasonCode != "offered-to-libp2p" {
+		t.Fatalf("candidate signature/freshness/source evidence is incorrect: %+v", events)
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{target.String(), "203.0.113.10", "203.0.113.11", "peer-secret", "target-secret",
+		"fresh-private-observation-id", "expired-private-observation-id"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("Relay candidate diagnostics leaked %q: %s", secret, encoded)
+		}
+	}
+}
+
 func TestNATInspectorRecordsPlannerOrderAndConservativeSkipReasons(t *testing.T) {
 	_, target := newInteractiveNodeKey(t)
 	const sessionID = "1123456789abcdef0123456789abcdef"

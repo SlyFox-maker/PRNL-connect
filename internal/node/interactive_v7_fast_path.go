@@ -201,15 +201,24 @@ func (n *Node) installInteractiveV7RemoteSnapshot(sessionID, inviteDigest, accep
 	freshness, err := invite.InteractiveV7SnapshotFreshnessAt(owner.String(), sessionID, state,
 		iceParameters, predictions, profile, n.wallNow())
 	if err != nil {
+		n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "remote-rejected", "remote", state, nil, "rejected")
 		return invite.InteractiveV7SnapshotFreshness{}, err
 	}
 	if freshness.ICERemaining > 0 && iceParameters.Available {
 		if err := n.attachInteractiveV5Remote(sessionID, inviteDigest, acceptDigest, acceptURI, owner.String(), iceParameters); err != nil {
+			n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "remote-rejected", "remote", state, nil, "rejected")
 			return invite.InteractiveV7SnapshotFreshness{}, err
 		}
 	}
-	return n.installInteractiveV7ReceivedSnapshot(sessionID, inviteDigest, acceptDigest, owner,
+	installed, err := n.installInteractiveV7ReceivedSnapshot(sessionID, inviteDigest, acceptDigest, owner,
 		state, iceParameters, predictions, profile)
+	if err != nil {
+		n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "remote-rejected", "remote", state, nil, "rejected")
+		return invite.InteractiveV7SnapshotFreshness{}, err
+	}
+	n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "remote-accepted", "remote", state,
+		freshness.CandidateRemaining, "accepted")
+	return installed, nil
 }
 
 func (n *Node) interactiveV7FastPathHasFreshTargetRoute(sessionID, target string) bool {

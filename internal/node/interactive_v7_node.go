@@ -85,6 +85,7 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 	}
 	n.recordInteractiveV7SignedCandidateAdditions(view.ID, len(core.State.Candidates)-initialCandidateCount)
 	n.recordInteractiveV7Capabilities(view.ID, "local", value.Profile)
+	n.recordInteractiveV7RelayCandidateSnapshot(view.ID, "invite-signed", "local", core.State, nil, "signed")
 	digest := invite.InteractiveV5Digest(uri)
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[view.ID]
@@ -727,6 +728,7 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 	}
 	n.recordInteractiveV7SignedCandidateAdditions(view.ID, len(coreAccept.State.Candidates)-initialCandidateCount)
 	n.recordInteractiveV7Capabilities(view.ID, "local", accept.Profile)
+	n.recordInteractiveV7RelayCandidateSnapshot(view.ID, "accept-signed", "local", coreAccept.State, nil, "signed")
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[view.ID]
 	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5 == nil || entry.v5.inviteDigest != inviteDigest {
@@ -950,6 +952,7 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	}
 	n.recordInteractiveV7SignedCandidateAdditions(sessionID, len(state.Candidates)-initialCandidateCount)
 	n.recordInteractiveV7Capabilities(sessionID, "local", value.Profile)
+	n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "revision-signed", "local", state, nil, "signed")
 	n.interactiveMu.Lock()
 	entry = n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.v7LocalRevision+1 != revision || n.sessionExpiredLocked(entry, n.wallNow()) || entry.v4.checksRunning {
@@ -1113,6 +1116,7 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	}
 	n.recordInteractiveV7SignedCandidateAdditions(sessionID, len(state.Candidates)-initialCandidateCount)
 	n.recordInteractiveV7Capabilities(sessionID, "local", readiness.Profile)
+	n.recordInteractiveV7RelayCandidateSnapshot(sessionID, "readiness-signed", "local", state, nil, "signed")
 	n.interactiveMu.Lock()
 	entry = n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.v5.v7RemoteRevision != lastRevision || entry.v4.checksRunning || n.sessionExpiredLocked(entry, n.wallNow()) {

@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import traceback
+import zipfile
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from pathlib import Path
@@ -51,6 +52,66 @@ SSH_CONTROL_DEADLINE_SECONDS = 45
 V3_IPC_POLL_INTERVAL_SECONDS = 2.0
 V7_IPC_POLL_INTERVAL_SECONDS = 4.0
 MAX_V7_MESSAGE_BYTES = 64 * 1024
+
+NAT_RELAY_LIFECYCLE_EVENT_TYPES = {
+    "autorelay-candidate-source", "relay-candidate-invite-signed", "relay-candidate-collection",
+    "relay-candidate-accept-signed", "relay-candidate-revision-signed",
+    "relay-candidate-readiness-signed", "relay-candidate-remote-accepted",
+    "relay-candidate-remote-rejected", "relay-reservation-established",
+    "relay-reservation-lost", "relay-reservation-served", "relay-reservation-ended",
+    "strategy-stage-scheduled", "strategy-stage-started", "strategy-stage-completed",
+    "strategy-stage-skipped", "connection-path-observed",
+}
+NAT_RELAY_LIFECYCLE_REASONS = {
+    "unknown", "candidate-present", "no-fresh-candidate", "snapshot-validation-rejected",
+    "offered-to-libp2p", "unauthenticated-role", "stale-role", "retry-backoff",
+    "no-usable-direct-address", "no-eligible-candidate", "candidate-policy-rejected",
+    "candidate-eligible", "diagnostic-candidate-suppressed", "no-relay-address",
+    "reservation-unconfirmed", "endpoint-policy-rejected", "candidate-rejected",
+    "deadline-expired", "attempt-budget-exhausted", "relay-unavailable", "missing-candidate",
+    "capability-disabled", "no-target-candidate",
+}
+NAT_RELAY_LIFECYCLE_STRATEGIES = {
+    "interactive-ice", "interactive-direct", "interactive-webrtc-direct", "interactive-coordination",
+    "interactive-direct-retry", "interactive-relay", "recovery-direct", "recovery-refresh",
+    "recovery-direct-retry", "recovery-coordination", "relay",
+}
+
+
+def sanitize_nat_relay_lifecycle_event(event: Any) -> dict[str, Any] | None:
+    """Keep only the allowlisted fields from Core-sanitized lifecycle events."""
+    if not isinstance(event, dict) or event.get("type") not in NAT_RELAY_LIFECYCLE_EVENT_TYPES:
+        return None
+    attrs = event.get("attributes", {})
+    if not isinstance(attrs, dict):
+        attrs = {}
+    outcomes = {"observed", "offered", "skipped", "signed", "accepted", "rejected", "started",
+                "completed", "connected", "failed", "cancelled", "succeeded", "available", "unavailable"}
+    value: dict[str, Any] = {
+        "type": event["type"],
+        "outcome": event.get("outcome") if event.get("outcome") in outcomes else "unknown",
+        "reason": event.get("reason_code") if event.get("reason_code") in NAT_RELAY_LIFECYCLE_REASONS else "unknown",
+    }
+    field_allowlists = {
+        "actor": {"local", "remote"},
+        "invite_role": {"invite-creator", "invite-recipient", "unknown"},
+        "direction": {"inbound", "outbound", "unknown"},
+        "dial_initiator": {"local", "remote", "unknown"},
+        "path": {"direct", "relayed", "direct + relayed", "unknown"},
+        "candidate_origin": {"relay-reservation", "authenticated-control-peer", "unknown"},
+        "strategy": NAT_RELAY_LIFECYCLE_STRATEGIES,
+    }
+    for name, allowed in field_allowlists.items():
+        item = attrs.get(name)
+        if isinstance(item, str) and item in allowed:
+            value[name] = item
+    for name in ("candidates", "strategy_index", "candidate_sequence", "attempts",
+                 "relay_addresses_advertised", "relay_reservations_confirmed",
+                 "relay_endpoints_policy_accepted"):
+        item = attrs.get(name)
+        if isinstance(item, int) and not isinstance(item, bool):
+            value[name] = max(0, min(1024, item))
+    return value
 
 
 def field(value: Any, name: str, default: Any = None) -> Any:
@@ -933,6 +994,44 @@ def has_control_capability(snapshot: dict[str, Any], remote: str, capability: st
     return False
 
 
+def has_control_role(snapshot: dict[str, Any], remote: str, role: str) -> bool:
+    """Confirm a role from the expected peer's authenticated Control record."""
+    for item in field(snapshot, "PeerRecords", []) or []:
+        if field(item, "peer_id", "") != remote:
+            continue
+        roles = field(item, "roles", []) or []
+        return role in roles
+    return False
+
+
+def sanitized_reachability(snapshot: dict[str, Any]) -> dict[str, str]:
+    """Keep only coarse AutoNAT states; never retain addresses or peer identifiers."""
+    allowed = {"unknown", "private", "public", "unavailable", "error", "disabled"}
+    result = {}
+    for target, source in (("global", "Reachability"), ("ipv4", "IPv4Reachability"),
+                           ("ipv6", "IPv6Reachability")):
+        value = str(field(snapshot, source, "unknown")).casefold()
+        result[target] = value if value in allowed else "unknown"
+    return result
+
+
+def sanitized_relay_service(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Summarize only the local relay server state and bounded counters."""
+    relay = field(snapshot, "relay", {}) or {}
+    allowed_status = {"disabled", "active · unverified", "active · reservation verified",
+                      "draining · existing circuits retained"}
+    status = str(field(relay, "servicestatus", "unknown"))
+    if status not in allowed_status:
+        status = "unknown"
+    def count(name: str, maximum: int) -> int | None:
+        value = field(relay, name, None)
+        if not isinstance(value, int) or isinstance(value, bool):
+            return None
+        return max(0, min(maximum, value))
+    return {"service_status": status, "served_reservations": count("reservations", 4096),
+            "active_circuits": count("circuits", 128)}
+
+
 def event_kinds(h: ResearchHarness, profile: str) -> set[str]:
     response = h.cli(profile, ["events", "200"], timeout=8)
     values = field(response, "data", []) or []
@@ -1263,6 +1362,24 @@ class ResearchHarness:
             analysis = json.loads(completed.stdout.decode("utf-8"))
             if not isinstance(analysis, dict):
                 raise HarnessError("NAT Inspector analyzer returned a non-object result", "nat_bundle_analysis_invalid")
+            # Consume only Core-produced, already-sanitized Inspector events.
+            # This is not an Invite parser and never reads invitation values.
+            lifecycle_events: list[dict[str, Any]] = []
+            try:
+                with zipfile.ZipFile(bundle) as archive:
+                    event_blob = archive.read("events.jsonl")
+                if len(event_blob) > 512 * 1024:
+                    raise HarnessError("sanitized NAT event file exceeds its recorder bound", "nat_events_oversized")
+                for line in event_blob.splitlines()[:1024]:
+                    event = json.loads(line)
+                    value = sanitize_nat_relay_lifecycle_event(event)
+                    if value is None:
+                        continue
+                    lifecycle_events.append(value)
+                    if len(lifecycle_events) >= 64:
+                        break
+            except (KeyError, OSError, ValueError, zipfile.BadZipFile):
+                lifecycle_events = []
             def bounded_map(value: Any, allowed: set[str], maximum: int = 1024) -> dict[str, int]:
                 if not isinstance(value, dict):
                     return {}
@@ -1336,6 +1453,29 @@ class ResearchHarness:
                                                "allocation-rate-out-of-range", "observation-window-invalid",
                                                "prediction-out-of-range", "model-consensus-unavailable",
                                                "random-source-unavailable"})})
+            relay_capabilities = []
+            raw_capabilities = analysis.get("capabilities", [])
+            if isinstance(raw_capabilities, list):
+                for capability in raw_capabilities[:16]:
+                    if not isinstance(capability, dict) or capability.get("name") != "relay-v2":
+                        continue
+                    relay_capabilities.append({
+                        "name": "relay-v2",
+                        **{key: max(0, min(1024, int(capability.get(source, 0) or 0)))
+                           for key, source in (("local_profile_snapshots", "local_profile_snapshots"),
+                                               ("local_advertised_snapshots", "local_advertised_snapshots"),
+                                               ("local_enabled_snapshots", "local_enabled_snapshots"),
+                                               ("local_available_snapshots", "local_available_snapshots"),
+                                               ("remote_profile_snapshots", "remote_profile_snapshots"),
+                                               ("remote_advertised_snapshots", "remote_advertised_snapshots"),
+                                               ("remote_enabled_snapshots", "remote_enabled_snapshots"),
+                                               ("remote_available_snapshots", "remote_available_snapshots"),
+                                               ("scheduled_stages", "scheduled_stages"),
+                                               ("started_stages", "started_stages"),
+                                               ("attempts", "attempts"),
+                                               ("authenticated_paths", "authenticated_paths"))
+                           if isinstance(capability.get(source, 0), int)
+                           and not isinstance(capability.get(source, 0), bool)}})
             result = {
                 "status": "PASS" if int(analysis.get("schema_version", 0) or 0) == 1 else "INCONCLUSIVE",
                 "schema_version": max(0, min(16, int(analysis.get("schema_version", 0) or 0))),
@@ -1347,6 +1487,8 @@ class ResearchHarness:
                 "components": bounded_map(analysis.get("components"), components_allowed),
                 "outcomes": bounded_map(analysis.get("outcomes"), outcomes_allowed),
                 "strategies": strategies, "predictors": predictors, "sessions": sessions,
+                "relay_capabilities": relay_capabilities,
+                "relay_lifecycle_events": lifecycle_events,
                 "diagnostic_gaps": enum_values(analysis.get("diagnostic_gaps"), {
                     "no diagnostic events were recorded",
                     "one or more events were dropped at the configured resource bound",
@@ -3472,11 +3614,19 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
             bootstrap_options.extend(["-port-mapping", "enabled"])
         for profile in start_order:
             side = "a" if profile == a else "b"
+            # A current-v7 Relay cold join needs only the Invite creator to
+            # know the helper and hold a reservation. Giving both participants
+            # the helper as a bootstrap peer can let DHT/Recovery establish a
+            # Relay path before the signed Invite candidate is exercised.
+            profile_bootstrap_options = bootstrap_options
+            if relay_fixture and protocol == "v7" and profile != initiator and "-bootstrap-peer" in bootstrap_options:
+                index = bootstrap_options.index("-bootstrap-peer")
+                profile_bootstrap_options = bootstrap_options[:index] + bootstrap_options[index + 2:]
             h.start_core(profile, mode=h.core_mode, disable_hole_punch=not relay_fixture,
                          relay_diagnostic=not relay_fixture,
                          fixed_quic_port=(LAB_ICE_FIXED_QUIC_PORTS[side]
                                           if fixed_quic_listener_ports else None),
-                         extra_options=bootstrap_options,
+                         extra_options=profile_bootstrap_options,
                          trace_profile=f"participant-{side}",
                          trace_role="invite-initiator" if profile == initiator else "invite-responder")
         sa, sb = h.wait_ready(a), h.wait_ready(b)
@@ -3529,32 +3679,57 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                raw_peer_ids_and_addresses_redacted=True)
         relay_before = {a: 0, b: 0}
         coordinator_paths_by_profile: dict[str, list[dict[str, str]]] = {}
+        coordinator_relay_role_by_profile: dict[str, bool] = {}
+        participant_reachability_before_reservation: dict[str, dict[str, str]] = {}
+        coordinator_profiles = ((initiator,) if protocol == "v7" else (a, b)) if relay_fixture else ()
+        reservation_profiles = ((initiator,) if protocol == "v7" else (a, b)) if relay_fixture else ()
         if relay_fixture:
-            for profile in (a, b):
+            for profile in coordinator_profiles:
                 h.cli(profile, ["wait", "peer-connected", coordinator_peer], timeout=35)
                 snapshot = wait_control_capability(h, profile, coordinator_peer,
                                                    "connection-coordination-v2")
                 coordinator_paths = active_paths(snapshot, coordinator_peer)
                 coordinator_paths_by_profile[profile] = coordinator_paths
+                coordinator_relay_role_by_profile[profile] = has_control_role(snapshot, coordinator_peer, "relay")
+                participant_reachability_before_reservation[profile] = sanitized_reachability(snapshot)
                 if wss_relay and not any(path["transport"].casefold() in {"wss", "libp2p-wss"}
                                          for path in coordinator_paths):
                     raise HarnessError("participant did not authenticate its coordinator over WSS",
                                        "wss_coordinator_path_missing")
-                reservations = wait_relay_reservation(h, profile) if relay_reservations_required else snapshot
-                if relay_reservations_required and relay_reservation_count(reservations) < 1:
+                reservations = (wait_relay_reservation(h, profile)
+                                if relay_reservations_required and profile in reservation_profiles else snapshot)
+                if relay_reservations_required and profile in reservation_profiles and relay_reservation_count(reservations) < 1:
                     raise HarnessError("participant did not reserve the local coordinator Relay",
                                        "relay_reservation_missing")
                 relay_before[profile] = relay_reservation_count(reservations)
                 if not is_connected(snapshot, coordinator_peer):
                     raise HarnessError("participant lost its coordinator connection before Invite",
                                        "coordinator_connection_missing")
+            coordinator_service = {"service_status": "unknown", "served_reservations": None,
+                                   "active_circuits": None}
+            if coordinator_profile:
+                coordinator_status = field(h.cli(coordinator_profile, ["status"], timeout=5), "data", {}) or {}
+                coordinator_service = sanitized_relay_service(coordinator_status)
+        if relay_fixture and protocol == "v7":
+            for profile, target in ((a, bid), (b, aid)):
+                snapshot = field(h.cli(profile, ["status"], timeout=5), "data", {}) or {}
+                if is_connected(snapshot, target):
+                    raise HarnessError("target peers connected before the signed v7 Invite exchange",
+                                       "relay_target_connected_before_invite")
         h.emit(f"{scenario}.{stage}.coordinator-links", "PASS", started,
-                   authenticated_participant_links=2, v2_opt_in_capability_verified=True,
+                   authenticated_participant_links=len(coordinator_profiles), v2_opt_in_capability_verified=True,
+                   reservation_candidate_owner=("invite-initiator" if protocol == "v7" and relay_fixture else "both-participants"),
+                   coordinator_relay_role_declared_by_a=coordinator_relay_role_by_profile.get(a),
+                   coordinator_relay_role_declared_by_b=coordinator_relay_role_by_profile.get(b),
+                   participant_reachability_before_reservation={
+                       "a": participant_reachability_before_reservation.get(a, {}),
+                       "b": participant_reachability_before_reservation.get(b, {})},
                    relay_reservations_required=relay_reservations_required,
                    relay_reservations_verified=(True if relay_reservations_required else None),
+                   coordinator_service=coordinator_service if relay_fixture else None,
                    wss_underlay_verified=(all(any(path["transport"].casefold() in {"wss", "libp2p-wss"}
                                                        for path in coordinator_paths_by_profile.get(profile, []))
-                                              for profile in (a, b)) if wss_relay else None),
+                                              for profile in coordinator_profiles) if wss_relay else None),
                    coordinator_path_a=coordinator_paths_by_profile.get(a, []),
                    coordinator_path_b=coordinator_paths_by_profile.get(b, []),
                    peer_ids_and_addresses_redacted=True)
@@ -3857,8 +4032,12 @@ def run_v4_pair(h: ResearchHarness, scenario: str, direction: str, timeout: floa
                                and direct_tcp_a and direct_tcp_b)
         relay_target_path_preserved = relay_fixture and relay_target_a and relay_target_b
         relay_fallback_after_dcutr_failure = (dcutr_outcome == "FAILED" and relay_target_path_preserved)
-        relay_preserved = (relay_reservation_count(sa) > 0 and relay_reservation_count(sb) > 0
-                           if relay_reservations_required else None)
+        if relay_reservations_required:
+            participant_statuses = {a: sa, b: sb}
+            relay_preserved = all(relay_reservation_count(participant_statuses[profile]) > 0
+                                  for profile in reservation_profiles)
+        else:
+            relay_preserved = None
         valid_paths = {"direct", "relayed", "direct + relayed"}
         if path_a["connection_type"].casefold() not in valid_paths or path_b["connection_type"].casefold() not in valid_paths:
             raise HarnessError(f"{stage} did not expose an authenticated Direct or Relay target path", f"{stage}_path_not_confirmed")

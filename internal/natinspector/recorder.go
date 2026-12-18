@@ -42,6 +42,7 @@ var allowedAttributes = map[string]struct{}{
 	"ice_snapshot_candidate_additions": {}, "ice_candidate_freshness_remaining_ms": {},
 	"strategy_index": {}, "strategy_elapsed_ms": {}, "candidate_sequence": {}, "control_validated": {},
 	"ice_nominated": {}, "ping_rtt_ms": {},
+	"relay_addresses_advertised": {}, "relay_reservations_confirmed": {}, "relay_endpoints_policy_accepted": {},
 }
 
 // Event is a sanitized diagnostic fact. It deliberately has no wall-clock
@@ -126,6 +127,10 @@ type Observation struct {
 	CapabilitySupported              bool
 	CapabilityEnabled                bool
 	CapabilityAvailable              bool
+	RelayCandidateMetricsKnown       bool
+	RelayAddressesAdvertised         int
+	RelayReservationsConfirmed       int
+	RelayEndpointsPolicyAccepted     int
 }
 
 type RecorderStatus struct {
@@ -305,6 +310,11 @@ func (r *Recorder) Record(input Observation, now time.Time) {
 		event.Attributes["capability_supported"] = input.CapabilitySupported
 		event.Attributes["capability_enabled"] = input.CapabilityEnabled
 		event.Attributes["capability_available"] = input.CapabilityAvailable
+	}
+	if input.RelayCandidateMetricsKnown {
+		event.Attributes["relay_addresses_advertised"] = boundedCount(input.RelayAddressesAdvertised)
+		event.Attributes["relay_reservations_confirmed"] = boundedCount(input.RelayReservationsConfirmed)
+		event.Attributes["relay_endpoints_policy_accepted"] = boundedCount(input.RelayEndpointsPolicyAccepted)
 	}
 	if input.ControlKnown {
 		event.Attributes["control_validated"] = input.ControlValidated

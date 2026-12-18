@@ -727,11 +727,15 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		n.holePunchLocal = service
 	}
 	source.setRegistry(n.registry)
-	if options.RelayDiagnostic {
-		source.setReporter(func(kind string, id peer.ID, reason string) {
+	source.setReporter(func(kind string, id peer.ID, reason string) {
+		if options.RelayDiagnostic {
 			n.emit(Event{Kind: kind, PeerID: id, Err: errors.New(reason), Connections: n.ConnectionCount()})
-		})
-	}
+		}
+		// The NAT Inspector is explicitly opt-in. Keep ordinary Core event
+		// behavior unchanged while allowing a recording to capture the bounded,
+		// sanitized AutoRelay candidate-source boundary.
+		n.recordRelayCandidateSourceDiagnostic(kind, id, reason)
+	})
 	if err := n.registry.load(options.RegistryPath, time.Now()); err != nil {
 		n.registryLoadErr = err
 	}

@@ -138,6 +138,7 @@ func (n *Node) collectInternalAdvancedInviteCandidates(now time.Time, reachabili
 	networkGeneration := reachability.NetworkGeneration
 	candidates := make([]invite.InviteCandidate, 0, invite.AdvancedInviteMaxCandidates)
 	seen := make(map[string]int)
+	relayAddressesAdvertised, relayReservationsConfirmed, relayEndpointsPolicyAccepted := 0, 0, 0
 	add := func(base multiaddr.Multiaddr, source, claim string, observed, expires time.Time, epoch, socketGeneration uint64) {
 		if base == nil || observed.IsZero() || expires.IsZero() || !expires.After(now) || observed.After(now.Add(inviteClockSkew)) {
 			return
@@ -286,9 +287,18 @@ func (n *Node) collectInternalAdvancedInviteCandidates(now time.Time, reachabili
 	}
 	if !n.relayDiagnostic {
 		for _, address := range n.host.Addrs() {
-			if inviteTransport(address) != "relay-v2" || !n.relayAddressConfirmed(address) {
+			if inviteTransport(address) != "relay-v2" {
 				continue
 			}
+			relayAddressesAdvertised++
+			if !n.relayAddressConfirmed(address) {
+				continue
+			}
+			relayReservationsConfirmed++
+			if !publicInviteEndpoint(address) {
+				continue
+			}
+			relayEndpointsPolicyAccepted++
 			add(address, "relay-reservation", "active-relay-unverified", now, minTime(inviteExpiry, now.Add(inviteRelayCandidateTTL)), networkGeneration, 0)
 		}
 	}
@@ -303,6 +313,14 @@ func (n *Node) collectInternalAdvancedInviteCandidates(now time.Time, reachabili
 			}
 		}
 	}
+	relayCandidateCount := 0
+	for _, candidate := range candidates {
+		if candidate.Source == "relay-reservation" && candidate.Transport == "relay-v2" {
+			relayCandidateCount++
+		}
+	}
+	n.recordAdvancedInviteRelayCollection(networkGeneration, relayAddressesAdvertised, relayReservationsConfirmed,
+		relayEndpointsPolicyAccepted, relayCandidateCount)
 	return candidates
 }
 
