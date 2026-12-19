@@ -100,6 +100,43 @@ func TestNATInspectorQuickModeAndOptInEventPrivacy(t *testing.T) {
 	}
 }
 
+func TestNATInspectorLateRelayRecoveryIsOptInAndSanitized(t *testing.T) {
+	n := localTransportNode(t, "/ip4/127.0.0.1/udp/0/quic-v1", Options{
+		DisableHolePunching: true, RelayMode: "disabled", PortMappingMode: "disabled",
+		STUNMode: "disabled", ExternalSTUN: ExternalSTUNPolicy{Mode: "disabled"},
+	})
+	const sessionID = "private-late-relay-session"
+	n.interactiveMu.Lock()
+	n.interactiveSessions[sessionID] = &interactiveSessionEntry{
+		view: invite.InteractiveSession{ID: sessionID, PeerID: n.host.ID().String(), Direction: "initiator", CandidateSequence: 2},
+	}
+	n.interactiveMu.Unlock()
+	n.recordInteractiveV7LateRelayRecovery(sessionID, "signed", "out-of-band-transfer-required", 2, 7)
+	if got := n.NATDiagnosticEvents(); len(got) != 0 {
+		t.Fatalf("late Relay lifecycle was recorded while diagnostics were disabled: %+v", got)
+	}
+	if err := n.StartNATDiagnosticRecording(); err != nil {
+		t.Fatal(err)
+	}
+	n.recordInteractiveV7LateRelayRecovery(sessionID, "signed", "out-of-band-transfer-required", 2, 7)
+	n.StopNATDiagnosticRecording()
+	events := n.NATDiagnosticEvents()
+	if len(events) != 1 || events[0].Type != "late-relay-recovery" ||
+		events[0].Outcome != "signed" || events[0].ReasonCode != "out-of-band-transfer-required" ||
+		events[0].Attributes["candidates"] != 2 || events[0].Attributes["network_generation"] != uint64(7) {
+		t.Fatalf("late Relay lifecycle event was incomplete: %+v", events)
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{n.host.ID().String(), sessionID, "127.0.0.1", "candidate addresses"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("late Relay lifecycle diagnostic exposed %q: %s", secret, encoded)
+		}
+	}
+}
+
 func TestNATInspectorReportDistinguishesFullModeActiveProbeLimits(t *testing.T) {
 	n := localTransportNode(t, "/ip4/127.0.0.1/udp/0/quic-v1", Options{
 		DisableHolePunching: true, RelayMode: "disabled", PortMappingMode: "disabled",

@@ -1003,6 +1003,26 @@ func (n *Node) recordAdvancedInviteRelayCollection(networkGeneration uint64, adv
 		RelayEndpointsPolicyAccepted: policyAccepted, Confidence: "observed-local-candidate-collector"}, time.Now())
 }
 
+// recordInteractiveV7LateRelayRecovery emits only allowlisted lifecycle state
+// when the operator explicitly enabled NAT recording. It never includes
+// candidate addresses, Peer IDs, or signed message values.
+func (n *Node) recordInteractiveV7LateRelayRecovery(sessionID, outcome, reason string, candidates int, generation uint64) {
+	if n == nil || n.natInspector == nil || !n.natInspector.recorder.Status(time.Now()).Enabled {
+		return
+	}
+	view := n.interactiveSession(sessionID)
+	if view.ID == "" {
+		return
+	}
+	n.natInspector.recorder.Record(natinspector.Observation{
+		SessionID: view.ID, Component: "invite", Type: "late-relay-recovery",
+		InviteRole: diagnosticInviteRole(view.Direction), CandidateOrigin: "relay-reservation",
+		CandidateSequence: view.CandidateSequence, NetworkGeneration: generation,
+		Candidates: candidates, Outcome: outcome, ReasonCode: reason,
+		Confidence: "observed-local-lifecycle-gate",
+	}, time.Now())
+}
+
 func diagnosticCapability(value string) bool {
 	switch value {
 	case "automatic-port-mapping", "coordination-v2", "dcutr", "direct-genesis", "distributed-stun", "external-stun",

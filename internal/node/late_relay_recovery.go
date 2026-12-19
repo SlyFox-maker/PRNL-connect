@@ -112,16 +112,19 @@ func (n *Node) recoverLateRelayCandidate(sessionID string) {
 		n.sessionExpiredLocked(entry, n.wallNow()) ||
 		entry.v5.v7RelayRecoveryInFlight {
 		n.interactiveMu.Unlock()
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "session-not-active", 0, 0)
 		return
 	}
 	target, err := peer.Decode(entry.view.PeerID)
 	if err != nil {
 		n.interactiveMu.Unlock()
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "target-identity-invalid", 0, 0)
 		return
 	}
 	remaining := entry.v4.checkDeadlineElapsed - n.monotonicElapsed()
 	if remaining <= 0 {
 		n.interactiveMu.Unlock()
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "active-window-expired", 0, 0)
 		return
 	}
 	baseline := entry.v5.v7LocalRelayFingerprint
@@ -131,6 +134,7 @@ func (n *Node) recoverLateRelayCandidate(sessionID string) {
 	defer n.clearLateRelayRecoveryInFlight(sessionID)
 
 	if n.Connected(target) {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "target-already-connected", 0, 0)
 		return
 	}
 	collectionWindow := min(lateRelayCollectionLimit, remaining)
@@ -138,45 +142,76 @@ func (n *Node) recoverLateRelayCandidate(sessionID string) {
 	defer cancel()
 	state, deadlines, collectErr := n.localInteractiveCandidateStateV3(ctx)
 	if collectErr != nil || ctx.Err() != nil {
+		reason := "candidate-collection-failed"
+		if ctx.Err() != nil {
+			reason = "candidate-collection-window-ended"
+		}
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", reason, 0, 0)
 		return
 	}
+	relayCandidateCount := interactiveV7SignedRelayCandidateCount(state)
 	fingerprint := interactiveV7RelayCandidateFingerprint(state)
-	if fingerprint == "" || fingerprint == baseline || !interactiveV7RelayCandidateFresh(state) {
+	if fingerprint == "" {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "no-eligible-relay-candidate", 0, state.NetworkGeneration)
+		return
+	}
+	if fingerprint == baseline {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "relay-candidate-unchanged", relayCandidateCount, state.NetworkGeneration)
+		return
+	}
+	if !interactiveV7RelayCandidateFresh(state) {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "relay-candidate-freshness-insufficient", relayCandidateCount, state.NetworkGeneration)
 		return
 	}
 	currentGeneration := n.currentNetworkGeneration(n.wallNow())
 	if currentGeneration == 0 || state.NetworkGeneration != currentGeneration ||
 		n.interactiveV7LocalGeneration(sessionID) != currentGeneration {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "network-generation-mismatch", relayCandidateCount, state.NetworkGeneration)
 		return
 	}
 
 	if direction == "responder" {
 		n.markLateRelayCandidateNeedsInvite(sessionID, target, fingerprint, state.NetworkGeneration)
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "deferred", "responder-needs-new-signed-invite", relayCandidateCount, state.NetworkGeneration)
 		return
 	}
 
 	paused, pauseErr := n.pauseInteractiveV7Planner(sessionID)
 	if pauseErr != nil || !paused {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "planner-pause-failed", relayCandidateCount, state.NetworkGeneration)
 		return
 	}
-	if n.Connected(target) || n.currentNetworkGeneration(n.wallNow()) != state.NetworkGeneration ||
-		n.interactiveV7LocalGeneration(sessionID) != state.NetworkGeneration ||
-		!n.lateRelaySessionStillEligible(sessionID, target, baseline, fingerprint) {
+	if n.Connected(target) {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "target-connected-during-pause", relayCandidateCount, state.NetworkGeneration)
+		n.resumeLateRelayPlanner(sessionID)
+		return
+	}
+	if n.currentNetworkGeneration(n.wallNow()) != state.NetworkGeneration ||
+		n.interactiveV7LocalGeneration(sessionID) != state.NetworkGeneration {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "network-generation-changed-during-pause", relayCandidateCount, state.NetworkGeneration)
+		n.resumeLateRelayPlanner(sessionID)
+		return
+	}
+	if !n.lateRelaySessionStillEligible(sessionID, target, baseline, fingerprint) {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "session-changed-during-pause", relayCandidateCount, state.NetworkGeneration)
 		n.resumeLateRelayPlanner(sessionID)
 		return
 	}
 	if err := n.expireInteractiveV5ICEForRefresh(sessionID); err != nil {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "ice-refresh-failed", relayCandidateCount, state.NetworkGeneration)
 		n.resumeLateRelayPlanner(sessionID)
 		return
 	}
 	_, view, err := n.createInteractiveV7Revision(ctx, sessionID, state, deadlines, invite.InteractiveICEParametersV5{})
 	if err != nil {
+		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "signed-revision-creation-failed", relayCandidateCount, state.NetworkGeneration)
 		if n.lateRelayRevisionUnchanged(sessionID, baseline) {
 			n.resumeLateRelayPlanner(sessionID)
 		}
 		return
 	}
 	n.markLateRelayRevisionReady(sessionID, view, fingerprint, state.NetworkGeneration)
+	n.recordInteractiveV7LateRelayRecovery(sessionID, "signed", "out-of-band-transfer-required", relayCandidateCount, state.NetworkGeneration)
 }
 
 func interactiveV7RelayCandidateFresh(state invite.InteractiveCandidateStateV3) bool {
