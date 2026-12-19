@@ -159,7 +159,7 @@ func (n *Node) recoverLateRelayCandidate(sessionID string) {
 		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "relay-candidate-unchanged", relayCandidateCount, state.NetworkGeneration)
 		return
 	}
-	if !interactiveV7RelayCandidateFresh(state) {
+	if !interactiveV7RelayCandidateFresh(state, deadlines, n.monotonicElapsed()) {
 		n.recordInteractiveV7LateRelayRecovery(sessionID, "skipped", "relay-candidate-freshness-insufficient", relayCandidateCount, state.NetworkGeneration)
 		return
 	}
@@ -214,11 +214,12 @@ func (n *Node) recoverLateRelayCandidate(sessionID string) {
 	n.recordInteractiveV7LateRelayRecovery(sessionID, "signed", "out-of-band-transfer-required", relayCandidateCount, state.NetworkGeneration)
 }
 
-func interactiveV7RelayCandidateFresh(state invite.InteractiveCandidateStateV3) bool {
-	minimum := uint32(interactiveCandidateMinTTL / time.Millisecond)
+func interactiveV7RelayCandidateFresh(state invite.InteractiveCandidateStateV3, deadlines map[string]time.Duration, nowElapsed time.Duration) bool {
+	minimum := interactiveCandidateMinTTL
 	for _, candidate := range state.Candidates {
 		if candidate.Transport == "relay-v2" && candidate.Source == "relay-reservation" &&
-			candidate.Claim == "active-relay-unverified" && candidate.FreshnessTTLMillis >= minimum &&
+			candidate.Claim == "active-relay-unverified" && candidate.FreshnessTTLMillis > 0 &&
+			deadlines[candidate.ObservationID]-nowElapsed >= minimum &&
 			state.NetworkGeneration != 0 && candidate.NetworkGeneration == state.NetworkGeneration {
 			return true
 		}

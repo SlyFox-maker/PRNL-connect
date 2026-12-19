@@ -105,8 +105,14 @@ func TestInteractiveV7LateRelayCandidateMergePreservesGenerationOwnerAndFreshnes
 	current := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkGeneration: 7}
 	refreshed := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkGeneration: 7, Candidates: []invite.InteractiveCandidateV3{{
 		ObservationID: observationID, Multiaddr: address, Transport: "relay-v2", Family: "ipv4", Source: "relay-reservation",
-		Claim: "active-relay-unverified", NetworkGeneration: 7, FreshnessTTLMillis: uint32(2 * time.Minute / time.Millisecond),
+		Claim: "active-relay-unverified", NetworkGeneration: 7, FreshnessTTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond),
 	}}}
+	if !interactiveV7RelayCandidateFresh(refreshed, map[string]time.Duration{observationID: now + 75*time.Second}, now) {
+		t.Fatal("v7 Relay candidate was rejected because the legacy v6 view shortened its display TTL")
+	}
+	if interactiveV7RelayCandidateFresh(refreshed, map[string]time.Duration{observationID: now + interactiveCandidateMinTTL - time.Millisecond}, now) {
+		t.Fatal("Relay candidate below the minimum remaining freshness was accepted")
+	}
 	merged, added := mergeInteractiveV7RelayCandidates(current, refreshed,
 		map[string]time.Duration{observationID: now + 75*time.Second}, now)
 	if added != 1 || len(merged.Candidates) != 1 {
@@ -133,6 +139,36 @@ func TestInteractiveV7LateRelayCandidateMergePreservesGenerationOwnerAndFreshnes
 	if _, got := mergeInteractiveV7RelayCandidates(current, wrongOwner,
 		map[string]time.Duration{observationID: now + time.Minute}, now); got != 0 {
 		t.Fatalf("candidate owned by another identity was merged: %d", got)
+	}
+}
+
+func TestInteractiveV7StateWithCurrentFreshnessUsesCollectedRelayDeadline(t *testing.T) {
+	_, owner := newInteractiveNodeKey(t)
+	_, helper := newInteractiveNodeKey(t)
+	source := networkclock.NewManualSource(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	n := &Node{clock: networkclock.NewMonitor(source), interactiveSessions: make(map[string]*interactiveSessionEntry)}
+	const sessionID = "00112233445566778899aabbccddeeff"
+	const observationID = "101112131415161718191a1b1c1d1e1f"
+	address := "/ip4/8.8.8.8/tcp/4001/p2p/" + helper.String() + "/p2p-circuit/p2p/" + owner.String()
+	entry := &interactiveSessionEntry{v4: &interactiveV4Session{}, candidateExpiryElapsed: make(map[string]time.Duration)}
+	n.interactiveSessions[sessionID] = entry
+	state := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkGeneration: 7, Candidates: []invite.InteractiveCandidateV3{{
+		ObservationID: observationID, Multiaddr: address, Transport: "relay-v2", Family: "ipv4", Source: "relay-reservation",
+		Claim: "active-relay-unverified", NetworkGeneration: 7, FreshnessTTLMillis: uint32(invite.InteractiveV6MaxTTL / time.Millisecond),
+	}}}
+	deadline := source.MonotonicElapsed() + 75*time.Second
+	got, err := n.interactiveV7StateWithCurrentFreshness(sessionID, state,
+		map[string]time.Duration{observationID: deadline})
+	if err != nil {
+		t.Fatalf("v7 state rejected the collected reservation deadline before signing: %v", err)
+	}
+	if ttl := time.Duration(got.Candidates[0].FreshnessTTLMillis) * time.Millisecond; ttl != 75*time.Second {
+		t.Fatalf("v7 snapshot TTL = %s, want exact remaining collector lifetime 75s", ttl)
+	}
+	got, err = n.interactiveV7StateWithCurrentFreshness(sessionID, state,
+		map[string]time.Duration{observationID: source.MonotonicElapsed()})
+	if err == nil {
+		t.Fatalf("expired collector deadline was refreshed into a signed candidate: %+v", got.Candidates[0])
 	}
 }
 
@@ -445,10 +481,12 @@ func TestInteractiveV7RemoteSnapshotInstallsOnlyRemainingMonotonicFreshness(t *t
 	const observationID = "101112131415161718191a1b1c1d1e1f"
 	entry := &interactiveSessionEntry{v4: &interactiveV4Session{}, v5: &interactiveV5Session{}, candidateExpiryElapsed: make(map[string]time.Duration)}
 	n.interactiveSessions[sessionID] = entry
-	state := invite.InteractiveCandidateStateV3{PeerID: target.String(), Candidates: []invite.InteractiveCandidateV3{{ObservationID: observationID, FreshnessTTLMillis: 15_000}}}
-	remaining := map[string]time.Duration{observationID: 4 * time.Second}
+	state := invite.InteractiveCandidateStateV3{PeerID: target.String(), Candidates: []invite.InteractiveCandidateV3{{ObservationID: observationID, FreshnessTTLMillis: 120_000}}}
+	remaining := map[string]time.Duration{observationID: 20 * time.Second}
+	receivedElapsed := source.MonotonicElapsed()
+	source.Advance(3 * time.Second)
 	n.interactiveMu.Lock()
-	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, state, remaining)
+	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, state, remaining, receivedElapsed)
 	n.interactiveMu.Unlock()
 	profile := invite.ConnectivityProfileV61{SessionID: sessionID, TTLMillis: 15_000, IssuedAtUnixMillis: source.WallNow().UnixMilli()}
 	freshness := invite.InteractiveV7SnapshotFreshness{ProfileRemaining: 4 * time.Second}
@@ -456,15 +494,43 @@ func TestInteractiveV7RemoteSnapshotInstallsOnlyRemainingMonotonicFreshness(t *t
 		t.Fatal("fresh v7 remote profile was not installed")
 	}
 	key := interactiveV4CandidateDeadlineKey(target.String(), observationID)
-	if got := entry.candidateExpiryElapsed[key] - source.MonotonicElapsed(); got != 4*time.Second {
-		t.Fatalf("remote candidate TTL was restarted at its signed maximum: got=%s want=4s", got)
+	if got := entry.candidateExpiryElapsed[key] - source.MonotonicElapsed(); got != 17*time.Second {
+		t.Fatalf("remote candidate TTL did not preserve the signed remaining freshness across processing: got=%s want=17s", got)
 	}
 	if got := entry.v5.remoteProfileDeadline - source.MonotonicElapsed(); got != 4*time.Second {
 		t.Fatalf("remote profile TTL was restarted at its signed maximum: got=%s want=4s", got)
 	}
-	source.Advance(4 * time.Second)
+	source.Advance(17 * time.Second)
 	if entry.candidateExpiryElapsed[key] > source.MonotonicElapsed() || entry.v5.remoteProfileDeadline > source.MonotonicElapsed() {
 		t.Fatal("remote snapshot remained fresh after its signed remaining TTL elapsed")
+	}
+}
+
+func TestInteractiveV7RemoteCandidateDeadlineHonorsParentAndSignedFreshness(t *testing.T) {
+	_, target := newInteractiveNodeKey(t)
+	source := networkclock.NewManualSource(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	n := &Node{clock: networkclock.NewMonitor(source), interactiveSessions: make(map[string]*interactiveSessionEntry)}
+	const sessionID = "00112233445566778899aabbccddeeff"
+	const observationID = "101112131415161718191a1b1c1d1e1f"
+	receivedElapsed := source.MonotonicElapsed()
+	entry := &interactiveSessionEntry{v4: &interactiveV4Session{},
+		v5:                     &interactiveV5Session{v6ParentExpiryElapsed: receivedElapsed + 30*time.Second},
+		candidateExpiryElapsed: make(map[string]time.Duration)}
+	n.interactiveSessions[sessionID] = entry
+	state := invite.InteractiveCandidateStateV3{PeerID: target.String(), Candidates: []invite.InteractiveCandidateV3{{
+		ObservationID: observationID, FreshnessTTLMillis: uint32(time.Minute / time.Millisecond),
+	}}}
+	source.Advance(5 * time.Second)
+	n.interactiveMu.Lock()
+	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, state,
+		map[string]time.Duration{observationID: 45 * time.Second}, receivedElapsed)
+	n.interactiveMu.Unlock()
+	key := interactiveV4CandidateDeadlineKey(target.String(), observationID)
+	if got := entry.candidateExpiryElapsed[key] - source.MonotonicElapsed(); got != 25*time.Second {
+		t.Fatalf("remote deadline = %s, want remaining parent window 25s", got)
+	}
+	if got := entry.candidateExpiryElapsed[key]; got > receivedElapsed+45*time.Second {
+		t.Fatalf("remote candidate was made fresher than its signed receipt deadline: deadline=%s", got)
 	}
 }
 

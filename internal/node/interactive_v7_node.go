@@ -263,12 +263,12 @@ func mergeInteractiveV7RelayCandidates(current, refreshed invite.InteractiveCand
 		seen[candidate.ObservationID] = struct{}{}
 	}
 	added := 0
-	minimum := uint32(interactiveCandidateMinTTL / time.Millisecond)
+	minimum := interactiveCandidateMinTTL
 	for _, candidate := range refreshed.Candidates {
 		deadline := deadlines[candidate.ObservationID]
 		if candidate.Transport != "relay-v2" || candidate.Source != "relay-reservation" ||
 			candidate.Claim != "active-relay-unverified" || candidate.NetworkGeneration != current.NetworkGeneration ||
-			candidate.FreshnessTTLMillis < minimum || deadline <= nowElapsed {
+			candidate.FreshnessTTLMillis == 0 || deadline-nowElapsed < minimum {
 			continue
 		}
 		address, err := ma.NewMultiaddr(candidate.Multiaddr)
@@ -284,10 +284,11 @@ func mergeInteractiveV7RelayCandidates(current, refreshed invite.InteractiveCand
 		if len(result.Candidates) >= invite.InteractiveSessionV3MaxPeers {
 			break
 		}
-		remaining := uint32((deadline - nowElapsed) / time.Millisecond)
-		if remaining < candidate.FreshnessTTLMillis {
-			candidate.FreshnessTTLMillis = remaining
+		remainingMillis := uint64((deadline - nowElapsed) / time.Millisecond)
+		if remainingMillis > uint64(invite.InteractiveV7MaxSnapshotTTL/time.Millisecond) {
+			remainingMillis = uint64(invite.InteractiveV7MaxSnapshotTTL / time.Millisecond)
 		}
+		candidate.FreshnessTTLMillis = uint32(remainingMillis)
 		result.Candidates = append(result.Candidates, candidate)
 		seen[candidate.ObservationID] = struct{}{}
 		added++
@@ -1163,6 +1164,7 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	if err != nil {
 		return "", n.interactiveSession(sessionID), err
 	}
+	freshnessReceivedElapsed := n.monotonicElapsed()
 	freshness, err := invite.InteractiveV7SnapshotFreshnessAt(update.Sender, sessionID, update.State,
 		update.ICE, update.Predictions, update.Profile, n.wallNow())
 	if err != nil {
@@ -1288,7 +1290,7 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	n.anchorInteractiveV4CandidatesLocked(entry, update.State, nil, true)
 	n.anchorInteractiveV4CandidatesLocked(entry, state, deadlines, false)
 	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
-	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, update.State, freshness.CandidateRemaining)
+	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, update.State, freshness.CandidateRemaining, freshnessReceivedElapsed)
 	entry.v5.v7RemoteRevision = update.Revision
 	entry.v5.v7LocalRelayFingerprint = interactiveV7RelayCandidateFingerprint(state)
 	entry.v5.v7RelayRefreshPending = false
@@ -1365,6 +1367,7 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 		if err != nil {
 			return "", n.interactiveSession(sessionID), err
 		}
+		freshnessReceivedElapsed := n.monotonicElapsed()
 		freshness, err := invite.InteractiveV7SnapshotFreshnessAt(ready.Sender, sessionID, ready.State,
 			ready.ICE, ready.Predictions, ready.Profile, n.wallNow())
 		if err != nil {
@@ -1439,7 +1442,7 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 		}
 		entry.v4.candidateOverrides[ready.Sender] = ready.State
 		n.anchorInteractiveV4CandidatesLocked(entry, ready.State, nil, true)
-		n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, ready.State, freshness.CandidateRemaining)
+		n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, ready.State, freshness.CandidateRemaining, freshnessReceivedElapsed)
 		entry.v5.v7RelayRefreshPending = false
 		entry.view.RelayCandidateRefreshStatus = ""
 		entry.v5.v7FallbackStarted = true
@@ -1737,7 +1740,8 @@ func (n *Node) refreshInteractiveV7LocalCandidateDeadlinesLocked(entry *interact
 	}
 }
 
-func (n *Node) interactiveV7StateWithCurrentFreshness(sessionID string, state invite.InteractiveCandidateStateV3) (invite.InteractiveCandidateStateV3, error) {
+func (n *Node) interactiveV7StateWithCurrentFreshness(sessionID string, state invite.InteractiveCandidateStateV3,
+	collectedDeadlines ...map[string]time.Duration) (invite.InteractiveCandidateStateV3, error) {
 	stableListeners := make(map[string]struct{})
 	if n != nil && n.host != nil {
 		for _, address := range n.host.Network().ListenAddresses() {
@@ -1758,6 +1762,15 @@ func (n *Node) interactiveV7StateWithCurrentFreshness(sessionID string, state in
 		candidate := &state.Candidates[index]
 		key := interactiveV4CandidateDeadlineKey(state.PeerID, candidate.ObservationID)
 		deadline := entry.candidateExpiryElapsed[key]
+		if len(collectedDeadlines) > 0 && collectedDeadlines[0] != nil {
+			if collectedDeadline := collectedDeadlines[0][candidate.ObservationID]; collectedDeadline > 0 &&
+				(deadline == 0 || collectedDeadline < deadline) {
+				// Candidate collection retains the source's monotonic expiry. Use
+				// it for a newly observed item before the signed snapshot anchors
+				// that deadline into session state.
+				deadline = collectedDeadline
+			}
+		}
 		if candidate.Source == "listener" && candidate.Claim == "observed-unverified" &&
 			candidate.NetworkGeneration != 0 && candidate.NetworkGeneration == currentGeneration {
 			if address, err := ma.NewMultiaddr(candidate.Multiaddr); err == nil {
@@ -1787,12 +1800,17 @@ func (n *Node) interactiveV7StateWithCurrentFreshness(sessionID string, state in
 }
 
 // The compact timestamp-free v4 candidate core is protected by the v7
-// signature. Its TTL is measured from local receipt using the monotonic clock.
+// signature. Its signed remaining TTL is transferred to a local monotonic
+// deadline without applying the shorter legacy v6 freshness ceiling.
 // A newer signed revision replaces these deadlines; the initial offline
 // Invite/Accept snapshots are deliberately never installed as fresh.
 func (n *Node) refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry *interactiveSessionEntry, state invite.InteractiveCandidateStateV3,
-	remaining map[string]time.Duration) {
+	remaining map[string]time.Duration, receivedElapsed time.Duration) {
 	if entry == nil || entry.candidateExpiryElapsed == nil || state.PeerID == "" {
+		return
+	}
+	now := n.monotonicElapsed()
+	if receivedElapsed > now {
 		return
 	}
 	prefix := interactiveV4CandidateDeadlineKey(state.PeerID, "")
@@ -1801,11 +1819,23 @@ func (n *Node) refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry *interac
 			delete(entry.candidateExpiryElapsed, key)
 		}
 	}
-	now := n.monotonicElapsed()
+	processingElapsed := now - receivedElapsed
 	for _, candidate := range state.Candidates {
-		ttl := remaining[candidate.ObservationID]
-		if ttl <= 0 || ttl > time.Duration(invite.InteractiveV6MaxTTL) {
+		ttl := remaining[candidate.ObservationID] - processingElapsed
+		if ttl <= 0 {
 			continue
+		}
+		if maximum := time.Duration(invite.InteractiveV7MaxSnapshotTTL); ttl > maximum {
+			ttl = maximum
+		}
+		if entry.v5 != nil && entry.v5.v6ParentExpiryElapsed > 0 {
+			parentRemaining := entry.v5.v6ParentExpiryElapsed - now
+			if parentRemaining <= 0 {
+				continue
+			}
+			if ttl > parentRemaining {
+				ttl = parentRemaining
+			}
 		}
 		deadline := now + ttl
 		if deadline > now {

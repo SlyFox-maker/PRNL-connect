@@ -440,7 +440,7 @@ func (n *Node) gatherInteractiveV7ICE(ctx context.Context, sessionID, role strin
 	for _, addition := range additions {
 		n.interactiveV7AnchorGatheredCandidate(sessionID, working.PeerID, addition)
 	}
-	fresh, err := n.interactiveV7StateWithCurrentFreshness(sessionID, working)
+	fresh, err := n.interactiveV7StateWithCurrentFreshness(sessionID, working, deadlines)
 	if err != nil {
 		n.interactiveV7UnanchorGatheredCandidates(sessionID, working.PeerID, additions)
 		if engine != nil {
