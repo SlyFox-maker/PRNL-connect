@@ -87,6 +87,22 @@ func interactiveV7LateRelaySessionActive(entry *interactiveSessionEntry, elapsed
 	return true
 }
 
+// interactiveV7LateRelaySessionPaused accepts the single-worker state after
+// pauseInteractiveV7Planner has completed. The reservation refresh must run
+// only while the original attempt deadline is live and before proof or a
+// terminal transition, but the canceled worker itself must no longer be
+// marked as running before a signed CandidateRevision can be created.
+func interactiveV7LateRelaySessionPaused(entry *interactiveSessionEntry, elapsed time.Duration) bool {
+	if entry == nil || entry.v4 == nil || entry.v5 == nil || entry.view.Direction != "initiator" ||
+		interactiveV4SessionTerminal(entry.view.State) || entry.view.State == "waiting for fresh candidates" ||
+		entry.v4.checksRunning || !entry.v4.checkDeadlineSet || elapsed >= entry.v4.checkDeadlineElapsed ||
+		entry.v4.proofResponseWritesPending > 0 || entry.v4.proofResponseSent ||
+		entry.v5.v7Phase == "authenticated" || entry.v5.v7Phase == "proof-response-sent" {
+		return false
+	}
+	return entry.v5.v7Phase == "attempt started" || entry.v5.v7Phase == "connecting"
+}
+
 func (n *Node) recoverLateRelayCandidate(sessionID string) {
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]
@@ -189,7 +205,7 @@ func (n *Node) lateRelaySessionStillEligible(sessionID string, target peer.ID, b
 	entry := n.interactiveSessions[sessionID]
 	return entry != nil && entry.v4 != nil && entry.v5 != nil &&
 		entry.v5.v7LocalRelayFingerprint == baseline && fingerprint != baseline &&
-		entry.view.Direction == "initiator" && interactiveV7LateRelaySessionActive(entry, n.monotonicElapsed()) &&
+		interactiveV7LateRelaySessionPaused(entry, n.monotonicElapsed()) &&
 		!n.sessionExpiredLocked(entry, n.wallNow()) && !n.Connected(target)
 }
 

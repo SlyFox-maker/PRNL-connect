@@ -176,6 +176,51 @@ func TestInteractiveV7LateRelaySessionRequiresActiveAuthorizedWorker(t *testing.
 	}
 }
 
+func TestInteractiveV7LateRelayRefreshAcceptsExpectedPausedWorker(t *testing.T) {
+	tests := []struct {
+		name    string
+		entry   *interactiveSessionEntry
+		elapsed time.Duration
+		want    bool
+	}{
+		{name: "initiator paused inside original deadline", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.v4.checksRunning = false
+			return e
+		}(), elapsed: time.Second, want: true},
+		{name: "responder cannot create standalone revision", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("responder")
+			e.v4.checksRunning = false
+			return e
+		}(), elapsed: time.Second},
+		{name: "worker still running", entry: activeLateRelayTestSession("initiator"), elapsed: time.Second},
+		{name: "deadline expired", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.v4.checksRunning = false
+			return e
+		}(), elapsed: 11 * time.Second},
+		{name: "proof response sent", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.v4.checksRunning = false
+			e.v4.proofResponseSent = true
+			return e
+		}(), elapsed: time.Second},
+		{name: "terminal session", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.v4.checksRunning = false
+			e.view.State = "cancelled"
+			return e
+		}(), elapsed: time.Second},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := interactiveV7LateRelaySessionPaused(test.entry, test.elapsed); got != test.want {
+				t.Fatalf("paused and refreshable = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestInteractiveV7ExpectedPlannerPauseDoesNotTerminalizeSession(t *testing.T) {
 	n := &Node{interactiveSessions: make(map[string]*interactiveSessionEntry)}
 	entry := activeLateRelayTestSession("initiator")

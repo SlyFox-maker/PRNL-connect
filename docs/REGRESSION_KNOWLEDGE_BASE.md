@@ -4,6 +4,28 @@ This is durable engineering memory for confirmed PRNL regressions and recurring 
 
 ## Confirmed product defects and fixes
 
+### PRNL-REG-NAT854-LATE-RELAY-PAUSE-001 — Paused Genesis worker was rejected before signing the late reservation revision
+
+- **Symptoms:** the creator's v7 Invite was signed without a Relay candidate; a genuine client reservation and fresh eligible local Relay addresses appeared during the active Genesis window, but no later signed CandidateRevision was created and the planner timed out with no candidates.
+- **Reproduction:** isolated current-v7 NAT-NAT/WSS Relay run, one direction, production binary. B authenticated to the helper; its Invite had zero Relay candidates and reservation count was zero before and immediately after signing. At about 15.6 seconds, the recorder observed the reservation, followed by two current-generation eligible Relay candidates; the active v7 worker later timed out without a new signed revision. Before the fix, `lateRelaySessionStillEligible` was evaluated after `pauseInteractiveV7Planner` had canceled and joined the worker.
+- **Root cause:** the post-pause guard reused `interactiveV7LateRelaySessionActive`, which requires `checksRunning=true`. A successful pause correctly sets `checksRunning=false`, so the guard rejected the exact state required by `createInteractiveV7Revision`.
+- **Fix:** validate the expected paused state separately: Invite initiator, worker stopped, original monotonic deadline still live, nonterminal session, no pending/sent proof, and the v7 phase still eligible for refresh. Then create the ordinary signed CandidateRevision and resume the same attempt. No new worker, deadline, or attempt budget is created.
+- **Invariant:** late Relay candidates still require a current confirmed AutoRelay reservation, signed owner match, accepted endpoint policy, minimum residual freshness, and matching network/socket generation. The revision remains an out-of-band transfer when no authenticated contact path exists. Responder-side sessions cannot create standalone revisions.
+- **Regression coverage:** `TestInteractiveV7LateRelayRefreshAcceptsExpectedPausedWorker`, plus existing active-worker, cancellation, proof-state, freshness/owner/generation, Direct fallback and Relay responder tests.
+- **Validation:** pre-fix recorded lab evidence and post-fix targeted Go/Race and matched lab result are documented in [`NAT.8.5.4`](reports/nat-8-5-4-late-relay-overview.md). The lab uses kernel nftables/conntrack approximation; it is not WAN evidence.
+
+### PRNL-REG-NAT854-RELAY-PEER-ID-ENCODING-001 — Relay candidate owner check mixed binary and display Peer IDs
+
+- **Symptoms:** a fresh same-generation Relay candidate from the active local reservation was rejected during v7 late-candidate merge; the reservation fingerprint remained empty and a signed pending update could not be revalidated against the current reservation.
+- **Reproduction conditions:** build a structurally valid `/p2p/<helper>/p2p-circuit/p2p/<owner>` address, store the owner as the textual Peer ID from a signed v7 candidate snapshot, and compare the `peer.ID` returned by `peer.SplitAddr` directly to `peer.ID(snapshot.PeerID)`. RED returned zero merged candidates even though the endpoint, owner, freshness deadline, and network generation matched.
+- **Root cause:** libp2p `peer.SplitAddr` returns the raw binary multihash `peer.ID`; v7 stores the human-readable encoded Peer ID. A type conversion does not decode Base58, so direct equality always failed.
+- **Fix:** decode the signed snapshot Peer ID with `peer.Decode` before comparing it with the address owner. Apply the same helper to Relay candidate fingerprinting, late merge, and pending-update/current-reservation revalidation. Invalid or mismatched IDs remain rejected.
+- **Invariant:** a candidate is used only for the exact signed participant identity, current host-advertised reservation, freshness deadline, and network generation. No address policy, consent, signature, lifetime, budget, or path proof is weakened.
+- **Regression coverage:** `TestInteractiveV7LateRelayCandidateMergePreservesGenerationOwnerAndFreshness` covers correct owner encoding, wrong owner, stale monotonic deadline, and wrong generation; it also checks the signed Relay fingerprint and current active-address match. `TestRelayClientStatusUsesActiveReservationAndReachability` covers Unknown/Unavailable/Ready/Not-required state decisions.
+- **Validation:** focused node/UI tests and targeted Race passed on the NAT.8.5.4 source checkpoint; component vet and standard Linux/Windows builds are recorded in the NAT.8.5.4 report.
+- **Evidence boundary:** this was a defect in the new late-reservation implementation found by a RED regression before its checkpoint. It does not explain the earlier user archives or establish a real-world Relay reservation, WAN Relay, or private-to-private connectivity result.
+
+
 ### PRNL-REG-GENESIS-001 — Active v3 worker was invisible to Recovery exclusion
 
 - **Symptoms:** a second connectivity path could schedule competing Recovery work while Interactive Invite v3 checks were active for that peer.
