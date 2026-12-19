@@ -1,8 +1,20 @@
 # HANDOFF
 
+## Completed task — NAT.8.5.4 Late Relay Reservation Recovery + Overview Readiness
+
+**Branch/worktree/base:** `feature/cold-join-improvements`, `/home/sly/PRNL Connect-cold-join`, source `d7252e85b69cf83af7b6c1b39779037fd14eca20`, based on main `78137c7ba27e8db2fe048def5f0f3621432107df`. **Implemented:** Core snapshots and Overview distinguish client-side `Inbound via Relay` readiness from service reservations served to others. During active, pre-proof v7 Genesis, the Invite creator can collect a real late reservation and sign a fresh transcript-bound CandidateRevision while pausing/resuming the same worker under the original deadline and shared budget. The responder cannot originate a standalone v7 revision; without an existing authenticated contact route, delivery requires the normal signed out-of-band flow. `Preparing` is not asserted because pinned AutoRelay exposes no reliable reservation-in-flight signal.
+
+**Confirmed fixes:** owner-ID encoding mismatch; paused-worker eligibility predicate; v7 use of the collector's real monotonic Relay expiry instead of its v6-capped display TTL. Regression coverage is recorded in the report and RKB.
+
+**Validation at exact source SHA:** focused node tests, node Race, full `go test -p 1 ./... -count=1 -timeout=30m`, full `go vet -p 1 ./...`, standard Linux/Windows amd64 builds, and one final bounded standard-binary lab run. That run observed reservation → two eligible current-generation candidates → signed v7 revision, but the isolated harness did not deliver the revision to the recipient; no remote planner attempt, authentication, proof, Control, Ping or Chat followed. Cleanup passed. WAN is not run. Operator binary hashes and paths are in `docs/reports/nat-8-5-4-late-relay-overview.md`.
+
+**Closure validation:** Graphify 0.9.53 rebuilt and reports CURRENT for all 439 eligible inputs; `git diff --check` passes. The closure checkpoint is documentation-only; production source remains exactly `d7252e85b69cf83af7b6c1b39779037fd14eca20`. Report the documentation checkpoint separately from the tested production source.
+
+**Boundaries:** WAN, late-revision recipient delivery, physical Windows runtime, merge, push, Freeze and Data Plane work are not performed. Preserve standard 5 GiB disk guard, user Core PID 599381, user profiles, prior evidence/worktrees and operator binaries.
+
 ## Completed task — NAT.8.5.3 Cold Join readiness and observation reuse
 
-**Branch/worktree/base:** `feature/cold-join-improvements`, `/home/sly/PRNL Connect-cold-join`, based on main `78137c7ba27e8db2fe048def5f0f3621432107df`. **Objective/result:** bounded current-v7 Relay readiness and active-Core observation audit. No WAN, merge/push, new operator binaries, Freeze, user profile/process changes, or wire/planner changes.
+**Branch/worktree/base:** `feature/cold-join-improvements`, `/home/sly/PRNL Connect-cold-join`, accepted local checkpoint `fe43b1cfb6e20f386bfa5f41ff0a84f1e147bf27`, based on main `78137c7ba27e8db2fe048def5f0f3621432107df`. Objective/result: bounded current-v7 Relay readiness and active-Core observation audit. Local checkpoint is committed; no WAN, merge/push, operator binary, Freeze, user profile/process changes, or wire/planner changes.
 
 **Relay findings:** production has no reliable reservation-request-in-flight signal. AutoRelay candidate-source “offered” only means the peer was offered to libp2p; it does not prove protocol check or request. Therefore no guessed cancellable wait was added. TUI now reports whether the exact signed v7 Invite contained fresh Relay reservation candidates. Existing revisions/readiness can carry fresh signed data through their consent/session-bound exchange, but a helper reservation that arrives after the first signed Invite is not auto-inserted into that snapshot or automatically re-planned for a cold invitee.
 
@@ -12,7 +24,7 @@
 
 **Validation:** focused node tests and TUI test PASS; targeted Race on v7 snapshots/Relay fallback PASS; four focused Python harness tests PASS; both isolated run cleanups PASS; `git diff --check` PASS; Graphify 0.9.53 CURRENT on 437 inputs. Exact test commands and lab evidence are in `docs/reports/nat-8-5-3-assisted-wan-cold-join.md`. Full suite, vet, builds and real Windows friend WAN are NOT RUN by scope. Do not claim lab topology reproduces Android/Beeline.
 
-**Checkpoint/boundaries:** changes are ready for a local commit on this feature branch only. Keep existing user Core (PID 599381), all profiles and prior artifacts untouched. No push, merge, WAN, new operator build or Freeze.
+**Checkpoint/boundaries:** this task ended at local commit `fe43b1cfb6e20f386bfa5f41ff0a84f1e147bf27` with a clean worktree. Keep existing user Core (PID 599381), all profiles and prior artifacts untouched. No push, merge, WAN, new operator build or Freeze.
 
 ## Completed previous task — main integration of Connectivity Lab
 

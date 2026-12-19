@@ -862,3 +862,5 @@ A targeted RED test found a concrete omission: a TCP Identify observation with a
 - `git diff --check` and final Graphify freshness are recorded at the local task checkpoint.
 
 Full Go suite, vet, new builds, WAN, physical Windows runtime, and the friend's Android USB tether/Beeline test were not run; production builds were expressly out of scope and the test binary was the already verified clean production build. Nothing here determines the friend's carrier/NAT behavior. The local changes are not published or merged.
+
+**Follow-on:** NAT.8.5.4 implemented Core-owned client `Inbound via Relay` readiness and bounded v7 late-reservation CandidateRevision creation. Its final isolated run confirmed reservation → fresh candidates → signed revision, but the current harness did not deliver the revision to the recipient, so authenticated late Relay recovery remains unvalidated. See the [NAT.8.5.4 report](nat-8-5-4-late-relay-overview.md) for the exact boundary, fixes, tests, builds and remaining protocol limitation.
