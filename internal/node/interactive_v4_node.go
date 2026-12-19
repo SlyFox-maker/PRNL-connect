@@ -1068,6 +1068,8 @@ func (n *Node) runInteractiveV4Proof(sessionID string, target peer.ID, ctx conte
 	entry.view.Transport = interactiveConnectedTransport(n, target.String())
 	if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
 		entry.v5.v7Phase = "authenticated"
+		entry.v5.v7RelayRefreshPending = false
+		entry.view.RelayCandidateRefreshStatus = ""
 	}
 	entry.view.UpdatedAt = n.wallNow()
 	view := entry.view
@@ -1374,6 +1376,8 @@ func (n *Node) completeInteractiveV4ProofResponseWrite(sessionID, nonce string, 
 		entry.view.Transport = interactiveConnectedTransport(n, entry.view.PeerID)
 		if entry.v5 != nil && entry.v5.inviteV6Protocol == invite.InteractiveSessionV7ProtocolID {
 			entry.v5.v7Phase = "proof-response-sent"
+			entry.v5.v7RelayRefreshPending = false
+			entry.view.RelayCandidateRefreshStatus = ""
 		}
 	} else if !entry.v4.proofResponseSent && entry.v4.proofResponseWritesPending == 0 {
 		entry.v4.proofState = "response write failed"
@@ -1689,6 +1693,10 @@ func (n *Node) finishInteractiveV4(sessionID, state string, cause error) {
 		n.interactiveMu.Unlock()
 		return
 	}
+	if entry.v5 != nil && entry.v5.v7PlannerPauseRequested && errors.Is(cause, context.Canceled) {
+		n.interactiveMu.Unlock()
+		return
+	}
 	entry.view.State = state
 	if state == "proof failed" {
 		entry.v4.proofState = "failed"
@@ -1713,6 +1721,13 @@ func (n *Node) finishInteractiveV4(sessionID, state string, cause error) {
 
 func (n *Node) finishInteractiveV4Wait(sessionID string, initiator bool, ctx context.Context) {
 	if ctx == nil || ctx.Err() == nil {
+		return
+	}
+	n.interactiveMu.Lock()
+	entry := n.interactiveSessions[sessionID]
+	pausedForV7Refresh := entry != nil && entry.v5 != nil && entry.v5.v7PlannerPauseRequested && errors.Is(ctx.Err(), context.Canceled)
+	n.interactiveMu.Unlock()
+	if pausedForV7Refresh {
 		return
 	}
 	view := n.interactiveSession(sessionID)

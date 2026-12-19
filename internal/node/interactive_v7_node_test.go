@@ -52,6 +52,151 @@ func TestInteractiveV7SignedRelayCandidateCountExcludesStaleAndNonReservationHin
 	}
 }
 
+func TestInteractiveV7LateRelayCandidateMergePreservesGenerationOwnerAndFreshness(t *testing.T) {
+	_, owner := newInteractiveNodeKey(t)
+	_, helper := newInteractiveNodeKey(t)
+	address := "/ip4/8.8.8.8/tcp/4001/p2p/" + helper.String() + "/p2p-circuit/p2p/" + owner.String()
+	parsedAddress, parseErr := ma.NewMultiaddr(address)
+	if parseErr != nil {
+		t.Fatalf("test relay multiaddr invalid: %v", parseErr)
+	}
+	_, parsedOwner := peer.SplitAddr(parsedAddress)
+	if parsedOwner != owner {
+		t.Fatalf("test relay multiaddr owner = %s, want %s", parsedOwner, owner)
+	}
+	if !interactiveV7AddressOwnerMatches(parsedAddress, owner.String()) {
+		t.Fatal("relay candidate owner was not matched against the signed textual Peer ID")
+	}
+	if interactiveV7AddressOwnerMatches(parsedAddress, helper.String()) {
+		t.Fatal("relay candidate was accepted for the helper instead of the signed target")
+	}
+	if got := interactiveV7RelayCandidateFingerprint(invite.InteractiveCandidateStateV3{
+		PeerID: owner.String(), NetworkGeneration: 7,
+		Candidates: []invite.InteractiveCandidateV3{{
+			Multiaddr: address, Transport: "relay-v2", Source: "relay-reservation", Claim: "active-relay-unverified",
+			NetworkGeneration: 7, FreshnessTTLMillis: uint32(time.Minute / time.Millisecond),
+		}},
+	}); got == "" {
+		t.Fatal("fresh Relay candidate with its signed owner produced no fingerprint")
+	}
+	currentAddress, err := ma.NewMultiaddr("/ip4/8.8.8.8/tcp/4001/p2p/" + helper.String() + "/p2p-circuit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerState := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkGeneration: 7,
+		Candidates: []invite.InteractiveCandidateV3{{
+			Multiaddr: address, Transport: "relay-v2", Source: "relay-reservation", Claim: "active-relay-unverified",
+			NetworkGeneration: 7,
+		}},
+	}
+	if !interactiveV7HasCurrentRelayAddress(ownerState, []ma.Multiaddr{currentAddress}, 1, 1, 1) {
+		t.Fatal("matching current helper reservation was rejected")
+	}
+	wrongNetworkGeneration := ownerState
+	wrongNetworkGeneration.NetworkGeneration++
+	if interactiveV7HasCurrentRelayAddress(wrongNetworkGeneration, []ma.Multiaddr{currentAddress}, 1, 1, 1) {
+		t.Fatal("Relay address from another network generation was accepted")
+	}
+	if interactiveV7HasCurrentRelayAddress(ownerState, []ma.Multiaddr{currentAddress}, 0, 1, 1) {
+		t.Fatal("candidate was accepted without a currently advertised reservation")
+	}
+	const observationID = "late-relay-observation"
+	now := 40 * time.Second
+	current := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkGeneration: 7}
+	refreshed := invite.InteractiveCandidateStateV3{PeerID: owner.String(), NetworkGeneration: 7, Candidates: []invite.InteractiveCandidateV3{{
+		ObservationID: observationID, Multiaddr: address, Transport: "relay-v2", Family: "ipv4", Source: "relay-reservation",
+		Claim: "active-relay-unverified", NetworkGeneration: 7, FreshnessTTLMillis: uint32(2 * time.Minute / time.Millisecond),
+	}}}
+	merged, added := mergeInteractiveV7RelayCandidates(current, refreshed,
+		map[string]time.Duration{observationID: now + 75*time.Second}, now)
+	if added != 1 || len(merged.Candidates) != 1 {
+		t.Fatalf("fresh current-generation Relay candidate was not merged: added=%d candidates=%+v", added, merged.Candidates)
+	}
+	if got := time.Duration(merged.Candidates[0].FreshnessTTLMillis) * time.Millisecond; got != 75*time.Second {
+		t.Fatalf("signed TTL = %s, want remaining monotonic freshness %s", got, 75*time.Second)
+	}
+
+	staleDeadline, staleAdded := mergeInteractiveV7RelayCandidates(current, refreshed,
+		map[string]time.Duration{observationID: now}, now)
+	if staleAdded != 0 || len(staleDeadline.Candidates) != 0 {
+		t.Fatalf("expired monotonic deadline was accepted: added=%d candidates=%+v", staleAdded, staleDeadline.Candidates)
+	}
+	wrongGeneration := refreshed
+	wrongGeneration.NetworkGeneration++
+	if _, got := mergeInteractiveV7RelayCandidates(current, wrongGeneration,
+		map[string]time.Duration{observationID: now + time.Minute}, now); got != 0 {
+		t.Fatalf("candidate from a different generation was merged: %d", got)
+	}
+	wrongOwner := refreshed
+	wrongOwner.Candidates = append([]invite.InteractiveCandidateV3(nil), refreshed.Candidates...)
+	wrongOwner.Candidates[0].Multiaddr = "/ip4/8.8.8.8/tcp/4001/p2p/" + helper.String() + "/p2p-circuit/p2p/" + helper.String()
+	if _, got := mergeInteractiveV7RelayCandidates(current, wrongOwner,
+		map[string]time.Duration{observationID: now + time.Minute}, now); got != 0 {
+		t.Fatalf("candidate owned by another identity was merged: %d", got)
+	}
+}
+
+func TestInteractiveV7LateRelaySessionRequiresActiveAuthorizedWorker(t *testing.T) {
+	tests := []struct {
+		name    string
+		entry   *interactiveSessionEntry
+		elapsed time.Duration
+		want    bool
+	}{
+		{name: "active initiator", entry: activeLateRelayTestSession("initiator"), elapsed: time.Second, want: true},
+		{name: "active responder", entry: activeLateRelayTestSession("responder"), elapsed: time.Second, want: true},
+		{name: "worker complete", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.v4.checksRunning = false
+			return e
+		}(), elapsed: time.Second},
+		{name: "deadline expired", entry: activeLateRelayTestSession("initiator"), elapsed: 11 * time.Second},
+		{name: "proof write pending", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.v4.proofResponseWritesPending = 1
+			return e
+		}(), elapsed: time.Second},
+		{name: "proof sent", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.v4.proofResponseSent = true
+			return e
+		}(), elapsed: time.Second},
+		{name: "cancelled", entry: func() *interactiveSessionEntry {
+			e := activeLateRelayTestSession("initiator")
+			e.view.State = "cancelled"
+			return e
+		}(), elapsed: time.Second},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := interactiveV7LateRelaySessionActive(test.entry, test.elapsed); got != test.want {
+				t.Fatalf("active = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestInteractiveV7ExpectedPlannerPauseDoesNotTerminalizeSession(t *testing.T) {
+	n := &Node{interactiveSessions: make(map[string]*interactiveSessionEntry)}
+	entry := activeLateRelayTestSession("initiator")
+	entry.view.ID = "late-relay-pause"
+	entry.view.State = "bounded connectivity checks"
+	entry.v5.v7PlannerPauseRequested = true
+	n.interactiveSessions[entry.view.ID] = entry
+	n.finishInteractiveV4(entry.view.ID, "unreachable", context.Canceled)
+	if entry.view.State != "bounded connectivity checks" || entry.view.LastError != "" {
+		t.Fatalf("intentional v7 planner pause changed session terminal state: %+v", entry.view)
+	}
+}
+
+func activeLateRelayTestSession(direction string) *interactiveSessionEntry {
+	return &interactiveSessionEntry{
+		view: invite.InteractiveSession{Direction: direction, State: "bounded connectivity checks"},
+		v4:   &interactiveV4Session{checksRunning: true, checkDeadlineSet: true, checkDeadlineElapsed: 10 * time.Second},
+		v5:   &interactiveV5Session{inviteV6Protocol: invite.InteractiveSessionV7ProtocolID, v7Phase: "attempt started"},
+	}
+}
+
 func TestInteractiveV7CandidateAndProfileFreshnessUseLocalMonotonicTime(t *testing.T) {
 	key, target := newInteractiveNodeKey(t)
 	_ = key

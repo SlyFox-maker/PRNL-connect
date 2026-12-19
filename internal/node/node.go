@@ -313,10 +313,13 @@ type Node struct {
 	networkReady          chan struct{}
 	networkReadyOnce      sync.Once
 	relayMu               sync.RWMutex
+	relayEventsReady      atomic.Bool
+	relayStateObserved    atomic.Bool
 	relayService          *relay.Relay
 	relayStats            *relayServiceStats
 	relayLimits           RelayLimits
 	usedRelays            []string
+	relayAddressState     []string
 	relaySource           *relayCandidateSource
 	forcedRelay           *forcedRelayState
 	relayDiagnostic       bool
@@ -359,6 +362,7 @@ type Node struct {
 	clockObservationQueue chan peer.ID
 	clockObservationMu    sync.Mutex
 	clockObservationState map[peer.ID]clockObservationAttempt
+	lateRelayRecoveryWake chan struct{}
 	labTrace              *labTrace
 	natInspector          *natInspectorRuntime
 }
@@ -658,6 +662,7 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 		recoveryWake:          make(chan struct{}, 1),
 		discoveryWake:         make(chan struct{}, 1),
 		relayPolicyWake:       make(chan struct{}, 1),
+		lateRelayRecoveryWake: make(chan struct{}, 1),
 		reachability:          newReachabilityManager(),
 		natProfiler:           newNATBehaviorProfiler(),
 		natDiscoveryQueue:     make(chan natHairpinProbe, 2),
@@ -905,6 +910,8 @@ func StartWithOptions(parent context.Context, key crypto.PrivKey, options Option
 	go n.runPeerTimeObservations()
 	n.workers.Add(1)
 	go n.runAutoRelayEvents()
+	n.workers.Add(1)
+	go n.runLateRelayRecovery()
 	n.workers.Add(1)
 	go n.runRelayPolicy()
 	if options.ForceRelay != "" {

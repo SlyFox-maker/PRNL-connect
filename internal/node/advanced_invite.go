@@ -285,22 +285,9 @@ func (n *Node) collectInternalAdvancedInviteCandidates(now time.Time, reachabili
 			add(mapped, "port-mapping", "mapped-unverified", observed, minTime(inviteExpiry, expires), networkGeneration, 0)
 		}
 	}
-	if !n.relayDiagnostic {
-		for _, address := range n.host.Addrs() {
-			if inviteTransport(address) != "relay-v2" {
-				continue
-			}
-			relayAddressesAdvertised++
-			if !n.relayAddressConfirmed(address) {
-				continue
-			}
-			relayReservationsConfirmed++
-			if !publicInviteEndpoint(address) {
-				continue
-			}
-			relayEndpointsPolicyAccepted++
-			add(address, "relay-reservation", "active-relay-unverified", now, minTime(inviteExpiry, now.Add(inviteRelayCandidateTTL)), networkGeneration, 0)
-		}
+	relayAddresses, relayAddressesAdvertised, relayReservationsConfirmed, relayEndpointsPolicyAccepted := n.currentRelayInviteAddresses()
+	for _, address := range relayAddresses {
+		add(address, "relay-reservation", "active-relay-unverified", now, minTime(inviteExpiry, now.Add(inviteRelayCandidateTTL)), networkGeneration, 0)
 	}
 	if includeExternal && n.externalSTUN != nil {
 		for _, observation := range n.externalSTUN.snapshot(now, networkGeneration).Observations {
@@ -322,6 +309,33 @@ func (n *Node) collectInternalAdvancedInviteCandidates(now time.Time, reachabili
 	n.recordAdvancedInviteRelayCollection(networkGeneration, relayAddressesAdvertised, relayReservationsConfirmed,
 		relayEndpointsPolicyAccepted, relayCandidateCount)
 	return candidates
+}
+
+// currentRelayInviteAddresses is the shared source for both Invite candidate
+// collection and Overview readiness. An address qualifies only when it comes
+// from this Host's current advertised address set, libp2p's active AutoRelay
+// event state confirms its helper, and the normal signed-Invite endpoint
+// policy accepts it.
+func (n *Node) currentRelayInviteAddresses() (eligible []multiaddr.Multiaddr, advertised, confirmed, policyAccepted int) {
+	if n == nil || n.host == nil || n.relayDiagnostic {
+		return nil, 0, 0, 0
+	}
+	for _, address := range n.host.Addrs() {
+		if inviteTransport(address) != "relay-v2" {
+			continue
+		}
+		advertised++
+		if !n.relayAddressConfirmed(address) {
+			continue
+		}
+		confirmed++
+		if !publicInviteEndpoint(address) {
+			continue
+		}
+		policyAccepted++
+		eligible = append(eligible, address)
+	}
+	return eligible, advertised, confirmed, policyAccepted
 }
 
 func (n *Node) hasFreshInternalAdvancedInviteCandidate() bool {

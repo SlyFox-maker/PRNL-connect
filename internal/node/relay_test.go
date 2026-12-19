@@ -22,6 +22,32 @@ import (
 	"github.com/pornaul/pornaul/internal/control"
 )
 
+func TestRelayClientStatusUsesActiveReservationAndReachability(t *testing.T) {
+	tests := []struct {
+		name         string
+		verified     bool
+		reachability string
+		active       int
+		eligible     int
+		wantStatus   string
+	}{
+		{name: "unverified state", verified: false, active: 1, wantStatus: "unknown"},
+		{name: "no reservation", verified: true, reachability: "private", wantStatus: "unavailable"},
+		{name: "reservation without eligible address", verified: true, reachability: "unknown", active: 1, wantStatus: "unavailable"},
+		{name: "eligible active reservation", verified: true, reachability: "private", active: 1, eligible: 1, wantStatus: "ready"},
+		{name: "public reachability does not imply relay failure", verified: true, reachability: "public", wantStatus: "not-required"},
+		{name: "eligible relay remains ready when public", verified: true, reachability: "public", active: 1, eligible: 1, wantStatus: "ready"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status, _ := relayClientStatus(test.verified, test.reachability, test.active, test.eligible)
+			if status != test.wantStatus {
+				t.Fatalf("status = %q, want %q", status, test.wantStatus)
+			}
+		})
+	}
+}
+
 func relayTestNode(t *testing.T, options Options) *Node {
 	t.Helper()
 	key, _, err := crypto.GenerateEd25519Key(nil)

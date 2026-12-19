@@ -84,11 +84,23 @@ type RelaySnapshot struct {
 	LastRejection        string
 	Resources            RelayResourceSnapshot
 	UsedRelays           []string
+	Client               RelayClientSnapshot
 	Limits               RelayLimits
 	Diagnostic           bool
 	ForcedAddress        string
 	ForcedExpiry         time.Time
 	ForcedError          string
+}
+
+// RelayClientSnapshot describes confirmed reservations this node holds on
+// other Relay services. It is deliberately separate from Reservations, which
+// counts reservations served by this node when it runs the Relay service.
+type RelayClientSnapshot struct {
+	Status               string
+	Reason               string
+	ActiveReservations   int
+	EligibleReservations int
+	CandidateAddresses   int
 }
 
 // RelayResourceSnapshot reports libp2p's system-wide resource accounting.
@@ -406,7 +418,7 @@ func (n *Node) relaySnapshot() RelaySnapshot {
 	if n.forcedRelay != nil {
 		forced, expiry, forcedError = n.forcedRelay.snapshot()
 	}
-	result := RelaySnapshot{Mode: n.RelayMode(), ServiceStatus: status, CapacityStatus: capacity, Reservations: reservations, Circuits: circuits, UsedRelays: used, Limits: n.relayLimits, Diagnostic: n.relayDiagnostic, ForcedAddress: forced, ForcedExpiry: expiry, ForcedError: forcedError}
+	result := RelaySnapshot{Mode: n.RelayMode(), ServiceStatus: status, CapacityStatus: capacity, Reservations: reservations, Circuits: circuits, UsedRelays: used, Client: n.relayClientSnapshot(used), Limits: n.relayLimits, Diagnostic: n.relayDiagnostic, ForcedAddress: forced, ForcedExpiry: expiry, ForcedError: forcedError}
 	if stats != nil {
 		if service != nil && stats.admission.isDraining() {
 			result.ServiceStatus = "draining · existing circuits retained"
@@ -431,6 +443,62 @@ func (n *Node) relaySnapshot() RelaySnapshot {
 		}
 		return nil
 	})
+	return result
+}
+
+func (n *Node) usedRelaySnapshot() []string {
+	if n == nil {
+		return nil
+	}
+	n.relayMu.RLock()
+	defer n.relayMu.RUnlock()
+	return slices.Clone(n.usedRelays)
+}
+
+func relayClientStatus(eventStateVerified bool, reachability string, active, eligible int) (string, string) {
+	if !eventStateVerified {
+		return "unknown", "active AutoRelay reservation state is not verified yet"
+	}
+	if eligible > 0 {
+		return "ready", "a confirmed client reservation has a current policy-eligible Invite address"
+	}
+	if reachability == "public" {
+		return "not-required", "public reachability is confirmed; AutoRelay is not required for inbound attempts"
+	}
+	if active > 0 {
+		return "unavailable", "active reservation has no current policy-eligible Invite address"
+	}
+	return "unavailable", "no active client reservation is confirmed"
+}
+
+func (n *Node) relayClientSnapshot(activeHelpers []string) RelayClientSnapshot {
+	result := RelayClientSnapshot{Status: "unknown", ActiveReservations: len(activeHelpers)}
+	if n == nil || n.host == nil || !n.relayEventsReady.Load() || !n.relayStateObserved.Load() {
+		result.Reason = "active AutoRelay reservation state is not verified yet"
+		return result
+	}
+	addresses, _, _, _ := n.currentRelayInviteAddresses()
+	helperSet := make(map[string]struct{}, len(activeHelpers))
+	eligible := make(map[string]struct{})
+	for _, id := range activeHelpers {
+		helperSet[id] = struct{}{}
+	}
+	for _, address := range addresses {
+		id, err := address.ValueForProtocol(multiaddr.P_P2P)
+		if err != nil {
+			continue
+		}
+		if _, active := helperSet[id]; active {
+			eligible[id] = struct{}{}
+		}
+	}
+	result.CandidateAddresses = len(addresses)
+	result.EligibleReservations = len(eligible)
+	reachability := "unknown"
+	if n.reachability != nil {
+		reachability = n.reachability.snapshot(time.Now(), n.currentSocketGenerations()).Global
+	}
+	result.Status, result.Reason = relayClientStatus(true, reachability, result.ActiveReservations, result.EligibleReservations)
 	return result
 }
 

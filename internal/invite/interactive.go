@@ -198,6 +198,9 @@ type InteractiveSession struct {
 	// candidates in this node's exact signed v7 Invite snapshot. It is local
 	// session diagnostics only and is not part of any signed wire message.
 	SignedInviteRelayCandidateCount int `json:"signed_invite_relay_candidate_count"`
+	// RelayCandidateRefreshStatus is local session presentation only. It never
+	// appears inside the signed v7 envelope.
+	RelayCandidateRefreshStatus string `json:"relay_candidate_refresh_status,omitempty"`
 }
 
 // NewInteractiveInvite wraps candidates from the existing Advanced Invite v2

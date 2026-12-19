@@ -756,6 +756,34 @@ func TestRelayCapacityAndRestartRequirementDisplayed(t *testing.T) {
 	}
 }
 
+func TestOverviewSeparatesLocalRelayServiceFromInboundClientReservation(t *testing.T) {
+	tests := []struct {
+		name   string
+		client node.RelayClientSnapshot
+		want   string
+	}{
+		{name: "unknown before active state", client: node.RelayClientSnapshot{Status: "unknown", Reason: "active AutoRelay reservation state is not verified yet"}, want: "Unknown · active AutoRelay reservation state is not verified yet"},
+		{name: "no client reservation", client: node.RelayClientSnapshot{Status: "unavailable", Reason: "no active client reservation is confirmed"}, want: "Unavailable · no active client reservation is confirmed"},
+		{name: "eligible client reservation", client: node.RelayClientSnapshot{Status: "ready", ActiveReservations: 1, EligibleReservations: 1, CandidateAddresses: 2}, want: "Ready · 1 active reservation(s) · 2 eligible address(es)"},
+		{name: "public path does not imply relay failure", client: node.RelayClientSnapshot{Status: "not-required", Reason: "public reachability is confirmed; AutoRelay is not required for inbound attempts"}, want: "Not required · public reachability confirmed"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			core := testCore(testPeerID(t))
+			core.snapshot.Relay = node.RelaySnapshot{ServiceStatus: "active · unverified", Reservations: 3, Circuits: 1,
+				Limits: node.RelayLimits{MaxCircuits: 8}, Client: test.client}
+			m := newModel(context.Background(), core, "0.5.15")
+			overview := strings.Join(m.renderOverview(120), "\n")
+			if !strings.Contains(overview, "Relay  active · unverified · 3 reservations · 1/8 circuits") {
+				t.Fatalf("service-side Relay counter changed meaning: %s", overview)
+			}
+			if !strings.Contains(overview, "Inbound via Relay  "+test.want) {
+				t.Fatalf("client-side Relay status missing %q: %s", test.want, overview)
+			}
+		})
+	}
+}
+
 func TestSettingsExplainsStartupOnlyChanges(t *testing.T) {
 	setTestUserConfigDir(t)
 	core := testCore(testPeerID(t))

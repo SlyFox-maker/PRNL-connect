@@ -2,8 +2,11 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +27,50 @@ func interactiveV7SignedRelayCandidateCount(state invite.InteractiveCandidateSta
 		}
 	}
 	return count
+}
+
+func interactiveV7RelayCandidateFingerprint(state invite.InteractiveCandidateStateV3) string {
+	expectedOwner, err := peer.Decode(state.PeerID)
+	if err != nil {
+		return ""
+	}
+	addresses := make([]string, 0, len(state.Candidates))
+	for _, candidate := range state.Candidates {
+		if candidate.Transport != "relay-v2" || candidate.Source != "relay-reservation" ||
+			candidate.Claim != "active-relay-unverified" || candidate.FreshnessTTLMillis == 0 ||
+			state.NetworkGeneration == 0 || candidate.NetworkGeneration != state.NetworkGeneration {
+			continue
+		}
+		address, err := ma.NewMultiaddr(candidate.Multiaddr)
+		if err != nil {
+			continue
+		}
+		base, owner := peer.SplitAddr(address)
+		if base == nil || owner != expectedOwner {
+			continue
+		}
+		addresses = append(addresses, base.String())
+	}
+	return interactiveV7RelayAddressesFingerprint(addresses)
+}
+
+func interactiveV7AddressOwnerMatches(address ma.Multiaddr, expectedPeerID string) bool {
+	expected, err := peer.Decode(expectedPeerID)
+	if err != nil {
+		return false
+	}
+	_, actual := peer.SplitAddr(address)
+	return actual == expected
+}
+
+func interactiveV7RelayAddressesFingerprint(addresses []string) string {
+	sort.Strings(addresses)
+	addresses = slices.Compact(addresses)
+	if len(addresses) == 0 {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(strings.Join(addresses, "\n")))
+	return hex.EncodeToString(digest[:])
 }
 
 // CreateInteractiveInviteV7 creates the current self-contained compact Invite
@@ -63,6 +110,35 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 			}
 			n.expireInteractiveV5ICE(view.ID, "v7 Invite candidate addition could not be signed")
 			return "", n.interactiveSession(view.ID), err
+		}
+	}
+	// AutoRelay may complete a genuine reservation while the Invite's bounded
+	// ICE preparation is running. There is no reservation-in-flight signal in
+	// the pinned API, so do not wait or display Preparing. If the state event
+	// and a policy-eligible host address are already visible before signing,
+	// run the existing collector once and add only its fresh Relay candidates.
+	if n.relayClientSnapshot(n.usedRelaySnapshot()).Status == "ready" &&
+		interactiveV7SignedRelayCandidateCount(core.State) == 0 {
+		freshState, relayDeadlines, refreshErr := n.localInteractiveCandidateStateV3(ctx)
+		if refreshErr != nil && ctx.Err() != nil {
+			if engine != nil {
+				_ = engine.Close()
+			}
+			return "", n.interactiveSession(view.ID), refreshErr
+		}
+		if refreshErr == nil {
+			merged, added := mergeInteractiveV7RelayCandidates(core.State, freshState, relayDeadlines, n.monotonicElapsed())
+			if added > 0 {
+				core.State = merged
+				core, coreURI, err = n.resignInteractiveV7InviteState(view.ID, core.State, relayDeadlines)
+				if err != nil {
+					if engine != nil {
+						_ = engine.Close()
+					}
+					n.expireInteractiveV5ICE(view.ID, "late Relay candidate could not be included in the signed v7 Invite")
+					return "", n.interactiveSession(view.ID), err
+				}
+			}
 		}
 	}
 	placeholderDigest := invite.InteractiveV5Digest(coreURI)
@@ -110,6 +186,7 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 	entry.v5.inviteV6Protocol = invite.InteractiveSessionV7ProtocolID
 	entry.v5.v7InviteURI = uri
 	entry.v5.v7Phase = "waiting for acceptance"
+	entry.v5.v7LocalRelayFingerprint = interactiveV7RelayCandidateFingerprint(core.State)
 	entry.view.SignedInviteRelayCandidateCount = interactiveV7SignedRelayCandidateCount(value.Core.State)
 	entry.v4.candidateOverrides = map[string]invite.InteractiveCandidateStateV3{core.Initiator: core.State}
 	entry.view.ProtocolVersion = invite.InteractiveSessionV7Schema
@@ -129,7 +206,8 @@ func (n *Node) CreateInteractiveInviteV7(ctx context.Context) (string, invite.In
 // after ICE gathering found a fresh, policy-allowed candidate on the same
 // shared socket and network generation. The outer v7 envelope then signs the
 // resulting endpoint set together with its independent freshness values.
-func (n *Node) resignInteractiveV7InviteState(sessionID string, state invite.InteractiveCandidateStateV3) (invite.InteractiveInviteV4, string, error) {
+func (n *Node) resignInteractiveV7InviteState(sessionID string, state invite.InteractiveCandidateStateV3,
+	localDeadlines ...map[string]time.Duration) (invite.InteractiveInviteV4, string, error) {
 	n.interactiveMu.Lock()
 	entry := n.interactiveSessions[sessionID]
 	if entry == nil || entry.v4 == nil || entry.v4.invite == nil || entry.v5 == nil ||
@@ -160,11 +238,61 @@ func (n *Node) resignInteractiveV7InviteState(sessionID string, state invite.Int
 		entry.v4.candidateOverrides = make(map[string]invite.InteractiveCandidateStateV3)
 	}
 	entry.v4.candidateOverrides[state.PeerID] = state
-	n.anchorInteractiveV4CandidatesLocked(entry, state, nil, false)
+	var deadlines map[string]time.Duration
+	if len(localDeadlines) > 0 {
+		deadlines = localDeadlines[0]
+	}
+	n.anchorInteractiveV4CandidatesLocked(entry, state, deadlines, false)
+	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
 	entry.view.CandidateCount = len(state.Candidates)
 	entry.view.UpdatedAt = n.wallNow()
 	n.interactiveMu.Unlock()
 	return updated, uri, nil
+}
+
+func mergeInteractiveV7RelayCandidates(current, refreshed invite.InteractiveCandidateStateV3,
+	deadlines map[string]time.Duration, nowElapsed time.Duration) (invite.InteractiveCandidateStateV3, int) {
+	if current.PeerID == "" || current.PeerID != refreshed.PeerID || current.NetworkGeneration == 0 ||
+		current.NetworkGeneration != refreshed.NetworkGeneration {
+		return current, 0
+	}
+	result := current
+	result.Candidates = append([]invite.InteractiveCandidateV3(nil), current.Candidates...)
+	seen := make(map[string]struct{}, len(result.Candidates))
+	for _, candidate := range result.Candidates {
+		seen[candidate.ObservationID] = struct{}{}
+	}
+	added := 0
+	minimum := uint32(interactiveCandidateMinTTL / time.Millisecond)
+	for _, candidate := range refreshed.Candidates {
+		deadline := deadlines[candidate.ObservationID]
+		if candidate.Transport != "relay-v2" || candidate.Source != "relay-reservation" ||
+			candidate.Claim != "active-relay-unverified" || candidate.NetworkGeneration != current.NetworkGeneration ||
+			candidate.FreshnessTTLMillis < minimum || deadline <= nowElapsed {
+			continue
+		}
+		address, err := ma.NewMultiaddr(candidate.Multiaddr)
+		if err != nil {
+			continue
+		}
+		if !interactiveV7AddressOwnerMatches(address, current.PeerID) {
+			continue
+		}
+		if _, exists := seen[candidate.ObservationID]; exists {
+			continue
+		}
+		if len(result.Candidates) >= invite.InteractiveSessionV3MaxPeers {
+			break
+		}
+		remaining := uint32((deadline - nowElapsed) / time.Millisecond)
+		if remaining < candidate.FreshnessTTLMillis {
+			candidate.FreshnessTTLMillis = remaining
+		}
+		result.Candidates = append(result.Candidates, candidate)
+		seen[candidate.ObservationID] = struct{}{}
+		added++
+	}
+	return result, added
 }
 
 func (n *Node) resignInteractiveV7AcceptState(sessionID string, inviteCore invite.InteractiveInviteV4,
@@ -750,6 +878,7 @@ func (n *Node) acceptInteractiveInviteV7(ctx context.Context, raw string, confir
 	entry.v5.inviteV6Digest = inviteDigest
 	entry.v5.inviteV6Protocol = invite.InteractiveSessionV7ProtocolID
 	entry.v5.v7InviteURI, entry.v5.v7AcceptURI = raw, acceptURI
+	entry.v5.v7LocalRelayFingerprint = interactiveV7RelayCandidateFingerprint(coreAccept.State)
 	entry.v5.v7Phase = "waiting for candidate revision"
 	entry.v4.candidateOverrides = map[string]invite.InteractiveCandidateStateV3{
 		value.Core.Initiator: value.Core.State,
@@ -976,6 +1105,9 @@ func (n *Node) createInteractiveV7Revision(ctx context.Context, sessionID string
 	n.anchorInteractiveV4CandidatesLocked(entry, state, deadlines, false)
 	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
 	entry.v5.v7LocalRevision = revision
+	entry.v5.v7LocalRelayFingerprint = interactiveV7RelayCandidateFingerprint(state)
+	entry.v5.v7RelayRefreshPending = false
+	entry.view.RelayCandidateRefreshStatus = ""
 	entry.v5.v7FallbackStarted = true
 	entry.v5.v7UpdateURI = uri
 	entry.v5.v7ReadinessURI = ""
@@ -1158,6 +1290,9 @@ func (n *Node) processInteractiveRevisionV7(ctx context.Context, raw string) (st
 	n.refreshInteractiveV7LocalCandidateDeadlinesLocked(entry, state, deadlines)
 	n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, update.State, freshness.CandidateRemaining)
 	entry.v5.v7RemoteRevision = update.Revision
+	entry.v5.v7LocalRelayFingerprint = interactiveV7RelayCandidateFingerprint(state)
+	entry.v5.v7RelayRefreshPending = false
+	entry.view.RelayCandidateRefreshStatus = ""
 	entry.v5.v7FallbackStarted = true
 	entry.v5.v7UpdateURI = raw
 	entry.v5.v7ReadinessURI = readinessURI
@@ -1305,6 +1440,8 @@ func (n *Node) processInteractiveReadinessV7(ctx context.Context, raw string) (s
 		entry.v4.candidateOverrides[ready.Sender] = ready.State
 		n.anchorInteractiveV4CandidatesLocked(entry, ready.State, nil, true)
 		n.refreshInteractiveV7RemoteCandidateDeadlinesLocked(entry, ready.State, freshness.CandidateRemaining)
+		entry.v5.v7RelayRefreshPending = false
+		entry.view.RelayCandidateRefreshStatus = ""
 		entry.v5.v7FallbackStarted = true
 		entry.v5.v7Phase = "revision received"
 		entry.view.State = "signed responder readiness accepted · shared Genesis resuming"
@@ -1454,7 +1591,15 @@ func (n *Node) pauseInteractiveV7Planner(sessionID string) (bool, error) {
 		return false, nil
 	}
 	cancel, done := entry.cancel, entry.v4.checksDone
+	entry.v5.v7PlannerPauseRequested = true
 	n.interactiveMu.Unlock()
+	defer func() {
+		n.interactiveMu.Lock()
+		if current := n.interactiveSessions[sessionID]; current != nil && current.v5 != nil {
+			current.v5.v7PlannerPauseRequested = false
+		}
+		n.interactiveMu.Unlock()
+	}()
 	if cancel == nil || done == nil {
 		return false, errors.New("v7 planner cancellation state is incomplete")
 	}

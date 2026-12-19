@@ -147,6 +147,9 @@ type interactiveInviteV7Core interface {
 	ProcessInteractiveInviteV7(context.Context, string, peer.ID) (string, invite.InteractiveSession, error)
 	InteractiveV7ExpectedPeer(string) (peer.ID, error)
 }
+type interactiveV7RelayRevisionProvider interface {
+	PendingInteractiveV7RelayRevision(string) (string, error)
+}
 type interactiveAcceptV2Importer interface {
 	ImportInteractiveAcceptV2(context.Context, string) (string, invite.InteractiveSession, error)
 }
@@ -200,6 +203,11 @@ type advancedInviteConnectResultMsg struct {
 type interactiveSessionResultMsg struct {
 	session   invite.InteractiveSession
 	operation string
+	err       error
+}
+type interactiveV7RelayRevisionMsg struct {
+	sessionID string
+	uri       string
 	err       error
 }
 type inviteExportResultMsg struct {
@@ -689,7 +697,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case networkEventMsg:
 		m.handleNetworkEvent(msg.event)
-		return m, tea.Batch(waitNetworkEvent(m.ctx, m.core.Events()), m.topologyTickCmd())
+		var relayUpdateCmd tea.Cmd
+		if msg.event.Kind == "interactive-v7-late-relay-revision-ready" && msg.event.InteractiveSession != nil {
+			if provider, ok := m.core.(interactiveV7RelayRevisionProvider); ok {
+				sessionID := msg.event.InteractiveSession.ID
+				relayUpdateCmd = func() tea.Msg {
+					uri, err := provider.PendingInteractiveV7RelayRevision(sessionID)
+					return interactiveV7RelayRevisionMsg{sessionID: sessionID, uri: uri, err: err}
+				}
+			}
+		}
+		return m, tea.Batch(waitNetworkEvent(m.ctx, m.core.Events()), m.topologyTickCmd(), relayUpdateCmd)
+	case interactiveV7RelayRevisionMsg:
+		if msg.err != nil || msg.uri == "" {
+			m.addOutput(warningStyle.Render("Late Relay candidate update is no longer pending; check `session status`."))
+			return m, nil
+		}
+		m.lastInvitationToken = msg.uri
+		m.addOutput(connectedStyle.Render("Fresh Relay candidate revision signed for session " + msg.sessionID + "."))
+		m.addOutput(warningStyle.Render("This revision has not been delivered. Send the copied value through your existing out-of-band channel; the other peer uses `connect <URL>` and returns the signed readiness message."))
+		return m, copyInvitationClipboardCmd(m.ctx, m.clipboard, msg.uri)
 	case chatEventMsg:
 		if id, err := peer.Decode(msg.event.PeerID); err == nil {
 			m.assignPeer(id)
@@ -2361,6 +2388,9 @@ func (m *model) submit() tea.Cmd {
 			}
 			for _, session := range m.status.InteractiveSessions {
 				line := fmt.Sprintf("%s · %s · %s · %d candidates · session %s · earliest candidate %s", session.ID, shortID(peer.ID(session.PeerID)), session.State, session.CandidateCount, remainingDuration(session.ExpiresAt), remainingDuration(session.CandidateFreshUntil))
+				if session.RelayCandidateRefreshStatus != "" {
+					line += " · Relay candidate " + session.RelayCandidateRefreshStatus
+				}
 				if session.AuthorizationState != "" {
 					line += " · local authorization " + session.AuthorizationState
 				}
@@ -4072,6 +4102,8 @@ func (m *model) handleNetworkEvent(event node.Event) {
 		}
 	}
 	switch event.Kind {
+	case "interactive-v7-late-relay-candidate-needs-invite":
+		m.addOutput(warningStyle.Render("A fresh local Relay reservation is ready, but a v7 responder cannot start a CandidateRevision. Create a new signed Invite from this Core so the recipient receives the current Relay candidate."))
 	case "bootstrap-connected":
 		m.bootstrapEverConnected = true
 		m.bootstrapFailed = false
@@ -4436,12 +4468,26 @@ func (m model) renderOverview(width int) []string {
 		"Network  " + reachabilityStyle(m.status.Reachability) + fmt.Sprintf(" · IPv4 %s · IPv6 %s", nonempty(m.status.IPv4Reachability), nonempty(m.status.IPv6Reachability)),
 		recovery,
 		"Relay  " + nonempty(m.status.Relay.ServiceStatus) + fmt.Sprintf(" · %d reservations · %d/%d circuits", m.status.Relay.Reservations, m.status.Relay.Circuits, m.status.Relay.Limits.MaxCircuits),
+		"Inbound via Relay  " + relayClientOverview(m.status.Relay.Client),
 		fmt.Sprintf("Routes  %d candidates", len(m.status.Routes)),
 	}
 	if m.status.Recovery.LastError != "" {
 		lines = append(lines, warningStyle.Render("Recovery issue  "+truncateText(m.status.Recovery.LastError, max(12, width-18))))
 	}
 	return lines
+}
+
+func relayClientOverview(snapshot node.RelayClientSnapshot) string {
+	switch snapshot.Status {
+	case "ready":
+		return fmt.Sprintf("Ready · %d active reservation(s) · %d eligible address(es)", snapshot.EligibleReservations, snapshot.CandidateAddresses)
+	case "not-required":
+		return "Not required · public reachability confirmed"
+	case "unavailable":
+		return "Unavailable · " + nonempty(snapshot.Reason)
+	default:
+		return "Unknown · " + nonempty(snapshot.Reason)
+	}
 }
 
 func autoRelayEligibilityLabel(snapshot node.RelaySnapshot) string {

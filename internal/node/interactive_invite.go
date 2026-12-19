@@ -86,6 +86,10 @@ type interactiveV5Session struct {
 	v7FastPathAcceptAttempted      bool
 	v7LocalRevision                uint64
 	v7RemoteRevision               uint64
+	v7LocalRelayFingerprint        string
+	v7RelayRecoveryInFlight        bool
+	v7RelayRefreshPending          bool
+	v7PlannerPauseRequested        bool
 	v7FallbackStarted              bool
 	v7Phase                        string
 	acceptDigest                   string
@@ -903,6 +907,10 @@ func (n *Node) invalidateInteractiveSessions(networkGeneration uint64) {
 			entry.view.State = "waiting for fresh candidates"
 			entry.view.UpdatedAt = now
 			entry.view.LastError = "local network generation changed; create a fresh v4 Invite"
+			entry.view.RelayCandidateRefreshStatus = ""
+			if entry.v5 != nil {
+				entry.v5.v7RelayRefreshPending = false
+			}
 			invalidated = append(invalidated, entry.view)
 			continue
 		}
@@ -1327,6 +1335,10 @@ func (n *Node) CancelInteractiveSession(id string) bool {
 	entry.view.State = "cancelled"
 	entry.view.UpdatedAt = time.Now()
 	entry.view.LastError = "cancelled by user"
+	entry.view.RelayCandidateRefreshStatus = ""
+	if entry.v5 != nil {
+		entry.v5.v7RelayRefreshPending = false
+	}
 	view := entry.view
 	n.interactiveMu.Unlock()
 	n.emitInteractive("interactive-session-cancelled", view, context.Canceled)
